@@ -47,8 +47,19 @@ function registerWorkbench({ app, ipcMain, safeStorage }, window, lookup) {
       const all = await tools.list();
       const bin = all.find((t) => t.id === "herdr")?.selected;
       if (!bin) throw Error("内置会话需要 Herdr，请前往「AI 工具管理」的「会话运行环境」安装。");
-      if (!entry || entry.root !== topic.workspaceRoot || entry.bin !== bin) {
-        entry = { host: createHost({ binary: bin, topic }), root: topic.workspaceRoot, bin };
+      const codexVersion = all.find((t) => t.id === "codex")?.version;
+      if (
+        !entry ||
+        entry.root !== topic.workspaceRoot ||
+        entry.bin !== bin ||
+        entry.codexVersion !== codexVersion
+      ) {
+        entry = {
+          host: createHost({ binary: bin, topic, codexVersion }),
+          root: topic.workspaceRoot,
+          bin,
+          codexVersion,
+        };
         if (hosts.size >= 24) hosts.delete(hosts.keys().next().value);
         hosts.set(key, entry);
       }
@@ -61,12 +72,22 @@ function registerWorkbench({ app, ipcMain, safeStorage }, window, lookup) {
     const host = entry.host;
     if (op === "list") return host.list();
     if (op === "view") return host.view(d.id);
-    if (op === "send") return host.send(d.id, d.text, d.stamp, d.index);
+    if (op === "history") return host.history(d.id);
+    if (op === "terminalPrefix") return host.terminalPrefix(d.id);
+    if (op === "send" || op === "decideTool" || op === "permission") {
+      const canSubmit = () =>
+        valid(event) &&
+        hosts.get(key) === entry &&
+        ![...streams.values()].some((stream) => stream.topic === key && stream.id === d.id);
+      if (op === "permission") return host.permission(d.id, d.mode, d.expected, canSubmit);
+      if (op === "send") return host.send(d.id, d.text, d.stamp, d.index, canSubmit);
+      return host.decideTool(d.id, d.stamp, d.decision, canSubmit);
+    }
     if (op === "close") return host.close(d.id, d.label);
     if (op === "attach") {
       const token = d.token;
       if (typeof token !== "string" || streams.has(token)) throw Error("无效连接");
-      streams.set(token, {});
+      streams.set(token, { topic: key, id: d.id });
       try {
         const channel = await host.attach(d.id, d.cols, d.rows, (frame) => {
           if (streams.has(token) && !event.sender.isDestroyed())
@@ -76,7 +97,7 @@ function registerWorkbench({ app, ipcMain, safeStorage }, window, lookup) {
           channel.stop();
           return;
         }
-        streams.set(token, channel);
+        streams.set(token, { ...channel, topic: key, id: d.id });
       } catch (e) {
         release(token);
         throw e;

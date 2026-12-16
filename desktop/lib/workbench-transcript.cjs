@@ -2,11 +2,85 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const os = require("node:os");
 const { glob } = require("node:fs/promises");
+const { publicTurns } = require("./workbench-activity.cjs");
+const { calling } = require("./workbench-approval.cjs");
 const cache = new Map();
+
+// Codex draws a rule per column. Column offsets are terminal cells, not JS
+// string indices (a Chinese character usually occupies two cells).
+const tableRule = /^\s*[─━]{2,}(?:\s+[─━]{2,})+\s*$/u;
+function tableCells(line, rule) {
+  const spans = [...rule.matchAll(/[─━]+/gu)];
+  const cells = spans.map(() => "");
+  let x = 0,
+    col = 0;
+  for (const ch of line) {
+    if (col + 1 < spans.length && x >= spans[col + 1].index) col++;
+    if (ch !== " " && (x < spans[col].index || x >= spans[col].index + spans[col][0].length)) {
+      // Some renderers omit padding at the edges of a row.
+      const parts = line.trim().split(/ {2,}/);
+      return parts.length === spans.length ? parts : null;
+    }
+    cells[col] += ch;
+    x += /[\p{Mark}\u200d]/u.test(ch)
+      ? 0
+      : /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe6f\uff01-\uff60\p{Emoji_Presentation}\p{Script=Han}]/u.test(
+            ch,
+          )
+        ? 2
+        : 1;
+  }
+  return cells.map((c) => c.trim());
+}
+
+function restoreTables(lines) {
+  const out = [];
+  let fenced = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i],
+      rule = lines[i + 1];
+    if (/^\s*```/.test(line)) fenced = !fenced;
+    if (fenced || !line || !tableRule.test(rule)) {
+      out.push(line);
+      continue;
+    }
+    const rows = [line];
+    let j = i + 1;
+    while (tableRule.test(lines[j]) && lines[j + 1] && !tableRule.test(lines[j + 1])) {
+      rows.push(lines[j + 1]);
+      j += 2;
+    }
+    if (rows.length < 2) {
+      out.push(line);
+      continue;
+    }
+    const cells = rows.map((s) => tableCells(s, rule));
+    if (!rows.some((s) => s.includes("|")) && cells.every(Boolean)) {
+      cells.splice(
+        1,
+        0,
+        cells[0].map(() => "---"),
+      );
+      out.push(...cells.map((row) => "| " + row.join(" | ") + " |"));
+    } else {
+      // Preserve ambiguous rows verbatim in a horizontally scrollable block.
+      out.push("```", ...rows, "```");
+    }
+    i = j - 1;
+  }
+  return out;
+}
 
 // Keep terminal parsing separate from input handling. This is display-only,
 // bounded to the selected pane, and never used to locate a file or send keys.
-function paneMessages(text, kind) {
+function clockMs(value) {
+  if (value.trim() === "<1s") return 0;
+  const match = /^(?:(\d+)h\s*)?(?:(\d+)m\s*)?(?:(\d+)s)?$/.exec(value.trim());
+  if (!match || !match[0]) return;
+  return ((+match[1] || 0) * 3600 + (+match[2] || 0) * 60 + (+match[3] || 0)) * 1000;
+}
+
+function paneMessages(text, kind, limit = 100, timing = {}) {
   if (!["codex", "claude"].includes(kind)) return [];
   const lines = text.split(/\r?\n/).map((line) => line.trimEnd());
   const menu = lines.findLastIndex(
@@ -33,14 +107,55 @@ function paneMessages(text, kind) {
       end = lastPrompt;
   }
   const messages = [];
-  let block;
+  const lastMarker = lines.slice(0, end).findLastIndex((line) => assistant.test(line) || user.test(line));
+  let block, pendingDuration;
   function flush() {
     if (!block) return;
-    const body = block.lines.join("\n").trimEnd();
-    if (body) messages.push({ role: block.role, text: body, ...(block.partial ? { partial: true } : {}) });
+    const body = (block.role === "assistant" && kind === "codex" ? restoreTables(block.lines) : block.lines)
+      .join("\n")
+      .trimEnd();
+    if (body) {
+      const msg = { role: block.role, text: body, ...(block.partial ? { partial: true } : {}) };
+      if (block.role === "assistant" && pendingDuration != null) msg.durationMs = pendingDuration;
+      messages.push(msg);
+      pendingDuration = undefined;
+    }
     block = undefined;
   }
-  for (const line of lines.slice(0, end)) {
+  for (let i = 0; i < end; i++) {
+    const line = lines[i];
+    if (kind === "codex") {
+      const running = /^\s*(?:•\s*)?(?:Working|Thinking|Running)\s+\(([^•·)]+)[•·]\s*esc to interrupt/i.exec(line);
+      if (running) {
+        flush();
+        const ms = clockMs(running[1]);
+        if (ms != null) timing.startedAt = Date.now() - ms;
+        continue;
+      }
+      const worked = /^\s*([▸▹]?)\s*Worked for (.+?)\s*[•·]\s*\d{1,2}:\d{2}\s*$/.exec(line);
+      if (worked) {
+        const ms = clockMs(worked[2]);
+        if (ms != null) {
+          flush();
+          timing.startedAt = undefined;
+          // Codex renders a disclosure before the reply or an indented
+          // footer after it. Keep the clock out of Markdown and copy text.
+          const previous = messages.at(-1);
+          if (!worked[1] && previous?.role === "assistant") previous.durationMs = ms;
+          else pendingDuration = ms;
+          continue;
+        }
+      }
+    }
+    if (kind === "codex" && /^• Permission selection requested: (Ask for approval|Approve for me|Full Access|Read Only)$/.test(line)) {
+      flush();
+      continue;
+    }
+    if (kind === "codex" && calling.test(line)) {
+      flush();
+      block = { role: "tool", lines: ["Called " + calling.exec(line)[1]] };
+      continue;
+    }
     const question = line.match(user);
     const reply = line.match(assistant);
     const failure =
@@ -67,15 +182,20 @@ function paneMessages(text, kind) {
       } else if (
         kind === "codex" &&
         block.role === "user" &&
-        block.lines.at(-1) === "" &&
-        /^  \S/.test(line) &&
+        ((block.lines.at(-1) === "" && /^  \S/.test(line)) ||
+          (i > lastMarker &&
+            (/^\s*#{1,6}\s+/.test(line) || tableRule.test(line) || tableRule.test(lines[i + 1])))) &&
         !separator.test(line)
       ) {
         // Codex pins the question while the first line of a long reply scrolls
         // off its alternate screen. The first surviving body paragraph no
         // longer has an assistant bullet. Never attach it to the pinned user.
         flush();
-        block = { role: "assistant", lines: [line.slice(2)], partial: true };
+        block = {
+          role: "assistant",
+          lines: tableRule.test(line) ? [] : [line.replace(/^ {1,2}/, "")],
+          partial: true,
+        };
       } else if (
         separator.test(line) ||
         (kind === "claude" && block.role === "user" && /^\s+Thought for (?:\d+[hms]\s*)+$/.test(line)) ||
@@ -88,10 +208,10 @@ function paneMessages(text, kind) {
     }
   }
   flush();
-  return messages.slice(-100);
+  return messages.slice(-limit);
 }
 
-function chatMessages(native, text, kind, pane = paneMessages(text, kind)) {
+function chatMessages(native, text, kind, pane = paneMessages(text, kind), limit = 100) {
   if (!native.length) return pane;
   if (pane.at(-1)?.role === "error" && native.at(-1)?.text === pane.at(-1).text)
     return [...native.slice(0, -1), pane.at(-1)];
@@ -99,27 +219,35 @@ function chatMessages(native, text, kind, pane = paneMessages(text, kind)) {
   // tail, keeping native formatting and avoiding a duplicate completed turn.
   const lastUser = native.findLastIndex((m) => m.role === "user");
   const lastReply = native.slice(lastUser + 1).findLast((m) => m.role === "assistant");
+  if (!lastReply && native.at(-1)?.role === "progress") {
+    return pane.at(-1)?.role === "error" ? [...native, pane.at(-1)] : native;
+  }
   const replyIndex =
     lastReply && pane.findLastIndex((m) => m.role === "assistant" && m.text === lastReply.text);
   if (replyIndex >= 0) {
     const extra = pane.slice(replyIndex + 1).filter((m) => m.role !== "tool");
-    return [...native, ...extra].slice(-100);
+    const durationMs = pane[replyIndex].durationMs;
+    if (durationMs != null && native.at(-1) === lastReply && lastReply.durationMs == null &&
+        pane.slice(0, replyIndex).findLast((m) => m.role === "user")?.text === native[lastUser]?.text) {
+      return [...native.slice(0, -1), { ...lastReply, durationMs }, ...extra].slice(-limit);
+    }
+    return [...native, ...extra].slice(-limit);
   }
   const anchor = pane.findLastIndex((m) => m.role === "user" && m.text === native[lastUser]?.text);
   if (anchor >= 0) {
     const next = pane.findIndex((m, i) => i > anchor && m.role === "user");
     if (!lastReply || next >= 0) {
       const extra = pane.slice(lastReply ? next : anchor + 1).filter((m) => m.role !== "tool");
-      return [...native, ...extra].slice(-100);
+      return [...native, ...extra].slice(-limit);
     }
   }
   return pane.at(-1)?.role === "error" ? [...native, pane.at(-1)] : native;
 }
 
-function decode(lines, kind, publicOnly = false) {
+function decode(lines, kind, publicOnly = false, limit = 100) {
   const messages = [];
   const events = [];
-  const completed = [];
+  const completed = publicTurns();
   for (const line of lines.split("\n")) {
     // Inferred sessions may only contribute public events, never model inputs.
     if (publicOnly && !/"type"\s*:\s*"event_msg"/.test(line.slice(0, 256))) continue;
@@ -135,19 +263,7 @@ function decode(lines, kind, publicOnly = false) {
     // Filter by event type so two genuine identical prompts remain distinct.
     if (kind === "claude" && row.type != null && !["user", "assistant"].includes(row.type)) continue;
     if (kind === "codex" && row.type === "event_msg") {
-      const item = data.item;
-      if (
-        data.type === "item_completed" &&
-        ["AgentMessage", "UserMessage"].includes(item?.type) &&
-        Array.isArray(item.content)
-      ) {
-        const text = item.content
-          .filter((b) => ["text", "Text"].includes(b?.type) && typeof b.text === "string")
-          .map((b) => b.text)
-          .join("\n");
-        if (text && item.phase !== "commentary")
-          completed.push({ role: item.type === "UserMessage" ? "user" : "assistant", text });
-      }
+      completed.accept(data);
       if (["user_message", "agent_message"].includes(data.type) && typeof data.message === "string")
         events.push({ role: data.type === "user_message" ? "user" : "assistant", text: data.message });
       continue;
@@ -177,8 +293,8 @@ function decode(lines, kind, publicOnly = false) {
   }
   // Codex also stores copies of the visible events in response_item alongside
   // injected context. Prefer the public event stream when available.
-  if (completed.length) return completed.slice(-100);
-  return (events.some((m) => m.role !== "tool") ? events : messages).slice(-100);
+  if (completed.messages.some((m) => m.role !== "progress")) return completed.messages.slice(-limit);
+  return (events.some((m) => m.role !== "tool") ? events : messages).slice(-limit);
 }
 
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
@@ -222,7 +338,11 @@ async function candidateId(prompt) {
 }
 
 function matchesReply(answer, visible) {
-  const normalize = (text) => text.normalize("NFKC").replace(/[\s`*_#|•─━-]/gu, "");
+  const normalize = (text) =>
+    text
+      .normalize("NFKC")
+      .replace(/\[([^\]\n]+)\]\(/g, "$1(")
+      .replace(/[\s`*_#|•─━–—-]/gu, "");
   const body = normalize(answer);
   const fragment = normalize(visible);
   if (fragment.length >= 12 && body === fragment) return true;
@@ -242,9 +362,9 @@ function matchesReply(answer, visible) {
   return true;
 }
 
-async function transcript(root, s, pane = []) {
+async function transcript(root, s, pane = [], expanded = false) {
   if (!["claude", "codex"].includes(s.kind)) return [];
-  if (s.native) return uuid.test(s.native) ? loadRecord(root, s, false) : [];
+  if (s.native) return uuid.test(s.native) ? loadRecord(root, s, false, expanded) : [];
   if (s.kind !== "codex") return [];
   const pos = pane.findLastIndex((m) => m.role === "user");
   const reply = pane.slice(pos + 1).findLast((m) => m.role === "assistant");
@@ -252,9 +372,10 @@ async function transcript(root, s, pane = []) {
   const prompt = pane[pos].text.trim();
   const native = await candidateId(prompt);
   if (!native) return [];
-  const record = await loadRecord(root, { ...s, native }, true);
+  const record = await loadRecord(root, { ...s, native }, true, expanded);
   const i = record.findLastIndex((m) => m.role === "user");
-  const answer = record.at(-1);
+  const last = record.at(-1);
+  const answer = last?.role === "progress" ? last.steps.findLast((m) => m.role === "assistant") : last;
   if (
     record[i]?.text.trim() !== prompt ||
     answer?.role !== "assistant" ||
@@ -264,8 +385,8 @@ async function transcript(root, s, pane = []) {
   return record;
 }
 
-async function loadRecord(root, s, inferred) {
-  const key = JSON.stringify([root, s.id, s.kind, s.native, inferred, codexHome()]);
+async function loadRecord(root, s, inferred, expanded) {
+  const key = JSON.stringify([root, s.id, s.kind, s.native, inferred, codexHome(), expanded]);
   const last = cache.get(key);
   if (last && last.next > Date.now()) return last.messages;
   let file = last?.file;
@@ -307,8 +428,9 @@ async function loadRecord(root, s, inferred) {
           )
             return [];
         }
-        const len = Math.min(stat.size, s.kind === "codex" ? 4 * 1024 * 1024 : 512 * 1024);
-        messages = decode(await readRange(f, len, stat.size - len), s.kind, inferred);
+        const tail = s.kind === "codex" ? 4 * 1024 * 1024 : 512 * 1024;
+        const len = Math.min(stat.size, expanded ? 16 * 1024 * 1024 : tail);
+        messages = decode(await readRange(f, len, stat.size - len), s.kind, inferred, expanded ? 1000 : 100);
       }
     } finally {
       await f.close();

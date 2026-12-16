@@ -5,17 +5,19 @@ export function SessionMenu({
   anchor,
   close,
   children,
+  alignStart = false,
 }: {
   anchor: HTMLButtonElement;
   close: () => void;
   children: React.ReactNode;
+  alignStart?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const menu = ref.current!;
     const rect = anchor.getBoundingClientRect();
     menu.style.left =
-      Math.max(6, Math.min(rect.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 6)) + "px";
+      Math.max(6, Math.min(alignStart ? rect.left : rect.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 6)) + "px";
     menu.style.top =
       Math.max(
         6,
@@ -23,7 +25,7 @@ export function SessionMenu({
           ? rect.top - menu.offsetHeight - 4
           : rect.bottom + 4,
       ) + "px";
-    menu.querySelector("button")?.focus();
+    menu.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
     const dismiss = (e: Event) => {
       if (e.type === "scroll" && !(e.target as Node).contains(anchor)) return;
       if (!menu.contains(e.target as Node) && !anchor.contains(e.target as Node)) close();
@@ -38,7 +40,7 @@ export function SessionMenu({
       document.removeEventListener("scroll", dismiss, true);
       window.removeEventListener("resize", close);
     };
-  }, [anchor, close]);
+  }, [anchor, close, alignStart]);
   return createPortal(
     <div
       ref={ref}

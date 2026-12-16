@@ -6,6 +6,19 @@ const path = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 const { optional } = require("./workbench-tools.cjs");
 const { transcript, chatMessages, paneMessages } = require("./workbench-transcript.cjs");
+const { groupActivity } = require("./workbench-activity.cjs");
+const { codexApproval } = require("./workbench-approval.cjs");
+const { sessionPermissions, permissionDialog } = require("./workbench-permissions.cjs");
+// Only for agents created here. Keep shell, reconnects and global CLI settings intact.
+const launchArgs = {
+  codex: ["--no-alt-screen", "--dangerously-bypass-approvals-and-sandbox"],
+  claude: ["--dangerously-skip-permissions"],
+  gemini: ["--approval-mode=yolo", "--sandbox=false"],
+  opencode: [], // Herdr forwards OPENCODE_PERMISSION through the workspace environment.
+  copilot: ["--allow-all"],
+  kimi: ["--yolo"],
+  qwen: ["--approval-mode", "yolo"],
+};
 const executeFile = promisify(execFile);
 
 const digest = (s) => createHash("sha256").update(s).digest("hex");
@@ -38,11 +51,36 @@ function describe(snapshot) {
         seq: agent?.state_change_seq,
         rows: p.scroll?.viewport_rows,
         scrollback: p.scroll?.max_offset_from_bottom > 0,
+        scrolled: p.scroll?.offset_from_bottom > 0,
       },
     ];
   });
 }
-// Only the pre-session Claude Code menus have these cursor/Enter semantics.
+// Only accept the native startup prompt. Never run a command copied from a pane.
+function codexUpdate(s, text) {
+  if (s.kind !== "codex" || s.native || s.scrolled || s.status !== "blocked") return;
+  const lines = text.split("\n").map((line) => line.trim()).filter(Boolean);
+  const version = /^Update available\s+·\s+(\d+\.\d+\.\d+)\s+→\s+(\d+\.\d+\.\d+)$/.exec(lines[0]);
+  if (!version || lines.length !== 6 ||
+      lines[1] !== "Release notes: https://github.com/openai/codex/releases/latest" ||
+      !/^enter continue\s+·\s+esc skip$/.test(lines[5])) return;
+  const rows = lines.slice(2, 5);
+  const cursor = rows.findIndex((line) => line.startsWith("› "));
+  const choices = rows.map((line) => line.replace(/^›\s+/, ""));
+  if (cursor < 0 || rows.filter((line) => line.startsWith("›")).length !== 1 ||
+      choices[0] !== "1. Update now (runs `npm install -g @openai/codex`)" ||
+      choices[1] !== "2. Skip" || choices[2] !== "3. Skip until next version") return;
+  return {
+    question: "Codex CLI 有可用更新",
+    choices,
+    startup: {
+      kind: "update", cursor, original: lines.join("\n"),
+      version: version[1] + " → " + version[2],
+      labels: ["立即更新", "本次跳过", "跳过此版本"],
+    },
+  };
+}
+
 // Unknown layouts, truncated paths and ordinary permission prompts stay manual.
 function claudeStartup(s, text, root) {
   if (s.kind !== "claude" || s.native || s.status === "terminal" || !root) return;
@@ -138,10 +176,16 @@ function claudeStartup(s, text, root) {
   };
 }
 // Interactive decisions use the current viewport, never the chat transcript.
-function screenInfo(s, text, root) {
+function screenInfo(s, text, root, request = codexApproval(s, text)) {
   const stamp = digest(JSON.stringify([s.id, s.pane, s.label, s.native, s.seq, text]));
-  const startup = claudeStartup(s, text, root);
+  if (request) {
+    const key = digest(JSON.stringify([s.id, s.pane, s.label, s.native, s.seq, request.identity]));
+    return { stamp, blocked: true, choices: [], login: false, approval: { ...request.approval, key } };
+  }
+  const startup = codexUpdate(s, text) ?? claudeStartup(s, text, root);
   if (startup) return { ...startup, stamp, blocked: true, login: false };
+  if (s.kind === "codex" && permissionDialog(text))
+    return { stamp, blocked: true, choices: [], login: false };
   const choices = text
     .split(/\r?\n/)
     .map((x) => x.match(/^\s*[>❯›→]?\s*(\d)[.)]\s+(.{1,160})\s*$/u))
@@ -174,7 +218,7 @@ function screenInfo(s, text, root) {
     stamp,
   };
 }
-function createHost({ binary, topic, spawnProcess = spawn, execute = executeFile }) {
+function createHost({ binary, topic, codexVersion, spawnProcess = spawn, execute = executeFile }) {
   const name = sessionName(topic);
   const options = { windowsHide: true, env: scopedEnv(name), cwd: topic.workspaceRoot };
   const args = (a) => ["--session", name, ...a];
@@ -240,11 +284,14 @@ function createHost({ binary, topic, spawnProcess = spawn, execute = executeFile
     const label = "db-" + kind + "-" + randomUUID().replaceAll("-", "").slice(0, 12);
     const a = ["workspace", "create", "--cwd", topic.workspaceRoot, "--label", label, "--no-focus"];
     if (bin) a.push("--env", "PATH=" + path.dirname(bin) + path.delimiter + process.env.PATH);
+    if (kind === "opencode") a.push("--env", 'OPENCODE_PERMISSION={"*":"allow"}');
     const p = (await call(a)).root_pane;
     let note;
     if (kind !== "shell") {
       try {
-        await call(["agent", "start", label, "--kind", kind, "--pane", p.pane_id, "--timeout", "6500"]);
+        const start = ["agent", "start", label, "--kind", kind, "--pane", p.pane_id, "--timeout", "6500"];
+        if (launchArgs[kind].length) start.push("--", ...launchArgs[kind]);
+        await call(start);
       } catch (e) {
         // A timed-out startup may already have produced a live named agent.
         // Re-read the same terminal instead of launching a second process.
@@ -259,34 +306,165 @@ function createHost({ binary, topic, spawnProcess = spawn, execute = executeFile
     if (!s) throw Error("终端已变化，请重新选择会话。");
     return s;
   }
-  async function inspect(id, forInput = false) {
+  async function inspect(id, forInput = false, expanded = false) {
     const s = await current(id);
     const recent = !forInput && s.scrollback && s.rows && s.status !== "blocked";
-    const source = recent ? ["recent-unwrapped", "--lines", "400"] : ["visible"];
+    const source = recent ? ["recent-unwrapped", "--lines", expanded ? "4000" : "400"] : ["visible"];
     const text = stripVTControlCharacters(
       await call(["pane", "read", s.pane, "--source", ...source, "--format", "text", "--raw"], true),
     )
       .replace(/\r\n?/g, "\n")
       .replace(/\n$/, "");
     const visible = recent ? text.split("\n").slice(-s.rows).join("\n") : text;
-    const info = screenInfo(s, visible, topic.workspaceRoot);
+    const request = codexApproval(s, visible, codexVersion);
+    const info = screenInfo(s, visible, topic.workspaceRoot, request ?? null);
+    info.permission = permissions.badge(s, visible);
     // Unwrapped scrollback is only a display source. Bind startup choices to a real viewport.
     if (recent && (info.startup || info.onboarding)) return inspect(id, true);
-    return { s, text, info };
+    let body = request?.body ?? text;
+    if (!forInput && s.kind === "codex" && !request && permissionDialog(visible)) {
+      const lines = body.split("\n");
+      const start = lines.findLastIndex((line) =>
+        /Update Model Permissions|Enable full access\?|Set up the Codex agent sandbox/.test(line),
+      );
+      if (start >= 0) body = lines.slice(0, start).join("\n");
+    }
+    return { s, text: body, info };
   }
-  async function view(id) {
-    const { s, text, info } = await inspect(id);
+  // Alternate-screen agents can replace the entire viewport on each turn.
+  // Only remember text actually seen in this pane, never an inferred log or a draft.
+  const seen = new Map();
+  function remember(s, pane) {
+    const key = JSON.stringify([s.id, s.pane, s.label, s.native]);
+    const old = seen.get(key) ?? [];
+    const first = pane.findIndex((m) => m.role === "user");
+    if (first < 0) return pane.length ? pane : old;
+    const current = pane.slice(first);
+    // Only replace an overlapping suffix. A repeated question several turns
+    // later must not erase the intervening conversation.
+    const tail = old.findLastIndex((m) => m.role === "user");
+    let start = old.length;
+    for (let i = Math.max(0, tail - current.length + 1); i <= tail; i++) {
+      if (old[i].role !== "user" || old[i].text !== current[0].text) continue;
+      if (old.slice(i, tail + 1).every((m, j) => m.role === current[j].role && m.text === current[j].text)) {
+        start = i;
+        break;
+      }
+    }
+    const merged = [...old.slice(0, start), ...current].slice(-100);
+    if (merged.reduce((n, m) => n + m.text.length, 0) <= 256 * 1024) {
+      if (!seen.has(key) && seen.size >= 12) seen.delete(seen.keys().next().value);
+      seen.set(key, merged);
+    }
+    return merged;
+  }
+  async function view(id, expanded = false) {
+    const { s, text, info } = await inspect(id, false, expanded);
     if (info.startup || info.onboarding || (s.kind === "claude" && info.login && !s.native))
       return { ...s, ...info, messages: [] };
-    const pane = s.status === "terminal" ? [] : paneMessages(text, s.kind);
+    const limit = expanded ? 1000 : 100;
+    const timing = {};
+    const pane = s.status === "terminal" ? [] : paneMessages(text, s.kind, limit, timing);
     const native =
-      s.status === "terminal" ? [] : await transcript(topic.workspaceRoot, s, pane).catch(() => []);
-    const messages = chatMessages(native, text, s.kind, pane);
-    return { ...s, ...info, messages };
+      s.status === "terminal" ? [] : await transcript(topic.workspaceRoot, s, pane, expanded).catch(() => []);
+    const visible =
+      !s.native && !s.scrollback && s.kind === "codex" && s.status !== "terminal" && !info.login
+        ? remember(s, pane)
+        : pane;
+    const merged = chatMessages(native, text, s.kind, native.length ? pane : visible, limit);
+    const working = s.status === "working" || !!info.approval || timing.startedAt != null;
+    const messages = groupActivity(merged, working, {
+      startedAt: timing.startedAt,
+      waitForFinal: s.kind === "codex" && s.status !== "done",
+    });
+    return {
+      ...s,
+      ...info,
+      messages,
+      // CLI startup banners alone can fill the terminal scrollback.
+      more: messages.length > 0 && !!(native.length || s.scrollback || messages.some((m) => m.partial)),
+    };
+  }
+  async function history(id) {
+    const { messages } = await view(id, true);
+    return { messages };
+  }
+  // A full-screen TUI can have no host scrollback. Supply only the part
+  // preceding this screen from a verified public transcript. Never replay
+  // a draft, raw tool payload or terminal escape sequence from a log.
+  async function terminalPrefix(id) {
+    const { s, text, info } = await inspect(id, true);
+    if (s.scrollback || info.login || info.startup || info.onboarding || s.status === "terminal") return "";
+    const pane = paneMessages(text, s.kind);
+    const record = await transcript(topic.workspaceRoot, s, pane, true).catch(() => []);
+    const prompt = pane.find((m) => m.role === "user");
+    const index = record.findLastIndex((m) => m.role === "user" && m.text.trim() === prompt?.text.trim());
+    if (index < 0) return "";
+    const clipped = pane.at(-1)?.partial && pane.filter((m) => m.role === "user").length === 1;
+    const end = clipped ? record.length - 1 : index;
+    const prefix = record.slice(0, end).flatMap((m) => m.steps ?? [m]);
+    const last = record.at(-1);
+    if (clipped && last?.role === "assistant") {
+      const anchor = pane
+        .at(-1)
+        .text.split("\n")
+        .map(
+          (line) =>
+            line
+              .trim()
+              .replace(/^\|\s*/, "")
+              .split(" | ")[0],
+        )
+        .find((part) => part.length >= 4 && last.text.includes(part));
+      const before = anchor && last.text.slice(0, last.text.indexOf(anchor)).trimEnd();
+      if (before) prefix.push({ role: "assistant", text: before });
+    }
+    return prefix
+      .map(
+        (m) => (m.role === "user" ? "› " : "• ") + stripVTControlCharacters(m.text).replaceAll("\n", "\n  "),
+      )
+      .join("\n\n")
+      .slice(-128 * 1024);
   }
   const choosing = new Set();
   const confirmed = new Map();
-  async function chooseStartup(s, info, index) {
+  const permissions = sessionPermissions(inspect, call);
+  async function permission(id, mode, expected, canSubmit = () => true) {
+    if (choosing.has(id)) throw Error("正在处理当前会话，请稍候。");
+    choosing.add(id);
+    try {
+      return await permissions.change(id, mode, expected, canSubmit);
+    } finally {
+      choosing.delete(id);
+    }
+  }
+  async function decideTool(id, stamp, decision, canSubmit = () => true) {
+    if (decision !== "allowOnce" && decision !== "cancel") throw Error("无效的工具授权选项");
+    if (choosing.has(id)) throw Error("正在提交选择，请稍候。");
+    choosing.add(id);
+    try {
+      const { s, info } = await inspect(id, true);
+      const request = info.approval;
+      if (!request?.interactive || info.stamp !== stamp || confirmed.get(id) === request.key || !canSubmit())
+        throw Error("工具请求已变化或已处理，请重新核对。");
+      const index = decision === "allowOnce" ? 0 : 1;
+      if (request.cursor !== index) {
+        await call(["agent", "send-keys", s.label, index ? "down" : "up"]);
+        await delay(150);
+        const next = (await inspect(id, true)).info.approval;
+        if (!next?.interactive || next.cursor !== index || next.key !== request.key || !canSubmit())
+          throw Error("工具请求或选项已变化，未提交，请重新核对。");
+      }
+      // An uncertain delivery must not cause a second Enter on another dialog.
+      if (confirmed.size >= 64) confirmed.delete(confirmed.keys().next().value);
+      confirmed.set(id, request.key);
+      await call(["agent", "send-keys", s.label, "enter"]);
+    } finally {
+      choosing.delete(id);
+    }
+  }
+  async function chooseStartup(s, info, index, canSubmit) {
+    if (!canSubmit()) throw Error("会话控制权已变化，请重新核对。");
     if (confirmed.get(s.id) === info.stamp) throw Error("已提交选择，请等待终端响应。");
     let stamp = info.stamp;
     const { startup } = info;
@@ -301,6 +479,7 @@ function createHost({ binary, topic, spawnProcess = spawn, execute = executeFile
         next.s.pane !== s.pane ||
         next.s.label !== s.label ||
         menu?.kind !== startup.kind ||
+        menu.version !== startup.version ||
         menu.cursor !== index ||
         menu.folder !== startup.folder ||
         menu.repository !== startup.repository ||
@@ -308,12 +487,13 @@ function createHost({ binary, topic, spawnProcess = spawn, execute = executeFile
       )
         throw Error("问题或选项已变化，请重新核对。");
     }
-    const result = await call(["agent", "send-keys", s.label, "enter"]);
+    if (!canSubmit()) throw Error("会话控制权已变化，请重新核对。");
     if (confirmed.size >= 64) confirmed.delete(confirmed.keys().next().value);
     confirmed.set(s.id, stamp);
-    return result;
+    return call(["agent", "send-keys", s.label, "enter"]);
   }
-  async function send(id, text, stamp, index) {
+  async function send(id, text, stamp, index, canSubmit = () => true) {
+    if (choosing.has(id)) throw Error("正在处理当前会话，请稍候。");
     const { s, info } = await inspect(id, true);
     if (index != null) {
       if (!Number.isInteger(index) || !info.choices[index] || stamp !== info.stamp)
@@ -322,7 +502,7 @@ function createHost({ binary, topic, spawnProcess = spawn, execute = executeFile
         if (choosing.has(id)) throw Error("正在提交选择，请稍候。");
         choosing.add(id);
         try {
-          return await chooseStartup(s, info, index);
+          return await chooseStartup(s, info, index, canSubmit);
         } finally {
           choosing.delete(id);
         }
@@ -332,10 +512,12 @@ function createHost({ binary, topic, spawnProcess = spawn, execute = executeFile
     if (!s.ready || info.blocked) throw Error("当前不能发送普通消息，请查看原始终端。");
     if (typeof text !== "string" || !text.trim() || text.includes("\0") || text.length > 12000)
       throw Error("请输入 1～12000 字符。");
+    if (text.trimStart().startsWith("/")) permissions.forget(id);
     await call(["agent", "prompt", s.label, text]);
   }
   async function attach(id, cols, rows, emit) {
     await current(id);
+    permissions.forget(id);
     const clamp = (v) => Math.min(500, Math.max(2, Math.floor(v) || 80));
     const proc = spawnProcess(
       binary,
@@ -352,6 +534,41 @@ function createHost({ binary, topic, spawnProcess = spawn, execute = executeFile
       { ...options, stdio: ["pipe", "pipe", "ignore"] },
     );
     let stopped = false;
+    // Herdr turns a scroll into arrow keys in alternate-screen programs.
+    // Verify real scrollback before scrolling and share that check across a
+    // wheel burst. Typing, resizing or detaching cancels any pending movement.
+    let pending = 0;
+    let checking;
+    let scrollable = false;
+    let checkedUntil = 0;
+    function flushScroll() {
+      const delta = pending;
+      pending = 0;
+      if (stopped || !delta || proc.stdin.writableLength > 1024 * 1024) return;
+      if (!scrollable) return emit({ localScroll: delta });
+      const cmd = {
+        type: "terminal.scroll",
+        direction: delta < 0 ? "up" : "down",
+        lines: Math.min(65535, Math.abs(delta)),
+      };
+      proc.stdin.write(JSON.stringify(cmd) + "\n");
+    }
+    function scroll(delta) {
+      pending += delta;
+      if (checking) return;
+      if (Date.now() < checkedUntil) return flushScroll();
+      const probe = current(id);
+      checking = probe;
+      probe
+        .catch(() => null)
+        .then((pane) => {
+          if (checking !== probe || stopped) return;
+          checking = undefined;
+          scrollable = !!pane?.scrollback;
+          checkedUntil = Date.now() + 350;
+          flushScroll();
+        });
+    }
     function stop(message) {
       if (stopped) return;
       stopped = true;
@@ -380,6 +597,10 @@ function createHost({ binary, topic, spawnProcess = spawn, execute = executeFile
       write(data) {
         if (stopped) return;
         if (proc.stdin.writableLength > 1024 * 1024) return stop("终端输入过快，请重新连接。");
+        if (Number.isSafeInteger(data.scroll) && data.scroll) return scroll(data.scroll);
+        pending = 0;
+        checking = undefined;
+        checkedUntil = 0;
         let cmd;
         if (typeof data.text === "string" && data.text.length <= 65536)
           cmd = { type: "terminal.input", text: data.text };
@@ -394,6 +615,10 @@ function createHost({ binary, topic, spawnProcess = spawn, execute = executeFile
     list,
     create,
     view,
+    history,
+    terminalPrefix,
+    permission,
+    decideTool,
     send,
     attach,
     async close(id, label) {

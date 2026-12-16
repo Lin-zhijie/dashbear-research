@@ -1,6 +1,8 @@
 import { installTools, installing, watchInstallation, type Installation } from "../desktop/renderer-src/views/tool-install.js";
 import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -17,6 +19,120 @@ const require = createRequire(import.meta.url);
 const { makeProviders, validate, render } = require("../desktop/lib/workbench-providers.cjs");
 const { createHost, describe: sessions, sessionName, screenInfo } = require("../desktop/lib/herdr.cjs");
 const { decode, chatMessages, paneMessages, transcript } = require("../desktop/lib/workbench-transcript.cjs");
+const { groupActivity } = require("../desktop/lib/workbench-activity.cjs");
+const { permissionMenu, sessionPermissions } = require("../desktop/lib/workbench-permissions.cjs");
+
+describe("workbench CLI permissions", () => {
+  it("requests full access only for the new agent and keeps native Codex scrollback", async () => {
+    const expected: Record<string, string[]> = {
+      codex: ["--", "--no-alt-screen", "--dangerously-bypass-approvals-and-sandbox"],
+      claude: ["--", "--dangerously-skip-permissions"],
+      gemini: ["--", "--approval-mode=yolo", "--sandbox=false"],
+      copilot: ["--", "--allow-all"],
+      kimi: ["--", "--yolo"],
+      qwen: ["--", "--approval-mode", "yolo"],
+      opencode: [],
+      shell: [],
+    };
+    const calls: string[][] = [];
+    const host = createHost({
+      binary: "herdr", topic: { id: "T", workspaceRoot: os.tmpdir() },
+      execute: async (_: string, args: string[]) => {
+        calls.push(args.slice(2));
+        return { stdout: JSON.stringify({ result: { snapshot: { panes: [] }, root_pane: { pane_id: "p", terminal_id: "t" } } }) };
+      },
+    });
+    for (const [kind, flags] of Object.entries(expected)) {
+      calls.length = 0;
+      await host.create(kind, path.join(os.tmpdir(), kind));
+      const creation = calls.find((c) => c[0] === "workspace")!;
+      expect(creation.filter((arg) => arg.startsWith("OPENCODE_PERMISSION="))).toEqual(
+        kind === "opencode" ? ['OPENCODE_PERMISSION={"*":"allow"}'] : [],
+      );
+      const starts = calls.filter((c) => c[0] === "agent");
+      expect(starts).toHaveLength(kind === "shell" ? 0 : 1);
+      const [start] = starts;
+      if (start) expect(start.slice(start.indexOf("6500") + 1)).toEqual(flags);
+    }
+  });
+  const prompt = "› Ask Codex to do anything\n  ← for agents · ? for shortcuts";
+  const menu = "Update Model Permissions\n› 1. Full Access (current)  Use with caution\n  2. Read Only   Read files\n  enter select · esc back";
+  const s = { kind: "codex", id: "T", pane: "P", label: "db-codex-000000000001", ready: true };
+  it("recognizes only an unambiguous native menu and never treats a selection notice as chat", () => {
+    expect(permissionMenu(menu)).toMatchObject({ current: "Full Access", modes: ["Full Access", "Read Only"] });
+    expect(permissionMenu(menu.replace("Read Only", "Unknown"))).toBeUndefined();
+    expect(permissionMenu(menu.replace("Read Only", "Read Only (current)"))).toBeUndefined();
+    expect(permissionMenu(menu + "\n" + prompt)).toBeUndefined();
+    const text = ">_ OpenAI Codex (v0.177.4)\npermissions: YOLO mode\n• Permission selection requested: Read Only\n" + prompt;
+    expect(sessionPermissions(vi.fn(), vi.fn()).badge(s, text)).toBeUndefined();
+    expect(paneMessages(text, "codex")).toEqual([]);
+  });
+  it("does not write into terminal drafts, active controls or blocked sessions", async () => {
+    const call = vi.fn();
+    let text = prompt;
+    const info = { blocked: false };
+    const op = sessionPermissions(async () => ({ s, text, info }), call);
+    await expect(op.change("T", undefined, undefined, () => false)).rejects.toThrow();
+    info.blocked = true;
+    await expect(op.change("T", undefined, undefined, () => true)).rejects.toThrow();
+    info.blocked = false;
+    text = prompt.replace("Ask Codex to do anything", "my draft");
+    await expect(op.change("T", undefined, undefined, () => true)).rejects.toThrow();
+    expect(call).not.toHaveBeenCalled();
+  });
+  it("reads the intact native menu while hiding its controls from chat after a turn", async () => {
+    let visible = prompt;
+    const label = s.label;
+    const snapshot = {
+      workspaces: [{ workspace_id: 1, label }],
+      panes: [{ workspace_id: 1, terminal_id: "T", pane_id: "P" }],
+      agents: [{ agent: "codex", terminal_id: "T", name: label, agent_status: "done", interactive_ready: true }],
+    };
+    const host = createHost({
+      binary: "herdr", topic: { id: "T", workspaceRoot: os.tmpdir() },
+      execute: async (_: string, args: string[]) => {
+        if (args[2] === "pane") return { stdout: "• Ready.\n" + visible };
+        if (args.at(-1) === "/permissions") visible = menu;
+        if (args.at(-1) === "esc") visible = prompt;
+        return { stdout: JSON.stringify({ result: { snapshot } }) };
+      },
+    });
+    expect(await host.permission("T")).toEqual({ current: "Full Access", modes: ["Full Access", "Read Only"] });
+    expect(visible).toBe(prompt);
+    expect((await host.view("T")).permission).toBe("Full Access");
+    visible = "Enable full access?\n› Ask Codex to do anyth  When Codex runs with full access\nenter select · esc back";
+    const view = await host.view("T");
+    expect(view.blocked).toBe(true);
+    expect(JSON.stringify(view.messages)).not.toContain("Ask Codex");
+  });
+  it("rechecks current mode and cursor, and leaves a native confirmation untouched", async () => {
+    let text = prompt;
+    const sent: string[] = [];
+    const op = sessionPermissions(async () => ({ s, text, info: screenInfo(s, text) }), async (args: string[]) => {
+      const key = args.at(-1)!;
+      sent.push(key);
+      if (key === "/permissions") text = menu;
+      if (key === "esc") text = prompt;
+      if (key === "down") text = menu.replace("› 1", "  1").replace("  2", "› 2");
+      if (key === "enter") text = "Set up the Codex agent sandbox\nenter select · esc back";
+    });
+    await expect(op.change("T", "Read Only", "Read Only", () => true)).rejects.toThrow();
+    expect(sent).toEqual(["/permissions", "esc"]);
+    sent.length = 0;
+    expect(await op.change("T", "Read Only", "Full Access", () => true)).toEqual({ terminal: true });
+    expect(sent).toEqual(["/permissions", "down", "enter"]);
+    expect(screenInfo(s, text).blocked).toBe(true);
+  });
+  it("cycles Claude exactly once and reports the observed mode", async () => {
+    let text = "❯\n────\n ⏵⏵ bypass permissions on (shift+tab to cycle)";
+    const call = vi.fn(async () => { text = "❯\n────\n ⏸ manual mode on · ? for shortcuts"; });
+    const op = sessionPermissions(async () => ({ s: { ...s, kind: "claude" }, text, info: {} }), call);
+    expect(await op.change("T", "next", "bypass permissions", () => true)).toEqual({ current: "manual mode" });
+    expect(call).toHaveBeenCalledWith(["pane", "send-text", "P", "\x1b[Z"], true);
+    await expect(op.change("T", "next", "bypass permissions", () => true)).rejects.toThrow();
+    expect(call).toHaveBeenCalledTimes(1);
+  });
+});
 const {
   makeTools,
   wingetProgress,
@@ -554,6 +670,129 @@ describe("Herdr", () => {
     ]);
     expect(paneMessages("› 第一行\n  第二行\n\n• 答复", "codex")[0].text).toBe("第一行\n第二行");
   });
+  it("recovers a clipped Codex table immediately after the pinned prompt", () => {
+    const rule = "  ────── ──────────────── ────────── ────── ────────";
+    const text = [
+      "› 下一步做什么", "  ## 一、文献调研", "",
+      "  编号   调研方向         核心问题   优先级 目标篇数",
+      rule.replaceAll("─", "━"),
+      "  A      HBF Architecture 物理结构   P0     15–20",
+      rule,
+      "  B      VLA              计算特征   P1     10–15",
+      "", "  预计初筛 55–80 篇论文。", "──────", "› Ask Codex to do anything",
+    ].join("\n");
+    const messages = paneMessages(text, "codex");
+    expect(messages[0]).toEqual({ role: "user", text: "下一步做什么" });
+    expect(messages[1]).toMatchObject({ role: "assistant", partial: true });
+    const html = renderMarkdown(messages[1].text, { passive: true });
+    expect(html).toContain("<h2>一、文献调研</h2>");
+    expect(html).toContain("<td>HBF Architecture</td><td>物理结构</td><td>P0</td><td>15–20</td>");
+    expect(html).toContain("<td>计算特征</td><td>P1</td><td>10–15</td>");
+    expect(html).not.toMatch(/[─━]/);
+    expect(paneMessages("› 多行\n  ## 这是提问\n\n• 回答", "codex")[0].text).toBe("多行\n## 这是提问");
+    const code = "```\n字段  数量\n──── ────\n示例  123\n```";
+    expect(paneMessages("• " + code.replaceAll("\n", "\n  "), "codex")[0].text).toBe(code);
+  });
+  it("scrolls the attached Herdr viewport without reading text, typing arrows or switching streams", async () => {
+    const scroll = { viewport_rows: 25, max_offset_from_bottom: 600 };
+    const snapshot = {
+      workspaces: [{ workspace_id: 1, label: "db-shell-000000000001" }],
+      panes: [{ workspace_id: 1, terminal_id: "T", pane_id: "P", scroll }],
+      agents: [],
+    };
+    const proc = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      exitCode: 0,
+    });
+    const commands: unknown[] = [];
+    proc.stdin.on("data", (data) => commands.push(JSON.parse(data.toString())));
+    const execute = vi.fn(async () => ({ stdout: JSON.stringify({ result: { snapshot } }) }));
+    const spawnProcess = vi.fn(() => proc);
+    const host = createHost({
+      topic: { id: "topic", workspaceRoot: root }, binary: "herdr", execute, spawnProcess,
+    });
+    const stream = await host.attach("T", 100, 25, vi.fn());
+    const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+    stream.write({ scroll: -2 });
+    stream.write({ scroll: -4 });
+    await tick();
+    stream.write({ scroll: 3 });
+    expect(commands).toEqual([
+      { type: "terminal.scroll", direction: "up", lines: 6 },
+      { type: "terminal.scroll", direction: "down", lines: 3 },
+    ]);
+    expect(execute).toHaveBeenCalledTimes(2); // attach and one check for the whole burst
+    expect(spawnProcess).toHaveBeenCalledTimes(1);
+    stream.write({ text: "a" });
+    scroll.max_offset_from_bottom = 0;
+    stream.write({ scroll: -4 });
+    await tick();
+    expect(commands.slice(2)).toEqual([{ type: "terminal.input", text: "a" }]);
+    stream.write({ cols: 90, rows: 30 });
+    scroll.max_offset_from_bottom = 400;
+    stream.write({ scroll: -12 });
+    stream.stop();
+    await tick();
+    expect(commands.slice(3)).toEqual([
+      { type: "terminal.resize", cols: 90, rows: 30 },
+      { type: "terminal.release" },
+    ]);
+  });
+  it("requests older chat turns only on demand", async () => {
+    const label = "db-codex-000000000001";
+    const scroll = { viewport_rows: 40, max_offset_from_bottom: 0 };
+    const snapshot = {
+      workspaces: [{ workspace_id: 1, label }],
+      panes: [{ workspace_id: 1, terminal_id: "T", pane_id: "P", scroll }],
+      agents: [{ agent: "codex", terminal_id: "T", name: label, agent_status: "done" }],
+    };
+    const calls: string[][] = [];
+    let output = "› 第一问\n• 第一答";
+    const host = createHost({
+      topic: { id: "topic", workspaceRoot: root }, binary: "herdr",
+      execute: async (_: string, args: string[]) => {
+        calls.push(args.slice(2));
+        return { stdout: args[2] === "pane" ? output : JSON.stringify({ result: { snapshot } }) };
+      },
+    });
+    await host.view("T");
+    output = "› 第二问\n• 第二答";
+    expect((await host.view("T")).messages).toHaveLength(4);
+    expect((await host.history("T")).messages[0].text).toBe("第一问");
+    output = "› 第一问\n• 新答案";
+    expect((await host.view("T")).messages).toHaveLength(6);
+    expect((await host.view("T")).messages).toHaveLength(6);
+    expect(calls.flat()).not.toContain("4000");
+    scroll.max_offset_from_bottom = 520;
+    output = Array.from({ length: 120 }, (_, i) => "› 问题" + i + "\n• 回复" + i).join("\n");
+    expect((await host.view("T")).messages).toHaveLength(100);
+    expect((await host.history("T")).messages).toHaveLength(240);
+    expect(calls.at(-1)).toContain("4000");
+    expect(calls.every((args) => ["snapshot", "read"].includes(args[1]!))).toBe(true);
+    await expect(host.history("other")).rejects.toThrow("终端已变化");
+  });
+  it("keeps a bounded live tail while loading older native turns on demand", async () => {
+    vi.stubEnv("CODEX_HOME", root);
+    const native = "019b76da-a800-7000-8000-000000000002";
+    const date = new Date(parseInt(native.replaceAll("-", "").slice(0, 12), 16)).toISOString().slice(0, 10);
+    const dir = path.join(root, "sessions", ...date.split("-"));
+    await fs.mkdir(dir, { recursive: true });
+    const rows = Array.from({ length: 180 }, (_, i) => JSON.stringify({
+      type: "event_msg",
+      payload: { type: i % 2 ? "agent_message" : "user_message", message: "消息" + i },
+    }));
+    rows.splice(20, 0, JSON.stringify({ type: "response_item", payload: {
+      type: "function_call_output", output: "X".repeat(4 * 1024 * 1024),
+    }}));
+    await fs.writeFile(path.join(dir, "rollout-" + date + "T12-00-00-" + native + ".jsonl"), rows.join("\n"));
+    const s = { id: "term", kind: "codex", native };
+    expect(await transcript(root, s)).toHaveLength(100);
+    const expanded = await transcript(root, s, [], true);
+    expect(expanded).toHaveLength(180);
+    expect(expanded[0]).toEqual({ role: "user", text: "消息0" });
+    expect(await transcript(root, s)).toHaveLength(100);
+  });
   it("renders assistant tables and headings without injecting active links, images, anchors or raw HTML", () => {
     const html = renderMarkdown(
       "# 报告\n\n| 名称 | 数量 |\n| --- | --- |\n| Run | 10 |\n\n- **要点**\n\n[跳转](https://example.org)\n![图](file:///local)\n<script>bad()</script>",
@@ -608,8 +847,30 @@ describe("Herdr", () => {
       { role: "user", text: "你好" },
       { role: "assistant", text: "你好！" },
       { role: "user", text: pinned },
+      { role: "progress", text: "", finished: true, steps: [{ role: "assistant", text: "工作说明" }] },
       { role: "assistant", text: body },
     ]);
+    const label = "db-codex-000000000008";
+    const snapshot = {
+      workspaces: [{ workspace_id: 1, label }],
+      panes: [{ workspace_id: 1, terminal_id: "term", pane_id: "P",
+        scroll: { viewport_rows: 54, max_offset_from_bottom: 0 } }],
+      agents: [{ agent: "codex", terminal_id: "term", name: label, agent_status: "done" }],
+    };
+    let current = scrolled;
+    const host = createHost({
+      topic: { id: "t", workspaceRoot: root }, binary: "herdr",
+      execute: async (_: string, args: string[]) => ({
+        stdout: args[2] === "pane" ? current : JSON.stringify({ result: { snapshot } }),
+      }),
+    });
+    const prefix = await host.terminalPrefix("term");
+    expect(prefix).toContain("你好！");
+    expect(prefix).toContain("开头已经滚出窗格");
+    expect(prefix).not.toContain(paragraph);
+    expect(prefix).not.toMatch(/internal|injected instructions/);
+    current = scrolled.replace(paragraph, "与本次会话完全不相符的另一段内容");
+    expect(await host.terminalPrefix("term")).toBe("");
     expect(await transcript(root, s, [visible[0], { role: "assistant", text: "不同会话的回复" }])).toEqual(
       [],
     );
@@ -617,12 +878,86 @@ describe("Herdr", () => {
     await fs.appendFile(index, entry.replace("000000000001", "000000000002") + "\n");
     expect(await transcript(root, s, visible)).toEqual([]);
   });
+  it("keeps live public events in order across steering, with one measured duration and one final answer", () => {
+    const rows: string[] = [];
+    const event = (payload: object) => rows.push(JSON.stringify({ type: "event_msg", payload: { turn_id: "t", ...payload } }));
+    const item = (type: string, text: string, phase?: string) =>
+      event({ type: "item_completed", item: { type, content: [{ type: "Text", text }], phase } });
+    event({ type: "task_started", started_at: 100 });
+    item("UserMessage", "检查版本");
+    item("AgentMessage", "先核对本机版本。", "commentary");
+    item("Reasoning", "private");
+    const command = { type: "CommandExecution", id: "c", command: "private command", aggregated_output: "private" };
+    event({ type: "item_started", item: command });
+    const read = () => decode(rows.join("\n"), "codex", true);
+    expect(read().at(-1).steps[1].text).toContain("执行中");
+    expect(groupActivity(read(), false)[1].finished).toBe(false);
+    event({ type: "item_completed", item: command });
+    item("UserMessage", "也看一下更新");
+    event({ type: "item_completed", item: {
+      type: "McpToolCall", server: "dashbear", tool: "list", arguments: "private", result: "private",
+    } });
+    item("AgentMessage", "**正在核对**", "commentary");
+    const live = groupActivity(read(), true);
+    expect(live.map((m: any) => m.role)).toEqual(["user", "progress", "user", "progress"]);
+    expect(live[1].steps).toEqual([
+      { role: "assistant", text: "先核对本机版本。" }, { role: "tool", text: "运行命令" },
+    ]);
+    expect(live[1].continues).toBe(true);
+    expect(groupActivity(read(), false).filter((m: any) => m.steps).every((m: any) => !m.finished)).toBe(true);
+    expect(live[3].startedAt).toBe(100000);
+    expect(live[3].steps[0].text).toBe("dashbear · list");
+    expect(JSON.stringify(live)).not.toContain("private");
+    item("AgentMessage", "版本已是最新。", "final_answer");
+    const withFinal = groupActivity(read(), true);
+    expect(withFinal[1].finished).toBe(true);
+    expect(withFinal[3].finished).toBe(true);
+    expect(withFinal[4].text).toBe("版本已是最新。");
+    event({ type: "task_complete", duration_ms: 425000 });
+    const done = groupActivity(read(), false);
+    expect(done[1].finished).toBe(true);
+    expect(done[1].durationMs).toBeUndefined();
+    expect(done[3]).toMatchObject({ finished: true, durationMs: 425000 });
+    expect(done[4]).toEqual({ role: "assistant", text: "版本已是最新。" });
+  });
+  it("keeps a clipped leading table rule out of the question and hides command arguments", () => {
+    const pane = paneMessages("› 看看最新的run\n  ─────  ──────\n  类型   change\n  ─────  ──────\n  状态   完成", "codex");
+    expect(pane[0].text).toBe("看看最新的run");
+    expect(pane[1].partial).toBe(true);
+    const steps = groupActivity(paneMessages("› 问题\n• Ran echo secret\n• 正文", "codex"), false);
+    expect(steps[1].steps).toEqual([{ role: "tool", text: "运行命令" }]);
+    expect(steps[2].text).toBe("正文");
+  });
   const divider = "─".repeat(80);
   const answer = "你好！👋 今天想一起做点什么？";
   const greeting = [
     { role: "user", text: "你好" },
     { role: "assistant", text: answer },
   ];
+  const timedGreeting = [greeting[0], { ...greeting[1], durationMs: 17000 }];
+  it("keeps commentary and tool-only snapshots open through idle and consumes the Codex clock", () => {
+    const pane = "› 你好\n• 先检查一下。\n• Ran example\n";
+    const timing: { startedAt?: number } = {};
+    const live = paneMessages(pane + "Working (1m 7s • esc to interrupt)", "codex", 100, timing);
+    expect(Date.now() - timing.startedAt!).toBeCloseTo(67000, -2);
+    expect(groupActivity(live, false)[1].finished).toBe(false);
+    const interim = paneMessages(pane + "• 第一条进展", "codex");
+    expect(groupActivity(interim, false, { waitForFinal: true })[1].finished).toBe(false);
+    const steered = pane + "› 也看看日志\n• Ran example\n";
+    const groups = (extra: string) => groupActivity(paneMessages(steered + extra, "codex"), false, { waitForFinal: true });
+    expect(groups("")[1]).toMatchObject({ continues: true, finished: false });
+    const complete = groups("• 核对完毕\n  Worked for 13s • 14:37");
+    expect(complete[1].finished).toBe(true);
+    expect(complete[2]).toEqual({ role: "user", text: "也看看日志" });
+    expect(complete[3]).toMatchObject({ finished: true, durationMs: 13000 });
+    for (const [clock, ms] of [["13s", 13000], ["7m 5s", 425000], ["1h 2m 3s", 3723000], ["<1s", 0]]) {
+      const shown = paneMessages(pane + "• 你好！\n\n  Worked for " + clock + " • 14:37", "codex");
+      const result = groupActivity(shown, true);
+      expect(result[1]).toMatchObject({ role: "progress", durationMs: ms, finished: true });
+      expect(result[2]).toEqual({ role: "assistant", text: "你好！" });
+      expect(JSON.stringify(result)).not.toContain("Worked for");
+    }
+  });
   const screen = [
     "  >_ OpenAI Codex (v0.177.4)",
     "     D:\\work",
@@ -641,9 +976,9 @@ describe("Herdr", () => {
     "  ← for agents · ? for shortcuts    ⚠ 3 warnings · f2 to view",
   ].join("\r\n");
   it("translates the 078b1 viewport without an agent_session or raw terminal furniture", () => {
-    expect(chatMessages([], screen, "codex")).toEqual(greeting);
+    expect(chatMessages([], screen, "codex")).toEqual(timedGreeting);
     expect(chatMessages([], screen.replace("Ask Codex to do anything", "未发送\n  草稿"), "codex")).toEqual(
-      greeting,
+      timedGreeting,
     );
     expect(chatMessages([], screen, "shell")).toEqual([]);
     expect(chatMessages([], screen, "claude")).toEqual([]);
@@ -685,7 +1020,7 @@ describe("Herdr", () => {
       },
     });
     const view = await host.view("T");
-    expect(view).toMatchObject({ messages: greeting, ready: true, blocked: false });
+    expect(view).toMatchObject({ messages: greeting, ready: true, blocked: false, more: true });
     expect(view).not.toHaveProperty("text");
     expect(calls).toHaveLength(2);
     expect(calls[1]?.slice(0, 7)).toEqual([
@@ -697,6 +1032,8 @@ describe("Herdr", () => {
       "--lines",
       "400",
     ]);
+    stdout = "  >_ OpenAI Codex (v0.177.4)\n  Tip: Try a task.\n› Ask Codex to do anything\n  ? for shortcuts";
+    expect(await host.view("T")).toMatchObject({ scrollback: true, messages: [], more: false });
     agent.agent_status = "blocked";
     stdout = "Which one?\n› 1. A\n  2. B";
     const menu = await host.view("T");
@@ -747,8 +1084,8 @@ describe("Herdr", () => {
       .map((row) => JSON.stringify(row))
       .join("\n");
     expect(decode(log, "codex")).toEqual(greeting);
-    expect(chatMessages(greeting, screen, "codex")).toEqual(greeting);
-    expect(chatMessages(greeting.slice(0, 1), screen, "codex")).toEqual(greeting);
+    expect(chatMessages(greeting, screen, "codex")).toEqual(timedGreeting);
+    expect(chatMessages(greeting.slice(0, 1), screen, "codex")).toEqual(timedGreeting);
     expect(chatMessages(greeting, "› 你好\n• " + answer + "\n› 你好\n• 第二次", "codex")).toEqual([
       ...greeting,
       { role: "user", text: "你好" },
@@ -788,6 +1125,84 @@ describe("Herdr", () => {
     expect(screenInfo(s, "Allow? " + q).choices).toEqual([]);
     expect(screenInfo({ ...s, status: "idle" }, "Sign in with ChatGPT").blocked).toBe(true);
   });
+  it("separates a Codex MCP form from chat and only submits an explicit, unchanged decision", async () => {
+    const label = "db-codex-000000000011";
+    const agent = { agent: "codex", terminal_id: "T", name: label, agent_status: "blocked", state_change_seq: 4 };
+    const snapshot = {
+      workspaces: [{ workspace_id: 1, label }],
+      panes: [{ workspace_id: 1, terminal_id: "T", pane_id: "P" }],
+      agents: [agent],
+    };
+    const form = [
+      "› 整理文献", "• 我会逐篇核对。",
+      "  ▸ 4 tool calls · Calling dashbear-research.literature_download",
+      "  Field 1/1", '  Allow the dashbear-research MCP server to run tool "literature_download"?',
+      "  engine: http", '  expect: {\"arxivId\": \"2609.09800\"}', "  outputPath: D:/example/paper.pdf",
+      "  › 1. Allow   Run the tool and continue", "    2. Cancel  Cancel this tool call",
+      "  enter to submit | esc to cancel",
+    ].join("\n");
+    let current = form;
+    let changed = false;
+    const keys: string[] = [];
+    const execute = async (_: string, args: string[]) => {
+      if (args[2] === "pane") {
+        expect(args).toContain("visible");
+        return { stdout: current };
+      }
+      if (args[2] === "agent") {
+        expect(args.slice(3, 5)).toEqual(["send-keys", label]);
+        keys.push(args[5]!);
+        if (args[5] === "down") {
+          current = current.replace("Field 1/1", "Field 1/1 (1 required unanswered)")
+            .replace("› 1.", "  1.").replace("  2.", "› 2.");
+          if (changed) current = current.replace("paper.pdf", "changed.pdf");
+        }
+      }
+      return { stdout: JSON.stringify({ result: { snapshot } }) };
+    };
+    const options = { binary: "herdr", topic: { id: "topic", workspaceRoot: root }, execute };
+    const host = createHost({ ...options, codexVersion: "codex-cli 0.177.4" });
+    const view = await host.view("T");
+    expect(view.approval).toMatchObject({
+      interactive: true, server: "dashbear-research", tool: "literature_download", cursor: 0,
+    });
+    expect(view.approval.parameters).toContain("outputPath: D:/example/paper.pdf");
+    expect(view.choices).toEqual([]);
+    expect(view.messages.at(-1).steps).toEqual([{ role: "assistant", text: "我会逐篇核对。" }]);
+    expect(JSON.stringify(view.messages)).not.toMatch(/Field|outputPath|Calling|Allow/);
+    await expect(host.send("T", "", view.stamp, 0)).rejects.toThrow("问题已变化");
+    await expect(host.decideTool("T", view.stamp, "allowOnce", () => false)).rejects.toThrow();
+    current = form.replace("paper.pdf", "other.pdf");
+    await expect(host.decideTool("T", view.stamp, "allowOnce")).rejects.toThrow();
+    current = form;
+    expect((await createHost(options).view("T")).approval.interactive).toBe(false);
+    for (const bad of [
+      form.replace("1/1", "1/2"), form.replace("1. Allow", "1. Always allow"),
+      form.replace("2. Cancel", "2. Proceed"), form.replace("paper.pdf", "paper…"),
+      form.replace("Calling dashbear-research", "Calling other"), form.split("\n").slice(0, -1).join("\n"),
+    ]) {
+      current = bad;
+      expect((await host.view("T")).approval.interactive).toBe(false);
+    }
+    expect(keys).toEqual([]);
+    current = form;
+    changed = true;
+    await expect(host.decideTool("T", view.stamp, "cancel")).rejects.toThrow("未提交");
+    expect(keys).toEqual(["down"]);
+    current = form;
+    changed = false;
+    const first = host.decideTool("T", view.stamp, "cancel");
+    await expect(host.decideTool("T", view.stamp, "allowOnce")).rejects.toThrow("正在提交");
+    await first;
+    expect(keys).toEqual(["down", "down", "enter"]);
+    await expect(host.decideTool("T", (await host.view("T")).stamp, "cancel")).rejects.toThrow("已处理");
+    agent.state_change_seq++;
+    current = form.replace("  ▸ 4 tool calls · Calling", "• Calling");
+    const single = await host.view("T");
+    expect(single.approval.interactive).toBe(true);
+    await host.decideTool("T", single.stamp, "allowOnce");
+    expect(keys).toEqual(["down", "down", "enter", "enter"]);
+  });
   it("omits Claude API request copies without folding repeated user messages", () => {
     const turn = [
       { type: "user", message: { role: "user", content: "你好" } },
@@ -804,6 +1219,61 @@ describe("Herdr", () => {
     expect(paneMessages(pane, "claude")).toEqual(expected);
     expect(chatMessages(decode(turn, "claude"), pane, "claude")).toEqual(expected);
     expect(decode(turn + "\n" + turn, "claude")).toEqual([...expected, ...expected]);
+  });
+  it("translates only a verified Codex update screen and rechecks the version before Enter", async () => {
+    const label = "db-codex-000000000047";
+    const snapshot = {
+      workspaces: [{ workspace_id: 1, label }],
+      panes: [{ workspace_id: 1, terminal_id: "T", pane_id: "P" }],
+      agents: [{ agent: "codex", terminal_id: "T", name: label, agent_status: "blocked" }],
+    };
+    const options = [
+      "1. Update now (runs `npm install -g @openai/codex`)", "2. Skip", "3. Skip until next version",
+    ];
+    const menu = (cursor = 0, version = "0.178.0") => [
+      "  Update available · 0.177.4 → " + version,
+      "  Release notes: https://github.com/openai/codex/releases/latest", "",
+      ...options.map((option, i) => (i === cursor ? "› " : "  ") + option),
+      "", "  enter continue · esc skip",
+    ].join("\n");
+    let text = menu(), changed = false;
+    const keys: string[] = [];
+    const host = createHost({
+      topic: { id: "topic", workspaceRoot: root }, binary: "herdr",
+      execute: async (_: string, args: string[]) => {
+        if (args[2] === "pane") return { stdout: text };
+        if (args[3] === "send-keys") {
+          keys.push(...args.slice(5));
+          if (args[5] === "down") text = menu(args.length - 5, changed ? "0.179.0" : undefined);
+        }
+        return { stdout: JSON.stringify({ result: { snapshot } }) };
+      },
+    });
+    const start = await host.view("T");
+    expect(start).toMatchObject({
+      blocked: true, messages: [], choices: options,
+      startup: { kind: "update", version: "0.177.4 → 0.178.0", labels: ["立即更新", "本次跳过", "跳过此版本"] },
+    });
+    expect(start.more).toBeFalsy();
+    expect(keys).toEqual([]);
+    for (text of [menu().replace("npm install", "npm run"), menu() + "\nOther dialog", "• example\n" + menu()]) {
+      expect((await host.view("T")).startup).toBeUndefined();
+      await expect(host.send("T", "", start.stamp, 0)).rejects.toThrow();
+    }
+    text = menu();
+    await expect(host.send("T", "", start.stamp, 0, () => false)).rejects.toThrow();
+    expect(keys).toEqual([]);
+    changed = true;
+    await expect(host.send("T", "", start.stamp, 1)).rejects.toThrow();
+    expect(keys.splice(0)).toEqual(["down"]);
+    changed = false;
+    for (const index of [2, 1, 0]) {
+      text = menu();
+      await host.send("T", "", start.stamp, index);
+      expect(keys.splice(0)).toEqual([...Array(index).fill("down"), "enter"]);
+      await expect(host.send("T", "", (await host.view("T")).stamp, index)).rejects.toThrow();
+      expect(keys).toEqual([]);
+    }
   });
   it("binds Claude trust choices to the actual workspace, scope and current cursor", async () => {
     const label = "db-claude-000000000001";

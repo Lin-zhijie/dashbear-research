@@ -1,7 +1,7 @@
 import { globalViewTitles } from "../types.js";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ChevronDownIcon, ChevronRightIcon, CopyIcon, SettingsIcon, TerminalIcon } from "../icons.js";
+import { BrandMark, ChevronDownIcon, ChevronRightIcon, CopyIcon, SettingsIcon, ShieldFileIcon, TerminalIcon, WrenchIcon } from "../icons.js";
 import { SessionMenu } from "./SessionMenu.js";
 import { AgentAlert } from "./AgentAlert.js";
 import { messageIssue } from "./agent-issue.js";
@@ -19,6 +19,33 @@ import type { TopicRecord } from "../types.js";
 import { renderMarkdown } from "../markdown.js";
 import "./workbench.css";
 
+type Step = { role: string; text: string; partial?: boolean };
+type ChatMessage = Step & {
+  steps?: Step[];
+  turnId?: string;
+  startedAt?: number;
+  durationMs?: number;
+  finished?: boolean;
+  continues?: boolean;
+};
+type ToolDecision = "allowOnce" | "cancel";
+const permissionLabels: Record<string, string> = {
+  "Ask for approval": "按需审批",
+  "Approve for me": "自动审批",
+  "Full Access": "完全访问",
+  "Read Only": "只读",
+  "bypass permissions": "跳过审批",
+  "auto mode": "自动模式",
+  "manual mode": "手动审批",
+  "accept edits": "自动接受编辑",
+  "plan mode": "计划模式",
+  next: "切换到下一模式",
+};
+type PermissionResult = { current: string; modes: string[]; terminal?: boolean };
+type Approval = { key: string } & (
+  | { interactive: false }
+  | { interactive: true; server: string; tool: string; parameters: string[]; original: string }
+);
 type Screen = Session & {
   ready: boolean;
   blocked: boolean;
@@ -26,14 +53,18 @@ type Screen = Session & {
   stamp: string;
   login: boolean;
   question?: string;
+  approval?: Approval;
+  permission?: string;
   startup?: {
-    kind: "trust" | "theme" | "notes";
+    kind: "trust" | "theme" | "notes" | "update";
+    version?: string;
     folder?: string;
     repository?: string;
     labels: string[];
     original: string;
   };
-  messages: { role: string; text: string; partial?: boolean }[];
+  messages: ChatMessage[];
+  more?: boolean;
 };
 const status: Record<string, string> = {
   shell: "终端",
@@ -85,7 +116,12 @@ const Message = React.memo(function Message({
   text: string;
   partial: boolean;
 }) {
-  if (role === "tool") return <div className="wb-message tool">工具 · {text}</div>;
+  if (role === "tool") return (
+    <div className="wb-message tool">
+      {text.startsWith("运行命令") ? <TerminalIcon size={15} /> : <WrenchIcon size={14} />}
+      {text}
+    </div>
+  );
   if (role === "error")
     return (
       <div className="wb-message" role="alert">
@@ -109,31 +145,122 @@ const Message = React.memo(function Message({
   );
 });
 
+function elapsed(ms: number) {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  return `用时 ${Math.floor(seconds / 60)} 分钟 ${seconds % 60} 秒`;
+}
+
+function Activity({ item, awaitingApproval }: { item: ChatMessage; awaitingApproval: boolean }) {
+  const live = !item.finished || awaitingApproval;
+  const [expanded, setExpanded] = useState(false);
+  const open = live || expanded;
+  React.useLayoutEffect(() => setExpanded(false), [live]);
+  const [now, setNow] = useState(Date.now);
+  const ticking = live && !item.continues && item.startedAt != null && item.durationMs == null;
+  useEffect(() => {
+    if (!ticking) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [ticking]);
+  const duration = item.durationMs ?? (live && !item.continues && item.startedAt ? now - item.startedAt : undefined);
+  const label = duration != null ? elapsed(duration) : item.continues ? "此前步骤" : "执行步骤";
+  return (
+    <div className="wb-activity">
+      <button type="button" disabled={live} aria-expanded={open} onClick={() => setExpanded(!expanded)}>
+        {label}{awaitingApproval && " · 等待授权"}
+        {!live && (open ? <ChevronDownIcon size={13} /> : <ChevronRightIcon size={13} />)}
+      </button>
+      {open && <div className="wb-steps">
+        {item.steps?.map((step, i) => (
+          <Message key={i} role={step.role} text={step.text} partial={!!step.partial} />
+        ))}
+      </div>}
+    </div>
+  );
+}
+
 function Conversation({
   screen,
   terminal,
   sending,
   choose,
+  decide,
+  submitted,
 }: {
   screen: Screen;
   terminal: () => void;
   sending: boolean;
   choose: (index: number) => void;
+  decide: (decision: ToolDecision) => void;
+  submitted: boolean;
 }) {
-  const { messages, choices, question, blocked, status: state, ready, login, startup } = screen;
+  const { messages, choices, question, blocked, status: state, ready, login, startup, approval } = screen;
   return (
     <>
       {messages.map((m, i) =>
-        i === messages.length - 1 && messageIssue(m) ? null : (
-          <Message key={i} role={m.role} text={m.text} partial={!!m.partial} />
+        m.steps ? (
+          <Activity key={m.turnId ?? i} item={m} awaitingApproval={!!approval && i === messages.length - 1} />
+        ) : i === messages.length - 1 && messageIssue(m) ? null : (
+          <React.Fragment key={i}>
+            {m.durationMs != null && <div className="wb-activity wb-muted">{elapsed(m.durationMs)}</div>}
+            <Message role={m.role} text={m.text} partial={!!m.partial} />
+          </React.Fragment>
         ),
       )}
-      {choices.length > 0 ? (
+      {approval ? (
+        <section className="wb-question wb-approval" aria-label="工具调用授权">
+          {approval.interactive ? (
+            <>
+              <strong>允许 <code>{approval.server}</code> 调用 <code>{approval.tool}</code> 吗？</strong>
+              {!!approval.parameters.length && <pre>{approval.parameters.join("\n")}</pre>}
+              <details>
+                <summary>查看原始请求</summary>
+                <pre>{approval.original}</pre>
+              </details>
+            </>
+          ) : (
+            <div>此工具调用需要授权。无法完整核对请求和选项，请在终端确认。</div>
+          )}
+          <div className="wb-row">
+            {approval.interactive && !submitted && (
+              <>
+                <button className="db-btn primary" disabled={sending} onClick={() => decide("allowOnce")}>
+                  允许本次调用
+                </button>
+                <button className="db-btn" disabled={sending} onClick={() => decide("cancel")}>
+                  取消调用
+                </button>
+              </>
+            )}
+            {submitted && <small>等待 Codex 更新请求…</small>}
+            <button className="db-btn ghost" disabled={sending} onClick={terminal}>在终端查看</button>
+          </div>
+        </section>
+      ) : choices.length > 0 ? (
         <div className={startup ? "wb-question wb-startup" : "wb-question"}>
           {question !== messages.at(-1)?.text && <strong>{question}</strong>}
           {startup && (
             <>
-              {startup.kind === "trust" ? (
+              {startup.kind === "update" ? (
+                <>
+                  <div className="wb-row">
+                    <code>{startup.version}</code>
+                    <a
+                      href="https://github.com/openai/codex/releases/latest"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        void window.dashbear.openExternalUrl(e.currentTarget.href).catch(() => undefined);
+                      }}
+                    >
+                      查看更新说明
+                    </a>
+                  </div>
+                  <div>立即更新会运行以下命令，全局安装新版 Codex CLI。</div>
+                  <code>npm install -g @openai/codex</code>
+                  <small>本次跳过只影响这次启动。跳过此版本后，下一版本发布时再提醒。</small>
+                </>
+              ) : startup.kind === "trust" ? (
                 <>
                   <code>{startup.folder}</code>
                   <div>
@@ -182,7 +309,7 @@ function Conversation({
             进入终端
           </button>
         </div>
-      ) : state === "working" ? (
+      ) : state === "working" && !messages.at(-1)?.steps ? (
         <div className="wb-muted">正在处理…</div>
       ) : null}
     </>
@@ -209,16 +336,49 @@ function Chat({
     [last, setLast] = useState("");
   const [rev, setRev] = useState(0);
   const [showJump, setShowJump] = useState(false);
+  const [history, setHistory] = useState<Screen["messages"]>();
+  const [submitted, setSubmitted] = useState("");
+  const [offset, setOffset] = useState(0);
+  const [historyHint, setHistoryHint] = useState("");
+  const [permissionBusy, setPermissionBusy] = useState("");
+  const [permissionMenu, setPermissionMenu] = useState<PermissionResult>();
+  const permissionButton = useRef<HTMLButtonElement>(null);
+  const dismissPermissions = useCallback(() => setPermissionMenu(undefined), []);
+  async function permissions(mode?: string) {
+    if (permissionBusy || sending || !screen?.ready || screen.blocked) return;
+    setLast("");
+    setPermissionBusy(mode ? "切换中…" : "读取中…");
+    try {
+      const result: PermissionResult = await window.dashbear.desk("permission", {
+        topic, id, mode, expected: permissionMenu?.current,
+      });
+      if (!permissionButton.current) return;
+      if (result.terminal) {
+        terminal(true);
+        return;
+      }
+      setScreen((s) => s && { ...s, permission: result.current });
+      if (!mode && document.activeElement === permissionButton.current) setPermissionMenu(result);
+    } catch (e) {
+      setLast(message(e));
+    } finally {
+      setPermissionBusy("");
+    }
+  }
+  const request = useRef(0);
+  const anchor = useRef<number | null>(null);
   const scroll = useRef<HTMLDivElement>(null),
     follow = useRef(true);
   useEffect(() => {
     let alive = true,
       timer = 0;
     async function poll() {
-      if (!alive) return;
+      if (!alive || permissionBusy) return;
+      let delay = 1600;
       if (!document.hidden) {
         try {
           const s: Screen = await window.dashbear.desk("view", { topic, id });
+          if (s.status === "working") delay = 650;
           if (alive) {
             setScreen(s);
             onScreen(s);
@@ -232,33 +392,81 @@ function Chat({
           return;
         }
       }
-      if (alive) timer = window.setTimeout(poll, 1600);
+      if (alive) timer = window.setTimeout(poll, delay);
     }
     void poll();
     return () => {
       alive = false;
       clearTimeout(timer);
     };
-  }, [topic, id, rev, onScreen]);
+  }, [topic, id, rev, onScreen, permissionBusy]);
   const followLatest = useCallback(() => {
     if (follow.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
   }, []);
-  React.useLayoutEffect(followLatest, [screen, followLatest]);
+  React.useLayoutEffect(followLatest, [screen, history, followLatest]);
+  React.useLayoutEffect(() => {
+    const node = scroll.current;
+    if (node && history && anchor.current !== null) {
+      node.scrollTop = Math.max(0, node.scrollHeight - anchor.current);
+      anchor.current = null;
+    }
+  }, [history, offset]);
+  const canReadEarlier = !!screen?.more && screen.messages.length > 0;
+  async function earlier() {
+    if (history && offset > 0 && scroll.current) {
+      anchor.current = scroll.current.scrollHeight - scroll.current.scrollTop;
+      setOffset(Math.max(0, offset - 60));
+      return;
+    }
+    if (!canReadEarlier || history || historyHint) return;
+    const ticket = ++request.current;
+    setHistoryHint("正在读取更早的消息…");
+    try {
+      const { messages }: Pick<Screen, "messages"> = await window.dashbear.desk("history", { topic, id });
+      const node = scroll.current;
+      if (!node || ticket !== request.current) return;
+      const recovered = screen.messages.some((m) => m.partial) && messages.length && !messages.some((m) => m.partial);
+      if (messages.length <= screen.messages.length && !recovered) {
+        setHistoryHint("没有找到更早的消息");
+        return;
+      }
+      // A short thread may not scroll at all. Reveal some of the newly
+      // fetched page instead of landing on the live edge and closing it.
+      anchor.current = Math.max(node.scrollHeight - node.scrollTop, node.clientHeight * 1.5);
+      follow.current = false;
+      setShowJump(true);
+      setOffset(Math.max(0, messages.length - screen.messages.length - 60));
+      setHistory(messages);
+      setHistoryHint("");
+    } catch (e) {
+      if (ticket === request.current) setHistoryHint(message(e));
+    }
+  }
   useEffect(() => {
     const observer = new ResizeObserver(followLatest);
     observer.observe(scroll.current!);
     return () => observer.disconnect();
   }, [followLatest]);
   function jumpToLatest() {
+    request.current++;
+    setHistory(undefined);
+    setHistoryHint("");
     follow.current = true;
     setShowJump(false);
     followLatest();
   }
-  async function send(index?: number) {
-    if (sending) return;
+  async function send(index?: number, decision?: ToolDecision) {
+    if (sending || permissionBusy) return;
     setSending(true);
     setLast("");
     try {
+      if (decision) {
+        if (!screen?.approval?.interactive) return;
+        await window.dashbear.desk("decideTool", { topic, id, stamp: screen.stamp, decision });
+        setSubmitted(screen.approval.key);
+        setRev((v) => v + 1);
+        return;
+      }
       await window.dashbear.desk("send", { topic, id, text, index, stamp: screen?.stamp });
       if (index == null) {
         drafts.delete(id);
@@ -284,7 +492,9 @@ function Chat({
       setSending(false);
     }
   }
-  const canSend = !!screen?.ready && !screen.blocked && !!text.trim() && !sending;
+  const canSend = !!screen?.ready && !screen.blocked && !!text.trim() && !sending && !permissionBusy;
+  const canChange = screen?.ready && !screen.blocked && !sending;
+  const emptyChat = screen?.ready && !screen.blocked && !history && !screen.messages.length;
   const issue = messageIssue(screen?.messages.at(-1));
   return (
     <>
@@ -294,16 +504,41 @@ function Chat({
       <div
         className="wb-history"
         ref={scroll}
+        tabIndex={0}
+        aria-label="会话记录"
+        onKeyDown={(e) => {
+          if (e.key === "PageUp" && e.currentTarget.scrollTop <= 1) void earlier();
+          if (e.key === "End" && history) jumpToLatest();
+        }}
+        onWheel={(e) => {
+          if (e.deltaY < 0 && e.currentTarget.scrollTop <= 1) void earlier();
+        }}
         onScroll={(e) => {
           const n = e.currentTarget;
-          const atBottom = n.scrollHeight - n.scrollTop - n.clientHeight < 48;
+          const atBottom = n.scrollHeight - n.scrollTop - n.clientHeight < 4;
+          if (atBottom && !follow.current) {
+            jumpToLatest();
+            return;
+          }
+          if (!atBottom && n.scrollTop <= 24) void earlier();
           if (atBottom !== follow.current) {
             follow.current = atBottom;
             setShowJump(!atBottom);
           }
         }}
       >
-        <div className="wb-thread">
+        <div className={emptyChat ? "wb-thread wb-thread-empty" : "wb-thread"}>
+          {emptyChat && (
+            <div className="wb-chat-brand">
+              <BrandMark size={64} />
+              DashBear
+            </div>
+          )}
+          {(history ? offset > 0 : canReadEarlier) && (
+            <div className="wb-earlier">
+              {historyHint || <button className="db-btn ghost" onClick={earlier}>查看更早的消息</button>}
+            </div>
+          )}
           {error && (
             <div role="alert">
               {error}{" "}
@@ -314,10 +549,12 @@ function Chat({
           )}
           {screen && (
             <Conversation
-              screen={screen}
+              screen={history ? { ...screen, messages: history.slice(offset) } : screen}
               terminal={() => terminal(true)}
               sending={sending}
               choose={send}
+              decide={(decision) => void send(undefined, decision)}
+              submitted={submitted === screen.approval?.key}
             />
           )}
         </div>
@@ -348,11 +585,13 @@ function Chat({
           rows={1}
           maxLength={12000}
           placeholder={
-            screen?.choices.length
-              ? "请在上方选择回答"
-              : screen?.blocked
-                ? "请在终端完成当前交互"
-                : "输入消息"
+            screen?.approval?.interactive
+              ? "请在上方核对工具调用"
+              : screen?.choices.length
+                ? "请在上方选择回答"
+                : screen?.blocked
+                  ? "请在终端完成当前交互"
+                  : "输入消息"
           }
           onChange={(e) => {
             setText(e.target.value);
@@ -367,6 +606,47 @@ function Chat({
           }}
         />
         <div className="wb-row">
+          <button
+            className="wb-permission"
+            ref={permissionButton}
+            disabled={!canChange}
+            aria-busy={!!permissionBusy}
+            aria-expanded={!!permissionMenu}
+            title={canChange ? "查看或切换本会话权限" : "会话空闲后可切换权限"}
+            onClick={(e) => {
+              e.currentTarget.focus();
+              if (permissionMenu) dismissPermissions();
+              else void permissions();
+            }}
+          >
+            <ShieldFileIcon size={14} />
+            {permissionBusy || (screen?.permission && permissionLabels[screen.permission]) || "查看权限"}
+            <ChevronDownIcon size={12} />
+          </button>
+          {permissionMenu && permissionButton.current && canChange && (
+            <SessionMenu anchor={permissionButton.current} close={dismissPermissions} alignStart>
+              <small>本会话权限</small>
+              {permissionMenu.modes.map((mode) => (
+                <button
+                  key={mode}
+                  aria-pressed={mode === permissionMenu.current}
+                  title={mode === "next" ? "Shift + Tab" : mode}
+                  onClick={() => {
+                    if (mode !== permissionMenu.current) void permissions(mode);
+                  }}
+                >
+                  {permissionLabels[mode]}
+                  {mode === permissionMenu.current && <span className="wb-selected-mode">✓</span>}
+                </button>
+              ))}
+              <hr />
+              <small>
+                {screen?.kind === "claude"
+                  ? "按 Shift + Tab 顺序切换，可能进入跳过审批模式。"
+                  : "完全访问允许直接执行命令、联网和修改课题外文件。"}
+              </small>
+            </SessionMenu>
+          )}
           <span className="wb-grow wb-muted">
             {sending
               ? "正在发送…"
@@ -700,7 +980,7 @@ export default function Sessions({
             </>
           ) : (
             <>
-              <small>新建会话</small>
+              <small>新建 AI 会话默认请求最高权限</small>
               {[
                 "codex",
                 "claude",

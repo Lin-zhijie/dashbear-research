@@ -600,6 +600,11 @@
   border-radius: 8px;
   overflow: hidden;
 }
+.wb-earlier {
+  height: 36px;
+  text-align: center;
+  color: var(--db-ink-muted);
+}
 .wb-history {
   min-height: 0;
   overscroll-behavior: contain;
@@ -615,6 +620,22 @@
 }
 .wb-thread {
   padding: 24px 0 38px;
+}
+.wb-thread-empty {
+  display: grid;
+  place-items: center;
+  min-height: 100%;
+  padding-block: 48px;
+}
+.wb-chat-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--db-ink);
+  font-size: 32px;
+  font-weight: 650;
+  letter-spacing: -0.035em;
+  user-select: none;
 }
 .wb-body {
   white-space: pre-wrap;
@@ -732,6 +753,34 @@
 .wb-options {
   display: contents;
 }
+.wb-approval {
+  border: 1px solid var(--db-border);
+  border-radius: 14px;
+  padding: 16px;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+  line-height: 1.65;
+}
+.wb-approval code {
+  color: var(--db-ink);
+  font-family: var(--db-font-mono);
+}
+.wb-approval pre,
+.wb-approval details {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.wb-approval summary {
+  cursor: pointer;
+  color: var(--db-ink-muted);
+  font-size: 12px;
+}
+.wb-approval .wb-row {
+  flex-wrap: wrap;
+}
 .wb-startup {
   grid-template-columns: minmax(0, 1fr);
   gap: 12px;
@@ -762,9 +811,44 @@
 .wb-startup .wb-row {
   flex-wrap: wrap;
 }
+.wb-activity {
+  margin: 34px 0 18px;
+}
+.wb-activity > button,
 .wb-message.tool {
-  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.65;
   color: var(--db-ink-muted);
+  overflow-wrap: anywhere;
+}
+.wb-activity > button {
+  border: 0;
+  background: transparent;
+  padding: 3px 0;
+  cursor: pointer;
+}
+.wb-activity > button:disabled {
+  cursor: default;
+  opacity: 1;
+}
+.wb-activity > button:enabled:hover {
+  color: var(--db-ink);
+}
+.wb-steps {
+  margin: 12px 0 28px;
+}
+.wb-steps .wb-message + .wb-message {
+  margin-top: 24px;
+}
+.wb-steps .tool + .tool {
+  margin-top: 10px;
+}
+.wb-steps .tool svg {
+  flex-shrink: 0;
 }
 .wb-composer {
   position: relative;
@@ -797,6 +881,32 @@
 }
 .wb-composer:focus-within {
   border-color: var(--db-border-strong);
+}
+.wb-permission {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: -6px;
+  padding: 6px 8px;
+  background: transparent;
+  color: var(--db-ink-muted);
+  font: 12px var(--font-sans);
+  border: 0;
+  border-radius: 12px;
+  cursor: pointer;
+}
+.wb-permission:disabled,
+.wb-permission[aria-busy="true"] {
+  cursor: default;
+}
+.wb-permission:enabled:hover,
+.wb-permission[aria-expanded="true"] {
+  background: var(--db-bg-hover);
+  color: var(--db-ink);
+}
+.wb-selected-mode {
+  float: right;
+  color: var(--db-accent);
 }
 .wb-send,
 .wb-jump {
