@@ -1,0 +1,1817 @@
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  ActivityIcon,
+  ArrowLeftIcon,
+  ArrowRightIcon,
+  BlocksIcon,
+  BookOpenIcon,
+  BrandMark,
+  CloseIcon,
+  CpuIcon,
+  ExternalLinkIcon,
+  FolderIcon,
+  GitBranchIcon,
+  GridIcon,
+  LibraryIcon,
+  ListChecksIcon,
+  MoonIcon,
+  OverviewIcon,
+  PinIcon,
+  PlugIcon,
+  RefreshIcon,
+  SearchIcon,
+  SettingsIcon,
+  SidebarToggleIcon,
+  SunIcon,
+  TerminalIcon,
+  WrenchIcon,
+} from "./icons.js";
+import {
+  readTitleBarColors,
+  resolveTitleBarReserve,
+  type WindowControlsOverlayLike,
+} from "./titlebar-theme.js";
+import {
+  canGoBack,
+  canGoForward,
+  createHistoryState,
+  NavigationTriggerDeduplicator,
+  pruneHistory,
+  pushHistory,
+  replaceHistory,
+  stepHistory,
+  type GitSubRoute,
+  type GuidanceSubRoute,
+  type HistoryDirection,
+  type HistoryState,
+  type HistoryTriggerSource,
+  type NavLocation,
+  type TasksSubRoute,
+  type ToolsSubRoute,
+} from "./navigation-history.js";
+import { globalViewTitles } from "./types.js";
+import type {
+  AccentMode,
+  GlobalViewId,
+  ManagerState,
+  PluginDescriptor,
+  ThemeMode,
+  TopicModuleId,
+  TopicRecord,
+  TopicWorkspaceSession,
+} from "./types.js";
+import {
+  closeTab,
+  emptyTabsState,
+  LEGACY_LAST_TOPIC_KEY,
+  moveTab,
+  openTab,
+  parsePinnedTopics,
+  parseTabsState,
+  PINNED_TOPICS_STORAGE_KEY,
+  reconcileTabs,
+  serializeTabsState,
+  togglePinned,
+  TOPIC_TABS_STORAGE_KEY,
+  type TopicTabsState,
+} from "./topic-tabs.js";
+import { createTopicRefresh, watchAllTopics } from "./topic-refresh.js";
+import { AllTopicsView } from "./views/AllTopicsView.js";
+import { canCloseEditors, forgetEditors } from "./views/file-editors.js";
+import { TopicFilesView } from "./views/TopicFilesView.js";
+import { TopicOverviewView } from "./views/TopicOverviewView.js";
+import { TasksView } from "./views/TasksView.js";
+import { GitHistoryView } from "./views/GitHistoryView.js";
+import { PluginHostView } from "./views/PluginHostView.js";
+import { GuidanceView } from "./views/GuidanceView.js";
+import { SettingsView } from "./views/SettingsView.js";
+
+const globalNavGroups = [
+  [["kernel", CpuIcon]],
+  [["mcp", PlugIcon], ["agents", WrenchIcon], ["plugins", BlocksIcon]],
+  [["guidance", BookOpenIcon], ["tools", BookOpenIcon]],
+  [["diagnostics", ActivityIcon]],
+] as const;
+
+const MAX_ALIVE_TOPICS = 3;
+const Sessions = React.lazy(() => import("./views/Sessions.js"));
+const Feedback = React.lazy(() => import("./views/Feedback.js"));
+const AgentManager = React.lazy(() => import("./views/LocalTools.js").then(m => ({default:m.AgentManager})));
+/** 跨所有课题的插件 iframe LRU 上限：超出即卸载最久未访问的 iframe。 */
+const MAX_ALIVE_PLUGIN_IFRAMES = 4;
+
+class RenderErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { error: Error | null }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { error: null };
+  }
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  componentDidCatch(error: Error, info: React.ErrorInfo) {
+    console.error("[DashBear UI ErrorBoundary]", error, info.componentStack);
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="db-empty" data-testid="ui-error-boundary" style={{ marginTop: 48 }}>
+          <strong>模块渲染出现异常</strong>
+          <pre className="db-code-block" style={{ maxWidth: 680, textAlign: "left" }}>
+            {this.state.error.stack || this.state.error.message}
+          </pre>
+          <button
+            type="button"
+            className="db-btn"
+            onClick={() => this.setState({ error: null })}
+          >
+            重试渲染
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function defaultSession(topicId: string): TopicWorkspaceSession {
+  return {
+    topicId,
+    activeModule: "overview",
+    focusRunId: null,
+    refreshToken: 1,
+    lastActiveAt: Date.now(),
+  };
+}
+
+interface TopicSlotProps {
+  sessionStageRef: React.RefCallback<HTMLDivElement>;
+  topic: TopicRecord;
+  session: TopicWorkspaceSession;
+  visible: boolean;
+  plugins: PluginDescriptor[];
+  navApply: { seq: number; location: NavLocation } | null;
+  onUpdateSession: (patch: Partial<TopicWorkspaceSession>) => void;
+  onNavigateTopicLocation: (
+    module: TopicModuleId,
+    sub?: {
+      tasks?: TasksSubRoute;
+      filePath?: string;
+      git?: GitSubRoute;
+      pluginState?: Record<string, unknown>;
+    },
+    mode?: "push" | "replace",
+  ) => void;
+  onTopicDeleted: (topicId: string) => void;
+  onToast: (msg: string, isError?: boolean) => void;
+  /** 全局插件 iframe LRU：当前允许驻留的 "<topicId>::<pluginId>" 键集合。 */
+  alivePluginKeys: string[];
+  /** 插件清单版本：路径或启用状态变更后递增，用于重新加载已挂载的插件 iframe。 */
+  pluginsRevision: number;
+  /** 宿主解析后的主题（light/dark）与强调色，原样下发给插件 iframe。 */
+  resolvedTheme: "light" | "dark";
+  resolvedAccent: string;
+  /** 读取被 LRU 淘汰后用于恢复现场的插件现场缓存。 */
+  getPluginState: (topicId: string, pluginId: string) => Record<string, unknown> | undefined;
+  onPluginNavigate: (
+    topicId: string,
+    pluginId: string,
+    state: Record<string, unknown>,
+    mode: "push" | "replace",
+  ) => void;
+  onPluginStateSnapshot: (
+    topicId: string,
+    pluginId: string,
+    state: Record<string, unknown>,
+  ) => void;
+  onHistoryTrigger: (
+    direction: "back" | "forward",
+    source: "dom-mouse" | "dom-keyboard",
+  ) => void;
+  onShortcut: (key: string) => void;
+}
+
+const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
+  sessionStageRef,
+  topic,
+  session,
+  visible,
+  plugins,
+  navApply,
+  onUpdateSession,
+  onNavigateTopicLocation,
+  onTopicDeleted,
+  onToast,
+  alivePluginKeys,
+  pluginsRevision,
+  resolvedTheme,
+  resolvedAccent,
+  getPluginState,
+  onPluginNavigate,
+  onPluginStateSnapshot,
+  onHistoryTrigger,
+  onShortcut,
+}) => {
+  const [mountedModules, setMountedModules] = useState<Set<TopicModuleId>>(() => new Set([session.activeModule]));
+  const [tasksQueueHint, setTasksQueueHint] = useState<string | undefined>(undefined);
+
+  useEffect(() => {
+    setMountedModules(prev => {
+      if (prev.has(session.activeModule)) return prev;
+      const next = new Set(prev);
+      next.add(session.activeModule);
+      return next;
+    });
+  }, [session.activeModule]);
+
+  const enabledPluginIds = useMemo(
+    () => new Set(plugins.filter(p => p.enabled).map(p => p.manifest.id)),
+    [plugins],
+  );
+
+  useEffect(() => {
+    if (session.activeModule.startsWith("plugin:")) {
+      const pid = session.activeModule.slice("plugin:".length);
+      if (!enabledPluginIds.has(pid)) {
+        onUpdateSession({ activeModule: "overview" });
+        onNavigateTopicLocation("overview", undefined, "replace");
+      }
+    }
+  }, [session.activeModule, enabledPluginIds, onUpdateSession, onNavigateTopicLocation]);
+
+  const handleOpenRun = useCallback(
+    (runId: string) => {
+      onUpdateSession({ activeModule: "tasks", focusRunId: runId });
+      onNavigateTopicLocation("tasks", {
+        tasks: { runId, docPath: "README.md", detailTab: "report" },
+      });
+    },
+    [onUpdateSession, onNavigateTopicLocation],
+  );
+
+  const handleNavigateModule = useCallback(
+    (mod: TopicModuleId, opts?: { tasksQueue?: string }) => {
+      if (opts?.tasksQueue) setTasksQueueHint(opts.tasksQueue);
+      onUpdateSession({ activeModule: mod });
+      onNavigateTopicLocation(
+        mod,
+        mod === "tasks" && opts?.tasksQueue ? { tasks: { queue: opts.tasksQueue } } : undefined,
+      );
+    },
+    [onUpdateSession, onNavigateTopicLocation],
+  );
+
+  const active = session.activeModule;
+  // 驻留页签保留各自的刷新版本，隐藏模块不跟着当前页发请求。
+  const moduleTokens = useRef(new Map<TopicModuleId, number>());
+  useLayoutEffect(() => {
+    if (visible) moduleTokens.current.set(active, session.refreshToken);
+  }, [active, visible, session.refreshToken]);
+  const tokenFor = (id: TopicModuleId) => visible && active === id
+    ? session.refreshToken : moduleTokens.current.get(id) ?? session.refreshToken;
+  const topicLoc =
+    navApply && navApply.location.kind === "topic" && navApply.location.topicId === topic.id
+      ? { seq: navApply.seq, location: navApply.location }
+      : null;
+
+  const tasksNavRequest =
+    topicLoc && topicLoc.location.module === "tasks"
+      ? { seq: topicLoc.seq, sub: topicLoc.location.tasks }
+      : null;
+  const gitNavRequest =
+    topicLoc && topicLoc.location.module === "git"
+      ? { seq: topicLoc.seq, sub: topicLoc.location.git }
+      : null;
+  const pluginNavRequestFor = (pluginId: string) =>
+    topicLoc && topicLoc.location.module === "plugin:" + pluginId
+      ? { seq: topicLoc.seq, state: topicLoc.location.pluginState }
+      : null;
+
+  return (
+    <div
+      className={`db-topic-slot ${visible ? "" : "is-hidden"}`}
+      data-topic-slot={topic.id}
+      data-topic-visible={visible ? "true" : "false"}
+    >
+      {mountedModules.has("overview") && (
+        <div className={`db-topic-slot ${active === "overview" ? "" : "is-hidden"}`}>
+          <TopicOverviewView
+            topic={topic}
+            plugins={plugins}
+            visible={visible && active === "overview"}
+            refreshToken={tokenFor("overview")}
+            onNavigateModule={handleNavigateModule}
+            onTopicDeleted={onTopicDeleted}
+            onToast={onToast}
+          />
+        </div>
+      )}
+
+      {mountedModules.has("tasks") && (
+        <div className={`db-topic-slot ${active === "tasks" ? "" : "is-hidden"}`}>
+          <TasksView
+            topic={topic}
+            visible={visible && active === "tasks"}
+            initialQueue={tasksQueueHint}
+            focusRunId={session.focusRunId}
+            navRequest={tasksNavRequest}
+            onNavChange={(sub, mode) => onNavigateTopicLocation("tasks", { tasks: sub }, mode)}
+            refreshToken={tokenFor("tasks")}
+            onFocusConsumed={() => onUpdateSession({ focusRunId: null })}
+            onToast={onToast}
+          />
+        </div>
+      )}
+
+      {visible && active === "sessions" && (
+        <div className="db-topic-slot" data-session-topic={topic.id} ref={sessionStageRef} />
+      )}
+      {mountedModules.has("files") && (
+        <div className={`db-topic-slot ${active === "files" ? "" : "is-hidden"}`}>
+          <TopicFilesView
+            topic={topic}
+            visible={visible && active === "files"}
+            refreshToken={tokenFor("files")}
+            path={session.filePath ?? ""}
+            onNavigate={(filePath, mode = "push") => {
+              onUpdateSession({ filePath });
+              onNavigateTopicLocation("files", { filePath }, mode);
+            }}
+            onToast={onToast}
+          />
+        </div>
+      )}
+
+      {mountedModules.has("git") && (
+        <div className={`db-topic-slot ${active === "git" ? "" : "is-hidden"}`}>
+          <GitHistoryView
+            topic={topic}
+            navRequest={gitNavRequest}
+            onNavChange={(sub, mode) => onNavigateTopicLocation("git", { git: sub }, mode)}
+            refreshToken={tokenFor("git")}
+            onToast={onToast}
+          />
+        </div>
+      )}
+
+      {plugins
+        .filter(p => p.enabled && mountedModules.has(`plugin:${p.manifest.id}`))
+        .map(p => {
+          const modId: TopicModuleId = `plugin:${p.manifest.id}`;
+          const frameKey = topic.id + "::" + p.manifest.id;
+          return (
+            <div key={p.manifest.id} className={`db-topic-slot ${active === modId ? "" : "is-hidden"}`}>
+              <PluginHostView
+                plugin={p}
+                topic={topic}
+                theme={resolvedTheme}
+                accent={resolvedAccent}
+                refreshToken={tokenFor(modId)}
+                alive={alivePluginKeys.includes(frameKey)}
+                pluginsRevision={pluginsRevision}
+                navRequest={pluginNavRequestFor(p.manifest.id)}
+                cachedState={getPluginState(topic.id, p.manifest.id)}
+                onPluginNavigate={(state, mode) =>
+                  onPluginNavigate(topic.id, p.manifest.id, state, mode)
+                }
+                onPluginStateSnapshot={state =>
+                  onPluginStateSnapshot(topic.id, p.manifest.id, state)
+                }
+                onHistoryTrigger={onHistoryTrigger}
+                onShortcut={onShortcut}
+                onOpenRun={handleOpenRun}
+                onToast={onToast}
+              />
+            </div>
+          );
+        })}
+    </div>
+  );
+};
+
+export const App: React.FC = () => {
+  const [managerState, setManagerState] = useState<ManagerState | null>(null);
+  const [topics, setTopics] = useState<TopicRecord[]>([]);
+  const [plugins, setPlugins] = useState<PluginDescriptor[]>([]);
+  // 插件清单版本：路径或启用状态变更后递增，让已挂载的插件 iframe 重新加载。
+  const [pluginsRevision, setPluginsRevision] = useState(0);
+  const [activeTopicId, setActiveTopicId] = useState<string | null>(null);
+  const [globalView, setGlobalView] = useState<GlobalViewId | null>(null);
+  const [agentTarget, setAgentTarget] = useState("");
+
+  // Per-topic session map + LRU Keep-Alive pool (max 3 mounted topics)
+  const [sessions, setSessions] = useState<Record<string, TopicWorkspaceSession>>({});
+  const [aliveTopicIds, setAliveTopicIds] = useState<string[]>([]);
+
+  // VSCode 式课题页签：已打开页签的顺序、当前页签（null = 全部课题页面）与置顶课题
+  const [openTabIds, setOpenTabIds] = useState<string[]>([]);
+  const [pinnedTopicIds, setPinnedTopicIds] = useState<string[]>([]);
+  /** 页签状态只在首次拿到真实课题列表后恢复一次；之后的刷新只剔除已不存在的课题。 */
+  const tabsRestoredRef = useRef(false);
+  const openTabIdsRef = useRef<string[]>([]);
+  openTabIdsRef.current = openTabIds;
+  const dragIndexRef = useRef<number | null>(null);
+  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+
+  // 全局插件 iframe LRU 池（跨所有课题）+ 插件现场快照缓存（被淘汰后可恢复）
+  const [alivePluginKeys, setAlivePluginKeys] = useState<string[]>([]);
+  const pluginStateCacheRef = useRef(new Map<string, Record<string, unknown>>());
+
+  /** 标记某个插件 iframe 为最近访问；超出上限时最久未访问者被卸载。 */
+  const touchPluginFrame = useCallback((topicId: string, pluginId: string) => {
+    if (!pluginId) return;
+    const key = topicId + "::" + pluginId;
+    setAlivePluginKeys(prev => {
+      const without = prev.filter(item => item !== key);
+      return [key, ...without].slice(0, MAX_ALIVE_PLUGIN_IFRAMES);
+    });
+  }, []);
+
+  /** 读取插件现场缓存（LRU 淘汰后重新进入时用于恢复）。 */
+  const getPluginState = useCallback(
+    (topicId: string, pluginId: string) =>
+      pluginStateCacheRef.current.get(topicId + "::" + pluginId),
+    [],
+  );
+
+  /** 插件上报轻量现场快照：只更新缓存，不写历史栈。 */
+  const handlePluginStateSnapshot = useCallback(
+    (topicId: string, pluginId: string, state: Record<string, unknown>) => {
+      pluginStateCacheRef.current.set(topicId + "::" + pluginId, state);
+    },
+    [],
+  );
+
+  // Browser-style Back / Forward navigation history stack
+  const [historyState, setHistoryState] = useState<HistoryState<NavLocation>>(() => createHistoryState());
+  const historyRef = useRef<HistoryState<NavLocation>>(historyState);
+  const navDeduplicatorRef = useRef(new NavigationTriggerDeduplicator());
+  const navApplySeqRef = useRef(0);
+  const [navApply, setNavApply] = useState<{ seq: number; location: NavLocation } | null>(null);
+  const lastSubRef = useRef<
+    Map<
+      string,
+      {
+        tasks?: TasksSubRoute;
+        git?: GitSubRoute;
+        pluginState?: Record<string, unknown>;
+        guidance?: GuidanceSubRoute;
+        tools?: ToolsSubRoute;
+      }
+    >
+  >(new Map());
+
+  const activeTopicIdRef = useRef<string | null>(null);
+  activeTopicIdRef.current = activeTopicId;
+  const globalViewRef = useRef<GlobalViewId | null>(null);
+  globalViewRef.current = globalView;
+  const sessionsRef = useRef<Record<string, TopicWorkspaceSession>>(sessions);
+  sessionsRef.current = sessions;
+  const topicsRef = useRef<TopicRecord[]>(topics);
+  topicsRef.current = topics;
+  const enabledPluginIdsRef = useRef<Set<string>>(new Set());
+  enabledPluginIdsRef.current = new Set(plugins.filter(p => p.enabled).map(p => p.manifest.id));
+
+  // Topic quick switcher modal (Ctrl+K / All Topics dropdown)
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [switcherQuery, setSwitcherQuery] = useState("");
+  const switcherInputRef = useRef<HTMLInputElement>(null);
+
+  // Sidebar width & smooth drag-resize
+  const [sidebarWidth, setSidebarWidth] = useState(() => {
+    const saved = Number(window.localStorage.getItem("dashbear.sidebarWidth"));
+    return Number.isFinite(saved) && saved >= 200 && saved <= 380 ? saved : 236;
+  });
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sessionStage, setSessionStage] = useState<HTMLDivElement | null>(null);
+  const [isResizingSide, setIsResizingSide] = useState(false);
+  const sideDragging = useRef(false);
+
+  // Theme & Accent
+  const [theme, setTheme] = useState<ThemeMode>(
+    () => (window.localStorage.getItem("dashbear.theme") as ThemeMode) || "light",
+  );
+  const [accent, setAccent] = useState<AccentMode>(
+    () => (window.localStorage.getItem("dashbear.accent") as AccentMode) || "graphite",
+  );
+
+  // Toast
+  const [toast, setToast] = useState<{ message: string; isError: boolean } | null>(null);
+  const toastTimer = useRef<number | null>(null);
+
+  const showToast = useCallback((message: string, isError = false) => {
+    setToast({ message, isError });
+    if (toastTimer.current) window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(null), 3200);
+  }, []);
+
+  // Apply theme tokens（放在布局阶段：标题栏配色要在首帧绘制前同步，避免露出一帧系统灰边）
+  useLayoutEffect(() => {
+    const apply = () => {
+      const resolved =
+        theme === "system"
+          ? window.matchMedia("(prefers-color-scheme: dark)").matches
+            ? "dark"
+            : "light"
+          : theme;
+      document.documentElement.setAttribute("data-theme", resolved);
+      document.documentElement.setAttribute("data-accent", accent);
+      // 主题变量已写入 data-theme / data-accent，同步窗口标题栏（系统窗口按钮区域）配色
+      const styles = window.getComputedStyle(document.documentElement);
+      const synced = window.dashbear.setTitleBarTheme?.(
+        readTitleBarColors(name => styles.getPropertyValue(name)),
+      );
+      void synced?.catch?.(() => undefined);
+    };
+    apply();
+    window.localStorage.setItem("dashbear.theme", theme);
+    window.localStorage.setItem("dashbear.accent", accent);
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    mq.addEventListener("change", apply);
+    return () => mq.removeEventListener("change", apply);
+  }, [theme, accent]);
+
+  // 为系统窗口按钮（最小化 / 最大化 / 关闭）让出顶栏右侧空间，避免顶栏控件被遮住
+  useEffect(() => {
+    const overlay = (navigator as Navigator & { windowControlsOverlay?: WindowControlsOverlayLike })
+      .windowControlsOverlay;
+    const apply = () => {
+      const reserve = resolveTitleBarReserve(overlay?.getTitlebarAreaRect?.(), window.innerWidth);
+      document.documentElement.style.setProperty("--db-titlebar-reserve", `${reserve}px`);
+    };
+    apply();
+    overlay?.addEventListener?.("geometrychange", apply);
+    window.addEventListener("resize", apply);
+    return () => {
+      overlay?.removeEventListener?.("geometrychange", apply);
+      window.removeEventListener("resize", apply);
+    };
+  }, []);
+
+  // Smooth sidebar drag resize
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      if (!sideDragging.current) return;
+      const next = Math.min(380, Math.max(200, e.clientX));
+      setSidebarWidth(next);
+      window.localStorage.setItem("dashbear.sidebarWidth", String(next));
+    };
+    const onUp = () => {
+      if (!sideDragging.current) return;
+      sideDragging.current = false;
+      setIsResizingSide(false);
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+  }, []);
+
+  const beginSideResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    sideDragging.current = true;
+    setIsResizingSide(true);
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+  };
+
+  // Ctrl+K shortcut for Topic Switcher
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSwitcherOpen(o => !o);
+        setSwitcherQuery("");
+      } else if (e.key === "Escape" && switcherOpen) {
+        setSwitcherOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [switcherOpen]);
+
+  useEffect(() => {
+    if (switcherOpen) {
+      window.setTimeout(() => switcherInputRef.current?.focus(), 30);
+    }
+  }, [switcherOpen]);
+
+  const buildTopicLocation = useCallback(
+    (
+      topicId: string,
+      module: TopicModuleId,
+      subOverride?: {
+        tasks?: TasksSubRoute;
+        filePath?: string;
+        git?: GitSubRoute;
+        pluginState?: Record<string, unknown>;
+      },
+    ): NavLocation => {
+      const cacheKey = `topic:${topicId}:${module}`;
+      const cached = lastSubRef.current.get(cacheKey);
+      const loc: Extract<NavLocation, { kind: "topic" }> = {
+        kind: "topic",
+        topicId,
+        module,
+      };
+      if (module === "tasks") {
+        const merged = { ...cached?.tasks, ...subOverride?.tasks };
+        if (Object.keys(merged).length > 0) loc.tasks = merged;
+      } else if (module === "files") {
+        loc.filePath = subOverride?.filePath ?? sessionsRef.current[topicId]?.filePath ?? "";
+      } else if (module === "git") {
+        const merged = { ...cached?.git, ...subOverride?.git };
+        if (Object.keys(merged).length > 0) loc.git = merged;
+      } else if (module.startsWith("plugin:")) {
+        // 插件现场状态完全由插件自己定义（nav-push / state-snapshot），宿主只做透传与合并。
+        const merged: Record<string, unknown> = {
+          ...(cached?.pluginState ?? {}),
+          ...(subOverride?.pluginState ?? {}),
+        };
+        if (Object.keys(merged).length > 0) loc.pluginState = merged;
+      }
+      if (subOverride) {
+        lastSubRef.current.set(cacheKey, {
+          ...(cached ?? {}),
+          ...(loc.tasks ? { tasks: loc.tasks } : {}),
+          ...(loc.git ? { git: loc.git } : {}),
+          ...(loc.pluginState ? { pluginState: loc.pluginState } : {}),
+        });
+      }
+      return loc;
+    },
+    [],
+  );
+
+  const buildGlobalLocation = useCallback(
+    (
+      view: GlobalViewId,
+      subOverride?: {
+        guidance?: GuidanceSubRoute;
+        tools?: ToolsSubRoute;
+      },
+    ): NavLocation => {
+      const cacheKey = `global:${view}`;
+      const cached = lastSubRef.current.get(cacheKey);
+      const loc: Extract<NavLocation, { kind: "global" }> = {
+        kind: "global",
+        view,
+      };
+      if (view === "guidance") {
+        const merged: GuidanceSubRoute = {
+          scopeTab: "core",
+          coreId: "__philosophy__",
+          ...cached?.guidance,
+          ...subOverride?.guidance,
+        };
+        loc.guidance = merged;
+      } else if (view === "tools") {
+        const merged: ToolsSubRoute = {
+          subTab: "tools",
+          ...cached?.tools,
+          ...subOverride?.tools,
+        };
+        loc.tools = merged;
+      }
+      if (subOverride) {
+        lastSubRef.current.set(cacheKey, {
+          ...(cached ?? {}),
+          ...(loc.guidance ? { guidance: loc.guidance } : {}),
+          ...(loc.tools ? { tools: loc.tools } : {}),
+        });
+      }
+      return loc;
+    },
+    [],
+  );
+
+  const commitHistory = useCallback((next: NavLocation, mode: "push" | "replace" = "push") => {
+    const updated =
+      mode === "replace"
+        ? replaceHistory(historyRef.current, next)
+        : pushHistory(historyRef.current, next);
+    historyRef.current = updated;
+    setHistoryState(updated);
+    if (mode === "push") {
+      setNavApply(null);
+    }
+  }, []);
+
+  const isLocationValid = useCallback((loc: NavLocation): boolean => {
+    if (loc.kind === "global") return true;
+    if (!topicsRef.current.some(t => t.id === loc.topicId)) return false;
+    // 已关闭的页签不再通过历史栈复活：关闭页签即丢弃它的浏览现场。
+    if (!openTabIdsRef.current.includes(loc.topicId)) return false;
+    if (loc.module.startsWith("plugin:")) {
+      const pid = loc.module.slice("plugin:".length);
+      return enabledPluginIdsRef.current.has(pid);
+    }
+    return true;
+  }, []);
+
+  const applyLocation = useCallback((loc: NavLocation) => {
+    setSwitcherOpen(false);
+    const seq = ++navApplySeqRef.current;
+    setNavApply({ seq, location: loc });
+
+    if (loc.kind === "global") {
+      if (loc.view === "guidance" && loc.guidance) {
+        lastSubRef.current.set("global:guidance", { guidance: loc.guidance });
+      } else if (loc.view === "tools" && loc.tools) {
+        lastSubRef.current.set("global:tools", { tools: loc.tools });
+      }
+      setGlobalView(loc.view);
+      return;
+    }
+
+    const cacheKey = `topic:${loc.topicId}:${loc.module}`;
+    lastSubRef.current.set(cacheKey, {
+      ...(loc.tasks ? { tasks: loc.tasks } : {}),
+      ...(loc.git ? { git: loc.git } : {}),
+      ...(loc.pluginState ? { pluginState: loc.pluginState } : {}),
+    });
+
+    setGlobalView(null);
+    setActiveTopicId(loc.topicId);
+    setSessions(prev => {
+      const existing = prev[loc.topicId] ?? defaultSession(loc.topicId);
+      return {
+        ...prev,
+        [loc.topicId]: {
+          ...existing,
+          activeModule: loc.module,
+          ...(loc.module === "files" ? { filePath: loc.filePath ?? "" } : {}),
+          lastActiveAt: Date.now(),
+        },
+      };
+    });
+    setAliveTopicIds(prev => {
+      const without = prev.filter(id => id !== loc.topicId);
+      return [loc.topicId, ...without].slice(0, MAX_ALIVE_TOPICS);
+    });
+    if (loc.module.startsWith("plugin:")) {
+      touchPluginFrame(loc.topicId, loc.module.slice("plugin:".length));
+    }
+    setOpenTabIds(prev => (prev.includes(loc.topicId) ? prev : [...prev, loc.topicId]));
+  }, [touchPluginFrame]);
+
+  const navigateHistory = useCallback(
+    (direction: HistoryDirection, source: HistoryTriggerSource) => {
+      if (!navDeduplicatorRef.current.shouldTrigger(source, direction)) return;
+      const { state: nextState, target } = stepHistory(historyRef.current, direction, isLocationValid);
+      if (!target) return;
+      historyRef.current = nextState;
+      setHistoryState(nextState);
+      applyLocation(target);
+    },
+    [applyLocation, isLocationValid],
+  );
+
+  /** 插件 iframe 上报的鼠标侧键/键盘导航：复用宿主既有去重器与历史栈。 */
+  const handlePluginHistoryTrigger = useCallback(
+    (direction: "back" | "forward", source: "dom-mouse" | "dom-keyboard") => {
+      navigateHistory(direction, source);
+    },
+    [navigateHistory],
+  );
+
+  /** 插件 iframe 上报的快捷键（当前仅课题速切）。 */
+  const handlePluginShortcut = useCallback((key: string) => {
+    if (key === "topic-switcher") {
+      setSwitcherOpen(true);
+      setSwitcherQuery("");
+    }
+  }, []);
+
+  // Mouse side buttons (XBUTTON1 = 3 Back, XBUTTON2 = 4 Forward) + Electron IPC + Keyboard shortcuts
+  useEffect(() => {
+    const onMouseDown = (e: MouseEvent) => {
+      if (e.button === 3 || e.button === 4) {
+        e.preventDefault();
+      }
+    };
+    const onMouseUp = (e: MouseEvent) => {
+      if (e.button === 3) {
+        e.preventDefault();
+        navigateHistory("back", "dom-mouse");
+      } else if (e.button === 4) {
+        e.preventDefault();
+        navigateHistory("forward", "dom-mouse");
+      }
+    };
+    const onAuxClick = (e: MouseEvent) => {
+      if (e.button === 3 || e.button === 4) {
+        e.preventDefault();
+      }
+    };
+    const onKeyNav = (e: KeyboardEvent) => {
+      if (e.repeat) return;
+      const isMac = /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
+      const isBack =
+        e.key === "BrowserBack" ||
+        (!isMac && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key === "ArrowLeft") ||
+        (isMac && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && e.key === "[");
+      const isForward =
+        e.key === "BrowserForward" ||
+        (!isMac && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key === "ArrowRight") ||
+        (isMac && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && e.key === "]");
+      if (isBack || isForward) {
+        e.preventDefault();
+        navigateHistory(isBack ? "back" : "forward", "dom-keyboard");
+      }
+    };
+
+    window.addEventListener("mousedown", onMouseDown, true);
+    window.addEventListener("mouseup", onMouseUp, true);
+    window.addEventListener("auxclick", onAuxClick, true);
+    window.addEventListener("keydown", onKeyNav);
+    const unsubIpc = window.dashbear?.onHistoryNavigate?.(payload => {
+      if (payload?.direction === "back" || payload?.direction === "forward") {
+        navigateHistory(payload.direction, payload.source ?? "ipc-app-command");
+      }
+    });
+
+    return () => {
+      window.removeEventListener("mousedown", onMouseDown, true);
+      window.removeEventListener("mouseup", onMouseUp, true);
+      window.removeEventListener("auxclick", onAuxClick, true);
+      window.removeEventListener("keydown", onKeyNav);
+      unsubIpc?.();
+    };
+  }, [navigateHistory]);
+
+  const openGlobalView = useCallback(
+    (view: GlobalViewId) => {
+      setGlobalView(view);
+      commitHistory(buildGlobalLocation(view), "push");
+    },
+    [buildGlobalLocation, commitHistory],
+  );
+
+  const selectTopic = useCallback((topicId: string, moduleOverride?: TopicModuleId) => {
+    const existing = sessionsRef.current[topicId];
+    const targetModule: TopicModuleId = moduleOverride ?? existing?.activeModule ?? "overview";
+    if (targetModule.startsWith("plugin:")) {
+      touchPluginFrame(topicId, targetModule.slice("plugin:".length));
+    }
+    setActiveTopicId(topicId);
+    setGlobalView(null);
+    setSessions(prev => {
+      const current = prev[topicId];
+      if (current) {
+        return {
+          ...prev,
+          [topicId]: {
+            ...current,
+            activeModule: targetModule,
+            refreshToken: current.refreshToken + 1,
+            lastActiveAt: Date.now(),
+          },
+        };
+      }
+      const created = defaultSession(topicId);
+      created.activeModule = targetModule;
+      return { ...prev, [topicId]: created };
+    });
+    setAliveTopicIds(prev => {
+      const without = prev.filter(id => id !== topicId);
+      return [topicId, ...without].slice(0, MAX_ALIVE_TOPICS);
+    });
+    // 点一个课题开一个页签：已打开则只激活，不重复开、不改顺序。
+    setOpenTabIds(prev => openTab({ open: prev, active: null }, topicId).open);
+    commitHistory(buildTopicLocation(topicId, targetModule), "push");
+  }, [buildTopicLocation, commitHistory, touchPluginFrame]);
+
+  const recordTopicLocation = useCallback(
+    (
+      topicId: string,
+      module: TopicModuleId,
+      sub?: {
+        tasks?: TasksSubRoute;
+        filePath?: string;
+        git?: GitSubRoute;
+        pluginState?: Record<string, unknown>;
+      },
+      mode: "push" | "replace" = "push",
+    ) => {
+      const loc = buildTopicLocation(topicId, module, sub);
+      // Hidden Keep-Alive slots/modules may finish background refreshes; only mutate active history for the visible view.
+      const isVisibleTopic = !globalViewRef.current && activeTopicIdRef.current === topicId;
+      if (!isVisibleTopic) return;
+      if (mode === "replace") {
+        const currentMod = sessionsRef.current[topicId]?.activeModule ?? "overview";
+        if (currentMod !== module) return;
+      }
+      commitHistory(loc, mode);
+    },
+    [buildTopicLocation, commitHistory],
+  );
+
+  /** 插件上报导航现场：写入统一历史栈与现场缓存。 */
+  const handlePluginNavigate = useCallback(
+    (
+      topicId: string,
+      pluginId: string,
+      state: Record<string, unknown>,
+      mode: "push" | "replace",
+    ) => {
+      pluginStateCacheRef.current.set(topicId + "::" + pluginId, state);
+      recordTopicLocation(topicId, `plugin:${pluginId}`, { pluginState: state }, mode);
+    },
+    [recordTopicLocation],
+  );
+
+  const recordGlobalSub = useCallback(
+    (
+      view: GlobalViewId,
+      sub: {
+        guidance?: GuidanceSubRoute;
+        tools?: ToolsSubRoute;
+      },
+      mode: "push" | "replace" = "push",
+    ) => {
+      const loc = buildGlobalLocation(view, sub);
+      if (globalViewRef.current !== view) return;
+      commitHistory(loc, mode);
+    },
+    [buildGlobalLocation, commitHistory],
+  );
+
+  const applyTopics = useCallback((list: TopicRecord[]) => {
+    setTopics(list);
+
+    const validIds: string[] = list.map((t: TopicRecord) => t.id);
+
+    if (!tabsRestoredRef.current) {
+      // 课题列表为空（内核尚未就绪）时先不恢复，等拿到真实列表再读持久化，避免清空已保存的页签。
+      if (list.length === 0) return;
+
+      let restored: TopicTabsState | null = null;
+      const rawTabs = window.localStorage.getItem(TOPIC_TABS_STORAGE_KEY);
+      if (rawTabs !== null) {
+        try {
+          restored = parseTabsState(JSON.parse(rawTabs), validIds);
+        } catch {
+          restored = null;
+        }
+      }
+      if (restored === null) {
+        // 一次性迁移：旧版只记「上次打开的课题」，把它当作唯一已打开的页签。
+        const legacy = window.localStorage.getItem(LEGACY_LAST_TOPIC_KEY);
+        restored =
+          legacy !== null && validIds.includes(legacy)
+            ? { open: [legacy], active: legacy }
+            : emptyTabsState();
+      }
+
+      let pinned: string[] = [];
+      const rawPinned = window.localStorage.getItem(PINNED_TOPICS_STORAGE_KEY);
+      if (rawPinned !== null) {
+        try {
+          pinned = parsePinnedTopics(JSON.parse(rawPinned), validIds);
+        } catch {
+          pinned = [];
+        }
+      }
+
+      tabsRestoredRef.current = true;
+      setOpenTabIds(restored.open);
+      setPinnedTopicIds(pinned);
+      setActiveTopicId(restored.active);
+      const target = restored.active;
+      if (target) {
+        setSessions(prev => (prev[target] ? prev : { ...prev, [target]: defaultSession(target) }));
+        setAliveTopicIds(prev => [target, ...prev.filter(id => id !== target)].slice(0, MAX_ALIVE_TOPICS));
+        if (historyRef.current.entries.length === 0 && !globalViewRef.current) {
+          const mod = sessionsRef.current[target]?.activeModule ?? "overview";
+          commitHistory(buildTopicLocation(target, mod), "replace");
+        }
+      }
+      return;
+    }
+
+    // 之后的刷新只剔除已不存在的课题，不改页签顺序、当前页签与置顶。
+    const reconciled = reconcileTabs(
+      { open: openTabIdsRef.current, active: activeTopicIdRef.current },
+      validIds,
+    );
+    if (reconciled.open.length !== openTabIdsRef.current.length) setOpenTabIds(reconciled.open);
+    if (reconciled.active !== activeTopicIdRef.current) setActiveTopicId(reconciled.active);
+    setPinnedTopicIds(prev => {
+      const valid = new Set(validIds);
+      return prev.some(id => !valid.has(id)) ? prev.filter(id => valid.has(id)) : prev;
+    });
+  }, [buildTopicLocation, commitHistory]);
+
+  const refreshTopics = useMemo(
+    () => createTopicRefresh(() => window.dashbear.listTopics(), applyTopics),
+    [applyTopics],
+  );
+  const refreshPlugins = useCallback(() => {
+    void window.dashbear.listPlugins().then(list => {
+      if (Array.isArray(list)) setPlugins(list);
+    }, () => {});
+  }, []);
+  const refreshTopicsAndPlugins = useCallback(() => {
+    refreshPlugins();
+    return refreshTopics(true);
+  }, [refreshPlugins, refreshTopics]);
+
+  const showingAll = !globalView && !activeTopicId;
+  const stateReady = managerState !== null;
+  useEffect(() => {
+    if (showingAll && stateReady) return watchAllTopics(refreshTopics);
+  }, [showingAll, stateReady, refreshTopics]);
+
+  useEffect(() => {
+    let alive = true;
+    let initialized = false;
+    const receive = (next: ManagerState) => {
+      setManagerState(next);
+      if (!initialized || next.kernel.state === "running") {
+        refreshPlugins();
+        // Initial entry is handled by watchAllTopics when the manager becomes ready.
+        if (initialized || globalViewRef.current || activeTopicIdRef.current) void refreshTopics();
+      }
+      initialized = true;
+    };
+    void window.dashbear.getState().then(s => {
+      if (alive && !initialized) receive(s);
+    });
+    const unsubscribe = window.dashbear.onState(receive);
+    return () => {
+      alive = false;
+      unsubscribe();
+    };
+  }, [refreshPlugins, refreshTopics]);
+
+  const activeTopic = useMemo(
+    () => topics.find(t => t.id === activeTopicId) ?? null,
+    [topics, activeTopicId],
+  );
+
+  const activeSession = activeTopicId ? (sessions[activeTopicId] ?? defaultSession(activeTopicId)) : null;
+
+  const updateTopicSession = useCallback((topicId: string, patch: Partial<TopicWorkspaceSession>) => {
+    setSessions(prev => ({
+      ...prev,
+      [topicId]: {
+        ...(prev[topicId] ?? defaultSession(topicId)),
+        ...patch,
+        lastActiveAt: Date.now(),
+      },
+    }));
+  }, []);
+
+  const handleSelectModule = (moduleId: TopicModuleId) => {
+    if (!activeTopicId) return;
+    setGlobalView(null);
+    if (moduleId.startsWith("plugin:")) {
+      touchPluginFrame(activeTopicId, moduleId.slice("plugin:".length));
+    }
+    updateTopicSession(activeTopicId, { activeModule: moduleId });
+    commitHistory(buildTopicLocation(activeTopicId, moduleId), "push");
+  };
+
+  /**
+   * 管理台「新建课题」：经 user-ui 身份调用内核 research_create_topic，
+   * 成功后刷新课题列表并直接打开新课题页签，让用户立刻看到登记结果。
+   */
+  const handleCreateTopic = useCallback(
+    async (request: {
+      title: string;
+      goal: string;
+      workspaceRoot: string;
+      idempotencyKey: string;
+    }) => {
+      const created = await window.dashbear.createTopic(request);
+      const topic = created?.topic;
+      if (topic === undefined) throw new Error("内核未返回课题记录");
+      await refreshTopics(true);
+      showToast(created.reused ? `已打开已有课题「${topic.title}」，原有信息保持不变` : `已登记课题：${topic.title}`);
+      selectTopic(topic.id);
+      return topic;
+    },
+    [refreshTopics, selectTopic, showToast],
+  );
+  const handleTopicDeleted = (deletedId: string) => {
+    forgetEditors(deletedId);
+    setOpenTabIds(prev => prev.filter(id => id !== deletedId));
+    setPinnedTopicIds(prev => prev.filter(id => id !== deletedId));
+    setAliveTopicIds(prev => prev.filter(id => id !== deletedId));
+    setSessions(prev => {
+      const next = { ...prev };
+      delete next[deletedId];
+      return next;
+    });
+    const pruned = pruneHistory(
+      historyRef.current,
+      entry => entry.kind !== "topic" || entry.topicId !== deletedId,
+    );
+    historyRef.current = pruned;
+    setHistoryState(pruned);
+    setTopics(prev => prev.filter(topic => topic.id !== deletedId));
+    setActiveTopicId(null);
+  };
+
+  /** 点击页签：已是当前页签时不做任何事（与 VSCode 一致），否则激活它。 */
+  const activateTopicTab = useCallback(
+    (topicId: string) => {
+      if (activeTopicIdRef.current === topicId && !globalViewRef.current) return;
+      selectTopic(topicId);
+    },
+    [selectTopic],
+  );
+
+  /** 关闭页签：丢弃该课题的浏览现场；若是当前页签则激活相邻页签，全部关闭后回到全部课题页面。 */
+  const closeTopicTab = useCallback(
+    (topicId: string) => {
+      const current: TopicTabsState = { open: openTabIdsRef.current, active: activeTopicIdRef.current };
+      if (!current.open.includes(topicId)) return;
+      if (!canCloseEditors(topicId)) return;
+      forgetEditors(topicId);
+      const next = closeTab(current, topicId);
+      const wasActive = current.active === topicId;
+
+      setOpenTabIds(next.open);
+      setAliveTopicIds(prev => prev.filter(id => id !== topicId));
+      setSessions(prev => {
+        const rest = { ...prev };
+        delete rest[topicId];
+        return rest;
+      });
+      for (const key of [...pluginStateCacheRef.current.keys()]) {
+        if (key.startsWith(topicId + "::")) pluginStateCacheRef.current.delete(key);
+      }
+      setAlivePluginKeys(prev => prev.filter(key => !key.startsWith(topicId + "::")));
+      const pruned = pruneHistory(
+        historyRef.current,
+        entry => entry.kind !== "topic" || entry.topicId !== topicId,
+      );
+      historyRef.current = pruned;
+      setHistoryState(pruned);
+
+      if (!wasActive) return;
+      setGlobalView(null);
+      if (next.active === null) {
+        setActiveTopicId(null);
+        return;
+      }
+      const neighbor = next.active;
+      setActiveTopicId(neighbor);
+      setSessions(prev => (prev[neighbor] ? prev : { ...prev, [neighbor]: defaultSession(neighbor) }));
+      setAliveTopicIds(prev => [neighbor, ...prev.filter(id => id !== neighbor)].slice(0, MAX_ALIVE_TOPICS));
+      commitHistory(
+        buildTopicLocation(neighbor, sessionsRef.current[neighbor]?.activeModule ?? "overview"),
+        "push",
+      );
+    },
+    [buildTopicLocation, commitHistory],
+  );
+
+  /** 拖拽页签改变顺序（不改变当前页签）。 */
+  const moveTopicTab = useCallback((fromIndex: number, toIndex: number) => {
+    setOpenTabIds(prev => moveTab({ open: prev, active: activeTopicIdRef.current }, fromIndex, toIndex).open);
+  }, []);
+
+  /** 打开「全部课题」页面：不关闭任何已打开的页签，只切走当前视图。 */
+  const openAllTopicsPage = useCallback(() => {
+    if (showingAll) void refreshTopics(true);
+    setGlobalView(null);
+    setActiveTopicId(null);
+  }, [showingAll, refreshTopics]);
+
+  const toggleTopicPin = useCallback((topicId: string) => {
+    setPinnedTopicIds(prev => togglePinned(prev, topicId));
+  }, []);
+
+  // 页签与置顶状态持久化：下次启动原样恢复（恢复完成前不写，避免覆盖尚未读取的记录）。
+  useEffect(() => {
+    if (!tabsRestoredRef.current) return;
+    const active = activeTopicId !== null && openTabIds.includes(activeTopicId) ? activeTopicId : null;
+    window.localStorage.setItem(TOPIC_TABS_STORAGE_KEY, serializeTabsState({ open: openTabIds, active }));
+  }, [openTabIds, activeTopicId]);
+
+  useEffect(() => {
+    if (!tabsRestoredRef.current) return;
+    window.localStorage.setItem(PINNED_TOPICS_STORAGE_KEY, JSON.stringify(pinnedTopicIds));
+  }, [pinnedTopicIds]);
+
+  const canHistoryBack = useMemo(
+    () => canGoBack(historyState, isLocationValid),
+    [historyState, topics, plugins, isLocationValid],
+  );
+  const canHistoryForward = useMemo(
+    () => canGoForward(historyState, isLocationValid),
+    [historyState, topics, plugins, isLocationValid],
+  );
+  const isMacPlatform = useMemo(
+    () => /Mac|iPhone|iPad|iPod/i.test(navigator.platform),
+    [],
+  );
+
+  const enabledPlugins = useMemo(() => plugins.filter(p => p.enabled), [plugins]);
+  /** 独立主页仅在对应插件的上下文与插件管理中提供，全局导航不生成插件直达项。 */
+  const standalonePlugins = useMemo(
+    () => enabledPlugins.filter(p => Boolean(p.manifest.standalone)),
+    [enabledPlugins],
+  );
+  /** 当前模块是否为某个声明了独立主页的插件。 */
+  const activeStandalonePlugin = useMemo(() => {
+    if (globalView) return null;
+    const moduleId = activeSession?.activeModule;
+    if (!moduleId || !moduleId.startsWith("plugin:")) return null;
+    const pluginId = moduleId.slice("plugin:".length);
+    return standalonePlugins.find(p => p.manifest.id === pluginId) ?? null;
+  }, [globalView, activeSession?.activeModule, standalonePlugins]);
+  const [openingStandaloneId, setOpeningStandaloneId] = useState<string | null>(null);
+
+  const handleOpenPluginStandalone = useCallback(
+    async (pluginId: string, workspaceRoot?: string) => {
+      if (openingStandaloneId) return;
+      setOpeningStandaloneId(pluginId);
+      try {
+        const res = await window.dashbear.openPluginStandalone({
+          pluginId,
+          workspaceRoot: workspaceRoot ?? activeTopic?.workspaceRoot,
+        });
+        const plugin = plugins.find(p => p.manifest.id === pluginId);
+        const label =
+          plugin?.manifest.standalone?.label ?? plugin?.manifest.standaloneName ?? pluginId;
+        showToast(
+          res.started
+            ? `已启动并打开 ${label}（${res.uiUrl}）`
+            : `已在浏览器打开 ${label}（${res.uiUrl}）`,
+        );
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : String(error), true);
+      } finally {
+        setOpeningStandaloneId(null);
+      }
+    },
+    [openingStandaloneId, activeTopic?.workspaceRoot, plugins, showToast],
+  );
+
+  /** 顶部页签栏：固定「全部课题」入口 + 已打开的课题页签（按用户拖拽后的顺序）。 */
+  const openTabs = useMemo(
+    () =>
+      openTabIds
+        .map(id => topics.find(t => t.id === id))
+        .filter((t): t is TopicRecord => Boolean(t)),
+    [openTabIds, topics],
+  );
+
+  const filteredSwitcherTopics = useMemo(() => {
+    const q = switcherQuery.trim().toLowerCase();
+    if (!q) return topics;
+    return topics.filter(
+      t =>
+        t.title.toLowerCase().includes(q) ||
+        t.goal.toLowerCase().includes(q) ||
+        t.workspaceRoot.toLowerCase().includes(q),
+    );
+  }, [topics, switcherQuery]);
+
+  const kernelState = managerState?.kernel?.state ?? "stopped";
+  const resolvedDark = theme === "dark" || (theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  /** 下发给插件 iframe 的主题与强调色（首帧 URL 与 init 消息共用同一份值）。 */
+  const resolvedTheme: "light" | "dark" = theme === "system" ? (resolvedDark ? "dark" : "light") : theme;
+  const resolvedAccent: string = accent;
+
+  const globalTitle = globalView ? globalViewTitles[globalView] : null;
+
+  const [showFeedback, setShowFeedback] = useState(false);
+  return (
+    <div className="db-shell">
+      {/* ===== Left Pure Fixed Dual-Zone Sidebar (rgb(250,250,250)) ===== */}
+      <aside
+        className={`db-sidebar ${sidebarCollapsed ? "is-collapsed" : ""} ${isResizingSide ? "is-resizing" : ""}`}
+        style={{ width: sidebarWidth }}
+        data-testid="sidebar"
+      >
+        <div className="db-sidebar-brand">
+          <div className="db-brand-left">
+            <BrandMark size={27} />
+            <span>DashBear</span>
+          </div>
+          <div className="db-brand-actions">
+            <button
+              type="button"
+              className="db-icon-btn"
+              data-testid="topic-switcher-trigger"
+              onClick={() => { setSwitcherOpen(true); setSwitcherQuery(""); }}
+              title="搜索切换课题 (Ctrl+K)"
+            >
+              <SearchIcon size={15} />
+            </button>
+            <button
+              type="button"
+              className="db-icon-btn"
+              data-testid="toggle-sidebar-btn"
+              onClick={() => setSidebarCollapsed(true)}
+              title="折叠侧栏"
+            >
+              <SidebarToggleIcon size={15} />
+            </button>
+          </div>
+        </div>
+
+        <div className="db-sidebar-scroll">
+          <div data-testid="sidebar-global-nav" className="db-global-nav">
+            {globalNavGroups.map(group => (
+              <div key={group[0][0]} className="db-global-group">
+                {group.map(([id, Icon]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className={`db-nav-item ${globalView === id ? "is-active" : ""}`}
+                    data-nav-global={id}
+                    onClick={() => {
+                      if (id === "agents") setAgentTarget("");
+                      openGlobalView(id);
+                    }}
+                  >
+                    <span className="db-nav-item-left">
+                      <span className="db-nav-icon"><Icon size={15} /></span>
+                      <span className="db-nav-item-label">{globalViewTitles[id]}</span>
+                    </span>
+                    {id === "kernel" && <span className={`db-dot is-${kernelState}`} />}
+                  </button>
+                ))}
+              </div>
+            ))}
+          </div>
+
+          <div className="db-side-divider" />
+
+          <div data-testid="sidebar-workspace-nav">
+            {enabledPlugins.length > 0 && (
+              <>
+                <div className="db-nav-group-head">
+                  <span className="db-nav-group-label">扩展模块</span>
+                </div>
+                {enabledPlugins.map(p => {
+                  const modId: TopicModuleId = `plugin:${p.manifest.id}`;
+                  return (
+                    <button
+                      key={p.manifest.id}
+                      type="button"
+                      className={`db-nav-item ${!globalView && activeSession?.activeModule === modId ? "is-active" : ""}`}
+                      data-nav-module={modId}
+                      disabled={!activeTopic}
+                      onClick={() => handleSelectModule(modId)}
+                    >
+                      <span className="db-nav-item-left">
+                        <span className="db-nav-icon"><LibraryIcon size={15} /></span>
+                        <span className="db-nav-item-label">{p.manifest.displayName}</span>
+                      </span>
+                      <span className="db-nav-badge">{p.manifest.standaloneName}</span>
+                    </button>
+                  );
+                })}
+              </>
+            )}
+            <div className="db-nav-group-head" style={{ marginTop: enabledPlugins.length ? 8 : 0 }}>
+              <span className="db-nav-group-label">课题</span>
+            </div>
+            {[
+              { id: "overview" as TopicModuleId, label: "概览", icon: <OverviewIcon size={15} /> },
+              { id: "tasks" as TopicModuleId, label: "任务", icon: <ListChecksIcon size={15} /> },
+              { id: "files" as TopicModuleId, label: "文件", icon: <FolderIcon size={15} /> },
+              { id: "git" as TopicModuleId, label: "Git", icon: <GitBranchIcon size={15} /> },
+            ].map(item => (
+              <button
+                key={item.id}
+                type="button"
+                className={`db-nav-item ${!globalView && activeSession?.activeModule === item.id ? "is-active" : ""}`}
+                data-nav-module={item.id}
+                disabled={!activeTopic}
+                onClick={() => handleSelectModule(item.id)}
+              >
+                <span className="db-nav-item-left">
+                  <span className="db-nav-icon">{item.icon}</span>
+                  <span className="db-nav-item-label">{item.label}</span>
+                </span>
+              </button>
+            ))}
+            {activeTopic ? (
+              <React.Suspense fallback={<button className="db-nav-item" disabled>会话</button>}>
+                <Sessions
+                  key={activeTopic.id}
+                  topic={activeTopic}
+                  active={!globalView && activeSession?.activeModule === "sessions"}
+                  stage={sessionStage}
+                  refreshToken={activeSession?.refreshToken ?? 0}
+                  activate={() => handleSelectModule("sessions")}
+                  configure={agent => { setAgentTarget(agent); openGlobalView("agents"); }}
+                  notify={showToast}
+                />
+              </React.Suspense>
+            ) : (
+              <button className="db-nav-item" disabled data-nav-module="sessions">
+                <span className="db-nav-item-left"><TerminalIcon size={15} />会话</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Bottom Compact Footer */}
+        <div className="db-sidebar-footer">
+          <button
+            type="button"
+            className="db-footer-status"
+            data-testid="kernel-status-pill"
+            onClick={() => openGlobalView("kernel")}
+            title="内核服务状态"
+          >
+            <span className={`db-dot is-${kernelState}`} />
+            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {kernelState === "running"
+                ? `运行中 :${managerState?.config?.port ?? 37621}`
+                : kernelState === "starting"
+                  ? "启动中..."
+                  : kernelState === "error"
+                    ? "内核异常"
+                    : "已停止"}
+            </span>
+          </button>
+
+          <div className="db-footer-actions">
+            <button
+              type="button"
+              className="db-icon-btn"
+              data-testid="topbar-theme-toggle"
+              onClick={() => setTheme(resolvedDark ? "light" : "dark")}
+              title={resolvedDark ? "切换浅色主题" : "切换深色主题"}
+            >
+              {resolvedDark ? <SunIcon size={15} /> : <MoonIcon size={15} />}
+            </button>
+            <button
+              type="button"
+              className={`db-icon-btn ${globalView === "appearance" ? "active" : ""}`}
+              data-nav-global="appearance"
+              onClick={() => openGlobalView("appearance")}
+              title="外观与通用设置"
+            >
+              <SettingsIcon size={15} />
+            </button>
+          </div>
+        </div>
+
+        <div
+          className={`db-side-edge ${isResizingSide ? "is-dragging" : ""}`}
+          data-testid="sidebar-resizer"
+          onMouseDown={beginSideResize}
+          title="拖拽调整侧栏宽度"
+        />
+      </aside>
+
+      {/* ===== Right Pure-White Content Canvas with Top Topic Tab Strip ===== */}
+      <main className="db-main">
+        <header className="db-topbar" data-testid="top-topic-bar">
+          <div className="db-topbar-left" style={{ flex: 1 }}>
+            {sidebarCollapsed && (
+              <button
+                type="button"
+                className="db-icon-btn"
+                onClick={() => setSidebarCollapsed(false)}
+                title="展开侧栏"
+              >
+                <SidebarToggleIcon size={15} />
+              </button>
+            )}
+
+            {/* Browser-style Back / Forward Navigation Controls */}
+            <div className="db-nav-history" data-testid="history-nav-controls">
+              <button
+                type="button"
+                className="db-icon-btn"
+                data-testid="nav-history-back"
+                disabled={!canHistoryBack}
+                onClick={() => navigateHistory("back", "button")}
+                title={isMacPlatform ? "后退（鼠标侧键 / Cmd+[）" : "后退（鼠标侧键 / Alt+←）"}
+                aria-label="后退"
+              >
+                <ArrowLeftIcon size={15} />
+              </button>
+              <button
+                type="button"
+                className="db-icon-btn"
+                data-testid="nav-history-forward"
+                disabled={!canHistoryForward}
+                onClick={() => navigateHistory("forward", "button")}
+                title={isMacPlatform ? "前进（鼠标侧键 / Cmd+]）" : "前进（鼠标侧键 / Alt+→）"}
+                aria-label="前进"
+              >
+                <ArrowRightIcon size={15} />
+              </button>
+            </div>
+
+            {/* VSCode 式课题页签栏：固定「全部课题」入口 + 已打开课题页签（可关闭、可拖拽排序） */}
+            <div className="db-tabstrip" data-testid="topic-tabs-strip">
+              <button
+                type="button"
+                className={`db-tab db-tab-home ${!globalView && !activeTopicId ? "is-active" : ""}`}
+                data-testid="all-topics-entry"
+                onClick={openAllTopicsPage}
+                title="全部课题"
+              >
+                <GridIcon size={14} />
+                <span className="db-tab-label">全部课题</span>
+                <span className="db-tab-count">{topics.length}</span>
+              </button>
+
+              {openTabs.map((t, index) => {
+                const isActiveTab = !globalView && activeTopicId === t.id;
+                const isPinned = pinnedTopicIds.includes(t.id);
+                return (
+                  <div
+                    key={t.id}
+                    className={`db-tab ${isActiveTab ? "is-active" : ""} ${dragOverIndex === index ? "is-drag-over" : ""}`}
+                    data-topic-tab={t.id}
+                    draggable
+                    onDragStart={e => {
+                      dragIndexRef.current = index;
+                      e.dataTransfer.effectAllowed = "move";
+                      e.dataTransfer.setData("text/plain", t.id);
+                    }}
+                    onDragOver={e => {
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = "move";
+                      if (dragOverIndex !== index) setDragOverIndex(index);
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverIndex === index) setDragOverIndex(null);
+                    }}
+                    onDrop={e => {
+                      e.preventDefault();
+                      const from = dragIndexRef.current;
+                      dragIndexRef.current = null;
+                      setDragOverIndex(null);
+                      if (from !== null && from !== index) moveTopicTab(from, index);
+                    }}
+                    onDragEnd={() => {
+                      dragIndexRef.current = null;
+                      setDragOverIndex(null);
+                    }}
+                    onAuxClick={e => {
+                      if (e.button !== 1) return;
+                      e.preventDefault();
+                      closeTopicTab(t.id);
+                    }}
+                    title={t.title}
+                  >
+                    <button
+                      type="button"
+                      className="db-tab-main"
+                      onClick={() => activateTopicTab(t.id)}
+                      title={`切换到课题：${t.title}`}
+                    >
+                      <FolderIcon size={14} />
+                      <span className="db-tab-label">{t.title}</span>
+                      {isPinned && <PinIcon size={11} className="db-tab-pin" />}
+                    </button>
+                    <button
+                      type="button"
+                      className="db-tab-close"
+                      data-testid={`topic-tab-close-${t.id}`}
+                      onClick={e => {
+                        e.stopPropagation();
+                        closeTopicTab(t.id);
+                      }}
+                      title="关闭页签"
+                      aria-label={`关闭 ${t.title}`}
+                    >
+                      <CloseIcon size={12} />
+                    </button>
+                  </div>
+                );
+              })}
+
+              {globalTitle && (
+                <span className="db-pill" style={{ marginLeft: 4 }}>
+                  {globalTitle}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="db-topbar-right">
+            <button type="button" className="db-btn db-btn-ghost" title="问题反馈"
+              data-testid="feedback-open" onClick={() => setShowFeedback(true)}>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                strokeWidth="1.7" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
+                <path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-9l-6 4v-4a2 2 0 0 1-1-2V6a2 2 0 0 1 2-2Z" />
+                <path d="M8 9h8m-8 4h5" />
+              </svg>
+              <span>问题反馈</span>
+            </button>
+            {!globalView && activeStandalonePlugin && (
+              <button
+                type="button"
+                className="db-btn"
+                data-testid={"topbar-open-standalone-" + activeStandalonePlugin.manifest.id}
+                disabled={openingStandaloneId !== null}
+                onClick={() => void handleOpenPluginStandalone(activeStandalonePlugin.manifest.id)}
+                title={
+                  "在独立浏览器窗口打开 " +
+                  (activeStandalonePlugin.manifest.standaloneName ||
+                    activeStandalonePlugin.manifest.displayName) +
+                  " 主页"
+                }
+              >
+                <ExternalLinkIcon size={13} />
+                <span>
+                  {openingStandaloneId === activeStandalonePlugin.manifest.id
+                    ? "启动中..."
+                    : "打开 " +
+                      (activeStandalonePlugin.manifest.standaloneName ||
+                        activeStandalonePlugin.manifest.displayName) +
+                      " 主页"}
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="db-btn db-btn-ghost"
+              onClick={() => {
+                if (activeTopic && !globalView && activeSession) {
+                  updateTopicSession(activeTopic.id, { refreshToken: activeSession.refreshToken + 1 });
+                }
+                void refreshTopicsAndPlugins();
+              }}
+              title="刷新数据"
+            >
+              <RefreshIcon size={14} />
+              <span>刷新</span>
+            </button>
+          </div>
+        </header>
+
+        <div className="db-stage">
+          <RenderErrorBoundary>
+            {/* Keep-Alive LRU Topic Workspace Pool */}
+            {aliveTopicIds.map(tid => {
+              const topic = topics.find(t => t.id === tid);
+              if (!topic) return null;
+              const session = sessions[tid] ?? defaultSession(tid);
+              const isVisible = !globalView && activeTopicId === tid;
+              return (
+                <TopicWorkspaceSlot
+                  key={tid}
+                  sessionStageRef={setSessionStage}
+                  topic={topic}
+                  session={session}
+                  visible={isVisible}
+                  plugins={plugins}
+                  navApply={navApply}
+                  onUpdateSession={patch => updateTopicSession(tid, patch)}
+                  onNavigateTopicLocation={(module, sub, mode) => recordTopicLocation(tid, module, sub, mode)}
+                  onTopicDeleted={handleTopicDeleted}
+                  onToast={showToast}
+                  alivePluginKeys={alivePluginKeys}
+                  pluginsRevision={pluginsRevision}
+                  resolvedTheme={resolvedTheme}
+                  resolvedAccent={resolvedAccent}
+                  getPluginState={getPluginState}
+                  onPluginNavigate={handlePluginNavigate}
+                  onPluginStateSnapshot={handlePluginStateSnapshot}
+                  onHistoryTrigger={handlePluginHistoryTrigger}
+                  onShortcut={handlePluginShortcut}
+                />
+              );
+            })}
+
+            {!globalView && !activeTopicId && (
+              <AllTopicsView
+                topics={topics}
+                pinnedTopicIds={pinnedTopicIds}
+                openTabIds={openTabIds}
+                activeTopicId={activeTopicId}
+                onOpenTopic={topicId => selectTopic(topicId)}
+                onTogglePin={toggleTopicPin}
+                onRefresh={() => void refreshTopics(true)}
+                onOpenMcp={() => openGlobalView("mcp")}
+                onCreateTopic={handleCreateTopic}
+              />
+            )}
+
+            {globalView === "guidance" && (
+              <GuidanceView
+                navRequest={
+                  navApply && navApply.location.kind === "global" && navApply.location.view === "guidance"
+                    ? { seq: navApply.seq, sub: navApply.location.guidance }
+                    : null
+                }
+                onNavChange={(sub, mode) => recordGlobalSub("guidance", { guidance: sub }, mode)}
+                onToast={showToast}
+              />
+            )}
+            {globalView === "agents" && (
+              <React.Suspense fallback={<div className="db-page-scroll">正在打开 {globalViewTitles.agents}…</div>}>
+                <AgentManager key={agentTarget} agent={agentTarget}/>
+              </React.Suspense>
+            )}
+            {globalView && globalView !== "guidance" && globalView !== "agents" && (
+              <SettingsView
+                state={managerState}
+                plugins={plugins}
+                section={globalView}
+                toolsNavRequest={
+                  navApply && navApply.location.kind === "global" && navApply.location.view === "tools"
+                    ? { seq: navApply.seq, sub: navApply.location.tools }
+                    : null
+                }
+                onToolsNavChange={(sub, mode) => recordGlobalSub("tools", { tools: sub }, mode)}
+                theme={theme}
+                accent={accent}
+                onThemeChange={setTheme}
+                onAccentChange={setAccent}
+                onPluginsUpdated={next => {
+                  setPlugins(next);
+                  setPluginsRevision(value => value + 1);
+                  void refreshTopicsAndPlugins();
+                }}
+                onStateUpdated={setManagerState}
+                onToast={showToast}
+              />
+            )}
+          </RenderErrorBoundary>
+        </div>
+      </main>
+
+      {showFeedback && (
+        <React.Suspense fallback={null}>
+          <Feedback close={() => setShowFeedback(false)} />
+        </React.Suspense>
+      )}
+      {/* ===== Topic Quick Switcher Modal (Ctrl+K / All Topics) ===== */}
+      {switcherOpen && (
+        <div className="db-modal-backdrop" onClick={() => setSwitcherOpen(false)}>
+          <div className="db-modal" data-testid="topic-switcher-modal" style={{ width: 540, maxWidth: "92vw" }} onClick={e => e.stopPropagation()}>
+            <div className="db-section-head">
+              <h3>全部课题（{topics.length}）</h3>
+              <button type="button" className="db-btn db-btn-ghost" onClick={() => setSwitcherOpen(false)}>Esc</button>
+            </div>
+            <input
+              ref={switcherInputRef}
+              className="db-input"
+              style={{ width: "100%" }}
+              data-testid="topic-switcher-search"
+              value={switcherQuery}
+              onChange={e => setSwitcherQuery(e.target.value)}
+              placeholder="搜索课题名称、目标或路径..."
+              onKeyDown={e => {
+                if (e.key === "Enter" && filteredSwitcherTopics[0]) {
+                  selectTopic(filteredSwitcherTopics[0].id);
+                  setSwitcherOpen(false);
+                }
+              }}
+            />
+            <div className="db-switcher-list">
+              {filteredSwitcherTopics.length === 0 ? (
+                <div className="db-empty"><span>没有匹配的课题。</span></div>
+              ) : (
+                filteredSwitcherTopics.map(t => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    className={`db-switcher-item ${t.id === activeTopicId ? "is-active" : ""}`}
+                    data-switch-topic={t.id}
+                    onClick={() => {
+                      selectTopic(t.id);
+                      setSwitcherOpen(false);
+                    }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 600, fontSize: 13 }}>{t.title}</div>
+                      <div style={{ fontSize: 11.5, fontFamily: "var(--db-font-mono)", color: "var(--db-ink-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {t.workspaceRoot}
+                      </div>
+                    </div>
+                    <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                      {aliveTopicIds.includes(t.id) && <span className="db-pill">状态驻留</span>}
+                      {t.id === activeTopicId && <span className="db-pill">当前</span>}
+                    </div>
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {toast && (
+        <div className={`db-toast ${toast.isError ? "is-error" : ""}`} data-testid="app-toast">
+          {toast.message}
+        </div>
+      )}
+    </div>
+  );
+};

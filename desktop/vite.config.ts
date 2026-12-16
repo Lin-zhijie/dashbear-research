@@ -1,0 +1,24 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import react from "@vitejs/plugin-react";
+import { defineConfig } from "vite";
+
+const desktopDir = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(desktopDir, "..");
+
+export default defineConfig({
+  root: path.resolve(desktopDir, "renderer-src"),
+  base: "./",
+  plugins: [react()],
+  resolve: {
+    alias: {
+      "@dashbear/plugin-sdk": path.resolve(repoRoot, "packages/plugin-sdk/src/index.ts"),
+      "@dashbear/ui-tokens": path.resolve(repoRoot, "packages/ui-tokens"),
+    },
+  },
+  build: {
+    outDir: path.resolve(desktopDir, "renderer-dist"),
+    emptyOutDir: true,
+    sourcemap: false,
+  },
+});

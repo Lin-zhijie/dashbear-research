@@ -1,0 +1,403 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { PluginDescriptor, TopicRecord } from "../types.js";
+import {
+  buildPluginAssetUrlBase,
+  buildPluginEmbedUrl,
+  isPluginBridgeMessage,
+  isPluginBridgeMethod,
+  PLUGIN_BRIDGE_PROTOCOL,
+  pluginStatesEqual,
+  type PluginBridgeInitPayload,
+  type PluginBridgeState,
+} from "../plugin-bridge-protocol.js";
+
+interface Props {
+  plugin: PluginDescriptor;
+  topic: TopicRecord;
+  /** 宿主当前解析后的主题（light/dark）。 */
+  theme: "light" | "dark";
+  /** 宿主当前强调色。 */
+  accent: string;
+  refreshToken: number;
+  /** 插件清单版本：路径或启用状态变更后递增，用于重新加载 iframe。 */
+  pluginsRevision?: number;
+  /** 该 iframe 是否允许驻留（跨课题全局 LRU 判定）。 */
+  alive: boolean;
+  /** 宿主历史栈回放的导航现场。 */
+  navRequest?: { seq: number; state?: PluginBridgeState } | null;
+  /** 被 LRU 淘汰后重新进入时用于恢复现场的缓存。 */
+  cachedState?: PluginBridgeState | undefined;
+  onPluginNavigate: (state: PluginBridgeState, mode: "push" | "replace") => void;
+  onPluginStateSnapshot: (state: PluginBridgeState) => void;
+  onHistoryTrigger: (
+    direction: "back" | "forward",
+    source: "dom-mouse" | "dom-keyboard",
+  ) => void;
+  onShortcut: (key: string) => void;
+  onOpenRun: (runId: string) => void;
+  onToast: (message: string, isError?: boolean) => void;
+}
+
+let instanceCounter = 0;
+
+function createInstanceId(pluginId: string): string {
+  instanceCounter += 1;
+  const random = Math.random().toString(36).slice(2, 10);
+  return pluginId + "-" + Date.now().toString(36) + "-" + instanceCounter + "-" + random;
+}
+
+/**
+ * 100% 通用的插件宿主视图。
+ *
+ * - 插件声明 manifest.ui.mode === "iframe" 时：用 <iframe> 承载插件自带 dist-ui/，
+ *   宿主与插件之间只通过 dashbear-plugin-bridge/v1 的 postMessage 协议通信；
+ * - 大核前端零插件源码依赖：不 import 任何插件包，也不认识任何具体插件 ID；
+ * - 未声明 UI 的纯工具型插件：展示内置兜底视图（名称、描述、已注册 MCP 工具、运行时依赖）。
+ */
+export const PluginHostView: React.FC<Props> = ({
+  plugin,
+  topic,
+  theme,
+  accent,
+  refreshToken,
+  pluginsRevision = 0,
+  alive,
+  navRequest,
+  cachedState,
+  onPluginNavigate,
+  onPluginStateSnapshot,
+  onHistoryTrigger,
+  onShortcut,
+  onOpenRun,
+  onToast,
+}) => {
+  const pluginId = plugin.manifest.id;
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const instanceIdRef = useRef<string>("");
+  if (instanceIdRef.current === "") {
+    instanceIdRef.current = createInstanceId(pluginId);
+  }
+  const instanceId = instanceIdRef.current;
+  const [ready, setReady] = useState(false);
+  const lastLocalStateRef = useRef<PluginBridgeState | undefined>(undefined);
+
+  const ui = plugin.manifest.ui;
+  const hasIframeUi = ui?.mode === "iframe" && typeof ui.entryHtml === "string";
+
+  const scope = useMemo(
+    () => ({
+      scopeId: topic.id,
+      workspaceRoot: topic.workspaceRoot,
+      displayName: topic.title,
+    }),
+    [topic.id, topic.workspaceRoot, topic.title],
+  );
+
+  const assetUrlBase = useMemo(
+    () => buildPluginAssetUrlBase(pluginId, topic.id),
+    [pluginId, topic.id],
+  );
+
+  const embedUrl = useMemo(() => {
+    if (!hasIframeUi || !ui) return "";
+    return buildPluginEmbedUrl({
+      pluginId,
+      entryHtml: ui.entryHtml,
+      instanceId,
+      theme,
+      accent,
+      embedQuery: ui.embedQuery,
+      reloadToken: pluginsRevision,
+    });
+  }, [hasIframeUi, ui, pluginId, instanceId, theme, accent, pluginsRevision]);
+
+  const postToPlugin = useCallback(
+    (message: Record<string, unknown>) => {
+      const target = iframeRef.current?.contentWindow;
+      if (!target) return;
+      // 自定义协议源无法可靠取 origin；入站消息一律用 event.source + instanceId 双重校验。
+      target.postMessage({ protocol: PLUGIN_BRIDGE_PROTOCOL, instanceId, ...message }, "*");
+    },
+    [instanceId],
+  );
+
+  const sendInit = useCallback(() => {
+    const payload: PluginBridgeInitPayload = {
+      scope,
+      theme,
+      accent,
+      title: topic.title,
+      refreshToken,
+      assetUrlBase,
+    };
+    const state = cachedState ?? navRequest?.state;
+    if (state !== undefined) {
+      payload.navRequest = { seq: navRequest?.seq ?? 0, state };
+    }
+    postToPlugin({ type: "init", payload });
+  }, [
+    scope,
+    theme,
+    accent,
+    topic.title,
+    refreshToken,
+    assetUrlBase,
+    cachedState,
+    navRequest,
+    postToPlugin,
+  ]);
+
+  const handleBridgeRequest = useCallback(
+    async (reqId: string, method: string, params: unknown): Promise<unknown> => {
+      if (!isPluginBridgeMethod(method)) {
+        throw new Error("宿主未实现的方法：" + method);
+      }
+      switch (method) {
+        case "invoke": {
+          const input = (params ?? {}) as { action?: string; payload?: unknown };
+          if (typeof input.action !== "string" || input.action.length === 0) {
+            throw new Error("invoke 缺少 action");
+          }
+          return window.dashbear.pluginInvoke({
+            pluginId,
+            topicId: topic.id,
+            action: input.action,
+            payload: input.payload,
+          });
+        }
+        case "fs.readText": {
+          const input = (params ?? {}) as { relativePath?: string };
+          const res = await window.dashbear.pluginFsRead({
+            pluginId,
+            topicId: topic.id,
+            relativePath: String(input.relativePath ?? ""),
+          });
+          return { ...res, relativePath: String(input.relativePath ?? "") };
+        }
+        case "fs.writeText": {
+          const input = (params ?? {}) as { relativePath?: string; content?: string };
+          return window.dashbear.pluginFsWrite({
+            pluginId,
+            topicId: topic.id,
+            relativePath: String(input.relativePath ?? ""),
+            content: String(input.content ?? ""),
+          });
+        }
+        case "fs.openInOs": {
+          const input = (params ?? {}) as { relativePath?: string };
+          await window.dashbear.pluginFsOpen({
+            pluginId,
+            topicId: topic.id,
+            relativePath: input.relativePath,
+          });
+          return { ok: true };
+        }
+        case "openExternalUrl": {
+          const input = (params ?? {}) as { url?: string };
+          await window.dashbear.openExternalUrl(String(input.url ?? ""));
+          return { ok: true };
+        }
+        case "ui.toast": {
+          const input = (params ?? {}) as { message?: string; level?: string };
+          onToast(String(input.message ?? ""), input.level === "error");
+          return { ok: true };
+        }
+        case "host.openRun": {
+          const input = (params ?? {}) as { runId?: string };
+          if (typeof input.runId === "string" && input.runId.length > 0) {
+            onOpenRun(input.runId);
+          }
+          return { ok: true };
+        }
+        default:
+          throw new Error("宿主未实现的方法：" + method);
+      }
+    },
+    [pluginId, topic.id, onOpenRun, onToast],
+  );
+
+  const handleBridgeEvent = useCallback(
+    (event: string, payload: unknown) => {
+      if (event === "nav-push") {
+        const input = (payload ?? {}) as { state?: PluginBridgeState; mode?: string };
+        const state = input.state ?? {};
+        lastLocalStateRef.current = state;
+        onPluginNavigate(state, input.mode === "replace" ? "replace" : "push");
+        return;
+      }
+      if (event === "state-snapshot") {
+        const input = (payload ?? {}) as { state?: PluginBridgeState };
+        const state = input.state ?? {};
+        lastLocalStateRef.current = state;
+        onPluginStateSnapshot(state);
+        return;
+      }
+      if (event === "history-trigger") {
+        const input = (payload ?? {}) as { direction?: string; source?: string };
+        const direction = input.direction === "forward" ? "forward" : "back";
+        const source = input.source === "dom-keyboard" ? "dom-keyboard" : "dom-mouse";
+        onHistoryTrigger(direction, source);
+        return;
+      }
+      if (event === "shortcut") {
+        const input = (payload ?? {}) as { key?: string };
+        if (typeof input.key === "string" && input.key.length > 0) {
+          onShortcut(input.key);
+        }
+      }
+    },
+    [onPluginNavigate, onPluginStateSnapshot, onHistoryTrigger, onShortcut],
+  );
+
+  useEffect(() => {
+    if (!alive) return;
+    const onMessage = (event: MessageEvent) => {
+      // 多课题 Keep-Alive 隔离：必须同时匹配来源窗口与 instanceId。
+      if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) return;
+      const message = event.data;
+      if (!isPluginBridgeMessage(message)) return;
+      if (message.instanceId !== instanceId) return;
+      if (message.type === "ready") {
+        setReady(true);
+        sendInit();
+        return;
+      }
+      if (message.type === "event") {
+        handleBridgeEvent(message.event, message.payload);
+        return;
+      }
+      if (message.type === "req") {
+        void handleBridgeRequest(message.reqId, message.method, message.params).then(
+          result => {
+            postToPlugin({ type: "res", reqId: message.reqId, ok: true, result });
+          },
+          error => {
+            postToPlugin({
+              type: "res",
+              reqId: message.reqId,
+              ok: false,
+              error: {
+                message: error instanceof Error ? error.message : String(error),
+              },
+            });
+          },
+        );
+      }
+    };
+    window.addEventListener("message", onMessage);
+    return () => {
+      window.removeEventListener("message", onMessage);
+    };
+  }, [alive, instanceId, sendInit, handleBridgeRequest, handleBridgeEvent, postToPlugin]);
+
+  // 主题 / 强调色 / 刷新令牌变化时同步给插件。
+  useEffect(() => {
+    if (!alive || !ready) return;
+    postToPlugin({ type: "event", event: "theme", payload: { theme, accent } });
+  }, [alive, ready, theme, accent, postToPlugin]);
+
+  useEffect(() => {
+    if (!alive || !ready) return;
+    postToPlugin({ type: "event", event: "refresh", payload: { refreshToken } });
+  }, [alive, ready, refreshToken, postToPlugin]);
+
+  // 宿主历史栈回放：把现场同步回插件（插件自己发起的导航不重复回放）。
+  useEffect(() => {
+    if (!alive || !ready || !navRequest) return;
+    const state = navRequest.state;
+    if (state === undefined) return;
+    if (pluginStatesEqual(state, lastLocalStateRef.current)) return;
+    lastLocalStateRef.current = state;
+    postToPlugin({
+      type: "event",
+      event: "nav-apply",
+      payload: { seq: navRequest.seq, state },
+    });
+  }, [alive, ready, navRequest, postToPlugin]);
+
+  if (!hasIframeUi) {
+    const tools = plugin.manifest.layer1?.tools ?? [];
+    return (
+      <div className="db-page-scroll" data-testid={"view-plugin-" + pluginId}>
+        <div className="db-page-header">
+          <div>
+            <h1>{plugin.manifest.displayName}</h1>
+            <p className="db-page-subtitle">{plugin.manifest.description}</p>
+          </div>
+        </div>
+        <div className="db-section-card">
+          <div className="db-section-head">
+            <h3>已注册 MCP 工具（{tools.length}）</h3>
+          </div>
+          {tools.length === 0 ? (
+            <div style={{ fontSize: 13, color: "var(--db-ink-muted)" }}>
+              该插件未声明 MCP 工具。
+            </div>
+          ) : (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+              {tools.map(name => (
+                <span key={name} className="db-pill">
+                  {name}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+        <div className="db-section-card">
+          <div className="db-section-head">
+            <h3>运行时依赖</h3>
+          </div>
+          {(plugin.runtime ?? []).length === 0 ? (
+            <div style={{ fontSize: 13, color: "var(--db-ink-muted)" }}>
+              该插件未声明外部运行时依赖。
+            </div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              {plugin.runtime.map(item => (
+                <div key={item.id} style={{ fontSize: 13 }}>
+                  <strong>{item.label}</strong>
+                  <span style={{ color: "var(--db-ink-muted)" }}>：{item.detail}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+        {plugin.loadError ? (
+          <div className="db-section-card">
+            <div className="db-section-head">
+              <h3>加载提示</h3>
+            </div>
+            <div style={{ fontSize: 13, color: "var(--db-ink-muted)" }}>
+              {plugin.loadError}
+            </div>
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="db-page-fixed"
+      data-testid={"view-plugin-" + pluginId}
+      data-plugin-host={pluginId}
+    >
+      {alive ? (
+        <iframe
+          ref={iframeRef}
+          className="db-plugin-iframe"
+          title={plugin.manifest.displayName}
+          src={embedUrl}
+          data-testid={"plugin-iframe-" + pluginId}
+          data-instance-id={instanceId}
+          allow="clipboard-read; clipboard-write"
+        />
+      ) : (
+        <div className="db-empty" style={{ marginTop: 64 }}>
+          <strong>{plugin.manifest.displayName}</strong>
+          <span>该插件视图已从内存中释放，重新进入即可恢复现场。</span>
+        </div>
+      )}
+    </div>
+  );
+};

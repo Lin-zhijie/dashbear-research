@@ -1,0 +1,939 @@
+import { installTools, installing, watchInstallation, type Installation } from "../desktop/renderer-src/views/tool-install.js";
+import { createRequire } from "node:module";
+import { createHash } from "node:crypto";
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { renderMarkdown } from "../desktop/renderer-src/markdown.js";
+import { messageIssue, terminalIssue } from "../desktop/renderer-src/views/agent-issue.js";
+import {
+  readPages,
+  pageIndex,
+  reconcilePages,
+  selectionAfterRemoval,
+} from "../desktop/renderer-src/views/session-pages.js";
+const require = createRequire(import.meta.url);
+const { makeProviders, validate, render } = require("../desktop/lib/workbench-providers.cjs");
+const { createHost, describe: sessions, sessionName, screenInfo } = require("../desktop/lib/herdr.cjs");
+const { decode, chatMessages, paneMessages, transcript } = require("../desktop/lib/workbench-transcript.cjs");
+const {
+  makeTools,
+  wingetProgress,
+  updateRoute,
+  compareUpdate,
+  makeUpdateChecker,
+  npmFailure,
+} = require("../desktop/lib/workbench-tools.cjs");
+let root: string;
+beforeEach(async () => {
+  root = await fs.mkdtemp(path.join(os.tmpdir(), "dashbear-workbench-"));
+});
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  await fs.rm(root, { recursive: true, force: true });
+});
+describe("WinGet installation progress", () => {
+  it("reads split, localized size reports without forwarding raw installer output", () => {
+    const report = vi.fn();
+    const read = wingetProgress(report);
+    read("正在下载 https://example.invalid/file\r\n\u001b[32m 512 KB / ");
+    read("2 MB\u001b[0m\r512 KB / 2 MB\r1,5 MB / 2 MB\r");
+    read("已成功验证安装程序哈希\n100 KB / 1 MB\n");
+    expect(report.mock.calls.map(([value]) => value)).toEqual([
+      { stage: "download" }, { stage: "download", percent: 25 },
+      { stage: "download", percent: 75 }, { stage: "install" },
+    ]);
+  });
+
+  it("accepts download percentages but ignores unrelated source progress", () => {
+    const report = vi.fn();
+    wingetProgress(report)("Updating source 90%\rDownloading package\r 15%\r 15%\r 45%\r");
+    expect(report.mock.calls.map(([value]) => value.percent)).toEqual([undefined, 15, 45]);
+  });
+
+  it("keeps unknown download sizes indeterminate and never infers completion", () => {
+    const report = vi.fn();
+    const read = wingetProgress(report);
+    read("Downloading package\n1 MB / 0 B\nStarting package install...\nSuccessfully installed\n");
+    expect(report.mock.calls.map(([value]) => value)).toEqual([{ stage: "download" }, { stage: "install" }]);
+  });
+});
+
+describe("component installation", () => {
+  it("resumes a batch after navigation, ignores unrelated events and keeps verified components on failure", async () => {
+    const off = vi.fn();
+    let send: (id: string, data: Installation["progress"]) => void = () => {};
+    let next!: () => void;
+    const herdr = { id: "herdr", selected: "herdr.exe", version: "0.9", candidates: [] };
+    const desk = vi.fn()
+      .mockImplementationOnce(() => new Promise((resolve) => { next = () => resolve([herdr]); }))
+      .mockRejectedValueOnce(Error("offline"));
+    vi.stubGlobal("window", { dashbear: {
+      desk, onInstallProgress: (fn: typeof send) => { send = fn; return off; },
+    } });
+    const states: Installation[] = [];
+    const stop = watchInstallation((job) => states.push(job));
+    const task = installTools(["herdr", "codex"], []);
+    await installTools(["herdr"], []);
+    send("claude", { stage: "verify" });
+    stop();
+    send("herdr", { stage: "download", percent: 49 });
+    const stopAgain = watchInstallation((job) => states.push(job));
+    next();
+    await task;
+    stopAgain();
+    expect(desk.mock.calls.map(([, data]) => data.id)).toEqual(["herdr", "codex"]);
+    expect(states.map((job) => job.progress.stage)).toEqual(["prepare", "download", "prepare", "verify"]);
+    expect(states[1]?.progress.percent).toBe(49);
+    expect(states.at(-1)).toMatchObject({ result: "failed", index: 1, rows: [herdr] });
+    expect(installing()).toBe(false);
+    expect(off).toHaveBeenCalledOnce();
+  });
+});
+
+const draft = {
+  agent: "codex",
+  name: "本机测试",
+  key: "fake-key",
+  model: "test",
+  url: "https://example.invalid/v1/",
+};
+const fixture = '# before\r\nmodel = "old" # preserve\r\n[mcp_servers.keep]\r\nurl="unchanged"\r\n';
+describe("agent management", () => {
+  it.each([
+    ["codex-cli 0.177.4", "0.177.4", false],
+    ["codex-cli 0.177.4", "0.177.10", true],
+    ["2.1.347 (Claude Code)", "2.1.346", false],
+    ["herdr 0.9.5", "v0.10.0", true],
+  ])("compares the local %s against %s without assuming an update", (version, target, available) => {
+    expect(compareUpdate(version, target).available).toBe(available);
+  });
+  it("does not claim that an unknown or preview version is current", () => {
+    expect(() => compareUpdate("codex-cli 0.177.4", "unavailable")).toThrow();
+    expect(() => compareUpdate("codex-cli 0.177.4-alpha", "0.177.4")).toThrow();
+  });
+  it("coalesces overlapping version checks and rechecks after completion or failure", async () => {
+    const probe = vi
+      .fn()
+      .mockResolvedValueOnce("0.177.4")
+      .mockRejectedValueOnce(Error("offline"))
+      .mockResolvedValue("0.177.5");
+    const check = makeUpdateChecker(probe);
+    const tool = { id: "codex", version: "codex-cli 0.177.4", selected: "codex.cmd", updateVia: "npm" };
+    const first = check(tool);
+    expect(check(tool)).toBe(first);
+    expect((await first).available).toBe(false);
+    await expect(check(tool)).rejects.toThrow("offline");
+    expect((await check(tool)).available).toBe(true);
+    expect(probe).toHaveBeenCalledTimes(3);
+  });
+  it("identifies the npm Windows copyfile lock without exposing the raw log", () => {
+    const err = npmFailure({
+      code: -4082,
+      stderr: "npm error code EBUSY\nnpm error syscall copyfile\nnpm error private detail",
+    });
+    expect(err.message).toContain("文件被占用");
+    expect(err.message).not.toContain("private detail");
+    expect(npmFailure({ stderr: "npm error code ENOTFOUND" }).message).toContain("ENOTFOUND");
+  });
+  it("surfaces ongoing retries in both views without treating questions or old errors as outages", () => {
+    const reason = "Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)";
+    const screen = "❯ 你好\n✻ " + reason + " · retrying in 38s · attempt 9/10\n──────\n❯\n──────";
+    const pane = paneMessages(screen, "claude");
+    expect(pane.map((m: any) => m.role)).toEqual(["user", "error"]);
+    const issue = terminalIssue(screen);
+    expect(issue).toMatchObject({ title: "无法连接模型服务", retry: "第 9 / 10 次尝试" });
+    expect(messageIssue(pane.at(-1))).toEqual(issue);
+    expect(messageIssue({ role: "assistant", text: "API Error: " + reason })?.title).toBe(issue?.title);
+    expect(messageIssue({ role: "user", text: "API Error: " + reason })).toBeUndefined();
+    expect(messageIssue({ role: "assistant", text: "下面介绍如何处理 " + reason })).toBeUndefined();
+    expect(terminalIssue(screen + "\n❯ 再试一次")).toBeUndefined();
+    expect(terminalIssue(screen + "\n● 已恢复")).toBeUndefined();
+  });
+  it.each([
+    ["■ Your access token could not be refreshed. Please sign in again.", "模型服务认证失败"],
+    ["■ unexpected status 429 Too Many Requests", "模型请求受到限流"],
+    ["● API Error: 404 model_not_found", "当前模型不可用"],
+    ["There's an issue with the selected model (example). It may not exist.", "当前模型不可用"],
+    ["● API Error: 401 unauthorized", "模型服务认证失败"],
+    ["● API Error: 429 insufficient_quota", "模型额度不足"],
+  ])("recognizes %s", (screen, title) => {
+    expect(terminalIssue(screen)?.title).toBe(title);
+    expect(
+      messageIssue(paneMessages(screen, screen.startsWith("■") ? "codex" : "claude").at(-1))?.title,
+    ).toBe(title);
+  });
+  it("distinguishes supported Windows update channels from unknown installs", () => {
+    expect(updateRoute("herdr", "C:\\WinGet\\Packages\\Herdr.Herdr_source\\herdr.exe", false)).toBe("WinGet");
+    expect(updateRoute("claude", "C:\\user\\.local\\bin\\claude.exe", false, "C:\\user")).toBe(
+      "Claude 原生安装",
+    );
+    expect(updateRoute("codex", "C:\\npm\\codex.cmd", false)).toBe("npm");
+    expect(updateRoute("codex", "C:\\bin\\codex.exe", false)).toBe("");
+    expect(updateRoute("gemini", "C:\\npm\\gemini.cmd", false)).toBe("");
+  });
+  it.each(["claude", "codex"])(
+    "rejects standalone %s model writes but still restores legacy backups with fresh approval",
+    async (agent) => {
+      const file = path.join(root, agent === "claude" ? "settings.json" : "config.toml");
+      const before =
+        agent === "claude"
+          ? '{\n// preserve\n"model":"old","env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:3425/private?key=hidden","ANTHROPIC_AUTH_TOKEN":"fake-secret"}}'
+          : fixture + '[other]\nsecret="fake-secret"\n';
+      await fs.writeFile(file, before);
+      let running = false;
+      const op = makeProviders(
+        root,
+        {
+          isEncryptionAvailable: () => true,
+          encryptString: (v: string) => Buffer.from(v),
+          decryptString: (v: Buffer) => v.toString(),
+        },
+        async () => running,
+        () => file,
+      );
+      const d = { agent, id: "model", model: "new-model" };
+      const config = await op("settings", { agent });
+      expect(config.model).toBe("old");
+      expect(JSON.stringify(config)).not.toMatch(/fake-secret|hidden|private\?/);
+      if (agent === "claude") expect(config.endpoint).toBe("http://127.0.0.1:3425");
+      await expect(op("preview", d)).rejects.toThrow("供应商不存在");
+      await expect(op("apply", { ...d, consent: true })).rejects.toThrow("供应商不存在");
+      expect(await fs.readFile(file, "utf8")).toBe(before);
+      // A prior version may have backed up a standalone model edit.
+      const legacy = before.replace('"old"', '"new-model"');
+      await fs.writeFile(file, legacy);
+      const record = {
+        id: "model",
+        path: file,
+        hash: createHash("sha256").update(JSON.stringify(legacy)).digest("hex"),
+        backup: Buffer.from(JSON.stringify(before)).toString("base64"),
+      };
+      await fs.writeFile(
+        path.join(root, "providers.json"),
+        JSON.stringify({ items: [], active: { [agent]: record } }),
+      );
+      const restore = { agent, id: "restore" };
+      const ticket = (await op("preview", restore)).ticket;
+      running = true;
+      await expect(op("apply", { ...restore, ticket, consent: true })).rejects.toThrow();
+      expect(await fs.readFile(file, "utf8")).toBe(legacy);
+      running = false;
+      await op("apply", { ...restore, ticket: (await op("preview", restore)).ticket, consent: true });
+      expect(await fs.readFile(file, "utf8")).toBe(before);
+    },
+  );
+});
+describe("multi-model providers", () => {
+  const urls = { codex: "https://api.deepseek.com", claude: "https://api.deepseek.com/anthropic" };
+  const fakeStore = {
+    isEncryptionAvailable: () => true,
+    encryptString: (v: string) => Buffer.from(v),
+    decryptString: (v: Buffer) => v.toString(),
+  };
+  it("retrieves only deduplicated IDs via the correct catalog, without persisting drafts", async () => {
+    const http = vi.fn(async () =>
+      Response.json({
+        data: [{ id: "a" }, { id: "b" }, { id: "a" }, { id: "bad model" }, { id: draft.key }],
+      }),
+    );
+    vi.stubGlobal("fetch", http);
+    const op = makeProviders(root, fakeStore);
+    expect(await op("models", { urls, key: draft.key })).toEqual(["a", "b"]);
+    expect(http).toHaveBeenCalledWith(
+      "https://api.deepseek.com/models",
+      expect.objectContaining({ headers: { Authorization: "Bearer " + draft.key }, redirect: "error" }),
+    );
+    await op("models", { urls: { claude: "https://api.anthropic.com" }, key: draft.key });
+    expect(http).toHaveBeenCalledWith(
+      "https://api.anthropic.com/v1/models",
+      expect.objectContaining({ headers: expect.objectContaining({ "x-api-key": draft.key }) }),
+    );
+    await expect(
+      op("models", { urls: { ...urls, claude: "https://other.invalid" }, key: draft.key }),
+    ).rejects.toThrow();
+    expect(http).toHaveBeenCalledTimes(2);
+    expect(await fs.readdir(root)).toEqual([]);
+  });
+  it("returns actionable errors without echoing provider error bodies", async () => {
+    vi.stubGlobal("fetch", async () => new Response(draft.key, { status: 401 }));
+    const op = makeProviders(root, fakeStore);
+    await expect(op("models", { urls, key: draft.key })).rejects.toThrow(/HTTP 401/);
+    vi.stubGlobal("fetch", async () => Response.json({ data: [] }));
+    await expect(op("models", { urls, key: draft.key })).rejects.toThrow(/手动添加/);
+  });
+  it("preserves legacy profiles and scopes their endpoint to the original protocol", async () => {
+    const p = validate(draft);
+    const file = path.join(root, "providers.json");
+    const raw = JSON.stringify({
+      items: [{ id: p.id, agent: p.agent, url: p.url, model: p.model, name: p.name }],
+      active: {},
+    });
+    await fs.writeFile(file, raw);
+    const op = makeProviders(root, fakeStore);
+    expect((await op("list", {})).items[0]).toMatchObject({ models: [p.model], urls: { codex: p.url } });
+    await expect(op("preview", { agent: "claude", id: p.id, model: p.model })).rejects.toThrow();
+    expect(await fs.readFile(file, "utf8")).toBe(raw);
+  });
+  it.runIf(process.platform === "win32")(
+    "shares one profile across protocols, binds approval to the model and preserves original routing",
+    async () => {
+      for (const k of Object.keys(process.env))
+        if (/^(ANTHROPIC_|CLAUDE_CODE_)/.test(k)) vi.stubEnv(k, undefined);
+      const file = (agent: string) => path.join(root, agent + ".txt");
+      const original =
+        '{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:3425","ANTHROPIC_AUTH_TOKEN":"original-token","ANTHROPIC_MODEL":"old","KEEP":"value"},"model":"old","hooks":{"keep":true}}';
+      await fs.writeFile(file("claude"), original);
+      await fs.writeFile(file("codex"), fixture);
+      const seal = vi.fn(async () => {});
+      const op = makeProviders(root, fakeStore, async () => false, file, seal);
+      const p = await op("save", { ...draft, urls, models: ["one", "two", "two"] });
+      expect(p.models).toEqual(["one", "two"]);
+      expect(seal).toHaveBeenCalledTimes(1);
+      const preview = async (agent: string, id: string, model = "") => {
+        const d = { id, agent, model };
+        return { ...d, ticket: (await op("preview", d)).ticket, consent: true };
+      };
+      const switchTo = async (a: string, id: string, m = "") => op("apply", await preview(a, id, m));
+      await expect(op("apply", { ...(await preview("codex", p.id, "one")), model: "two" })).rejects.toThrow();
+      await expect(preview("codex", p.id, "three")).rejects.toThrow();
+      await switchTo("codex", p.id, "two");
+      await switchTo("claude", p.id, "one");
+      expect(await fs.readFile(file("codex"), "utf8")).toContain('model = "two"');
+      const cc = await fs.readFile(file("claude"), "utf8");
+      expect(JSON.parse(cc)).toMatchObject({
+        env: { ANTHROPIC_BASE_URL: urls.claude, KEEP: "value" },
+        model: "one",
+        hooks: { keep: true },
+      });
+      expect(cc).not.toMatch(/original-token|fake-key|ANTHROPIC_MODEL/);
+      await expect(op("edit", { id: p.id, name: "p", models: ["two"] })).rejects.toThrow();
+      await switchTo("claude", p.id, "two");
+      await op("edit", { id: p.id, name: "p", models: ["two", "three"] });
+      await switchTo("codex", "official");
+      expect(await fs.readFile(file("codex"), "utf8")).toBe(fixture);
+      await expect(op("delete", { id: p.id, agent: "codex" })).rejects.toThrow();
+      await switchTo("claude", "official");
+      expect(JSON.parse(await fs.readFile(file("claude"), "utf8"))).toEqual({
+        env: { KEEP: "value" },
+        hooks: { keep: true },
+      });
+      await switchTo("claude", "restore");
+      expect(await fs.readFile(file("claude"), "utf8")).toBe(original);
+    },
+  );
+  it.each([false, true])(
+    "preserves unrelated Claude changes on switch and restore (legacy: %s)",
+    async (legacy) => {
+      for (const k of Object.keys(process.env))
+        if (/^(ANTHROPIC_|CLAUDE_CODE_)/.test(k)) vi.stubEnv(k, undefined);
+      const file = path.join(root, "settings.json");
+      const registry = path.join(root, "providers.json");
+      const p = validate({ ...draft, agent: "claude", urls, models: ["one", "two"] });
+      const original = {
+        model: "original",
+        env: {
+          KEEP: "old",
+          ANTHROPIC_AUTH_TOKEN: "previous",
+          ANTHROPIC_BASE_URL: "https://original.invalid",
+        },
+        hooks: { obsolete: true },
+      };
+      await fs.writeFile(file, JSON.stringify(original));
+      await fs.writeFile(registry, JSON.stringify({ items: [p], active: {} }));
+      const op = makeProviders(
+        root,
+        fakeStore,
+        async () => false,
+        () => file,
+      );
+      const agent = "claude";
+      const preview = async (id: string, model = "") => {
+        const d = { agent, id, model };
+        return { ...d, consent: true, ticket: (await op("preview", d)).ticket };
+      };
+      await op("apply", await preview(p.id, "one"));
+      if (legacy) {
+        const saved = JSON.parse(await fs.readFile(registry, "utf8"));
+        delete saved.active.claude.routeHash;
+        await fs.writeFile(registry, JSON.stringify(saved));
+      }
+      const settings = async () => JSON.parse(await fs.readFile(file, "utf8"));
+      const live = await settings();
+      live.theme = "dark";
+      live.env.KEEP = "updated";
+      live.hooks = { newHook: true };
+      const modified = JSON.stringify(live, null, 2) + "\n";
+      await fs.writeFile(file, modified);
+      expect((await op("settings", { agent })).changed).toBe(false);
+      const stale = await preview(p.id, "two");
+      expect(await fs.readFile(file, "utf8")).toBe(modified);
+      await fs.appendFile(file, "\n");
+      await expect(op("apply", stale)).rejects.toThrow("重新预览");
+      for (const altered of [
+        { ...live, model: "unknown" },
+        { ...live, apiKeyHelper: "other" },
+        { ...live, env: { ...live.env, ANTHROPIC_BASE_URL: "https://other.invalid" } },
+        { ...live, env: { ...live.env, ANTHROPIC_API_KEY: "other" } },
+      ]) {
+        await fs.writeFile(file, JSON.stringify(altered));
+        expect((await op("settings", { agent })).changed).toBe(true);
+        await expect(preview(p.id, "two")).rejects.toThrow("外部修改");
+        expect(await settings()).toEqual(altered);
+      }
+      await fs.writeFile(file, modified);
+      await op("apply", await preview(p.id, "two"));
+      expect(await settings()).toEqual({ ...live, model: "two" });
+      await op("apply", await preview("official"));
+      const official = await settings();
+      expect(official).toEqual({ env: { KEEP: "updated" }, hooks: live.hooks, theme: "dark" });
+      await fs.writeFile(file, JSON.stringify({ ...official, theme: "light" }));
+      await op("apply", await preview("restore"));
+      expect(await settings()).toEqual({
+        ...original,
+        env: { ...original.env, KEEP: "updated" },
+        hooks: live.hooks,
+        theme: "light",
+      });
+      expect((await op("list", {})).active).toEqual({});
+    },
+  );
+  it("separates a true Codex official route from restore of a preexisting custom one", async () => {
+    const file = path.join(root, "custom.toml");
+    const raw =
+      'model_provider="relay"\nmodel="original"\n[model_providers.relay]\nbase_url="https://example.invalid/v1"\n';
+    await fs.writeFile(file, raw);
+    const op = makeProviders(
+      root,
+      fakeStore,
+      async () => false,
+      () => file,
+    );
+    for (const id of ["official", "restore"]) {
+      const d = { agent: "codex", id };
+      await op("apply", { ...d, consent: true, ticket: (await op("preview", d)).ticket });
+      expect((await op("settings", d)).custom).toBe(id === "restore");
+    }
+    expect(await fs.readFile(file, "utf8")).toBe(raw);
+  });
+});
+describe("shared configuration", () => {
+  it("rejects credential-bearing endpoints and invalid profiles", () => {
+    for (const url of [
+      "http://example.com",
+      "https://user:pass@example.com",
+      "https://example.com/?key=secret",
+    ])
+      expect(() => validate({ ...draft, url })).toThrow();
+    expect(() => validate({ ...draft, agent: "other" })).toThrow();
+    expect(validate(draft)).not.toHaveProperty("key");
+  });
+  it("updates only the Codex provider and model, retaining TOML comments and MCP", () => {
+    const next = render(fixture, validate(draft));
+    expect(next).toContain('model = "test" # preserve');
+    expect(next).toContain('[mcp_servers.keep]\r\nurl="unchanged"');
+    expect(next).not.toContain("fake-key");
+    expect(next).toContain('base_url = "https://example.invalid/v1"');
+    expect(() => render("[bad", validate(draft))).toThrow();
+  });
+  it("keeps Claude hooks and unrelated settings and refuses conflicting keys", () => {
+    const p = validate({ ...draft, agent: "claude" });
+    expect(() => render('{"env":{"ANTHROPIC_API_KEY":"placeholder"}}', p)).toThrow();
+    if (process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN) return;
+    const next = JSON.parse(render('{"hooks":{"test":true},"env":{"X":"Y"}}', p));
+    expect(next.hooks.test).toBe(true);
+    expect(next.env).toEqual({ X: "Y", ANTHROPIC_BASE_URL: "https://example.invalid/v1" });
+    expect(next.apiKeyHelper).toBeTruthy();
+  });
+  it.runIf(process.platform === "win32")(
+    "requires a fresh ticket, consent, process recheck and matching preimage, then restores exactly",
+    async () => {
+      let running = false,
+        unknown = false;
+      const file = path.join(root, "config.toml");
+      await fs.writeFile(file, fixture);
+      const store = {
+        isEncryptionAvailable: () => true,
+        encryptString: (v: string) => Buffer.from(v),
+        decryptString: (v: Buffer) => v.toString(),
+      };
+      const op = makeProviders(
+        root,
+        store,
+        async () => {
+          if (unknown) throw Error();
+          return running;
+        },
+        () => file,
+        async () => {},
+      );
+      const p = await op("save", draft);
+      const d = { agent: p.agent, id: p.id };
+      const apply = async (ticket: string, consent = true) => op("apply", { ...d, ticket, consent });
+      expect(await fs.readFile(path.join(root, "providers.json"), "utf8")).not.toContain(draft.key);
+      await expect(apply("missing")).rejects.toThrow();
+      running = true;
+      const blocked = await op("preview", d);
+      expect(blocked.warning).toContain("仍在运行");
+      await expect(apply(blocked.ticket)).rejects.toThrow();
+      running = false;
+      unknown = true;
+      expect((await op("preview", d)).warning).toContain("无法确认");
+      unknown = false;
+      await expect(apply((await op("preview", d)).ticket, false)).rejects.toThrow();
+      const stale = await op("preview", d);
+      running = true;
+      await expect(apply(stale.ticket)).rejects.toThrow();
+      expect(await fs.readFile(file, "utf8")).toBe(fixture);
+      running = false;
+      const drift = await op("preview", d);
+      await fs.appendFile(file, "# edited\n");
+      await expect(apply(drift.ticket)).rejects.toThrow();
+      const before = await fs.readFile(file, "utf8");
+      const { ticket } = await op("preview", d);
+      await apply(ticket);
+      await expect(apply(ticket)).rejects.toThrow();
+      expect(await fs.readFile(file, "utf8")).toContain("dashbear_");
+      const restore = { ...d, id: "restore" };
+      await expect(op("apply", restore)).rejects.toThrow();
+      await op("apply", { ...restore, ticket: (await op("preview", restore)).ticket, consent: true });
+      expect(await fs.readFile(file, "utf8")).toBe(before);
+    },
+  );
+});
+describe("topic session navigation", () => {
+  const live = [
+    { id: "a", label: "db-codex-aaa", kind: "codex", status: "working", native: "private" },
+    { id: "b", label: "db-shell-bbb", kind: "shell", status: "shell" },
+    { id: "c", label: "db-claude-ccc", kind: "claude", status: "idle" },
+  ];
+  it("persists only display data and keeps names and archives independent of list order", () => {
+    const pages = reconcilePages([], live);
+    pages[0]!.title = "课题总结";
+    pages[1]!.archived = true;
+    const stored = pageIndex(pages);
+    expect(stored).not.toMatch(/working|private|status/);
+    const restored = reconcilePages(readPages(stored), [...live].reverse());
+    expect(restored.map((p) => p.title)).toEqual(["会话 3", "会话 2", "课题总结"]);
+    expect(restored[1]!.archived).toBe(true);
+    expect(restored[2]!.status).toBe("working");
+    expect(readPages("bad data")).toEqual([]);
+    const switched = reconcilePages(restored, [{ ...live[1]!, label: "different" }]);
+    expect(switched[0]!.archived).toBe(false);
+    expect(switched[0]!.title).not.toBe("会话 2");
+  });
+  it("selects a neighboring open page without restoring an archive", () => {
+    const pages = reconcilePages([], live);
+    pages[1]!.archived = true;
+    expect(selectionAfterRemoval(pages, "a")?.id).toBe("c");
+    expect(selectionAfterRemoval(pages, "c")?.id).toBe("a");
+    pages[0]!.archived = true;
+    expect(selectionAfterRemoval(pages, "c")).toBeUndefined();
+  });
+});
+
+describe("Herdr", () => {
+  const pinned = "查找并汇报最近的10个run";
+  const paragraph = "当前最值得继续推进的任务。";
+  const listItem = "Windows 本地课题会话与 Shell 终端。";
+  const scrolled =
+    "› " +
+    pinned +
+    "\n\n  " +
+    paragraph +
+    "\n\n  • " +
+    listItem +
+    "\n\n  ### 2. 其他\n──────\n› Ask Codex to do anything\n──────";
+  const body = "# 报告\n\n开头已经滚出窗格\n\n" + paragraph + "\n\n- " + listItem + "\n\n### 2. 其他";
+  it("separates a pinned prompt from a clipped reply even without records", () => {
+    expect(chatMessages([], scrolled, "codex")).toEqual([
+      { role: "user", text: pinned },
+      { role: "assistant", text: paragraph + "\n\n• " + listItem + "\n\n### 2. 其他", partial: true },
+    ]);
+    expect(paneMessages("› 第一行\n  第二行\n\n• 答复", "codex")[0].text).toBe("第一行\n第二行");
+  });
+  it("renders assistant tables and headings without injecting active links, images, anchors or raw HTML", () => {
+    const html = renderMarkdown(
+      "# 报告\n\n| 名称 | 数量 |\n| --- | --- |\n| Run | 10 |\n\n- **要点**\n\n[跳转](https://example.org)\n![图](file:///local)\n<script>bad()</script>",
+      { passive: true },
+    );
+    expect(html).toContain("<h1>报告</h1>");
+    expect(html).toContain("<td>10</td>");
+    expect(html).toContain("<li><strong>要点</strong></li>");
+    expect(html).not.toMatch(/<a |<img|<script| id=/);
+  });
+  it("recovers the complete native turn only for a unique prompt, same cwd and matching reply", async () => {
+    vi.stubEnv("CODEX_HOME", root);
+    const id = "019b76da-a800-7000-8000-000000000001";
+    const date = new Date(parseInt(id.replaceAll("-", "").slice(0, 12), 16)).toISOString().slice(0, 10);
+    const dir = path.join(root, "sessions", ...date.split("-"));
+    await fs.mkdir(dir, { recursive: true });
+    const index = path.join(root, "history.jsonl");
+    const entry = JSON.stringify({ session_id: id, text: pinned });
+    await fs.writeFile(index, entry + "\n");
+    const item = (type: string, text: string, phase?: string) => ({
+      type: "event_msg",
+      payload: {
+        type: "item_completed",
+        item: { type, phase, content: [{ type: type === "AgentMessage" ? "Text" : "text", text }] },
+      },
+    });
+    const log = [
+      { type: "session_meta", payload: { cwd: root, originator: "codex-tui", id } },
+      item("UserMessage", "你好"),
+      item("AgentMessage", "你好！", "final_answer"),
+      item("UserMessage", pinned),
+      item("AgentMessage", "工作说明", "commentary"),
+      { type: "response_item", payload: { role: "user", content: "injected instructions" } },
+      {
+        type: "event_msg",
+        payload: {
+          type: "item_completed",
+          item: { type: "Reasoning", content: [{ type: "Text", text: "internal" }] },
+        },
+      },
+      { type: "response_item", payload: { type: "custom_tool_call_output", output: "X".repeat(600000) } },
+      item("AgentMessage", body, "final_answer"),
+      { type: "response_item", payload: { role: "assistant", content: body } },
+    ]
+      .map((x) => JSON.stringify(x))
+      .join("\n");
+    await fs.writeFile(path.join(dir, "rollout-" + date + "T12-00-00-" + id + ".jsonl"), log);
+    const s = { id: "term", kind: "codex" };
+    const visible = paneMessages(scrolled, "codex");
+    const record = await transcript(root, s, visible);
+    expect(chatMessages(record, scrolled, "codex")).toEqual([
+      { role: "user", text: "你好" },
+      { role: "assistant", text: "你好！" },
+      { role: "user", text: pinned },
+      { role: "assistant", text: body },
+    ]);
+    expect(await transcript(root, s, [visible[0], { role: "assistant", text: "不同会话的回复" }])).toEqual(
+      [],
+    );
+    expect(await transcript(path.join(root, "other"), s, visible)).toEqual([]);
+    await fs.appendFile(index, entry.replace("000000000001", "000000000002") + "\n");
+    expect(await transcript(root, s, visible)).toEqual([]);
+  });
+  const divider = "─".repeat(80);
+  const answer = "你好！👋 今天想一起做点什么？";
+  const greeting = [
+    { role: "user", text: "你好" },
+    { role: "assistant", text: answer },
+  ];
+  const screen = [
+    "  >_ OpenAI Codex (v0.177.4)",
+    "     D:\\work",
+    "",
+    "› 你好   ",
+    "",
+    "",
+    "▸ Worked for 17s • 17:05",
+    "",
+    "• " + answer,
+    "\n".repeat(30),
+    divider,
+    "› Ask Codex to do anything",
+    divider,
+    "  GPT-6.3-Astra high · D:\\work · 回应问候",
+    "  ← for agents · ? for shortcuts    ⚠ 3 warnings · f2 to view",
+  ].join("\r\n");
+  it("translates the 078b1 viewport without an agent_session or raw terminal furniture", () => {
+    expect(chatMessages([], screen, "codex")).toEqual(greeting);
+    expect(chatMessages([], screen.replace("Ask Codex to do anything", "未发送\n  草稿"), "codex")).toEqual(
+      greeting,
+    );
+    expect(chatMessages([], screen, "shell")).toEqual([]);
+    expect(chatMessages([], screen, "claude")).toEqual([]);
+    expect(paneMessages("› Ask Codex to do anything\n  ? for shortcuts", "codex")).toEqual([]);
+  });
+  it("reads one bounded pane, strips ANSI, and only responds to the same visible menu", async () => {
+    const label = "db-codex-0000000078b1";
+    const agent = {
+      agent: "codex",
+      terminal_id: "T",
+      name: label,
+      agent_status: "idle",
+      interactive_ready: true,
+    };
+    const snapshot = {
+      workspaces: [{ workspace_id: 1, label }],
+      panes: [
+        {
+          workspace_id: 1,
+          terminal_id: "T",
+          pane_id: "P",
+          scroll: { viewport_rows: 48, max_offset_from_bottom: 100 },
+        },
+      ],
+      agents: [agent],
+    };
+    const calls: string[][] = [];
+    let stdout =
+      "Sign in with ChatGPT\n" + "\n".repeat(50) + screen.replace("› 你好", "\x1b[1m› \x1b[0m你好");
+    const host = createHost({
+      topic: { id: "topic", workspaceRoot: root },
+      binary: "herdr",
+      execute: async (_: string, args: string[]) => {
+        calls.push(args.slice(2));
+        if (args[2] === "pane" && args[3] === "read") return { stdout };
+        if (args[2] === "pane" && args[3] === "close")
+          return { stdout: JSON.stringify({ result: { closed: true } }) };
+        return { stdout: JSON.stringify({ result: { snapshot } }) };
+      },
+    });
+    const view = await host.view("T");
+    expect(view).toMatchObject({ messages: greeting, ready: true, blocked: false });
+    expect(view).not.toHaveProperty("text");
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.slice(0, 7)).toEqual([
+      "pane",
+      "read",
+      "P",
+      "--source",
+      "recent-unwrapped",
+      "--lines",
+      "400",
+    ]);
+    agent.agent_status = "blocked";
+    stdout = "Which one?\n› 1. A\n  2. B";
+    const menu = await host.view("T");
+    expect(menu.choices).toHaveLength(2);
+    expect(calls.at(-1)).toContain("visible");
+    stdout = "Which one?\n› 1. A\n  2. C";
+    await expect(host.send("T", "", menu.stamp, 1)).rejects.toThrow("问题已变化");
+    expect(calls.flat()).not.toContain("send-keys");
+    await expect(host.close("T", "stale-label")).rejects.toThrow("会话已变化");
+    expect(calls.flat()).not.toContain("close");
+    await host.close("T", label);
+    expect(calls.at(-1)).toEqual(["pane", "close", "P"]);
+  });
+  it("keeps repeated turns, lists, paragraph and code indentation while excluding activity", () => {
+    const text =
+      "› 你好\n• 好\n\n› 你好\n  第二行\n• Working (2s • esc to interrupt)\n• Ran echo test\n  └ test\n• 步骤\n  1. 一\n  2. 二\n\n  ```js\n    x()\n  ```";
+    expect(paneMessages(text, "codex")).toEqual([
+      { role: "user", text: "你好" },
+      { role: "assistant", text: "好" },
+      { role: "user", text: "你好\n第二行" },
+      { role: "tool", text: "Ran echo test" },
+      { role: "assistant", text: "步骤\n1. 一\n2. 二\n\n```js\n  x()\n```" },
+    ]);
+    expect(paneMessages("❯ 你好\n● 好\n  第二段\n" + divider + "\n❯ 草稿\n" + divider, "claude")).toEqual([
+      { role: "user", text: "你好" },
+      { role: "assistant", text: "好\n第二段" },
+    ]);
+  });
+  it("does not turn menu cursors into user messages or suppress a CLI error", () => {
+    const form = "• 哪一个？\n› 1. 苹果\n  2. 梨";
+    expect(paneMessages(form, "codex")).toEqual([{ role: "assistant", text: "哪一个？" }]);
+    expect(screenInfo({ status: "blocked" }, form)).toMatchObject({
+      question: "哪一个？",
+      choices: ["1. 苹果", "2. 梨"],
+    });
+    expect(paneMessages("› 你好\n■ Login failed\n  Please sign in again.", "codex")).toEqual([
+      { role: "user", text: "你好" },
+      { role: "error", text: "Login failed\nPlease sign in again." },
+    ]);
+  });
+  it("uses public events without duplicate context and fills a missing streamed reply", () => {
+    const log = [
+      { type: "response_item", payload: { role: "user", content: "hidden context" } },
+      { type: "event_msg", payload: { type: "user_message", message: "你好" } },
+      { type: "event_msg", payload: { type: "agent_message", message: answer } },
+      { type: "response_item", payload: { role: "assistant", content: answer } },
+    ]
+      .map((row) => JSON.stringify(row))
+      .join("\n");
+    expect(decode(log, "codex")).toEqual(greeting);
+    expect(chatMessages(greeting, screen, "codex")).toEqual(greeting);
+    expect(chatMessages(greeting.slice(0, 1), screen, "codex")).toEqual(greeting);
+    expect(chatMessages(greeting, "› 你好\n• " + answer + "\n› 你好\n• 第二次", "codex")).toEqual([
+      ...greeting,
+      { role: "user", text: "你好" },
+      { role: "assistant", text: "第二次" },
+    ]);
+    expect(chatMessages(greeting, "› 你好\n• " + answer + "\n› 再见\n• 明天见", "codex")).toEqual([
+      ...greeting,
+      { role: "user", text: "再见" },
+      { role: "assistant", text: "明天见" },
+    ]);
+  });
+  const s = { id: "term", seq: 1, status: "blocked" };
+  it("separates topics even with the same directory", () => {
+    expect(sessionName({ id: "A", workspaceRoot: root })).not.toBe(
+      sessionName({ id: "B", workspaceRoot: root }),
+    );
+  });
+  it("does not route to an occupant that replaced a named agent", () => {
+    const label = "db-codex-0123456789ab";
+    const x = {
+      panes: [{ terminal_id: "term", workspace_id: "w1" }],
+      agents: [
+        { terminal_id: "term", agent: "codex", name: label, interactive_ready: true, agent_status: "idle" },
+      ],
+      workspaces: [{ workspace_id: "w1", label }],
+    };
+    expect(sessions(x)[0].ready).toBe(true);
+    x.agents[0]!.name = "replacement";
+    expect(sessions(x)[0].ready).toBe(false);
+    x.agents = [];
+    expect(sessions(x)[0].ready).toBe(false);
+  });
+  it("never maps sign-in or authorization menus to ordinary answers", () => {
+    const q = "Which one?\n> 1. A\n  2. B";
+    expect(screenInfo(s, q).choices).toHaveLength(2);
+    expect(screenInfo({ ...s, seq: 2 }, q).stamp).not.toBe(screenInfo(s, q).stamp);
+    expect(screenInfo(s, "Allow? " + q).choices).toEqual([]);
+    expect(screenInfo({ ...s, status: "idle" }, "Sign in with ChatGPT").blocked).toBe(true);
+  });
+  it("omits Claude API request copies without folding repeated user messages", () => {
+    const turn = [
+      { type: "user", message: { role: "user", content: "你好" } },
+      { type: "api-request-blob", message: { role: "user", content: [{ type: "text", text: "你好" }] } },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "好" }] } },
+    ]
+      .map((x) => JSON.stringify(x))
+      .join("\n");
+    const pane = "❯ 你好\n\n  Thought for 1s\n\n● 好\n\n✻ Churned for 1s · done 11:43";
+    const expected = [
+      { role: "user", text: "你好" },
+      { role: "assistant", text: "好" },
+    ];
+    expect(paneMessages(pane, "claude")).toEqual(expected);
+    expect(chatMessages(decode(turn, "claude"), pane, "claude")).toEqual(expected);
+    expect(decode(turn + "\n" + turn, "claude")).toEqual([...expected, ...expected]);
+  });
+  it("binds Claude trust choices to the actual workspace, scope and current cursor", async () => {
+    const label = "db-claude-000000000001";
+    const snapshot = {
+      workspaces: [{ workspace_id: 1, label }],
+      panes: [{ workspace_id: 1, terminal_id: "T", pane_id: "P" }],
+      agents: [{ agent: "claude", name: label, terminal_id: "T", agent_status: "blocked" }],
+    };
+    const trust = (repo = "", yes = false) =>
+      [
+        "Accessing workspace:",
+        root,
+        "Quick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source",
+        "project, or work from your team). If not, take a moment to review what's in this folder first.",
+        "Claude Code'll be able to read, edit, and execute files here.",
+        "Files here can run code and change settings without asking. Security guide",
+        ...(repo
+          ? [
+              "This folder is part of the repository at:",
+              repo,
+              "Saying yes trusts that whole repository, including anything added there later, and its settings can run commands.",
+            ]
+          : []),
+        (yes ? "  " : "❯ ") + "No, exit",
+        (yes ? "❯ " : "  ") + "Yes, I trust this folder" + (repo ? " and its repository" : ""),
+        "enter to confirm · esc to cancel",
+      ].join("\n");
+    let stdout = trust(),
+      move = false;
+    const keys: string[] = [];
+    const host = createHost({
+      topic: { id: "topic", workspaceRoot: root },
+      binary: "herdr",
+      execute: async (_: string, args: string[]) => {
+        if (args[2] === "pane") return { stdout };
+        if (args[3] === "send-keys") {
+          keys.push(...args.slice(5));
+          if (move && args[5] === "down") stdout = trust("", true);
+        }
+        return { stdout: JSON.stringify({ result: { snapshot } }) };
+      },
+    });
+    const first = await host.view("T");
+    expect(first).toMatchObject({
+      blocked: true,
+      messages: [],
+      startup: { folder: root, cursor: 0, labels: ["不信任，退出", "信任此文件夹"] },
+    });
+    await expect(host.send("T", "你好")).rejects.toThrow("不能发送");
+    stdout = trust(path.dirname(root));
+    expect((await host.view("T")).startup.repository).toBe(path.dirname(root));
+    await expect(host.send("T", "", first.stamp, 1)).rejects.toThrow("问题已变化");
+    for (stdout of [
+      trust().replace(root, root + "2"),
+      trust(root + "2"),
+      trust() + "\nOther question?",
+      trust().replace("Security guide", "new warning"),
+    ]) {
+      expect((await host.view("T")).choices).toEqual([]);
+    }
+    expect(keys).toEqual([]);
+    stdout = trust();
+    await expect(host.send("T", "", first.stamp, 1)).rejects.toThrow("重新核对");
+    expect(keys).toEqual(["down"]);
+    move = true;
+    await host.send("T", "", first.stamp, 1);
+    expect(keys).toEqual(["down", "down", "enter"]);
+    await expect(host.send("T", "", first.stamp, 1)).rejects.toThrow("问题已变化");
+    await expect(host.send("T", "", (await host.view("T")).stamp, 1)).rejects.toThrow("已提交");
+    expect(keys).toHaveLength(3);
+  });
+  it("blocks normal messages during the Claude theme picker even if Herdr reports idle", () => {
+    const text = [
+      "Welcome to Claude Code v2.1.347",
+      "Let's get started.",
+      "Choose the text style that looks best with your terminal",
+      "To change this later, run /theme",
+      "❯ ✔ Auto (match terminal)",
+      "Dark mode",
+      "Light mode",
+      "Dark mode (colorblind-friendly)",
+      "Light mode (colorblind-friendly)",
+      "Dark mode (ANSI colors only)",
+      "Light mode (ANSI colors only)",
+    ].join("\n");
+    const agent = { kind: "claude", status: "idle", ready: true };
+    expect(screenInfo(agent, text, root)).toMatchObject({
+      blocked: true,
+      startup: { kind: "theme", cursor: 0 },
+    });
+    expect(screenInfo({ ...agent, native: "session" }, text, root).choices).toEqual([]);
+    expect(screenInfo(agent, text.replace("Dark mode", "New option"), root)).toMatchObject({
+      blocked: true,
+      choices: [],
+    });
+    const notes = [
+      "Welcome to Claude Code v2.1.347",
+      "Security notes:",
+      "1. Claude can make mistakes. You're responsible for Claude's actions and should always review them, especially when running code.",
+      "2. Due to prompt injection risks, only use it with code you trust",
+      "Learn more: https://example.test/docs",
+      "Press Enter to continue",
+    ].join("\n");
+    expect(screenInfo(agent, notes, root)).toMatchObject({
+      blocked: true,
+      startup: { kind: "notes" },
+      choices: ["Press Enter to continue"],
+    });
+    expect(screenInfo(agent, notes + "\nAllow?", root).choices).toEqual([]);
+    expect(screenInfo(agent, "Select login method:", root)).toMatchObject({
+      blocked: true,
+      login: true,
+      choices: [],
+    });
+  });
+  it("ignores hidden and partial records", () => {
+    expect(
+      decode(
+        'bad\n{"type":"response_item","payload":{"role":"assistant","content":[{"text":"hello"}]}}\n{',
+        "codex",
+      ),
+    ).toEqual([{ role: "assistant", text: "hello" }]);
+    expect(
+      decode(
+        '{"message":{"role":"assistant","content":[{"type":"thinking","thinking":"hidden"},{"type":"tool_use","name":"Read"}]}}',
+        "claude",
+      ),
+    ).toEqual([{ role: "tool", text: "Read" }]);
+  });
+  it("rejects unregistered install commands", async () => {
+    await expect(makeTools(root).change("unknown", "install")).rejects.toThrow();
+  });
+});

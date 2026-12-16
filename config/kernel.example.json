@@ -1,0 +1,21 @@
+{
+  "host": "127.0.0.1",
+  "port": 37621,
+  "databasePath": "",
+  "traceLogPath": "",
+  "runtime": {
+    "mode": "background"
+  },
+  "callers": [
+    {
+      "token": "replace-with-a-long-random-token",
+      "callerId": "local-agent",
+      "kind": "external-agent"
+    },
+    {
+      "token": "replace-with-a-different-ui-token",
+      "callerId": "local-ui",
+      "kind": "user-ui"
+    }
+  ]
+}

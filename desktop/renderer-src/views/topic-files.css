@@ -1,0 +1,183 @@
+.db-files {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--db-ink);
+  background: var(--db-bg-surface);
+}
+
+.db-files svg { flex-shrink: 0; }
+.db-files-list {
+  display: flex;
+  flex-direction: column;
+  min-width: 180px;
+  max-width: 48%;
+  flex: none;
+  background: var(--db-bg-sidebar);
+  border-right: 1px solid var(--db-border);
+}
+
+.db-files :is(.db-editor-label, .db-editor-close, .db-open-heading, .db-explorer-heading button) {
+  font: inherit;
+  color: inherit;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.db-explorer-heading, .db-open-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  height: 30px;
+  flex: none;
+  font-size: 12px;
+}
+
+.db-explorer-heading:first-child { height: 37px; padding-left: 15px; }
+.db-explorer-heading > strong, .db-explorer-heading > button:first-child { flex: 1; }
+.db-explorer-heading button {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 4px;
+  border-radius: 4px;
+}
+.db-explorer-heading strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.db-open-heading, .db-explorer-heading:not(:first-child) { border-top: 1px solid var(--db-border-subtle) !important; }
+.db-open-editors {
+  --editor-row: 25px;
+  flex: none;
+  max-height: min(calc(8 * var(--editor-row)), 24%);
+  overflow-y: auto;
+}
+.db-files-list .db-tree-search { margin: 4px 10px 7px; width: calc(100% - 20px); flex: none; }
+.db-files-rows { flex: 1; min-height: 0; overflow: auto; padding: 0 5px 12px; }
+.db-files-rows .db-tree-row { gap: 5px; height: 25px; border-radius: 4px; }
+.db-files-rows .db-tree-row.is-active { background: color-mix(in srgb, #3585dd 15%, transparent); }
+.db-files-rows .db-tree-row:hover, .db-explorer-heading button:hover,
+.db-open-editors .db-editor-tab:hover { background: var(--db-bg-hover); }
+.db-files-rows .db-tree-row svg { color: var(--db-ink-muted); }
+.db-file-note { color: var(--db-ink-muted); font-size: 12px; line-height: 26px; overflow-wrap: anywhere; }
+
+.db-files-workspace, .db-files-pane, .db-edit-pair, .db-file-code {
+  flex: 1;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.db-files-workspace, .db-files-pane, .db-file-code { flex-direction: column; }
+.db-editor-tabs {
+  display: flex;
+  min-height: 37px;
+  flex: none;
+  background: var(--db-bg-sidebar);
+  overflow-x: auto;
+  scrollbar-width: thin;
+  border-bottom: 1px solid var(--db-border-subtle);
+}
+
+.db-editor-tab {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--db-ink-secondary);
+  font-size: 12.5px;
+  min-width: 0;
+  padding: 0 6px 0 10px;
+}
+
+.db-editor-tabs .db-editor-tab {
+  max-width: 280px;
+  flex: none;
+  border-top: 2px solid transparent;
+  border-right: 1px solid var(--db-border-subtle);
+}
+.db-editor-tabs .db-editor-tab.is-active {
+  border-top-color: #4387d6;
+  color: var(--db-ink);
+  background: var(--db-bg-surface);
+}
+.db-open-editors .db-editor-tab { height: var(--editor-row); padding-left: 15px; }
+.db-open-editors .is-active { background: var(--db-bg-active); }
+.db-editor-label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  text-align: left;
+  padding: 0 3px;
+}
+
+.db-editor-label span, .db-editor-label small {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.db-editor-label small { max-width: 42%; color: var(--db-ink-muted); }
+.db-editor-tab.is-preview .db-editor-label span { font-style: italic; }
+.db-editor-close { width: 19px; height: 19px; display: grid; place-items: center; padding: 0; border-radius: 4px; }
+.db-files .db-editor-close:hover, .db-files .db-explorer-heading button:hover { background: var(--db-bg-hover); }
+.db-editor-close span { font-size: 10px; }
+.db-files .db-reader-path { flex-wrap: wrap; padding: 5px 12px; gap: 6px; }
+.db-files .db-reader-path > span { min-width: 110px; font-family: inherit; }
+.db-files-image { display: block; max-width: 100%; margin: 0 auto; }
+.db-files .db-code-block { max-height: none; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.db-edit-pair > .db-reader-main { flex: 1; box-sizing: border-box; padding: 0; }
+.db-edit-pair .db-prose { padding: 18px 26px 40px; }
+.db-file-code + .db-reader-main { border-left: 1px solid var(--db-border); }
+.db-file-code .cm-editor { height: 100%; font-size: 14px; }
+.db-file-code .cm-scroller { font-family: var(--db-font-mono); line-height: 1.62; }
+.db-file-code .cm-editor.cm-focused { outline: none; }
+.db-file-code .cm-content { padding-bottom: 36px; }
+.db-file-code .cm-gutters { background: var(--db-bg-sidebar); color: var(--db-ink-muted); border-color: var(--db-border-subtle); }
+.db-file-error { padding: 7px 14px; background: color-mix(in srgb, orange 12%, transparent); overflow-wrap: anywhere; }
+.db-file-error button { margin-left: 12px; }
+.db-editor-blank {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  color: var(--db-ink-muted);
+  font-size: 13px;
+  text-align: center;
+}
+.db-editor-blank strong { font-size: 15px; color: var(--db-ink-secondary); }
+.db-file-warning { color: var(--db-ink); }
+.db-file-warning > svg { color: var(--db-ink-muted); }
+.db-file-warning strong { max-width: 85%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.db-file-warning > span { max-width: min(450px, 85%); line-height: 1.6; }
+.db-file-warning [role="alert"] { color: var(--db-danger); overflow-wrap: anywhere; }
+.db-file-open { position: relative; display: inline-flex; }
+.db-file-open > button:first-child { border-radius: 7px 0 0 7px; padding: 0 26px; }
+.db-file-open > button:nth-child(2) { border-radius: 0 7px 7px 0; border-left: 1px solid #ffffff55; }
+.db-file-open-options {
+  position: absolute; z-index: 2; top: calc(100% + 5px); right: 0; width: max-content;
+  display: grid; gap: 2px; padding: 4px; background: var(--db-bg-surface);
+  border: 1px solid var(--db-border); border-radius: 9px; box-shadow: 0 6px 22px #0002;
+}
+.db-file-open-options button {
+  background: none; border: 0; font: inherit; color: var(--db-ink); cursor: pointer;
+  padding: 8px 16px; border-radius: 5px; text-align: left;
+}
+.db-file-open-options button:is(:hover,:focus-visible) { background: var(--db-bg-hover); }
+.db-file-status {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 16px;
+  color: var(--db-ink-muted);
+  border-top: 1px solid var(--db-border-subtle);
+  padding: 4px 14px;
+  font-size: 12px;
+}

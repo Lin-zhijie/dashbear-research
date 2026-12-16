@@ -1,0 +1,194 @@
+/*
+ * DashBear Shared Design Tokens
+ * Inspired by yetone's Magpie & Alma ("One Quiet Surface")
+ * Neutral graphite surfaces, zero neon glow, WCAG >= 4.5:1 muted text,
+ * color-blind-safe status geometry, and shared light/dark/system themes.
+ */
+
+:root {
+  color-scheme: light dark;
+
+  /* Focus ring room so scroll containers never clip keyboard focus outlines */
+  --ring-w: 2px;
+  --ring-off: 1px;
+  --ring-room: calc(var(--ring-w) + var(--ring-off));
+
+  /* Light Theme — Crisp Pure-White Main Surface & 250/250/250 Sidebar (MiniMax / Codex Aesthetic) */
+  --bg: #ffffff;
+  --sidebar-bg: #fafafa;
+  --card: #ffffff;
+  --card-2: #fafafa;
+  --pill: #f4f4f6;
+  --pill-hover: #ebebee;
+  --sel: #ededf0;
+
+  /* Magpie-style Segmented Control */
+  --seg-track: #f2f2f5;
+  --seg-thumb: #ffffff;
+  --seg-edge: 0 1px 2px rgba(0, 0, 0, 0.08), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+
+  /* Crisp neutral hairlines */
+  --line: #e9e9ec;
+  --line-2: #f0f0f3;
+
+  /* Typography inks (all >= 4.5:1 on light surfaces) */
+  --fg: #18181b;
+  --fg-2: #46464f;
+  --ctl-fg: #52525b;
+  --muted: #71717a;
+  --faint: #a1a1aa;
+
+  /* Graphite-first selection ink; user accent can override --accent */
+  --mark: var(--fg);
+  --accent: #45474e;
+  --accent-hover: #32343a;
+  --accent-soft: #ebebef;
+  --accent-fg: #ffffff;
+
+  /* Semantic fact colors (used sparingly for objective state) */
+  --green: #189a58;
+  --green-soft: #e4f6ec;
+  --amber: #b45309;
+  --amber-soft: #fbf0df;
+  --red: #d64545;
+  --red-soft: #fbe9e9;
+  --blue: #2563eb;
+  --blue-soft: #e8f0fe;
+  --purple: #6d28d9;
+  --purple-soft: #f1ecfe;
+
+  /* Color-blind-safe error cross icon */
+  --x-mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M2 2l6 6M8 2l-6 6' stroke='%23000' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E");
+
+  /* Popovers & elevation */
+  --pop-bg: rgba(255, 255, 255, 0.96);
+  --shadow: 0 14px 38px rgba(20, 22, 30, 0.14), 0 2px 8px rgba(20, 22, 30, 0.06), 0 0 0 0.5px rgba(20, 22, 30, 0.09);
+  --shadow-sm: 0 2px 8px rgba(20, 22, 30, 0.06);
+
+  /* Geometry & Motion */
+  --r-xs: 5px;
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 11px;
+  --r-xl: 14px;
+  --ease: cubic-bezier(0.23, 1, 0.32, 1);
+
+  /* Typography Stacks */
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font-serif: "Source Serif 4", "Noto Serif SC", "Songti SC", "STSong", Georgia, serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+}
+
+/* Accent presets (Light) */
+:root[data-accent="indigo"] {
+  --accent: #4f46e5;
+  --accent-hover: #4338ca;
+  --accent-soft: #eeedfd;
+  --accent-fg: #ffffff;
+}
+:root[data-accent="emerald"] {
+  --accent: #0f766e;
+  --accent-hover: #115e59;
+  --accent-soft: #e6f5f3;
+  --accent-fg: #ffffff;
+}
+
+/* Dark Theme — Neutral Graphite (zero blue cast, zero neon glow) */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #1a1a1e;
+  --sidebar-bg: #16161a;
+  --card: #232327;
+  --card-2: #1f1f23;
+  --pill: #2d2d33;
+  --pill-hover: #36363d;
+  --sel: #2e2f36;
+
+  --seg-track: rgba(255, 255, 255, 0.045);
+  --seg-thumb: rgba(255, 255, 255, 0.14);
+  --seg-edge: inset 0 0.5px 0 rgba(255, 255, 255, 0.09), 0 1px 2px rgba(0, 0, 0, 0.32);
+
+  --line: #323239;
+  --line-2: #2a2a31;
+
+  --fg: #ededf1;
+  --fg-2: #b9b9c2;
+  --ctl-fg: #a4a4ae;
+  --muted: #9898a3;
+  --faint: #6c6c76;
+
+  --mark: var(--fg);
+  --accent: #d0d2d8;
+  --accent-hover: #e4e5ea;
+  --accent-soft: #2e2f37;
+  --accent-fg: #16161a;
+
+  --green: #6fd99b;
+  --green-soft: #1d392a;
+  --amber: #f2b544;
+  --amber-soft: #3d301d;
+  --red: #f28b82;
+  --red-soft: #442528;
+  --blue: #7ab3ff;
+  --blue-soft: #1e2d45;
+  --purple: #c4b5fd;
+  --purple-soft: #2d2547;
+
+  --pop-bg: rgba(36, 36, 41, 0.96);
+  --shadow: 0 16px 44px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.28), 0 0 0 0.5px rgba(255, 255, 255, 0.09);
+  --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.28);
+}
+
+:root[data-theme="dark"][data-accent="indigo"] {
+  --accent: #a5b4fc;
+  --accent-hover: #c7d2fe;
+  --accent-soft: #2b2c47;
+  --accent-fg: #14142a;
+}
+:root[data-theme="dark"][data-accent="emerald"] {
+  --accent: #5eead4;
+  --accent-hover: #99f6e4;
+  --accent-soft: #1a3735;
+  --accent-fg: #102422;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]):not([data-theme="dark"]) {
+    color-scheme: dark;
+    --bg: #1a1a1e;
+    --sidebar-bg: #16161a;
+    --card: #232327;
+    --card-2: #1f1f23;
+    --pill: #2d2d33;
+    --pill-hover: #36363d;
+    --sel: #2e2f36;
+    --seg-track: rgba(255, 255, 255, 0.045);
+    --seg-thumb: rgba(255, 255, 255, 0.14);
+    --seg-edge: inset 0 0.5px 0 rgba(255, 255, 255, 0.09), 0 1px 2px rgba(0, 0, 0, 0.32);
+    --line: #323239;
+    --line-2: #2a2a31;
+    --fg: #ededf1;
+    --fg-2: #b9b9c2;
+    --ctl-fg: #a4a4ae;
+    --muted: #9898a3;
+    --faint: #6c6c76;
+    --mark: var(--fg);
+    --accent: #d0d2d8;
+    --accent-hover: #e4e5ea;
+    --accent-soft: #2e2f37;
+    --accent-fg: #16161a;
+    --green: #6fd99b;
+    --green-soft: #1d392a;
+    --amber: #f2b544;
+    --amber-soft: #3d301d;
+    --red: #f28b82;
+    --red-soft: #442528;
+    --blue: #7ab3ff;
+    --blue-soft: #1e2d45;
+    --purple: #c4b5fd;
+    --purple-soft: #2d2547;
+    --pop-bg: rgba(36, 36, 41, 0.96);
+    --shadow: 0 16px 44px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.28), 0 0 0 0.5px rgba(255, 255, 255, 0.09);
+    --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.28);
+  }
+}

@@ -1,0 +1,55 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { commands } from "../cli/commands.js";
+import { guidanceWrites } from "./core-commands.js";
+import { registerOperations, type KernelOperations } from "./kernel-operations.js";
+
+// No MCP transport, tool-name dispatch or discovery here. Only CLI verbs and
+// the two desktop guidance mutations are reachable on this local HTTP surface.
+export async function handleCommand(req: IncomingMessage, res: ServerResponse, options: KernelOperations) {
+  const send = (status: number, body: unknown) => {
+    const text = JSON.stringify(body);
+    res.writeHead(status, { "content-type": "application/json; charset=utf-8" });
+    res.end(text);
+  };
+  const reject = (status: number, code: string, message: string) => send(status, { ok: false, error: { code, message } });
+  if (req.method !== "POST") return reject(405, "METHOD", "POST required");
+  const desktop = guidanceWrites.get(req.url!);
+  if (desktop && options.caller.kind !== "user-ui") return reject(403, "PERMISSION_DENIED", "仅管理台可编辑经验");
+  const chunks: Buffer[] = [];
+  let length = 0;
+  for await (const chunk of req) {
+    length += chunk.length;
+    if (length > 1_048_576) return reject(413, "BODY_LIMIT", "请求超过 1 MiB");
+    chunks.push(chunk);
+  }
+  let body;
+  try { body = JSON.parse(Buffer.concat(chunks).toString("utf8")); }
+  catch { return reject(400, "INVALID_INPUT", "需要 JSON 对象"); }
+  const command = body?.command;
+  if (!desktop && command === "doctor") return send(200, { ok: true, data: { commands: [...commands.keys()] } });
+  const name = desktop ?? commands.get(command);
+  if (!name) return reject(404, "UNKNOWN_COMMAND", "未知命令");
+  const args = body?.arguments;
+  if (!args || typeof args !== "object" || Array.isArray(args)) return reject(400, "INVALID_INPUT", "参数应为对象");
+  if (name === "research_topic_handoff") {
+    const direction = command.split(" ")[1];
+    if (args.direction !== undefined && args.direction !== direction) return reject(400, "INVALID_INPUT", "交接方向冲突");
+    args.direction = direction;
+  }
+  let execute: (() => Promise<void>) | undefined;
+  registerOperations({
+    registerTool(id, definition, call) {
+      if (id !== name) return;
+      execute = async () => {
+        const input = definition.inputSchema.safeParse(args);
+        if (!input.success) return reject(400, "INVALID_INPUT", input.error.message);
+        const result = await call(input.data);
+        if (result.isError) return send(422, { ok: false, ...(result.structuredContent ?? { error: result.content }) });
+        definition.outputSchema?.parse(result.structuredContent);
+        send(200, { ok: true, data: result.structuredContent });
+      };
+    },
+  }, options);
+  if (!execute) return reject(404, "UNKNOWN_COMMAND", "命令未装配");
+  await execute();
+}

@@ -1,0 +1,31 @@
+[data-testid="settings-mcp"] { max-width: 1040px; margin: 0 auto; }
+.ag-connections .db-btn { white-space: nowrap; }
+.ag-connections [role=alert] { color: var(--db-danger); font-size: 13px; }
+.ag-connections small, .ag-hint, .ag-detail { color: var(--db-ink-muted); font-size: 12px; line-height: 1.6; }
+.ag-connections :is(.ag-service, header, summary, .ag-control) { display: flex; align-items: center; gap: 10px; }
+.ag-connections code { font: 12px/1.6 var(--db-font-mono); overflow-wrap: anywhere; }
+.ag-service { margin: 0 0 16px; padding: 12px 18px; background: var(--db-bg-hover); border-radius: 9px; font-size: 12px; }
+.ag-service code { color: var(--db-ink-secondary); }
+.ag-service span { margin-left: auto; }
+.ag-service .is-ready { color: var(--db-success); }
+.ag-list.db-section-card { padding-block: 0; }
+.ag-list header { justify-content: space-between; min-height: 48px; }
+.ag-list h2 { margin: 0; font-size: 14px; font-weight: 600; }
+.ag-list h2 span { margin-left: 4px; font-weight: 400; color: var(--db-ink-muted); }
+.ag-list > p { padding-block: 26px; font-size: 13px; text-align: center; color: var(--db-ink-muted); }
+.ag-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; padding: 12px 0; border-top: 1px solid var(--db-border-subtle); column-gap: 16px; }
+.ag-row summary { cursor: pointer; list-style: none; min-height: 28px; font-size: 13px; }
+.ag-row summary strong { font-weight: 550; }
+.ag-row summary svg { color: var(--db-ink-muted); }
+.ag-row details[open] svg { transform: rotate(90deg); }
+.ag-row summary:hover { color: var(--db-accent); }
+.ag-detail, .ag-hint { padding: 3px 0 2px 23px; user-select: text; }
+.ag-hint { grid-column: 1; }
+.ag-control { grid-row: 1 / span 2; grid-column: 2; align-self: center; white-space: nowrap; }
+.ag-switch { position: relative; width: 40px; height: 22px; flex: none; border-radius: 12px; border: none; background: color-mix(in srgb, var(--db-ink-muted) 52%, var(--card)); transition: background .16s; cursor: pointer; touch-action: pan-y; }
+.ag-switch span { position: absolute; border-radius: 50%; left: 3px; top: 3px; height: 16px; width: 16px; background: white; box-shadow: 0 1px 3px #0003; transition: transform .16s; }
+.ag-switch[aria-checked=true] { background: var(--db-success); }
+.ag-switch[aria-checked=true] span { transform: translateX(18px); }
+.ag-switch:focus-visible { outline: 2px solid var(--db-accent); outline-offset: 3px; }
+.ag-switch:disabled { opacity: .68; cursor: wait; }
+@media (prefers-reduced-motion: reduce) { .ag-switch, .ag-switch span { transition: none; } }

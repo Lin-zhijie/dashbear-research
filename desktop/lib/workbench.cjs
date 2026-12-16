@@ -1,0 +1,94 @@
+const path = require("node:path");
+const { createHost } = require("./herdr.cjs");
+const { makeTools } = require("./workbench-tools.cjs");
+const { makeProviders } = require("./workbench-providers.cjs");
+
+function registerWorkbench({ app, ipcMain, safeStorage }, window, lookup) {
+  const dir = path.join(app.getPath("userData"), "workbench");
+  const tools = makeTools(dir),
+    providers = makeProviders(dir, safeStorage);
+  const hosts = new Map(),
+    streams = new Map();
+  function valid(event) {
+    const wc = window()?.webContents;
+    return wc && !wc.isDestroyed() && event.sender === wc && event.senderFrame === wc.mainFrame;
+  }
+  const release = (token) => {
+    const stream = streams.get(token);
+    streams.delete(token);
+    stream?.stop?.();
+  };
+  const clear = () => {
+    for (const token of streams.keys()) release(token);
+  };
+  app.on("before-quit", clear);
+  ipcMain.on("desk:terminal", (event, token, data) => {
+    if (valid(event)) streams.get(token)?.write?.(data);
+  });
+  ipcMain.handle("desk:request", async (event, op, d = {}) => {
+    if (!valid(event)) throw Error("仅限桌面主窗口使用");
+    if (op === "release") return release(d.token);
+    if (op === "tools") {
+      if (d.refresh) tools.refresh();
+      return tools.list();
+    }
+    if (op === "checkUpdate") return tools.checkUpdate(d.id, d.selected, d.version);
+    if (op === "manage") {
+      hosts.clear();
+      return tools.change(d.id, d.action, d.value, (progress) => {
+        if (valid(event)) event.sender.send("desk:install-progress", d.id, progress);
+      });
+    }
+    if (op === "provider") return providers(d.action, d);
+    const key = d.topic;
+    let entry = hosts.get(key);
+    if (!entry || op === "create" || op === "list" || op === "close") {
+      const topic = await lookup(key);
+      const all = await tools.list();
+      const bin = all.find((t) => t.id === "herdr")?.selected;
+      if (!bin) throw Error("内置会话需要 Herdr，请前往「AI 工具管理」的「会话运行环境」安装。");
+      if (!entry || entry.root !== topic.workspaceRoot || entry.bin !== bin) {
+        entry = { host: createHost({ binary: bin, topic }), root: topic.workspaceRoot, bin };
+        if (hosts.size >= 24) hosts.delete(hosts.keys().next().value);
+        hosts.set(key, entry);
+      }
+      if (op === "create") {
+        const agent = all.find((t) => t.id === d.kind)?.selected;
+        if (!agent && d.kind !== "shell") throw Error("未检测到所选 CLI");
+        return entry.host.create(d.kind, agent);
+      }
+    }
+    const host = entry.host;
+    if (op === "list") return host.list();
+    if (op === "view") return host.view(d.id);
+    if (op === "send") return host.send(d.id, d.text, d.stamp, d.index);
+    if (op === "close") return host.close(d.id, d.label);
+    if (op === "attach") {
+      const token = d.token;
+      if (typeof token !== "string" || streams.has(token)) throw Error("无效连接");
+      streams.set(token, {});
+      try {
+        const channel = await host.attach(d.id, d.cols, d.rows, (frame) => {
+          if (streams.has(token) && !event.sender.isDestroyed())
+            event.sender.send("desk:frame", token, frame);
+        });
+        if (!streams.has(token) || !valid(event)) {
+          channel.stop();
+          return;
+        }
+        streams.set(token, channel);
+      } catch (e) {
+        release(token);
+        throw e;
+      }
+    } else throw Error("未知操作");
+  });
+  app.on("browser-window-created", (_, win) => {
+    win.webContents.on("render-process-gone", clear);
+    win.webContents.on("destroyed", clear);
+    win.webContents.on("did-start-navigation", (_e, _url, inPlace, main) => {
+      if (main && !inPlace) clear();
+    });
+  });
+}
+module.exports = { registerWorkbench };

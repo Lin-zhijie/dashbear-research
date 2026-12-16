@@ -1,0 +1,1387 @@
+const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, dialog, shell, clipboard, protocol, net } = require("electron");
+const { promises: fs } = require("node:fs");
+const path = require("node:path");
+const { pathToFileURL } = require("node:url");
+const {
+  configPath,
+  ensureLocalConfig,
+  ensureUserUiCaller,
+  getConfigSummary,
+  getRuntimeCredentials,
+  getUserUiRuntimeCredentials,
+  updateEnabledPlugins,
+  updatePluginPaths,
+} = require("./lib/config.cjs");
+const { createAgentConnections } = require("./lib/agent-connections.cjs");
+const { discoverAgents } = require("./lib/agent-discovery.cjs");
+const { prepareMcodeRegistration } = require("./lib/mcode-registration.cjs");
+const { installSelectedPlugins } = require("./lib/plugin-install.cjs");
+const { KernelProcess } = require("./lib/kernel-process.cjs");
+const { callTool, listTools, resetClients } = require("./lib/mcp-client.cjs");
+const { readInteractionHistory } = require("./lib/interactions.cjs");
+const {
+  readTopicAgents,
+  writeTopicAgents,
+} = require("./lib/topic-agents.cjs");
+const {
+  readTopicReadme,
+  writeTopicReadme,
+} = require("./lib/topic-readme.cjs");
+const {
+  listTopicFiles,
+  saveTopicFile,
+  readTopicFile,
+  resolveWorkspacePath,
+  listRunReports,
+  listRunTree,
+  readRunDocument,
+  resolveRunFilePath,
+} = require("./lib/run-documents.cjs");
+const {
+  ensurePluginStandaloneRunning,
+  getPluginGuidanceSnapshots,
+  invokePluginAction,
+  listPlugins,
+  listCliCommands,
+  reloadPlugins,
+  resolvePluginUiAssetPath,
+  resolvePluginWorkspacePath,
+} = require("./lib/plugins.cjs");
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: "dashbear-run-pdf", privileges: { standard: true, secure: true, stream: true } },
+  {
+    scheme: "dashbear-plugin",
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true,
+    },
+  },
+  {
+    // 方案 A：宿主用通用 iframe 承载插件自带的 dist-ui/，大核前端零插件源码依赖。
+    scheme: "dashbear-plugin-ui",
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true,
+    },
+  },
+]);
+
+const projectRoot = path.resolve(__dirname, "..");
+const { versionStore, electron: electronPath } = require("./lib/version-store.cjs");
+const docsRoot = path.join(projectRoot, "docs", "MCP接口");
+const desktopIconPath = path.join(__dirname, "assets", "dashbear.png");
+const smokeScreenshot = process.env.DASHBEAR_DESKTOP_SMOKE_SCREENSHOT;
+
+if (process.env.DASHBEAR_USER_DATA_DIR) {
+  app.setPath("userData", path.resolve(process.env.DASHBEAR_USER_DATA_DIR));
+}
+
+// Windows uses the application identity, not the BrowserWindow title, for
+// taskbar grouping and pinned shortcuts. Set it before any window exists.
+app.setName("DashBear Kernel Manager");
+if (process.platform === "win32") {
+  app.setAppUserModelId("com.dashbear.research-kernel.manager");
+}
+
+let mainWindow;
+let tray;
+let kernelProcess;
+let configSummary;
+
+/**
+ * 插件读取的唯一入口：插件 IPC、自定义协议与桥接都从这里取 plugins.paths。
+ * 插件发现只认配置路径，任何漏传路径的调用都会扫到空列表，
+ * 表现为「插件页已连上、插件 iframe 却报未找到插件」。
+ */
+async function pluginOptions(extra = {}) {
+  if (!configSummary) configSummary = await getConfigSummary();
+  return { ...extra, pluginPaths: configSummary?.plugins?.paths };
+}
+const connections = createAgentConnections(projectRoot, smokeScreenshot && process.env.DASHBEAR_SMOKE_AGENT_HOME
+  ? { discover: () => discoverAgents({ home: process.env.DASHBEAR_SMOKE_AGENT_HOME, platform: "win32", env: {
+      DASHBEAR_MCODE_MCP_CONFIG: process.env.DASHBEAR_MCODE_MCP_CONFIG,
+      DASHBEAR_DSH_HOME: process.env.DASHBEAR_DSH_HOME,
+    } }) } : {});
+let agentStatus = { agents: [] };
+let agentQueue = Promise.resolve();
+let isQuitting = false;
+let updateOnQuit;
+let switchingVersion = false;
+const updater = require("./lib/app-update.cjs").createUpdater(projectRoot, state => {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("manager:update-state", state);
+});
+let closeHintShown = false;
+let smokeRunning = false;
+
+async function managerTopic(topicId) {
+  if (typeof topicId !== "string" || !/^top_[0-9a-f-]{36}$/i.test(topicId)) {
+    throw new Error("非法课题 ID");
+  }
+  const credentials = await getUserUiRuntimeCredentials();
+  const result = await callTool(
+    credentials.endpoint,
+    credentials.token,
+    "research_get_topic",
+    { topicId },
+  );
+  const topic = result?.topic;
+  if (topic === undefined || typeof topic.workspaceRoot !== "string") {
+    throw new Error("课题工作区不可用");
+  }
+  return topic;
+}
+
+function topicDocSummary(topic, state) {
+  return {
+    ...state,
+    topic: {
+      id: topic.id,
+      title: topic.title,
+      workspaceRoot: topic.workspaceRoot,
+    },
+  };
+}
+
+function appIcon(size = 256) {
+  const fileIcon = nativeImage.createFromPath(desktopIconPath);
+  if (!fileIcon.isEmpty()) return fileIcon.resize({ width: size, height: size });
+  const svg = [
+    '<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">',
+    '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">',
+    '<stop stop-color="#0f172a"/><stop offset="1" stop-color="#164e63"/></linearGradient></defs>',
+    '<rect width="256" height="256" rx="54" fill="url(#g)"/>',
+    '<path d="M58 77h80c44 0 68 23 68 51 0 18-10 33-27 42l22 25h-43l-15-17h-37v17H58V77zm48 37v29h31c11 0 19-6 19-15 0-9-8-14-19-14h-31z" fill="#67e8f9"/>',
+    '<circle cx="74" cy="62" r="12" fill="#f59e0b"/>',
+    "</svg>",
+  ].join("");
+  return nativeImage.createFromDataURL(
+    `data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")}`,
+  ).resize({ width: size, height: size });
+}
+
+function snapshot() {
+  return {
+    kernel: kernelProcess?.snapshot(configSummary) ?? {
+      state: "stopped",
+      error: undefined,
+      logs: [],
+    },
+    agentStatus,
+    config: configSummary,
+    configPath: configPath(),
+  };
+}
+
+function publishState() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("manager:state", snapshot());
+  }
+  if (tray) {
+    const state = snapshot().kernel.state;
+    tray.setToolTip(`DashBear 内核：${state}`);
+  }
+}
+
+// 标题栏（Window Controls Overlay）：与顶栏同高；默认取浅色主题配色，渲染层首帧会按实际主题覆盖。
+const SUPPORTS_TITLE_BAR_OVERLAY = process.platform === "win32";
+const TITLE_BAR_OVERLAY_HEIGHT = 44;
+const DEFAULT_TITLE_BAR_OVERLAY = { color: "#ffffff", symbolColor: "#18181b" };
+
+function normalizeOverlayColor(value) {
+  return typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value.trim())
+    ? value.trim().toLowerCase()
+    : null;
+}
+
+/** 把渲染层解析好的主题配色应用到窗口标题栏；不支持或参数非法时如实返回未应用。 */
+function applyTitleBarTheme(request) {
+  if (!SUPPORTS_TITLE_BAR_OVERLAY || !mainWindow || mainWindow.isDestroyed()) {
+    return { applied: false, reason: "unsupported" };
+  }
+  if (typeof mainWindow.setTitleBarOverlay !== "function") {
+    return { applied: false, reason: "unsupported" };
+  }
+  const color = normalizeOverlayColor(request?.color);
+  const symbolColor = normalizeOverlayColor(request?.symbolColor);
+  if (!color || !symbolColor) return { applied: false, reason: "invalid-color" };
+  mainWindow.setTitleBarOverlay({ color, symbolColor, height: TITLE_BAR_OVERLAY_HEIGHT });
+  return { applied: true };
+}
+
+function showWindow() {
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1280,
+    height: 820,
+    minWidth: 960,
+    minHeight: 620,
+    show: false,
+    backgroundColor: "#1a1a1e",
+    icon: appIcon(256),
+    autoHideMenuBar: true,
+    // Windows：隐藏系统原生标题栏（否则窗口顶部是一条不随应用主题变化的灰边），
+    // 只保留系统绘制的最小化 / 最大化 / 关闭按钮，颜色由渲染层按主题下发。
+    ...(SUPPORTS_TITLE_BAR_OVERLAY
+      ? {
+          titleBarStyle: "hidden",
+          titleBarOverlay: { ...DEFAULT_TITLE_BAR_OVERLAY, height: TITLE_BAR_OVERLAY_HEIGHT },
+        }
+      : {}),
+    webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      plugins: true,
+    },
+  });
+  if (process.platform === "win32") {
+    // Keep the project argument when Windows rebuilds a shortcut from the running window.
+    mainWindow.setAppDetails({
+      appId: "com.dashbear.research-kernel.manager",
+      appIconPath: path.join(__dirname, "assets", "dashbear.ico"),
+      appIconIndex: 0,
+      relaunchCommand: '"' + process.execPath + '" "' + projectRoot + '"',
+      relaunchDisplayName: "DashBear Kernel Manager",
+    });
+  }
+  mainWindow.loadFile(path.join(__dirname, "renderer-dist", "index.html"));
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  mainWindow.webContents.on("will-navigate", event => event.preventDefault());
+  // Windows/Linux 鼠标侧键（XBUTTON1/XBUTTON2）与多媒体前进后退键会触发 app-command，
+  // 即使指针停留在 PDF iframe 上也能捕获，统一转发给渲染层历史栈处理。
+  mainWindow.on("app-command", (event, cmd) => {
+    if (cmd === "browser-backward") {
+      event.preventDefault();
+      mainWindow.webContents.send("manager:history-navigate", {
+        direction: "back",
+        source: "ipc-app-command",
+      });
+    } else if (cmd === "browser-forward") {
+      event.preventDefault();
+      mainWindow.webContents.send("manager:history-navigate", {
+        direction: "forward",
+        source: "ipc-app-command",
+      });
+    }
+  });
+  // macOS 三指滑动后退/前进手势
+  mainWindow.on("swipe", (_event, direction) => {
+    if (direction === "left") {
+      mainWindow.webContents.send("manager:history-navigate", {
+        direction: "back",
+        source: "ipc-swipe",
+      });
+    } else if (direction === "right") {
+      mainWindow.webContents.send("manager:history-navigate", {
+        direction: "forward",
+        source: "ipc-swipe",
+      });
+    }
+  });
+  // 浏览器标准前进/后退快捷键（Windows/Linux: Alt+←/→，macOS: Cmd+[/]，以及硬件 BrowserBack/BrowserForward 键）
+  // 使用 before-input-event 确保焦点位于内嵌 PDF iframe 时也能响应。
+  mainWindow.webContents.on("before-input-event", (event, input) => {
+    if (input.type !== "keyDown" || input.isAutoRepeat) return;
+    const isMac = process.platform === "darwin";
+    const isBack =
+      input.key === "BrowserBack" ||
+      (!isMac && input.alt && !input.control && !input.meta && !input.shift && input.key === "ArrowLeft") ||
+      (isMac && input.meta && !input.control && !input.alt && !input.shift && input.key === "[");
+    const isForward =
+      input.key === "BrowserForward" ||
+      (!isMac && input.alt && !input.control && !input.meta && !input.shift && input.key === "ArrowRight") ||
+      (isMac && input.meta && !input.control && !input.alt && !input.shift && input.key === "]");
+    if (isBack || isForward) {
+      event.preventDefault();
+      mainWindow.webContents.send("manager:history-navigate", {
+        direction: isBack ? "back" : "forward",
+        source: "ipc-keyboard",
+      });
+    }
+  });
+  mainWindow.once("ready-to-show", () => {
+    mainWindow.maximize();
+    mainWindow.show();
+  });
+  mainWindow.webContents.on("will-prevent-unload", event => {
+    const discard = dialog.showMessageBoxSync(mainWindow, {
+      type: "warning", buttons: ["继续编辑", "丢弃更改"], defaultId: 0, cancelId: 0,
+      message: "课题文件还有未保存的更改，离开页面将丢弃这些更改。",
+    });
+    if (discard === 1) event.preventDefault();
+    else {
+      isQuitting = false;
+      updateOnQuit = undefined;
+      showWindow();
+    }
+  });
+  mainWindow.on("close", event => {
+    if (isQuitting) return;
+    event.preventDefault();
+    mainWindow.hide();
+    if (!closeHintShown && tray) {
+      closeHintShown = true;
+      tray.displayBalloon?.({
+        title: "DashBear 管理台已隐藏",
+        content: "右键托盘可退出管理台，内核运行状态不受影响。",
+        iconType: "info",
+      });
+    }
+  });
+  mainWindow.on("closed", () => { mainWindow = undefined; });
+}
+
+function createTray() {
+  tray = new Tray(appIcon(32));
+  tray.setToolTip("DashBear 内核：启动中");
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: "显示管理窗口", click: showWindow },
+    { label: "启动内核", click: () => void startKernel().catch(showControlError) },
+    { label: "停止内核", click: () => void stopKernel().catch(showControlError) },
+    { label: "重启内核", click: () => void restartKernel().catch(showControlError) },
+    { type: "separator" },
+    {
+      label: "退出管理台（内核继续运行）",
+      click: () => {
+        void quitApplication();
+      },
+    },
+  ]));
+  tray.on("double-click", showWindow);
+}
+
+// Serialize detection and writes so a slower scan cannot undo a switch in the UI.
+function inspectAgentLinks(change) {
+  const task = agentQueue.then(async () => {
+    let message;
+    let failure;
+    if (change) {
+      try { message = await connections.setEnabled(change.id, change.enabled); }
+      catch (error) { failure = error; }
+    }
+    try {
+      agentStatus = await connections.scan();
+    } catch {
+      agentStatus = { agents: [], error: "未能读取本机内核连接配置，请检查配置后重试。" };
+    }
+    publishState();
+    if (failure) throw failure;
+    if (change) {
+      const row = agentStatus.agents.find(a => a.id === change.id);
+      if (row?.kind !== "switch" || row.registered !== change.enabled) {
+        throw Error("未能核实客户端登记，请重新检测。");
+      }
+    }
+    return { state: snapshot(), message };
+  });
+  agentQueue = task.catch(() => {});
+  return task;
+}
+
+function showControlError(error) {
+  void dialog.showMessageBox(mainWindow, { type: "error", title: "内核操作未完成", message: error.message });
+}
+
+async function startKernel({ automatic = false } = {}) {
+  await ensureLocalConfig(projectRoot);
+  await ensureUserUiCaller();
+  configSummary = await getConfigSummary();
+  const result = automatic
+    ? await kernelProcess.initialize(configSummary)
+    : await kernelProcess.start(configSummary);
+  publishState();
+  await inspectAgentLinks();
+  return result;
+}
+
+async function stopKernel() {
+  configSummary = await getConfigSummary();
+  const result = await kernelProcess.stop(configSummary);
+  // 注册配置仍然存在；运行端点已停止，不能沿用先前的“可连通”。
+  agentStatus = { ...agentStatus, connectivity: { ready: false, stage: "stopped" } };
+  publishState();
+  return result;
+}
+
+async function restartKernel() {
+  configSummary = await getConfigSummary();
+  const result = await kernelProcess.restart(configSummary);
+  configSummary = await getConfigSummary();
+  publishState();
+  await inspectAgentLinks();
+  return result;
+}
+
+async function quitApplication() {
+  if (isQuitting) return;
+  isQuitting = true;
+  // 管理台没有内核进程所有权；退出、更新界面和托盘销毁均不停止后台服务。
+  app.quit();
+}
+
+const { runDesktopSmoke } = require("./lib/smoke-capture.cjs");
+
+async function runSmokeCapture() {
+  if (!smokeScreenshot || smokeRunning) return;
+  smokeRunning = true;
+  await runDesktopSmoke({
+    mainWindow,
+    smokeScreenshot,
+    configSummary,
+    kernelProcess,
+    getRuntimeCredentials,
+    callTool,
+    snapshot,
+    showWindow,
+    appIcon,
+    quitApplication,
+  });
+}
+
+const RUN_QUEUES = new Set([
+  "unlanded", "active",
+  "suspended", "archived", "unregistered",
+]);
+const RUN_TYPES = new Set(["explore", "change", "daily"]);
+const RUN_STATUSES = new Set(["active", "archived"]);
+
+function optionalTopicId(value) {
+  if (value === undefined || value === null || value === "") return undefined;
+  if (typeof value !== "string" || !/^top_[0-9a-f-]{36}$/i.test(value)) {
+    throw new Error("非法课题 ID");
+  }
+  return value;
+}
+
+function runId(value) {
+  if (typeof value !== "string" || !/^run_[0-9a-f-]{36}$/i.test(value)) {
+    throw new Error("非法 Run ID");
+  }
+  return value;
+}
+
+function runListInput(request) {
+  const input = typeof request === "string" ? { topicId: request } : request;
+  if (input === null || typeof input !== "object" || Array.isArray(input)) {
+    throw new Error("Run 列表参数无效");
+  }
+  const topicId = optionalTopicId(input.topicId);
+  const queue = input.queue === undefined || input.queue === "" ? undefined : input.queue;
+  const runType = input.runType === undefined || input.runType === "" ? undefined : input.runType;
+  const status = input.status === undefined || input.status === "" ? undefined : input.status;
+  if (queue !== undefined && !RUN_QUEUES.has(queue)) throw new Error("非法 Run 队列");
+  if (runType !== undefined && !RUN_TYPES.has(runType)) throw new Error("非法 Run 类型");
+  if (status !== undefined && !RUN_STATUSES.has(status)) throw new Error("非法 Run 状态");
+  const limit = Math.min(Math.max(Number(input.limit) || 30, 1), 100);
+  const search = typeof input.search === "string" ? input.search.trim().slice(0, 200) : "";
+  const cursor = typeof input.cursor === "string" && input.cursor ? input.cursor : undefined;
+  const favorite = typeof input.favorite === "boolean" ? input.favorite : undefined;
+  return {
+    limit,
+    view: input.view === "counts" ? "counts" : "navigation",
+    includeArchived: input.includeArchived !== false,
+    ...(favorite === undefined ? {} : { favorite }),
+    ...(topicId === undefined ? {} : { topicId }),
+    ...(queue === undefined ? {} : { queue }),
+    ...(runType === undefined ? {} : { runType }),
+    ...(status === undefined ? {} : { status }),
+    ...(search ? { search } : {}),
+    ...(cursor === undefined ? {} : { cursor }),
+  };
+}
+
+function plainObject(value, message) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(message);
+  }
+  return value;
+}
+
+/** 管理台入口只接受非空文本：长度上限与内核输入 schema 保持一致。 */
+function requiredText(value, label, maxLength) {
+  if (typeof value !== "string") throw new Error(`${label}必须是非空字符串`);
+  const trimmed = value.trim();
+  if (trimmed.length === 0) throw new Error(`${label}不能为空`);
+  if (trimmed.length > maxLength) throw new Error(`${label}不能超过 ${maxLength} 个字符`);
+  return trimmed;
+}
+
+/** 允许留空的文本：缺省、null 或纯空白都归一为空串，长度上限与内核输入 schema 一致。 */
+function optionalText(value, label, maxLength) {
+  if (value === undefined || value === null) return "";
+  if (typeof value !== "string") throw new Error(`${label}必须是字符串`);
+  const trimmed = value.trim();
+  if (trimmed.length > maxLength) throw new Error(`${label}不能超过 ${maxLength} 个字符`);
+  return trimmed;
+}
+
+function assertInsideDirectory(root, target) {
+  const relative = path.relative(root, target);
+  if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) {
+    throw new Error("只允许删除归档区内的 Run 目录");
+  }
+}
+
+/**
+ * 同步删除归档 Run 的磁盘目录：只由管理台在用户二次确认后发起。
+ * 路径必须落在 <课题工作区>/runs/archive/ 之内，符号链接按真实路径复核一次。
+ */
+async function removeArchivedRunDirectory(topicId, directoryPath) {
+  if (typeof directoryPath !== "string" || directoryPath.length === 0) {
+    throw new Error("内核未返回 Run 目录路径，未删除任何文件");
+  }
+  const topic = await managerTopic(topicId);
+  const archiveRoot = path.resolve(topic.workspaceRoot, "runs", "archive");
+  const target = path.resolve(directoryPath);
+  assertInsideDirectory(archiveRoot, target);
+  const real = await fs.realpath(target).catch(() => target);
+  assertInsideDirectory(archiveRoot, real);
+  await fs.rm(target, { recursive: true, force: true });
+  // 目录消失后父级索引可能还列着它：尽力刷新一次索引，失败不影响已完成的删除。
+  const credentials = await getUserUiRuntimeCredentials();
+  await callTool(credentials.endpoint, credentials.token, "research_reconcile_runs", {
+    topicId: topic.id,
+    dryRun: false,
+    repairIndexes: true,
+    reason: "管理台批量删除归档 Run 后刷新索引",
+  }).catch(() => undefined);
+  return true;
+}
+
+function registerIpc() {
+  ipcMain.handle("manager:app-update", async (event, action) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents ||
+        event.senderFrame !== mainWindow.webContents.mainFrame) throw Error("请从工作台操作。");
+    const state = updater.snapshot();
+    if (action === "status" || state.progress || isQuitting) return state;
+    if (action === "check") return updater.perform(action);
+    if (!["prepare", "activate", "rollback"].includes(action)) throw Error("未知更新操作。");
+    if ((await getConfigSummary()).runtime.mode === "windows-task") {
+      throw Error("当前内核由系统任务管理，需由管理员更新部署镜像。");
+    }
+    const prepare = action === "prepare";
+    const version = prepare ? state.available && state.latest : action === "rollback" ? state.previous : state.ready;
+    if (!version) throw Error("没有可用版本，请重新检查。");
+    const choice = dialog.showMessageBoxSync(mainWindow, {
+      type: "question", buttons: ["取消", prepare ? "下载并构建" : "重启并切换"], defaultId: 0, cancelId: 0,
+      message: (prepare ? "准备 DashBear v" : "切换到 DashBear v") + version + "？",
+      detail: prepare
+        ? "将获取 GitHub 官方仓库 Lin-zhijie/dashbear-research 的对应标签，安装依赖并在独立目录构建。准备期间可以继续工作。"
+        : "请先保存工作。工作台将重启，运行中的内核会短暂断开，命令行工具也会切换。版本切换不会回退数据库。",
+    });
+    if (choice !== 1) return state;
+    if (prepare) return updater.perform(action);
+    updateOnQuit = action;
+    void quitApplication();
+    return state;
+  });
+  ipcMain.handle("manager:set-titlebar-theme", async (_event, request) => applyTitleBarTheme(request));
+  ipcMain.handle("manager:feedback", (event, data) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents ||
+        event.senderFrame !== mainWindow.webContents.mainFrame) throw Error("请从工作台提交反馈。");
+    return require("./lib/feedback.cjs").sendFeedback(data);
+  });
+  ipcMain.handle("manager:get-state", async () => {
+    if (configSummary) await kernelProcess.refresh(configSummary);
+    return snapshot();
+  });
+  ipcMain.handle("manager:start-kernel", async () => {
+    await startKernel();
+    return snapshot();
+  });
+  ipcMain.handle("manager:stop-kernel", async () => {
+    await stopKernel();
+    await resetClients();
+    return snapshot();
+  });
+  ipcMain.handle("manager:restart-kernel", async () => {
+    await resetClients();
+    await restartKernel();
+    return snapshot();
+  });
+  ipcMain.handle("manager:detect-agents", async () => (await inspectAgentLinks()).state);
+  ipcMain.handle("manager:set-agent-mcp", (event, id, enabled) => {
+    if (event.senderFrame !== mainWindow.webContents.mainFrame) throw Error("请从管理台操作。");
+    return inspectAgentLinks({ id, enabled });
+  });
+  ipcMain.handle("manager:copy-mcode-config", async event => {
+    if (event.senderFrame !== mainWindow.webContents.mainFrame ||
+        !agentStatus.agents.some(a => a.id === "mcode")) throw Error("请先检测 MiniMax Code。");
+    const prepared = await prepareMcodeRegistration();
+    clipboard.writeText(prepared.snippet);
+  });
+  ipcMain.handle("manager:list-tools", async () => {
+    const { endpoint, token } = await getRuntimeCredentials({ agentOnly: true });
+    return listTools(endpoint, token);
+  });
+  ipcMain.handle("manager:list-cli", async () => {
+    const summary = await getConfigSummary();
+    return listCliCommands(projectRoot, summary.plugins?.enabled, { pluginPaths: summary.plugins?.paths });
+  });
+  const docPath = async name => {
+    if (["CLI.md", "插件CLI.md"].includes(name)) return path.join(projectRoot, "docs", name);
+    if (/^research_\w+\.md$/.test(name)) {
+      const api = path.join(docsRoot, name);
+      try { await fs.access(api); } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+        return path.join(projectRoot, "docs", "操作参考", name);
+      }
+      return api;
+    }
+    return path.join(docsRoot, name);
+  };
+  ipcMain.handle("manager:list-docs", async () => {
+    const references = path.join(projectRoot, "docs", "操作参考");
+    const [mcp, cli] = await Promise.all([fs.readdir(docsRoot), fs.readdir(references)]);
+    const names = ["CLI.md", "插件CLI.md", ...mcp.filter(n => n.endsWith(".md")).sort(),
+      ...cli.filter(n => /^research_\w+\.md$/.test(n)).sort()];
+    // 目录只取标题，正文在选中后读取。
+    return Promise.all(names.map(async name => {
+      const file = await fs.open(await docPath(name), "r");
+      try {
+        const { buffer, bytesRead } = await file.read(Buffer.alloc(512), 0, 512, 0);
+        const title = buffer.toString("utf8", 0, bytesRead).match(/^#\s+(.+)$/m)?.[1] ?? name;
+        return { name, title };
+      } finally {
+        await file.close();
+      }
+    }));
+  });
+  ipcMain.handle("manager:read-doc", async (_event, name) => {
+    if (typeof name !== "string" || path.basename(name) !== name || !name.endsWith(".md")) {
+      throw new Error("非法帮助文档名称");
+    }
+    const target = await docPath(name);
+    return { name, content: await fs.readFile(target, "utf8") };
+  });
+  ipcMain.handle("manager:list-topics", async () => {
+    const credentials = await getRuntimeCredentials();
+    return callTool(credentials.endpoint, credentials.token, "research_list_topics", {
+      limit: 100,
+      status: "active",
+    });
+  });
+  async function enabledPluginManifests() {
+    if (!configSummary) configSummary = await getConfigSummary();
+    const list = await listPlugins(configSummary?.plugins?.enabled, await pluginOptions());
+    return list.filter(item => item.enabled).map(item => item.manifest);
+  }
+  ipcMain.handle("manager:get-topic-agents", async (_event, topicId) => {
+    const topic = await managerTopic(topicId);
+    const plugins = await enabledPluginManifests();
+    return topicDocSummary(topic, await readTopicAgents(topic.workspaceRoot, { plugins }));
+  });
+  ipcMain.handle("manager:save-topic-agents", async (_event, request) => {
+    if (request === null || typeof request !== "object" || Array.isArray(request)) {
+      throw new Error("AGENTS 保存参数无效");
+    }
+    const topic = await managerTopic(request.topicId);
+    const plugins = await enabledPluginManifests();
+    const saved = await writeTopicAgents(topic.workspaceRoot, {
+      userContent: request.userContent,
+      expectedHash: request.expectedHash ?? null,
+    }, { plugins });
+    return topicDocSummary(topic, saved);
+  });
+  ipcMain.handle("manager:get-topic-readme", async (_event, topicId) => {
+    const topic = await managerTopic(topicId);
+    return topicDocSummary(topic, await readTopicReadme(topic.workspaceRoot));
+  });
+  ipcMain.handle("manager:save-topic-readme", async (_event, request) => {
+    if (request === null || typeof request !== "object" || Array.isArray(request)) {
+      throw new Error("README 保存参数无效");
+    }
+    const topic = await managerTopic(request.topicId);
+    const saved = await writeTopicReadme(topic.workspaceRoot, {
+      content: request.content,
+      expectedHash: request.expectedHash ?? null,
+    });
+    return topicDocSummary(topic, saved);
+  });
+  ipcMain.handle("manager:create-topic", async (_event, request) => {
+    const input = plainObject(request, "创建课题参数无效");
+    const credentials = await getUserUiRuntimeCredentials();
+    return callTool(credentials.endpoint, credentials.token, "research_create_topic", {
+      title: optionalText(input.title, "课题名称", 120),
+      goal: optionalText(input.goal, "研究目标", 4000),
+      reuseExisting: true,
+      workspaceRoot: requiredText(input.workspaceRoot, "工作区目录", 2048),
+      preferences: {},
+      idempotencyKey: requiredText(input.idempotencyKey, "创建幂等键", 200),
+    });
+  });
+  ipcMain.handle("manager:delete-topic", async (_event, topic) => {
+    const credentials = await getRuntimeCredentials();
+    return callTool(credentials.endpoint, credentials.token, "research_delete_topic", {
+      topicId: topic.topicId,
+      expectedVersion: topic.version,
+      confirmTopicId: topic.topicId,
+      reason: topic.reason,
+    });
+  });
+  ipcMain.handle("manager:list-topic-runs", async (_event, topicId) => {
+    const credentials = await getUserUiRuntimeCredentials();
+    return callTool(
+      credentials.endpoint,
+      credentials.token,
+      "research_list_runs",
+      runListInput({ topicId, limit: 100, includeArchived: true }),
+    );
+  });
+  ipcMain.handle("manager:list-runs", async (_event, request) => {
+    const credentials = await getUserUiRuntimeCredentials();
+    return callTool(
+      credentials.endpoint,
+      credentials.token,
+      "research_list_runs",
+      runListInput(request),
+    );
+  });
+  ipcMain.handle("manager:get-run", async (_event, value) => {
+    const credentials = await getUserUiRuntimeCredentials();
+    return callTool(credentials.endpoint, credentials.token, "research_get_run", {
+      runId: runId(value),
+    });
+  });
+  ipcMain.handle("manager:update-run", async (_event, request) => {
+    const input = plainObject(request, "Run 更新参数无效");
+    const patch = plainObject(input.patch, "Run 更新 patch 无效");
+    const credentials = await getUserUiRuntimeCredentials();
+    return callTool(credentials.endpoint, credentials.token, "research_update_run", {
+      runId: runId(input.runId),
+      expectedVersion: Number(input.expectedVersion),
+      patch,
+    });
+  });
+  ipcMain.handle("manager:resume-run", async (_event, request) => {
+    const input = plainObject(request, "Run 恢复参数无效");
+    const credentials = await getUserUiRuntimeCredentials();
+    return callTool(credentials.endpoint, credentials.token, "research_resume_run", {
+      runId: runId(input.runId),
+      ...(input.expectedVersion === undefined || input.expectedVersion === null
+        ? {}
+        : { expectedVersion: Number(input.expectedVersion) }),
+      ...(typeof input.reason === "string" && input.reason.trim() ? { reason: input.reason.trim() } : {}),
+    });
+  });
+  ipcMain.handle("manager:archive-run", async (_event, run) => {
+    const input = plainObject(run, "Run 归档参数无效");
+    const credentials = await getUserUiRuntimeCredentials();
+    return callTool(credentials.endpoint, credentials.token, "research_archive_run", {
+      runId: runId(input.runId),
+      ...(input.expectedVersion === undefined || input.expectedVersion === null
+        ? {}
+        : { expectedVersion: Number(input.expectedVersion) }),
+      category: input.category,
+      summary: input.summary,
+      dryRun: input.dryRun === true,
+    });
+  });
+  ipcMain.handle("manager:delete-run", async (_event, run) => {
+    const input = plainObject(run, "Run 删除参数无效");
+    const credentials = await getUserUiRuntimeCredentials();
+    const deleted = await callTool(credentials.endpoint, credentials.token, "research_delete_run", {
+      runId: runId(input.runId),
+      expectedVersion: Number(input.expectedVersion),
+      confirmRunId: runId(input.confirmRunId ?? input.runId),
+      reason: input.reason,
+    });
+    // 同步删除磁盘文件只在管理台用户二次确认后发起：先删内核登记，再删归档目录。
+    if (input.deleteFiles !== true) return { ...deleted, filesRemoved: false };
+    const filesRemoved = await removeArchivedRunDirectory(input.topicId, deleted?.directoryPath);
+    return { ...deleted, filesRemoved };
+  });
+  ipcMain.handle("manager:get-run-settings", async () => {
+    const { readRunSettings } = await import("../dist/application/run-settings.js");
+    return readRunSettings(configPath());
+  });
+  ipcMain.handle("manager:save-run-settings", async (_event, input) => {
+    const { saveRunSettings } = await import("../dist/application/run-settings.js");
+    return saveRunSettings(configPath(), input);
+  });
+  ipcMain.handle("manager:set-run-favorite", async (_event, request) => {
+    const input = plainObject(request, "Run 收藏参数无效");
+    const credentials = await getUserUiRuntimeCredentials();
+    return callTool(credentials.endpoint, credentials.token, "research_set_run_favorite", {
+      runId: runId(input.runId),
+      favorite: input.favorite === true,
+    });
+  });
+  ipcMain.handle("manager:release-run-workspace", async (_event, request) => {
+    const input = plainObject(request, "工作区释放参数无效");
+    const credentials = await getUserUiRuntimeCredentials();
+    return callTool(credentials.endpoint, credentials.token, "research_release_run_workspace", {
+      runId: runId(input.runId),
+      expectedVersion: Number(input.expectedVersion),
+      reason: input.reason,
+    });
+  });
+  ipcMain.handle("manager:validate-patch", async (_event, request) => {
+    const input = plainObject(request, "Patch 校验参数无效");
+    const credentials = await getUserUiRuntimeCredentials();
+    return callTool(credentials.endpoint, credentials.token, "research_validate_patch", {
+      runId: runId(input.runId),
+      patchId: String(input.patchId || ""),
+    });
+  });
+  ipcMain.handle("manager:apply-patch", async (_event, request) => {
+    const input = plainObject(request, "Patch 应用参数无效");
+    const credentials = await getUserUiRuntimeCredentials();
+    return callTool(credentials.endpoint, credentials.token, "research_apply_patch", {
+      runId: runId(input.runId),
+      patchId: String(input.patchId || ""),
+    });
+  });
+  ipcMain.handle("manager:reverse-patch", async (_event, request) => {
+    const input = plainObject(request, "Patch 撤销参数无效");
+    const credentials = await getUserUiRuntimeCredentials();
+    return callTool(credentials.endpoint, credentials.token, "research_reverse_patch", {
+      runId: runId(input.runId),
+      patchId: String(input.patchId || ""),
+      ...(typeof input.reason === "string" && input.reason.trim() ? { reason: input.reason.trim() } : {}),
+    });
+  });
+  ipcMain.handle("manager:reconcile-runs", async (_event, request) => {
+    const input = plainObject(request, "Run 对账参数无效");
+    const topicId = optionalTopicId(input.topicId);
+    if (topicId === undefined) throw new Error("Run 对账必须选择课题");
+    const credentials = await getUserUiRuntimeCredentials();
+    return callTool(credentials.endpoint, credentials.token, "research_reconcile_runs", {
+      topicId,
+      dryRun: input.dryRun !== false,
+      repairIndexes: input.repairIndexes === true,
+      quarantineUnregistered: input.quarantineUnregistered === true,
+      syncFromDisk: input.syncFromDisk === true,
+      includeTombstoned: input.includeTombstoned === true,
+      reason: input.reason,
+    });
+  });
+  ipcMain.handle("manager:get-topic-handoff", async (_event, topicId) => {
+    if (typeof topicId !== "string" || !/^top_[0-9a-f-]{36}$/i.test(topicId)) {
+      throw new Error("非法课题 ID");
+    }
+    const credentials = await getRuntimeCredentials();
+    return callTool(credentials.endpoint, credentials.token, "research_topic_handoff", {
+      direction: "in",
+      topicId,
+      claim: false,
+    });
+  });
+  async function runDirectory(input) {
+    const targetRunId = runId(input.runId);
+    if (typeof input.directoryPath === "string" && input.directoryPath) return input.directoryPath;
+    const credentials = await getUserUiRuntimeCredentials();
+    const detail = await callTool(credentials.endpoint, credentials.token, "research_get_run", { runId: targetRunId });
+    if (!detail?.run?.directoryPath) throw new Error("无法获取 Run 目录路径");
+    return detail.run.directoryPath;
+  }
+  ipcMain.handle("manager:read-run-document", async (_event, request) => {
+    const input = plainObject(request, "Run 文档读取参数无效");
+    return readRunDocument(await runDirectory(input), input.relativePath, false);
+  });
+  ipcMain.handle("manager:list-run-reports", async (_event, request) => {
+    const input = plainObject(request, "Run 报告列表参数无效");
+    return listRunReports(await runDirectory(input), input.folder);
+  });
+  ipcMain.handle("manager:list-run-tree", async (_event, request) =>
+    listRunTree(await runDirectory(plainObject(request, "Run 文件树读取参数无效"))));
+
+  // 只接受课题 ID 和相对路径。合并同一课题并发读取时的目录查询。
+  const pendingRoots = new Map();
+  function topicRoot(id) {
+    if (!pendingRoots.has(id)) {
+      pendingRoots.set(id, managerTopic(id).then(topic => topic.workspaceRoot)
+        .finally(() => pendingRoots.delete(id)));
+    }
+    return pendingRoots.get(id);
+  }
+  ipcMain.handle("manager:list-topic-files", async (_event, { topicId, relativePath }) =>
+    listTopicFiles(await topicRoot(topicId), relativePath));
+  ipcMain.handle("manager:read-topic-file", async (_event, request) =>
+    readTopicFile(await topicRoot(request.topicId), request.relativePath, request));
+  ipcMain.handle("manager:save-topic-file", async (_event, request) =>
+    saveTopicFile(await topicRoot(request.topicId), request));
+  const { topicFileAction } = require("./lib/topic-file-actions.cjs");
+  async function actOnTopicFile(event, request, action) {
+    if (!mainWindow || event.sender !== mainWindow.webContents ||
+        event.senderFrame !== mainWindow.webContents.mainFrame) throw Error("请从文件台操作。");
+    const { topicId, relativePath } = plainObject(request, "文件参数无效");
+    return topicFileAction(await topicRoot(topicId), relativePath, action, { shell, dialog, window: mainWindow });
+  }
+  ipcMain.handle("manager:reveal-topic-file", (event, request) => actOnTopicFile(event, request, "reveal"));
+  ipcMain.handle("manager:open-topic-file", (event, request) => actOnTopicFile(event, request, request?.action));
+
+  // PDF 由 Chromium 直接读取，不把二进制内容经 IPC 复制进文档缓存。
+  protocol.handle("dashbear-run-pdf", async request => {
+    try {
+      const url = new URL(request.url);
+      const relativePath = url.searchParams.get("path");
+      if (url.hostname !== "document" || !relativePath || !/\.pdf$/i.test(relativePath)) {
+        return new Response("Not Found", { status: 404 });
+      }
+      const topicId = url.searchParams.get("topic");
+      const file = topicId
+        ? await resolveWorkspacePath(await topicRoot(topicId), relativePath)
+        : await resolveRunFilePath(await runDirectory({ runId: url.searchParams.get("run") }), relativePath);
+      if (!file.isFile || path.extname(file.relativePath).toLowerCase() !== ".pdf") {
+        return new Response("Not Found", { status: 404 });
+      }
+      const upstream = await net.fetch(pathToFileURL(file.absolutePath).href);
+      const headers = new Headers(upstream.headers);
+      headers.set("Content-Type", "application/pdf");
+      headers.set("Content-Disposition", "inline");
+      headers.set("Cache-Control", "no-store");
+      return new Response(upstream.body, { status: upstream.status, headers });
+    } catch {
+      return new Response("无法读取此 PDF", { status: 404 });
+    }
+  });
+  ipcMain.handle("manager:open-run-path", async (_event, request) => {
+    const input = plainObject(request, "Run 路径打开参数无效");
+    const targetRunId = runId(input.runId);
+    const credentials = await getUserUiRuntimeCredentials();
+    const detail = await callTool(credentials.endpoint, credentials.token, "research_get_run", {
+      runId: targetRunId,
+    });
+    if (!detail?.run?.directoryPath) {
+      throw new Error("无法获取 Run 目录路径");
+    }
+    const resolved = await resolveRunFilePath(detail.run.directoryPath, input.relativePath ?? ".");
+    if (!resolved.exists) {
+      throw new Error(`文件或目录不存在：${resolved.relativePath}`);
+    }
+    if (input.mode === "open") {
+      const openError = await shell.openPath(resolved.absolutePath);
+      if (openError) throw new Error(openError);
+    } else {
+      shell.showItemInFolder(resolved.absolutePath);
+    }
+    return { ok: true, relativePath: resolved.relativePath };
+  });
+  // 模块化插件通用桥接：桌面外壳不硬编码任何具体领域插件逻辑
+  ipcMain.handle("manager:list-plugins", async () => {
+    if (!configSummary) configSummary = await getConfigSummary();
+    return listPlugins(configSummary?.plugins?.enabled, await pluginOptions());
+  });
+  // 重新扫描不执行安装脚本。
+  ipcMain.handle("manager:reload-plugins", async () => {
+    if (!configSummary) configSummary = await getConfigSummary();
+    await reloadPlugins(await pluginOptions());
+    return listPlugins(configSummary?.plugins?.enabled, await pluginOptions());
+  });
+  // 路径变化在下一次内核请求生效。
+  ipcMain.handle("manager:set-plugin-paths", async (_event, paths) => {
+    configSummary = await updatePluginPaths(paths);
+    await reloadPlugins(await pluginOptions());
+    publishState();
+    return {
+      state: snapshot(),
+      plugins: await listPlugins(configSummary?.plugins?.enabled, await pluginOptions()),
+    };
+  });
+  ipcMain.handle("manager:set-enabled-plugins", async (_event, enabledIds) => {
+    configSummary = await updateEnabledPlugins(enabledIds);
+    await resetClients();
+    await kernelProcess.restart(configSummary);
+    await inspectAgentLinks();
+    publishState();
+    return {
+      state: snapshot(),
+      plugins: await listPlugins(configSummary?.plugins?.enabled, await pluginOptions()),
+    };
+  });
+  ipcMain.handle("manager:list-plugin-guidance", async () => {
+    if (!configSummary) configSummary = await getConfigSummary();
+    return getPluginGuidanceSnapshots(configSummary?.plugins?.enabled, await pluginOptions());
+  });
+  ipcMain.handle("manager:plugin-invoke", async (_event, request) => {
+    const input = plainObject(request, "插件调用参数无效");
+    const pluginId = typeof input.pluginId === "string" ? input.pluginId.trim() : "";
+    const action = typeof input.action === "string" ? input.action.trim() : "";
+    if (!pluginId || !action) throw new Error("缺少 pluginId 或 action");
+    const topic = await managerTopic(input.topicId);
+    const scope = {
+      scopeId: topic.id,
+      workspaceRoot: topic.workspaceRoot,
+      displayName: topic.title,
+    };
+    return invokePluginAction(pluginId, scope, action, input.payload, await pluginOptions());
+  });
+  ipcMain.handle("manager:plugin-fs-read", async (_event, request) => {
+    const input = plainObject(request, "插件文件读取参数无效");
+    const pluginId = typeof input.pluginId === "string" ? input.pluginId.trim() : "";
+    if (!pluginId) throw new Error("缺少 pluginId");
+    const topic = await managerTopic(input.topicId);
+    const target = await resolvePluginWorkspacePath(
+      pluginId,
+      topic.workspaceRoot,
+      input.relativePath,
+      await pluginOptions(),
+    );
+    try {
+      const content = await fs.readFile(target, "utf8");
+      return { exists: true, content };
+    } catch (error) {
+      if (error && error.code === "ENOENT") return { exists: false, content: "" };
+      throw error;
+    }
+  });
+  ipcMain.handle("manager:plugin-fs-write", async (_event, request) => {
+    const input = plainObject(request, "插件文件写入参数无效");
+    const pluginId = typeof input.pluginId === "string" ? input.pluginId.trim() : "";
+    if (!pluginId) throw new Error("缺少 pluginId");
+    if (typeof input.content !== "string" || input.content.length > 2_000_000) {
+      throw new Error("文件内容无效或超过 2MB 上限");
+    }
+    const topic = await managerTopic(input.topicId);
+    const target = await resolvePluginWorkspacePath(
+      pluginId,
+      topic.workspaceRoot,
+      input.relativePath,
+      await pluginOptions(),
+    );
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.writeFile(target, input.content, "utf8");
+    return { saved: true, bytes: Buffer.byteLength(input.content, "utf8") };
+  });
+  ipcMain.handle("manager:plugin-fs-open", async (_event, request) => {
+    const input = plainObject(request, "插件路径打开参数无效");
+    const pluginId = typeof input.pluginId === "string" ? input.pluginId.trim() : "";
+    if (!pluginId) throw new Error("缺少 pluginId");
+    const topic = await managerTopic(input.topicId);
+    const target = await resolvePluginWorkspacePath(
+      pluginId,
+      topic.workspaceRoot,
+      input.relativePath ?? "",
+      await pluginOptions(),
+    );
+    const openError = await shell.openPath(target);
+    if (openError) throw new Error(openError);
+    return { ok: true };
+  });
+  ipcMain.handle("manager:open-plugin-standalone", async (_event, request) => {
+    const input = plainObject(request, "独立小核启动参数无效");
+    const pluginId = typeof input.pluginId === "string" ? input.pluginId.trim() : "";
+    if (!pluginId) throw new Error("缺少 pluginId");
+    const result = await ensurePluginStandaloneRunning(
+      pluginId,
+      await pluginOptions({
+        workspaceRoot: typeof input.workspaceRoot === "string" ? input.workspaceRoot : undefined,
+      }),
+    );
+    await shell.openExternal(result.uiUrl);
+    return result;
+  });
+  ipcMain.handle("manager:open-external-url", async (_event, rawUrl) => {
+    const url = typeof rawUrl === "string" ? rawUrl.trim() : "";
+    if (!/^https?:\/\/\S+$/i.test(url)) {
+      throw new Error("仅允许打开 http:// 或 https:// 外部链接");
+    }
+    await shell.openExternal(url);
+    return { ok: true };
+  });
+  // 提交由用户/Agent 用原生 git 完成；管理台只提供只读历史查询，不执行提交、不管理提交策略。
+  // 管理台只转发已校验的课题 ID、提交哈希和分页上限。
+  ipcMain.handle("manager:list-commits", async (_event, request) => {
+    const topicId = typeof request?.topicId === "string" && request.topicId ? request.topicId : undefined;
+    if (topicId !== undefined && !/^top_[0-9a-f-]{36}$/i.test(topicId)) throw new Error("非法课题 ID");
+    const limit = Math.min(Math.max(Number(request?.limit) || 50, 1), 200);
+    const search = typeof request?.search === "string" ? request.search.trim().slice(0, 200) : "";
+    const credentials = await getUserUiRuntimeCredentials();
+    return callTool(credentials.endpoint, credentials.token, "research_list_commits", {
+      limit,
+      ...(topicId === undefined ? {} : { topicId }),
+      ...(search ? { search } : {}),
+    });
+  });
+  ipcMain.handle("manager:get-commit", async (_event, request) => {
+    const topicId = request?.topicId;
+    const commit = request?.commit;
+    if (typeof topicId !== "string" || !/^top_[0-9a-f-]{36}$/i.test(topicId)) throw new Error("非法课题 ID");
+    if (typeof commit !== "string" || !/^[0-9a-f]{4,40}$/i.test(commit)) throw new Error("非法提交哈希");
+    const credentials = await getUserUiRuntimeCredentials();
+    return callTool(credentials.endpoint, credentials.token, "research_get_commit", { topicId, commit });
+  });
+  ipcMain.handle("manager:list-guidance", async () => {
+    const credentials = await getUserUiRuntimeCredentials();
+    return callTool(
+      credentials.endpoint,
+      credentials.token,
+      "research_get_guidance",
+      { category: "admin", entryIds: [] },
+    );
+  });
+  ipcMain.handle("manager:get-guidance-raw", async (_event, input) => {
+    if (input === null || typeof input !== "object" || Array.isArray(input)) {
+      throw new Error("经验读取输入必须是 JSON 对象");
+    }
+    const credentials = await getUserUiRuntimeCredentials();
+    return callTool(
+      credentials.endpoint,
+      credentials.token,
+      "research_get_guidance",
+      input,
+    );
+  });
+  ipcMain.handle("manager:save-guidance-category", async (_event, category) => {
+    const credentials = await getUserUiRuntimeCredentials();
+    return callTool(
+      credentials.endpoint,
+      credentials.token,
+      "research_upsert_guidance_category",
+      category,
+    );
+  });
+  ipcMain.handle("manager:save-guidance-entry", async (_event, entry) => {
+    const credentials = await getUserUiRuntimeCredentials();
+    return callTool(
+      credentials.endpoint,
+      credentials.token,
+      "research_upsert_guidance_entry",
+      entry,
+    );
+  });
+  ipcMain.handle("manager:list-interactions", async (_event, limit) => {
+    if (!configSummary) configSummary = await getConfigSummary();
+    return readInteractionHistory(configSummary, limit);
+  });
+  ipcMain.handle("manager:choose-root", async (_event, title) => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: typeof title === "string" && title.trim() ? title.trim() : "选择目录",
+      properties: ["openDirectory", "createDirectory"],
+    });
+    return result.canceled ? undefined : result.filePaths[0];
+  });
+  let installing = false;
+  ipcMain.handle("manager:add-plugin", async event => {
+    if (event.senderFrame !== mainWindow.webContents.mainFrame || installing) throw Error("无法开始安装");
+    installing = true;
+    try {
+      const result = await dialog.showOpenDialog(mainWindow, {
+        title: "选择可信插件目录或插件集合",
+        buttonLabel: "安装并添加",
+        properties: ["openDirectory"],
+      });
+      if (result.canceled || !result.filePaths[0]) return;
+      const { pluginPaths } = await pluginOptions();
+      const { root, installed } = await installSelectedPlugins(result.filePaths[0], pluginPaths);
+      configSummary = await updatePluginPaths([...(configSummary.plugins?.paths ?? []), root]);
+      await reloadPlugins(await pluginOptions());
+      publishState();
+      return {
+        state: snapshot(), installed,
+        plugins: await listPlugins(configSummary.plugins?.enabled, await pluginOptions()),
+      };
+    } finally {
+      installing = false;
+    }
+  });
+  ipcMain.handle("manager:open-config", async () => {
+    shell.showItemInFolder(configPath());
+  });
+}
+
+const PLUGIN_MIME_TYPES = {
+  ".pdf": "application/pdf",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".svg": "image/svg+xml",
+  ".webp": "image/webp",
+  ".md": "text/markdown; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
+};
+
+// 插件自带 dist-ui/ 的静态资源类型（方案 A iframe 宿主）。
+const PLUGIN_UI_MIME_TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".htm": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".cjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".map": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
+  ".otf": "font/otf",
+  ".pdf": "application/pdf",
+  ".txt": "text/plain; charset=utf-8",
+  ".wasm": "application/wasm",
+};
+
+function registerPluginProtocol() {
+  protocol.handle("dashbear-plugin", async request => {
+    try {
+      const parsed = new URL(request.url);
+      const pluginId = decodeURIComponent(parsed.hostname);
+      const segments = parsed.pathname.replace(/^\/+/, "").split("/").filter(Boolean);
+      const topicId = decodeURIComponent(segments[0] ?? "");
+      const relPath = segments.slice(1).map(s => decodeURIComponent(s)).join("/");
+      if (!pluginId || !topicId || !relPath) {
+        return new Response("Not Found", { status: 404 });
+      }
+      const topic = await managerTopic(topicId);
+      const target = await resolvePluginWorkspacePath(
+        pluginId,
+        topic.workspaceRoot,
+        relPath,
+        await pluginOptions(),
+      );
+      const stat = await fs.stat(target).catch(() => undefined);
+      if (!stat || !stat.isFile()) {
+        return new Response("Not Found", { status: 404 });
+      }
+      const upstream = await net.fetch(pathToFileURL(target).href);
+      const headers = new Headers(upstream.headers);
+      const ext = path.extname(target).toLowerCase();
+      headers.set("Content-Type", PLUGIN_MIME_TYPES[ext] ?? "application/octet-stream");
+      headers.set("Content-Disposition", `inline; filename="${path.basename(target)}"`);
+      return new Response(upstream.body, {
+        status: upstream.status,
+        statusText: upstream.statusText,
+        headers,
+      });
+    } catch (error) {
+      return new Response(error instanceof Error ? error.message : String(error), { status: 400 });
+    }
+  });
+}
+
+/**
+ * 方案 A：dashbear-plugin-ui://<pluginId>/<assetPath> 托管插件自带的 dist-ui/。
+ * 关键约束：
+ * - 严格 assertInside(uiDistDir, target)，越界与未命中一律 404/403；
+ * - 不设置 X-Frame-Options: DENY —— 插件 iframe 内部还要再嵌 dashbear-plugin:// 的 PDF iframe；
+ * - MIME 映射补齐 HTML/JS/MJS/CSS/SVG/字体/图片等。
+ */
+function registerPluginUiProtocol() {
+  protocol.handle("dashbear-plugin-ui", async request => {
+    try {
+      const parsed = new URL(request.url);
+      const pluginId = decodeURIComponent(parsed.hostname);
+      const segments = parsed.pathname.replace(/^\/+/, "").split("/").filter(Boolean);
+      const relPath = segments.map(segment => decodeURIComponent(segment)).join("/");
+      if (!pluginId) {
+        return new Response("Not Found", { status: 404 });
+      }
+      // 文献台这类插件的整个 dist-ui/ 都走这个协议；漏传 plugins.paths 会让每个资源都 404，
+      // iframe 里于是显示协议返回的「未找到插件：<id>」。
+      const target = await resolvePluginUiAssetPath(pluginId, relPath, await pluginOptions());
+      const stat = await fs.stat(target).catch(() => undefined);
+      if (!stat || !stat.isFile()) {
+        return new Response("Not Found", { status: 404 });
+      }
+      const upstream = await net.fetch(pathToFileURL(target).href);
+      const headers = new Headers(upstream.headers);
+      const ext = path.extname(target).toLowerCase();
+      headers.set("Content-Type", PLUGIN_UI_MIME_TYPES[ext] ?? "application/octet-stream");
+      // 内嵌是方案 A 的核心能力：不得阻断 iframe 承载与内层 PDF iframe。
+      headers.delete("X-Frame-Options");
+      headers.delete("Content-Security-Policy");
+      return new Response(upstream.body, {
+        status: upstream.status,
+        statusText: upstream.statusText,
+        headers,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+      const status = code === "PLUGIN_UI_PATH_ESCAPE" ? 403 : 404;
+      return new Response(message, { status });
+    }
+  });
+}
+
+// Existing shortcuts and run.cmd keep pointing at the original installation.
+const selectedRoot = smokeScreenshot ? projectRoot : versionStore(projectRoot).selected();
+if (selectedRoot !== projectRoot) {
+  app.relaunch({ execPath: path.join(selectedRoot, electronPath), args: [selectedRoot] });
+  app.quit();
+} else if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on("second-instance", showWindow);
+  app.whenReady().then(async () => {
+    kernelProcess = new KernelProcess(projectRoot);
+    kernelProcess.on("state", publishState);
+    kernelProcess.on("log", publishState);
+    registerPluginProtocol();
+    registerPluginUiProtocol();
+    registerIpc();
+    require("./lib/workbench.cjs").registerWorkbench(require("electron"), () => mainWindow, managerTopic);
+    createWindow();
+    createTray();
+    try {
+      await startKernel({ automatic: true });
+    } catch (error) {
+      agentStatus = { agents: [], error: "内核初始化失败，请在「内核服务」查看详情。" };
+      publishState();
+    }
+    if (smokeScreenshot) void runSmokeCapture();
+  });
+  app.on("window-all-closed", () => {
+    // The process remains alive in the system tray.
+  });
+  // 编辑器可以取消退出，等窗口确认关闭后再清理托盘。
+  app.on("will-quit", event => {
+    if (switchingVersion) {
+      event.preventDefault();
+      return;
+    }
+    if (updateOnQuit) {
+      // Electron has accepted all beforeunload handlers. A cancelled close never reaches this point.
+      event.preventDefault();
+      switchingVersion = true;
+      const action = updateOnQuit;
+      updateOnQuit = undefined;
+      tray?.destroy();
+      tray = undefined;
+      void (async () => {
+        let root = projectRoot;
+        try {
+          root = await updater.activate(action, await getConfigSummary(), kernelProcess);
+        } catch (error) {
+          dialog.showErrorBox("DashBear 更新未完成", error.message);
+        }
+        app.relaunch({ execPath: path.join(root, electronPath), args: [root] });
+        switchingVersion = false;
+        app.quit();
+      })();
+      return;
+    }
+    kernelProcess?.removeAllListeners();
+    tray?.destroy();
+    tray = undefined;
+  });
+  app.on("before-quit", event => {
+    if (!isQuitting) {
+      event.preventDefault();
+      void quitApplication();
+    }
+  });
+}

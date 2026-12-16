@@ -1,0 +1,87 @@
+node_modules/
+dist/
+dist-ui/
+desktop/renderer-dist/
+coverage/
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.local
+*.local.json
+*.pem
+*.key
+*.pfx
+*.p12
+*.jks
+*.kdbx
+*.tsbuildinfo
+*.log
+__pycache__/
+*.pyc
+
+# 本机运行数据和验收时生成的临时轨迹。
+data/
+tmp/
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.sqlite3-*
+*.db
+*.db-*
+*.ndjson
+*.jsonl
+logs/
+
+# 本机依赖链接与内核签发的课题元数据，不进入版本库。
+.tmp-nm-link/
+.dashbear/
+
+# 维护者资料、内部需求与参考副本。工作台会读取 docs 下的公开指南。
+/AGENTS.md
+/docs-internal/
+/docs/设计哲学/
+/docs/后续规划/
+/docs/private/
+/docs/local/
+/docs/内部/
+/reference/
+/release/
+/.dashbear-versions/
+
+# 用户配置与客户端本机状态。保留 config/kernel.example.json 及正式指引。
+/config.json
+/kernel.json
+/config/*.json
+!/config/*.example.json
+/.codex/
+/.claude/
+/.cursor/
+/.gemini/
+/.mcp.json
+/.idea/
+/.vscode/
+.DS_Store
+Thumbs.db
+*.bak
+*.swp
+~$*
+
+# 物理独立的插件目录：插件自带依赖与构建产物，不进入版本库。
+plugins/*/node_modules
+plugins/*/dist
+plugins/*/dist-ui
+
+# 内核改写受管区块时留下的旧内容备份，不进入版本库。
+AGENTS.md.dashbear-backup
+
+# Run 记录与文献语料属于本机科研数据，不随开源仓库上传。
+runs/
+literature/
+
+# 迁移探测残留：目标在会话工作区外，可恢复删除被本机策略拒绝，改为忽略。
+.migrate-probe.txt
+
+# 旧文献台插件的构建产物残留（源码已迁到 dashbear-plugin-literature），不入库。
+packages/plugin-literature/
+

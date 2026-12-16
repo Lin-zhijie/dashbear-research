@@ -1,0 +1,303 @@
+import React, { lazy, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { ChevronDownIcon, CloseIcon, FileIcon, FolderIcon } from "../icons.js";
+import { TopicMarkdown } from "./TopicMarkdown.js";
+import { resolveRunRelativeImagePath } from "../run-image-paths.js";
+import { useSplitScroll } from "../split-scroll.js";
+import type { TopicFilePreview, TopicRecord } from "../types.js";
+import { basename, dirty, editorsFor, type EditorTab, type FileEditors, type Mode } from "./file-editors.js";
+import { TopicFileTree } from "./TopicFileTree.js";
+import "./topic-files.css";
+
+const CodeEditor = lazy(() => import("./CodeEditor.js"));
+
+interface Props {
+  topic: TopicRecord;
+  visible: boolean;
+  refreshToken: number;
+  path: string;
+  onNavigate: (path: string, mode?: "push" | "replace") => void;
+  onToast: (message: string, error?: boolean) => void;
+}
+
+export function TopicFilesView({ topic, visible, refreshToken, path, onNavigate, onToast }: Props) {
+  const topicId = topic.id;
+  const group = editorsFor(topicId);
+  useSyncExternalStore(group.subscribe, group.snapshot);
+  const [width, setWidth] = useState(group.width);
+  const [closeTarget, setCloseTarget] = useState<EditorTab>();
+  const [showOpen, setShowOpen] = useState(true);
+  const [revision, setRevision] = useState(0);
+  const tab = group.tabs.find(item => item.path === path);
+  const tabs = useRef<HTMLDivElement>(null);
+  const openList = useRef<HTMLDivElement>(null);
+  const firstClick = useRef<HTMLButtonElement | null>(null);
+  const navigate = useRef(onNavigate);
+  navigate.current = onNavigate;
+  const open = useCallback((target: string, pinned = false) => {
+    group.open(target, pinned);
+    navigate.current(target);
+  }, [group]);
+
+  useLayoutEffect(() => {
+    if (!visible || !path) return;
+    group.open(path);
+    tabs.current?.querySelector(".is-active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [visible, path, group]);
+
+  useLayoutEffect(() => {
+    if (visible && showOpen) openList.current?.querySelector(".is-active")?.scrollIntoView({ block: "nearest" });
+  }, [visible, showOpen, tab]);
+
+  // The first click can grow the list and move another tree row under the pointer.
+  const keepDoubleClickTarget = (event: React.MouseEvent) => {
+    const row = (event.target as Element).closest<HTMLButtonElement>("button[data-topic-file]");
+    if (event.detail === 1) {
+      firstClick.current = row && !row.hasAttribute("aria-expanded") ? row : null;
+      return;
+    }
+    const first = firstClick.current;
+    if (event.detail !== 2 || !first?.isConnected || row === first) return;
+    event.stopPropagation();
+    if (event.type === "click") {
+      first.focus({ preventScroll: true });
+      open(first.dataset.topicFile!, true);
+    }
+  };
+
+  useEffect(() => {
+    if (!visible || !tab) return;
+    void group.read(topicId, tab);
+  }, [visible, topicId, tab, refreshToken, group, revision]);
+
+  useEffect(() => {
+    if (tab?.doc?.kind === "directory") {
+      group.expanded.add(tab.path + "/");
+      const next = group.close(tab);
+      navigate.current(next ?? "", "replace");
+      setRevision(n => n + 1);
+    }
+  }, [tab?.doc, group]);
+
+  const close = (item: EditorTab, discard = false) => {
+    if (item.saving) return;
+    if (dirty(item) && !discard) { setCloseTarget(item); return; }
+    const next = group.close(item);
+    if (item.path === path && next !== undefined) onNavigate(next, "replace");
+    setCloseTarget(undefined);
+  };
+
+  useEffect(() => {
+    if (!visible) return;
+    const shortcut = (event: KeyboardEvent) => {
+      if (closeTarget && event.key === "Escape") { setCloseTarget(undefined); return; }
+      if (!tab || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+      const key = event.key.toLowerCase();
+      if (key !== "s" && key !== "w") return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (closeTarget) return;
+      if (key === "s") void group.save(topicId, tab);
+      else close(tab);
+    };
+    window.addEventListener("keydown", shortcut, true);
+    return () => window.removeEventListener("keydown", shortcut, true);
+  }, [visible, tab, closeTarget, topicId]);
+
+  const reveal = (relativePath: string) => {
+    void window.dashbear.revealTopicFile({ topicId, relativePath: relativePath || "." })
+      .catch(error => onToast(String(error), true));
+  };
+  const follow = (e: React.MouseEvent) => {
+    const anchor = (e.target as HTMLElement).closest("a");
+    if (!anchor) return;
+    e.preventDefault();
+    const external = anchor.getAttribute("data-external-href");
+    if (external) {
+      void window.dashbear.openExternalUrl(external).catch(error => onToast(String(error), true));
+      return;
+    }
+    const href = anchor.getAttribute("data-rel-href") ?? "";
+    const target = resolveRunRelativeImagePath(path, href);
+    if (!target || /^(?:[a-z]+:|[/\\])/i.test(href)) {
+      onToast("只能打开当前课题内的相对路径", true);
+      return;
+    }
+    open(target);
+  };
+
+  const tabButtons = (list: boolean) => group.tabs.map(item => {
+    const name = basename(item.path);
+    const duplicate = group.tabs.some(other => other !== item && basename(other.path) === name);
+    return <div key={item.path} className={`db-editor-tab ${item === tab ? "is-active" : ""} ${item.pinned ? "" : "is-preview"}`}
+      title={item.path} data-editor-path={item.path} data-dirty={dirty(item)}>
+      <button type="button" className="db-editor-label" onClick={() => open(item.path)}
+        onDoubleClick={() => open(item.path, true)}>
+        <FileIcon size={14} /><span>{name}</span>
+        {(duplicate || list) && <small>{item.path.slice(0, -(name.length + 1))}</small>}
+      </button>
+      <button className="db-editor-close" type="button" aria-label={"关闭 " + name} disabled={item.saving}
+        title={dirty(item) ? "未保存，关闭文件" : "关闭文件"} onClick={() => close(item)}>
+        {dirty(item) ? <span>●</span> : <CloseIcon size={13} />}
+      </button>
+    </div>;
+  });
+
+  return <div className="db-files" data-testid="view-files">
+    <aside className="db-files-list" style={{ width }}
+      onClickCapture={keepDoubleClickTarget} onDoubleClickCapture={keepDoubleClickTarget}>
+      <div className="db-explorer-heading">
+        <strong>资源管理器</strong>
+        <button type="button" title="刷新文件" aria-label="刷新文件" onClick={() => setRevision(n => n + 1)}>↻</button>
+        <button type="button" title="打开课题目录" aria-label="打开课题目录" onClick={() => reveal(".")}><FolderIcon /></button>
+      </div>
+      <button className="db-open-heading" type="button" aria-expanded={showOpen} onClick={() => setShowOpen(value => !value)}>
+        {showOpen ? "⌄" : "›"}　打开的编辑器
+      </button>
+      {showOpen && <div ref={openList} className="db-open-editors">{tabButtons(true)}</div>}
+      <TopicFileTree group={group} visible={visible} active={path} topicId={topicId} token={refreshToken + revision}
+        title={topic.title || basename(topic.workspaceRoot.replaceAll("\\", "/"))} open={open} />
+    </aside>
+    <div className="db-split-resizer" onPointerDown={e => {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    }} onPointerMove={e => {
+      if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+      const start = e.currentTarget.parentElement!.getBoundingClientRect().left;
+      group.width = Math.max(186, Math.min(520, e.clientX - start));
+      setWidth(group.width);
+    }} />
+    <section className="db-files-workspace">
+      {group.tabs.length > 0 && <div ref={tabs} className="db-editor-tabs" onWheel={e => {
+        if (e.deltaY) e.currentTarget.scrollLeft += e.deltaY;
+      }}>{tabButtons(false)}</div>}
+      {!tab ? <div className="db-editor-blank">
+        <FileIcon size={42} /><strong>从左侧选择文件</strong>
+        <span>单击临时打开，双击保留标签</span>
+      </div> : <EditorPane key={path} {...{ group, tab, topicId, visible, follow, reveal }} token={refreshToken + revision} />}
+    </section>
+    {closeTarget && <div className="db-modal-backdrop">
+      <div className="db-modal" role="dialog" aria-modal="true" aria-label="保存更改">
+        <h3>保存对「{basename(closeTarget.path)}」的更改？</h3>
+        <p>不保存将丢失本次修改。</p>
+        <div className="db-toolbar-group">
+          <button type="button" className="db-btn db-btn-primary" disabled={closeTarget.saving} onClick={async () => {
+            await group.save(topicId, closeTarget);
+            if (!dirty(closeTarget)) close(closeTarget);
+            else { open(closeTarget.path); setCloseTarget(undefined); }
+          }}>保存</button>
+          <button type="button" className="db-btn" disabled={closeTarget.saving} onClick={() => close(closeTarget, true)}>不保存</button>
+          <button type="button" autoFocus className="db-btn" disabled={closeTarget.saving} onClick={() => setCloseTarget(undefined)}>取消</button>
+        </div>
+      </div>
+    </div>}
+  </div>;
+}
+
+function EditorPane({ tab, group, topicId, visible, token, follow, reveal }: {
+  tab: EditorTab; group: FileEditors; topicId: string; visible: boolean; token: number;
+  follow: React.MouseEventHandler; reveal: (path: string) => void;
+}) {
+  const { doc, path, mode } = tab;
+  const previewText = useDeferredValue(tab.text);
+  const [failedImage, setFailedImage] = useState<TopicFilePreview>();
+  const markdown = doc?.kind === "markdown";
+  const editable = !!doc?.hash;
+  const preview = useRef<HTMLDivElement>(null);
+  const setEditor = useSplitScroll(mode, preview);
+  useLayoutEffect(() => {
+    if (preview.current) preview.current.scrollTop = tab.previewTop ?? 0;
+  }, [tab, mode, doc?.kind]);
+  const reload = () => {
+    if (dirty(tab) && !window.confirm("重新加载将丢弃当前草稿，确定读取磁盘版本吗？")) return;
+    void group.read(topicId, tab, { reload: true });
+  };
+  return <div className="db-files-pane" data-testid="topic-file-preview">
+    <div className="db-reader-path">
+      <span title={path}>{path.split("/").join("  ›  ")}</span>
+      {markdown && editable && <div className="db-seg">
+        {([["preview", "预览"], ["edit", "编辑"], ["split", "双栏"]] as [Mode, string][]).map(([value, label]) =>
+          <button type="button" key={value} data-file-mode={value} className={mode === value ? "is-active" : ""}
+            onClick={() => { tab.mode = value; group.changed(); }}>{label}</button>)}
+      </div>}
+      <button type="button" className="db-btn db-btn-ghost sm" onClick={() => reveal(path)}>在文件夹中显示</button>
+      <button type="button" className="db-btn sm" disabled={tab.saving || tab.loading} onClick={reload}>重新加载</button>
+      {editable && <button type="button" data-file-save className="db-btn db-btn-primary sm" title="保存 (Ctrl+S)"
+        disabled={tab.loading || tab.saving || !dirty(tab)} onClick={() => void group.save(topicId, tab)}>
+        {tab.saving ? "保存中…" : "保存"}
+      </button>}
+    </div>
+    {tab.error && <div role="alert" className="db-file-error">{tab.error}</div>}
+    {doc?.truncated && <div className="db-file-error">只读预览前 512 KB
+      {doc.canExpand && <button type="button" className="db-btn sm" onClick={() => void group.read(topicId, tab, { full: true })}>完整加载并编辑</button>}
+    </div>}
+    {!doc ? <div className="db-editor-blank">{!tab.error && "正在读取文件…"}</div>
+      : doc.kind === "pdf" ? <iframe title={basename(path)} className="db-run-pdf"
+        src={"dashbear-run-pdf://document/?" + new URLSearchParams({ topic: topicId, path, v: String(token) })} />
+      : doc.kind === "image" && failedImage !== doc ? <div className="db-reader-main">
+          <img className="db-files-image" src={doc.dataUrl} alt={basename(path)} onError={() => setFailedImage(doc)} />
+        </div>
+      : doc.kind === "binary" || doc.kind === "image" ? <ExternalFile topicId={topicId} path={path} reason={doc.reason}
+          readText={() => void group.read(topicId, tab, { forceText: true })} />
+      : <div className="db-edit-pair">
+          {editable && (!markdown || mode !== "preview") &&
+            <Suspense fallback={<div className="db-editor-blank">正在加载编辑器…</div>}>
+              <CodeEditor tab={tab} group={group} onScroller={setEditor} />
+            </Suspense>}
+          {markdown && (mode !== "edit" || !editable) &&
+            <div className="db-reader-main" ref={preview} onScroll={e => { tab.previewTop = e.currentTarget.scrollTop; }}>
+              <TopicMarkdown key={token} path={path} topicId={topicId} text={previewText} visible={visible} follow={follow} />
+            </div>}
+          {!markdown && !editable && <div className="db-reader-main"><pre className="db-code-block">{tab.text}</pre></div>}
+        </div>}
+    <footer className="db-file-status">
+      {doc && <>{dirty(tab) ? "未保存" : tab.forced || doc.truncated ? "只读" : ""}
+        <span>{doc.size?.toLocaleString()} 字节</span>
+        {editable && <><span>UTF-8</span><span>{doc.eol}</span></>}
+        <span>{basename(path).split(".").pop()?.toUpperCase()}</span></>}
+    </footer>
+  </div>;
+}
+
+function ExternalFile({ topicId, path, reason, readText }: {
+  topicId: string; path: string; reason?: string; readText: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [expanded, setExpanded] = useState(false);
+  const arrow = useRef<HTMLButtonElement>(null);
+  async function open(action: "default" | "choose") {
+    if (busy) return;
+    setExpanded(false);
+    setBusy(true);
+    setError("");
+    try {
+      await window.dashbear.openTopicFile({ topicId, relativePath: path, action });
+    } catch (e) {
+      setError(/No handler registered|is not a function/.test(String(e))
+        ? "请从系统托盘退出管理台，再重新打开 DashBear 以启用此功能。"
+        : String(e).replace(/^(?:Error:\s*|Error invoking remote method '[^']+':\s*)+/, ""));
+    } finally { setBusy(false); }
+  }
+  return <div className="db-editor-blank db-file-warning" data-testid="external-file">
+    <FileIcon size={42} />
+    <strong title={path}>{basename(path)}</strong>
+    <span>{reason || "无法在工作台预览此文件。你可以使用系统默认应用打开，或选择其他应用。"}</span>
+    <div className="db-file-open" onBlur={event => {
+      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setExpanded(false);
+    }} onKeyDown={event => {
+      if (event.key === "Escape") { setExpanded(false); arrow.current?.focus(); }
+    }}>
+      <button className="db-btn db-btn-primary" type="button" disabled={busy} title="使用系统默认应用打开"
+        data-file-open="default" onClick={() => void open("default")}>{busy ? "正在打开…" : "打开"}</button>
+      <button className="db-btn db-btn-primary" type="button" disabled={busy} ref={arrow} title="打开方式"
+        aria-label="打开方式" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+        <ChevronDownIcon size={16} />
+      </button>
+      {expanded && <div className="db-file-open-options">
+        <button type="button" onClick={() => void open("default")}>使用默认应用打开</button>
+        <button type="button" data-file-open="choose" onClick={() => void open("choose")}>选择其他应用…</button>
+      </div>}
+    </div>
+    <button type="button" className="db-btn db-btn-ghost sm" data-force-text onClick={readText}>以只读文本查看</button>
+    {error && <span role="alert">{error}</span>}
+  </div>;
+}

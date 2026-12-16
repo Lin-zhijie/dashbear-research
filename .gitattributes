@@ -1,0 +1,2 @@
+# 保持 Run 资产与归档清单在 Windows 与 macOS/Linux 之间字节一致，避免 CRLF/LF 转换破坏 manifest.json 的 sha256 校验。
+runs/** text eol=lf

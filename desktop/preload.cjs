@@ -1,0 +1,100 @@
+const { contextBridge, ipcRenderer } = require("electron");
+
+contextBridge.exposeInMainWorld("dashbear", {
+  desk: (op, data) => ipcRenderer.invoke("desk:request", op, data),
+  terminal: (token, data) => ipcRenderer.send("desk:terminal", token, data),
+  onInstallProgress(callback) {
+    const handler = (_, id, progress) => callback(id, progress);
+    ipcRenderer.on("desk:install-progress", handler);
+    return () => ipcRenderer.removeListener("desk:install-progress", handler);
+  },
+  onTerminal(token, callback) {
+    const handler = (_, id, frame) => { if (id === token) callback(frame); };
+    ipcRenderer.on("desk:frame", handler);
+    return () => ipcRenderer.removeListener("desk:frame", handler);
+  },
+  appUpdate: action => ipcRenderer.invoke("manager:app-update", action),
+  onAppUpdate(callback) {
+    const handler = (_, state) => callback(state);
+    ipcRenderer.on("manager:update-state", handler);
+    return () => ipcRenderer.removeListener("manager:update-state", handler);
+  },
+  sendFeedback: data => ipcRenderer.invoke("manager:feedback", data),
+  getState: () => ipcRenderer.invoke("manager:get-state"),
+  startKernel: () => ipcRenderer.invoke("manager:start-kernel"),
+  stopKernel: () => ipcRenderer.invoke("manager:stop-kernel"),
+  restartKernel: () => ipcRenderer.invoke("manager:restart-kernel"),
+  detectAgents: () => ipcRenderer.invoke("manager:detect-agents"),
+  setAgentMcp: (id, enabled) => ipcRenderer.invoke("manager:set-agent-mcp", id, enabled),
+  copyMcodeConfig: () => ipcRenderer.invoke("manager:copy-mcode-config"),
+  listTools: () => ipcRenderer.invoke("manager:list-tools"),
+  listCli: () => ipcRenderer.invoke("manager:list-cli"),
+  listDocs: () => ipcRenderer.invoke("manager:list-docs"),
+  readDoc: name => ipcRenderer.invoke("manager:read-doc", name),
+  listTopics: () => ipcRenderer.invoke("manager:list-topics"),
+  getTopicAgents: topicId => ipcRenderer.invoke("manager:get-topic-agents", topicId),
+  saveTopicAgents: request => ipcRenderer.invoke("manager:save-topic-agents", request),
+  getTopicReadme: topicId => ipcRenderer.invoke("manager:get-topic-readme", topicId),
+  saveTopicReadme: request => ipcRenderer.invoke("manager:save-topic-readme", request),
+  createTopic: request => ipcRenderer.invoke("manager:create-topic", request),
+  deleteTopic: topic => ipcRenderer.invoke("manager:delete-topic", topic),
+  listCommits: request => ipcRenderer.invoke("manager:list-commits", request),
+  getCommit: request => ipcRenderer.invoke("manager:get-commit", request),
+  listRuns: request => ipcRenderer.invoke("manager:list-runs", request),
+  getRun: runId => ipcRenderer.invoke("manager:get-run", runId),
+  updateRun: request => ipcRenderer.invoke("manager:update-run", request),
+  resumeRun: request => ipcRenderer.invoke("manager:resume-run", request),
+  archiveRun: run => ipcRenderer.invoke("manager:archive-run", run),
+  deleteRun: run => ipcRenderer.invoke("manager:delete-run", run),
+  getRunSettings: () => ipcRenderer.invoke("manager:get-run-settings"),
+  saveRunSettings: input => ipcRenderer.invoke("manager:save-run-settings", input),
+  setRunFavorite: request => ipcRenderer.invoke("manager:set-run-favorite", request),
+  releaseRunWorkspace: request => ipcRenderer.invoke("manager:release-run-workspace", request),
+  validatePatch: request => ipcRenderer.invoke("manager:validate-patch", request),
+  applyPatch: request => ipcRenderer.invoke("manager:apply-patch", request),
+  reversePatch: request => ipcRenderer.invoke("manager:reverse-patch", request),
+  reconcileRuns: request => ipcRenderer.invoke("manager:reconcile-runs", request),
+  getTopicHandoff: topicId => ipcRenderer.invoke("manager:get-topic-handoff", topicId),
+  listTopicFiles: request => ipcRenderer.invoke("manager:list-topic-files", request),
+  saveTopicFile: request => ipcRenderer.invoke("manager:save-topic-file", request),
+  readTopicFile: request => ipcRenderer.invoke("manager:read-topic-file", request),
+  openTopicFile: request => ipcRenderer.invoke("manager:open-topic-file", request),
+  revealTopicFile: request => ipcRenderer.invoke("manager:reveal-topic-file", request),
+  listRunReports: request => ipcRenderer.invoke("manager:list-run-reports", request),
+  readRunDocument: request => ipcRenderer.invoke("manager:read-run-document", request),
+  listRunTree: request => ipcRenderer.invoke("manager:list-run-tree", request),
+  openRunPath: request => ipcRenderer.invoke("manager:open-run-path", request),
+  // 模块化插件通用桥接（无硬编码特定领域逻辑）
+  listPlugins: () => ipcRenderer.invoke("manager:list-plugins"),
+  reloadPlugins: () => ipcRenderer.invoke("manager:reload-plugins"),
+  setEnabledPlugins: enabledIds => ipcRenderer.invoke("manager:set-enabled-plugins", enabledIds),
+  setPluginPaths: paths => ipcRenderer.invoke("manager:set-plugin-paths", paths),
+  listPluginGuidance: () => ipcRenderer.invoke("manager:list-plugin-guidance"),
+  pluginInvoke: request => ipcRenderer.invoke("manager:plugin-invoke", request),
+  pluginFsRead: request => ipcRenderer.invoke("manager:plugin-fs-read", request),
+  pluginFsWrite: request => ipcRenderer.invoke("manager:plugin-fs-write", request),
+  pluginFsOpen: request => ipcRenderer.invoke("manager:plugin-fs-open", request),
+  openPluginStandalone: request => ipcRenderer.invoke("manager:open-plugin-standalone", request),
+  openExternalUrl: url => ipcRenderer.invoke("manager:open-external-url", url),
+  listGuidance: options => ipcRenderer.invoke("manager:list-guidance", options),
+  getGuidanceRaw: input => ipcRenderer.invoke("manager:get-guidance-raw", input),
+  saveGuidanceCategory: category =>
+    ipcRenderer.invoke("manager:save-guidance-category", category),
+  saveGuidanceEntry: entry =>
+    ipcRenderer.invoke("manager:save-guidance-entry", entry),
+  listInteractions: limit => ipcRenderer.invoke("manager:list-interactions", limit),
+  chooseRoot: title => ipcRenderer.invoke("manager:choose-root", title),
+  addPlugin: () => ipcRenderer.invoke("manager:add-plugin"),
+  openConfig: () => ipcRenderer.invoke("manager:open-config"),
+  setTitleBarTheme: request => ipcRenderer.invoke("manager:set-titlebar-theme", request),
+  onState: callback => {
+    const listener = (_event, state) => callback(state);
+    ipcRenderer.on("manager:state", listener);
+    return () => ipcRenderer.removeListener("manager:state", listener);
+  },
+  onHistoryNavigate: callback => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("manager:history-navigate", listener);
+    return () => ipcRenderer.removeListener("manager:history-navigate", listener);
+  },
+});
