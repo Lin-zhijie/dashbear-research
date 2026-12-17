@@ -47,6 +47,8 @@ type Approval = { key: string } & (
   | { interactive: true; server: string; tool: string; parameters: string[]; original: string }
 );
 type Screen = Session & {
+  update?: "installing" | "starting" | "restart" | "failed";
+  autoRestart?: boolean;
   ready: boolean;
   blocked: boolean;
   choices: string[];
@@ -67,6 +69,10 @@ type Screen = Session & {
   more?: boolean;
 };
 const status: Record<string, string> = {
+  installing: "更新中",
+  starting: "正在重启",
+  restart: "等待重启",
+  failed: "更新未完成",
   shell: "终端",
   terminal: "原始终端",
   idle: "空闲",
@@ -256,7 +262,7 @@ function Conversation({
                       查看更新说明
                     </a>
                   </div>
-                  <div>立即更新会运行以下命令，全局安装新版 Codex CLI。</div>
+                  <div>更新会全局安装新版 Codex CLI，成功后在当前会话自动重启。</div>
                   <code>npm install -g @openai/codex</code>
                   <small>本次跳过只影响这次启动。跳过此版本后，下一版本发布时再提醒。</small>
                 </>
@@ -341,6 +347,21 @@ function Chat({
   const [offset, setOffset] = useState(0);
   const [historyHint, setHistoryHint] = useState("");
   const [permissionBusy, setPermissionBusy] = useState("");
+  const [restarting, setRestarting] = useState(false);
+  const attempted = useRef("");
+  const restartCodex = useCallback(async (stamp: string, automatic: boolean) => {
+    if (automatic && attempted.current === stamp) return;
+    attempted.current = stamp;
+    setLast("");
+    setRestarting(true);
+    try {
+      await window.dashbear.desk("restartCodex", { topic, id, stamp, automatic });
+    } catch (e) {
+      setLast(message(e));
+    } finally {
+      setRestarting(false);
+    }
+  }, [topic, id]);
   const [permissionMenu, setPermissionMenu] = useState<PermissionResult>();
   const permissionButton = useRef<HTMLButtonElement>(null);
   const dismissPermissions = useCallback(() => setPermissionMenu(undefined), []);
@@ -373,7 +394,7 @@ function Chat({
     let alive = true,
       timer = 0;
     async function poll() {
-      if (!alive || permissionBusy) return;
+      if (!alive || permissionBusy || restarting) return;
       let delay = 1600;
       if (!document.hidden) {
         try {
@@ -383,6 +404,7 @@ function Chat({
             setScreen(s);
             onScreen(s);
             setError("");
+            if (s.autoRestart && !document.hidden) void restartCodex(s.stamp, true);
           }
         } catch (e) {
           if (alive) {
@@ -399,7 +421,7 @@ function Chat({
       alive = false;
       clearTimeout(timer);
     };
-  }, [topic, id, rev, onScreen, permissionBusy]);
+  }, [topic, id, rev, onScreen, permissionBusy, restarting, restartCodex]);
   const followLatest = useCallback(() => {
     if (follow.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
   }, []);
@@ -468,6 +490,8 @@ function Chat({
         return;
       }
       await window.dashbear.desk("send", { topic, id, text, index, stamp: screen?.stamp });
+      const updating = screen?.startup?.kind === "update" && index === 0;
+      if (updating) attempted.current = "";
       if (index == null) {
         drafts.delete(id);
         setText("");
@@ -477,7 +501,8 @@ function Chat({
           s && {
             ...s,
             ready: false,
-            blocked: false,
+            blocked: updating,
+            update: updating ? "installing" : undefined,
             status: "working",
             choices: [],
             startup: undefined,
@@ -547,7 +572,28 @@ function Chat({
               </button>
             </div>
           )}
-          {screen && (
+          {screen?.update ? (
+            <section className="wb-question wb-startup" role="status">
+              <strong>
+                {restarting || screen.update === "starting" ? "正在重启 Codex CLI…"
+                  : screen.update === "restart" ? "Codex CLI 已更新，请重新启动"
+                  : screen.update === "failed" ? "未能确认 Codex CLI 更新成功"
+                  : "正在更新 Codex CLI…"}
+              </strong>
+              <div className="wb-muted">
+                {screen.update === "failed" ? "请查看终端中的更新结果。"
+                  : "草稿会保留，Codex 就绪后即可发送。"}
+              </div>
+              <div className="wb-row">
+                {screen.update === "restart" && !restarting && (
+                  <button className="db-btn primary" onClick={() => void restartCodex(screen.stamp, false)}>
+                    在此会话启动 Codex
+                  </button>
+                )}
+                <button className="db-btn ghost" disabled={restarting} onClick={() => terminal()}>查看终端</button>
+              </div>
+            </section>
+          ) : screen && (
             <Conversation
               screen={history ? { ...screen, messages: history.slice(offset) } : screen}
               terminal={() => terminal(true)}
@@ -585,13 +631,15 @@ function Chat({
           rows={1}
           maxLength={12000}
           placeholder={
-            screen?.approval?.interactive
-              ? "请在上方核对工具调用"
-              : screen?.choices.length
-                ? "请在上方选择回答"
-                : screen?.blocked
-                  ? "请在终端完成当前交互"
-                  : "输入消息"
+            screen?.update
+              ? "Codex 尚未就绪，可先编写草稿"
+              : screen?.approval?.interactive
+                ? "请在上方核对工具调用"
+                : screen?.choices.length
+                  ? "请在上方选择回答"
+                  : screen?.blocked
+                    ? "请在终端完成当前交互"
+                    : "输入消息"
           }
           onChange={(e) => {
             setText(e.target.value);
@@ -723,7 +771,7 @@ export default function Sessions({
   const chosenRow = useRef<HTMLDivElement>(null);
   const reveal = useRef(false);
   const updateStatus = useCallback((screen: Screen) => {
-    const value = screen.blocked ? "blocked" : screen.status;
+    const value = screen.update ?? (screen.blocked ? "blocked" : screen.status);
     const page = pages.current.find((p) => p.id === screen.id && p.label === screen.label);
     if (!page || page.status === value) return;
     pages.current = pages.current.map((p) => (p === page ? { ...page, status: value } : p));

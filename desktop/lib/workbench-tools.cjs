@@ -110,6 +110,28 @@ function compareUpdate(version, latest) {
   const i = a.findIndex((v, i) => v !== b[i]);
   return { current, latest: target, available: i >= 0 && a[i] < b[i] };
 }
+async function wingetLatest(exe, id, run = execute) {
+  let stdout;
+  try {
+    // A cold show can refresh the entire source index before listing versions.
+    ({ stdout } = await run(exe,
+      ["show", "--id", packages.get(id), "--exact", "--versions", "--source", "winget", "--disable-interactivity"],
+      { windowsHide: true, timeout: 60000 },
+    ));
+  } catch (e) {
+    if (e.killed || e.code === "ETIMEDOUT")
+      throw Error("WinGet 查询超时，软件源可能仍在刷新，请稍后重试。");
+    if (e.code === "ENOENT") throw Error("找不到 WinGet，请检查系统的应用安装程序。");
+    const code = Number.isInteger(e.code) ? "（0x" + (e.code >>> 0).toString(16).toUpperCase() + "）" : "";
+    throw Error("WinGet 查询失败" + code + "，请检查 winget 软件源后重试。");
+  }
+  const versions = stripVTControlCharacters(stdout)
+    .split(/[\r\n]/)
+    .map((v) => v.trim())
+    .filter((v) => remoteVersion.test(v));
+  if (!versions.length) throw Error("WinGet 未返回可识别的稳定版本，请稍后重试。");
+  return versions.reduce((best, candidate) => compareUpdate(best, candidate).available ? candidate : best);
+}
 async function latestVersion(tool, local) {
   const options = { windowsHide: true, timeout: 16000 };
   if (tool.updateVia === "npm") {
@@ -159,32 +181,7 @@ async function latestVersion(tool, local) {
     }
   }
   if (tool.updateVia === "WinGet") {
-    const exe = path.join(local, "Microsoft/WindowsApps/winget.exe");
-    try {
-      const { stdout } = await execute(
-        exe,
-        [
-          "show",
-          "--id",
-          packages.get(tool.id),
-          "--exact",
-          "--versions",
-          "--source",
-          "winget",
-          "--disable-interactivity",
-        ],
-        options,
-      );
-      const versions = stdout
-        .split(/\r?\n/)
-        .map((v) => v.trim())
-        .filter((v) => remoteVersion.test(v));
-      if (versions.length)
-        return versions.reduce((best, candidate) =>
-          compareUpdate(best, candidate).available ? candidate : best,
-        );
-    } catch {}
-    throw Error("无法读取 WinGet 版本，请检查网络和软件源。");
+    return wingetLatest(path.join(local, "Microsoft/WindowsApps/winget.exe"), tool.id);
   }
   throw Error("请通过原渠道检查版本。");
 }
@@ -466,6 +463,7 @@ function makeTools(dir) {
 module.exports = {
   makeTools,
   wingetProgress,
+  wingetLatest,
   powershell,
   ps,
   writeAtomic,

@@ -136,6 +136,7 @@ describe("workbench CLI permissions", () => {
 const {
   makeTools,
   wingetProgress,
+  wingetLatest,
   updateRoute,
   compareUpdate,
   makeUpdateChecker,
@@ -218,6 +219,21 @@ const draft = {
 };
 const fixture = '# before\r\nmodel = "old" # preserve\r\n[mcp_servers.keep]\r\nurl="unchanged"\r\n';
 describe("agent management", () => {
+  it("allows a slow WinGet source refresh and reads stable versions from localized output", async () => {
+    const run = vi.fn(async () => ({ stdout: "已找到 herdr [Herdr.Herdr]\r\n版本\r\n---\r\n0.9.5\r\n\x1b[32m0.10.0\x1b[0m\r\n1.0.0-rc.1" }));
+    expect(await wingetLatest("winget.exe", "herdr", run)).toBe("0.10.0");
+    expect(run).toHaveBeenCalledWith("winget.exe",
+      ["show", "--id", "Herdr.Herdr", "--exact", "--versions", "--source", "winget", "--disable-interactivity"],
+      { windowsHide: true, timeout: 60000 });
+  });
+  it("distinguishes timeout, missing WinGet, command errors and unparseable versions", async () => {
+    const check = (error: object) => wingetLatest("winget.exe", "herdr", () => Promise.reject(error));
+    await expect(check({ killed: true })).rejects.toThrow("超时");
+    await expect(check({ code: "ENOENT" })).rejects.toThrow("找不到 WinGet");
+    await expect(check({ code: -1, stderr: "hidden" })).rejects.toThrow("0xFFFFFFFF");
+    await expect(wingetLatest("winget.exe", "herdr", async () => ({ stdout: "0.9.5-beta" })))
+      .rejects.toThrow("稳定版本");
+  });
   it.each([
     ["codex-cli 0.177.4", "0.177.4", false],
     ["codex-cli 0.177.4", "0.177.10", true],
@@ -739,6 +755,39 @@ describe("Herdr", () => {
       { type: "terminal.release" },
     ]);
   });
+  it("hands only styled output rows from chat to the same full-screen terminal", async () => {
+    const label = "db-codex-000000000077";
+    const snapshot = {
+      workspaces: [{ workspace_id: 1, label }],
+      panes: [{ workspace_id: 1, terminal_id: "T", pane_id: "P",
+        scroll: { viewport_rows: 30, max_offset_from_bottom: 0 } }],
+      agents: [{ agent: "codex", name: label, terminal_id: "T", agent_status: "idle" }],
+    };
+    const proc = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), exitCode: 0,
+    });
+    const styled = "› 问题\r\n• \x1b[1;32m绿色\x1b[0m";
+    let output = styled + "\r\n──────\r\n› 未发送的草稿\r\n  第二行\r\n  ? for shortcuts";
+    const execute = vi.fn(async (_: string, args: string[]) => {
+      if (args[2] !== "pane") return { stdout: JSON.stringify({ result: { snapshot } }) };
+      expect(args).toContain("ansi");
+      return { stdout: output };
+    });
+    const host = createHost({
+      topic: { id: "topic", workspaceRoot: root }, binary: "herdr", execute, spawnProcess: () => proc,
+    });
+    const view = await host.view("T");
+    expect(view.messages.at(-1).text).toBe("绿色");
+    expect(view.screen).toBeUndefined();
+    await host.view("T");
+    output = "\x1b[6n" + output;
+    await host.view("T");
+    const emit = vi.fn();
+    const stream = await host.attach("T", 100, 30, emit);
+    expect(emit.mock.calls[0]![0].capture.screens).toEqual([styled.replace("\r\n", "\n") + "\n──────"]);
+    expect(execute).toHaveBeenCalledTimes(7);
+    stream.stop();
+  });
   it("requests older chat turns only on demand", async () => {
     const label = "db-codex-000000000001";
     const scroll = { viewport_rows: 40, max_offset_from_bottom: 0 };
@@ -864,13 +913,11 @@ describe("Herdr", () => {
         stdout: args[2] === "pane" ? current : JSON.stringify({ result: { snapshot } }),
       }),
     });
-    const prefix = await host.terminalPrefix("term");
-    expect(prefix).toContain("你好！");
-    expect(prefix).toContain("开头已经滚出窗格");
-    expect(prefix).not.toContain(paragraph);
-    expect(prefix).not.toMatch(/internal|injected instructions/);
+    const visibleChat = await host.view("term");
+    expect(visibleChat.messages.at(-1).text).toBe(body);
+    expect(JSON.stringify(visibleChat.messages)).not.toMatch(/internal|injected instructions/);
     current = scrolled.replace(paragraph, "与本次会话完全不相符的另一段内容");
-    expect(await host.terminalPrefix("term")).toBe("");
+    expect((await host.view("term")).messages.at(-1).text).not.toContain("开头已经滚出窗格");
     expect(await transcript(root, s, [visible[0], { role: "assistant", text: "不同会话的回复" }])).toEqual(
       [],
     );
@@ -1252,7 +1299,7 @@ describe("Herdr", () => {
     const start = await host.view("T");
     expect(start).toMatchObject({
       blocked: true, messages: [], choices: options,
-      startup: { kind: "update", version: "0.177.4 → 0.178.0", labels: ["立即更新", "本次跳过", "跳过此版本"] },
+      startup: { kind: "update", version: "0.177.4 → 0.178.0", labels: ["更新并重启", "本次跳过", "跳过此版本"] },
     });
     expect(start.more).toBeFalsy();
     expect(keys).toEqual([]);
@@ -1274,6 +1321,74 @@ describe("Herdr", () => {
       await expect(host.send("T", "", (await host.view("T")).stamp, index)).rejects.toThrow();
       expect(keys).toEqual([]);
     }
+  });
+  it("holds chat during npm, restarts only the confirmed Codex pane once and keeps the same workspace", async () => {
+    const label = "db-codex-000000000048";
+    const agent = { agent: "codex", terminal_id: "T", name: label, agent_status: "blocked", interactive_ready: true };
+    const snapshot = {
+      workspaces: [{ workspace_id: 1, label }],
+      panes: [{ workspace_id: 1, terminal_id: "T", pane_id: "P" }],
+      agents: [agent],
+    };
+    let stdout = [
+      "Update available · 0.177.4 → 0.178.0",
+      "Release notes: https://github.com/openai/codex/releases/latest",
+      "› 1. Update now (runs `npm install -g @openai/codex`)", "2. Skip", "3. Skip until next version",
+      "enter continue · esc skip",
+    ].join("\n");
+    const updating = "Updating Codex via `npm install -g @openai/codex`...\nnpm warn cleanup EPERM";
+    const success = updating + "\nchanged 2 packages in 30s\n🎉 Update ran successfully! Please restart Codex.\nPS " + root + ">";
+    const starts: string[][] = [];
+    let foreground = "pwsh.exe";
+    const host = createHost({
+      binary: "herdr", topic: { id: "A", workspaceRoot: root },
+      execute: async (_: string, args: string[]) => {
+        if (args[3] === "read") return { stdout };
+        if (args[3] === "process-info") return { stdout: JSON.stringify({ result: {
+          process_info: { foreground_processes: [{ argv0: foreground }] },
+        } }) };
+        if (args[3] === "start") {
+          starts.push(args.slice(2));
+          stdout = success + " codex\n>_ OpenAI Codex (v0.178.0)\n› Ask Codex to do anything";
+          snapshot.agents.push(agent);
+        }
+        if (args[3] === "prompt") throw Error("unexpected prompt");
+        return { stdout: JSON.stringify({ result: { snapshot } }) };
+      },
+    });
+    await host.send("T", "", (await host.view("T")).stamp, 0);
+    agent.agent_status = "idle";
+    stdout = "PS " + root + "> Start-Process -FilePath codex -Wait\n|";
+    expect((await host.view("T")).update).toBe("installing");
+    stdout = updating;
+    expect(await host.view("T")).toMatchObject({ ready: false, blocked: true, update: "installing", messages: [] });
+    await expect(host.send("T", "draft")).rejects.toThrow("不能发送");
+    stdout = success;
+    expect((await host.view("T")).ready).toBe(false);
+    snapshot.agents.length = 0;
+    const screen = await host.view("T");
+    expect(screen).toMatchObject({ ready: false, autoRestart: true, update: "restart" });
+    expect(starts).toHaveLength(0);
+    await expect(host.restartCodex("T", "old", true)).rejects.toThrow();
+    await expect(host.restartCodex("T", screen.stamp, true, () => false)).rejects.toThrow();
+    const restart = host.restartCodex("T", screen.stamp, true);
+    await expect(host.restartCodex("T", screen.stamp, true)).rejects.toThrow();
+    await restart;
+    expect(starts).toEqual([["agent", "start", label, "--kind", "codex", "--pane", "P", "--timeout", "6500",
+      "--", "--no-alt-screen", "--dangerously-bypass-approvals-and-sandbox"]]);
+    expect(await host.view("T")).toMatchObject({ id: "T", ready: true, blocked: false });
+    snapshot.agents.length = 0;
+    stdout = success;
+    const old = await host.view("T");
+    expect(old.autoRestart).toBe(false);
+    await expect(host.restartCodex("T", old.stamp, true)).rejects.toThrow();
+    foreground = "node.exe";
+    await expect(host.restartCodex("T", old.stamp, false)).rejects.toThrow("PowerShell");
+    stdout += " git status";
+    await expect(host.restartCodex("T", old.stamp, false)).rejects.toThrow();
+    stdout = updating + "\nnpm error code EPERM\nPS " + root + ">";
+    expect(await host.view("T")).toMatchObject({ update: "failed", ready: false });
+    expect(starts).toHaveLength(1);
   });
   it("binds Claude trust choices to the actual workspace, scope and current cursor", async () => {
     const label = "db-claude-000000000001";

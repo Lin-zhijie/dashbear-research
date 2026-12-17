@@ -89,19 +89,29 @@ export function LocalTools({
   const round = useRef(0);
   const checking = tools.some((t) => t.selected && t.updateVia && !updates[t.id]);
   const count = Object.values(updates).filter((u) => u.available).length;
+  function checkVersion({ id, selected, version, updateVia }: Tool) {
+    if (!selected || !updateVia) return;
+    const request = round.current;
+    void window.dashbear
+      .desk("checkUpdate", { id, selected, version })
+      .catch((e) => ({ latest: "", available: false, error: message(e) }))
+      .then((info) => {
+        if (request === round.current) setUpdates((prev) => ({ ...prev, [id]: info }));
+      });
+  }
   function checkVersions(rows: Tool[]) {
-    const request = ++round.current;
+    round.current++;
     setTools(rows);
     setUpdates({});
-    for (const { id, selected, version, updateVia } of rows) {
-      if (!selected || !updateVia) continue;
-      void window.dashbear
-        .desk("checkUpdate", { id, selected, version })
-        .catch((e) => ({ latest: "", available: false, error: message(e) }))
-        .then((info) => {
-          if (request === round.current) setUpdates((prev) => ({ ...prev, [id]: info }));
-        });
-    }
+    rows.forEach(checkVersion);
+  }
+  function retryVersion(tool: Tool) {
+    setUpdates((prev) => {
+      const next = { ...prev };
+      delete next[tool.id];
+      return next;
+    });
+    checkVersion(tool);
   }
   async function scan(resetNote = true) {
     const request = ++round.current;
@@ -273,19 +283,19 @@ export function LocalTools({
           className={
             "db-btn wb-update-button" + (updates[t.id]?.available && !busy ? " primary" : "")
           }
-          disabled={!!busy || !updates[t.id]?.available}
+          disabled={!!busy || (!updates[t.id]?.available && !updates[t.id]?.error)}
           title={
             updates[t.id]?.error ||
             (updates[t.id]?.latest ? "渠道版本 " + updates[t.id].latest : undefined)
           }
-          onClick={() => void manage([t.id], "upgrade", t.selected)}
+          onClick={() => updates[t.id]?.error ? retryVersion(t) : void manage([t.id], "upgrade", t.selected)}
         >
           {updating === t.id
             ? "更新中…"
             : !updates[t.id]
               ? "检查中…"
               : updates[t.id].error
-                ? "检查失败"
+                ? "重新检查"
                 : updates[t.id].available
                   ? "更新至 " + updates[t.id].latest
                   : "已是最新版本"}

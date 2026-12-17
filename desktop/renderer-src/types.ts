@@ -156,7 +156,7 @@ export interface DashBearBridge {
   desk: (op: string, data?: Record<string,unknown>) => Promise<any>;
   terminal: (token: string, data: {text:string} | {cols:number;rows:number} | {scroll:number}) => void;
   onInstallProgress: (callback: (id: string, progress: InstallProgress) => void) => () => void;
-  onTerminal: (token:string, callback:(frame:{bytes?:Uint8Array;error?:string;localScroll?:number})=>void) => () => void;
+  onTerminal: (token:string, callback:(frame:{bytes?:Uint8Array;error?:string;localScroll?:number;capture?:{key:string;screens:string[]}})=>void) => () => void;
   sendFeedback: (data: { id: string; text: string; contact: string; images: Uint8Array[] }) =>
     Promise<{ receipt: string } | { error: string }>;
   getState: () => Promise<ManagerState>;

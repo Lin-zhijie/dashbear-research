@@ -107,7 +107,24 @@ function paneMessages(text, kind, limit = 100, timing = {}) {
       end = lastPrompt;
   }
   const messages = [];
-  const lastMarker = lines.slice(0, end).findLastIndex((line) => assistant.test(line) || user.test(line));
+  // A pinned question may be followed by another turn in the same read.
+  // Only an explicit answer in *this* turn protects a pasted user table.
+  const workedLine = /^\s*([▸▹]?)\s*Worked for (.+?)\s*[•·]\s*\d{1,2}:\d{2}\s*$/;
+  const unmarked = new Map();
+  if (kind === "codex") {
+    let hasReply = false;
+    let footer = false;
+    for (let i = end - 1; i >= 0; i--) {
+      if (assistant.test(lines[i]) || /^■/.test(lines[i])) hasReply = true;
+      const worked = workedLine.exec(lines[i]);
+      if (worked && !worked[1] && clockMs(worked[2]) != null) footer = true;
+      if (user.test(lines[i])) {
+        if (!hasReply) unmarked.set(i, footer);
+        hasReply = false;
+        footer = false;
+      }
+    }
+  }
   let block, pendingDuration;
   function flush() {
     if (!block) return;
@@ -132,7 +149,7 @@ function paneMessages(text, kind, limit = 100, timing = {}) {
         if (ms != null) timing.startedAt = Date.now() - ms;
         continue;
       }
-      const worked = /^\s*([▸▹]?)\s*Worked for (.+?)\s*[•·]\s*\d{1,2}:\d{2}\s*$/.exec(line);
+      const worked = workedLine.exec(line);
       if (worked) {
         const ms = clockMs(worked[2]);
         if (ms != null) {
@@ -175,16 +192,16 @@ function paneMessages(text, kind, limit = 100, timing = {}) {
       )
         role = "tool";
       if (reply && /^(?:Working|Thinking|Running)\b.*esc to interrupt/i.test(body)) continue;
-      block = { role, lines: [body] };
+      block = { role, lines: [body], unmarked: unmarked.has(i), footer: unmarked.get(i) };
     } else if (block) {
       if (!line) {
         if (block.lines.at(-1)) block.lines.push("");
       } else if (
         kind === "codex" &&
         block.role === "user" &&
-        ((block.lines.at(-1) === "" && /^  \S/.test(line)) ||
-          (i > lastMarker &&
-            (/^\s*#{1,6}\s+/.test(line) || tableRule.test(line) || tableRule.test(lines[i + 1])))) &&
+        block.unmarked &&
+        (((block.footer || block.lines.at(-1) === "") && /^  \S/.test(line)) ||
+          /^\s*#{1,6}\s+/.test(line) || tableRule.test(line) || tableRule.test(lines[i + 1])) &&
         !separator.test(line)
       ) {
         // Codex pins the question while the first line of a long reply scrolls
@@ -208,7 +225,62 @@ function paneMessages(text, kind, limit = 100, timing = {}) {
     }
   }
   flush();
-  return messages.slice(-limit);
+  return (kind === "codex" ? foldRedraws(messages) : messages).slice(-limit);
+}
+
+// A repaint can leave several copies of the same screen in scrollback.
+// Require a clipped answer and a second matching question. Never deduplicate
+// native events, or infer a replay from the prompt text alone.
+function foldRedraws(messages) {
+  if (!messages.some((m) => m.partial)) return messages;
+  const out = [];
+  const prompts = new Map();
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    const start = m.role === "user" ? prompts.get(m.text) : undefined;
+    if (start != null && (out[start + 1]?.partial || messages[i + 1]?.partial)) {
+      const length = out.length - start;
+      const merged = i + length <= messages.length && matchRedraw(out, start, messages, i);
+      if (merged) {
+        out.splice(start, length, ...merged);
+        i += length - 1;
+        continue;
+      }
+    }
+    if (m.role === "user") prompts.set(m.text, out.length);
+    out.push(m);
+  }
+  return out;
+}
+
+// When the header scrolls off, the same rows may appear as a fenced block
+// or a Markdown table. Strip table decorations but preserve signed values.
+function redrawText(text) {
+  return text.replace(/^\|(?: --- \|)+$|^```$/gm, "").replace(/[\s|─━]/gu, "");
+}
+
+function matchRedraw(before, start, after, index) {
+  let questions = 0;
+  const merged = [];
+  for (let j = start; j < before.length; j++) {
+    const a = before[j], b = after[index++];
+    if (a.role !== b.role || (a.durationMs != null && b.durationMs != null && a.durationMs !== b.durationMs)) return;
+    if (a.role === "user") questions++;
+    let best = b;
+    if (a.text !== b.text) {
+      if (a.role !== "assistant") return;
+      const x = redrawText(a.text), y = redrawText(b.text);
+      if (Math.min(x.length, y.length) < 12) return;
+      const clipped = (a.partial && y.endsWith(x)) || (b.partial && x.endsWith(y));
+      const streaming = j === before.length - 1 &&
+        ((a.durationMs == null && y.startsWith(x)) || (b.durationMs == null && x.startsWith(y)));
+      if (!clipped && !streaming) return;
+      if (x.length > y.length) best = a;
+    } else if (b.partial && !a.partial) best = a;
+    const durationMs = b.durationMs ?? a.durationMs;
+    merged.push(durationMs == null ? best : { ...best, durationMs });
+  }
+  return questions >= 2 ? merged : undefined;
 }
 
 function chatMessages(native, text, kind, pane = paneMessages(text, kind), limit = 100) {
@@ -408,13 +480,17 @@ async function loadRecord(root, s, inferred, expanded) {
     }
   }
   let messages = [],
-    mtime;
+    mtime,
+    size;
   if (file) {
     const f = await fs.open(file, "r");
     try {
       const stat = await f.stat();
       mtime = stat.mtimeMs;
-      if (last?.mtime === mtime) messages = last.messages;
+      size = stat.size;
+      // On Windows the CLI can keep the log open across turns without
+      // advancing its last-write timestamp. Appended bytes still invalidate it.
+      if (last?.mtime === mtime && last.size === size) messages = last.messages;
       else {
         if (inferred) {
           const header = JSON.parse((await readRange(f, Math.min(stat.size, 128 * 1024))).split("\n", 1)[0]);
@@ -422,7 +498,9 @@ async function loadRecord(root, s, inferred, expanded) {
           if (
             header.type !== "session_meta" ||
             meta?.id !== s.native ||
-            meta.originator !== "codex-tui" ||
+            // A CLI inherited from a desktop process can carry its parent's
+            // originator. Prefer the actual session source when present.
+            (meta.source == null ? meta.originator !== "codex-tui" : meta.source !== "cli") ||
             !meta.cwd ||
             path.relative(root, meta.cwd) !== ""
           )
@@ -437,7 +515,7 @@ async function loadRecord(root, s, inferred, expanded) {
     }
   }
   if (cache.size >= 12) cache.delete(cache.keys().next().value);
-  cache.set(key, { messages, file, mtime, next: Date.now() + (file ? 800 : 10000) });
+  cache.set(key, { messages, file, mtime, size, next: Date.now() + (file ? 800 : 10000) });
   return messages;
 }
-module.exports = { transcript, decode, paneMessages, chatMessages };
+module.exports = { transcript, decode, paneMessages, chatMessages, foldRedraws };

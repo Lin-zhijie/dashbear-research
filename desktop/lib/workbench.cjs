@@ -73,13 +73,16 @@ function registerWorkbench({ app, ipcMain, safeStorage }, window, lookup) {
     if (op === "list") return host.list();
     if (op === "view") return host.view(d.id);
     if (op === "history") return host.history(d.id);
-    if (op === "terminalPrefix") return host.terminalPrefix(d.id);
-    if (op === "send" || op === "decideTool" || op === "permission") {
+    if (op === "send" || op === "decideTool" || op === "permission" || op === "restartCodex") {
       const canSubmit = () =>
         valid(event) &&
         hosts.get(key) === entry &&
         ![...streams.values()].some((stream) => stream.topic === key && stream.id === d.id);
       if (op === "permission") return host.permission(d.id, d.mode, d.expected, canSubmit);
+      if (op === "restartCodex") {
+        tools.refresh();
+        return host.restartCodex(d.id, d.stamp, d.automatic === true, canSubmit);
+      }
       if (op === "send") return host.send(d.id, d.text, d.stamp, d.index, canSubmit);
       return host.decideTool(d.id, d.stamp, d.decision, canSubmit);
     }

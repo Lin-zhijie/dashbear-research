@@ -5,7 +5,7 @@ const { createHash, randomUUID } = require("node:crypto");
 const path = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 const { optional } = require("./workbench-tools.cjs");
-const { transcript, chatMessages, paneMessages } = require("./workbench-transcript.cjs");
+const { transcript, chatMessages, paneMessages, foldRedraws } = require("./workbench-transcript.cjs");
 const { groupActivity } = require("./workbench-activity.cjs");
 const { codexApproval } = require("./workbench-approval.cjs");
 const { sessionPermissions, permissionDialog } = require("./workbench-permissions.cjs");
@@ -76,9 +76,39 @@ function codexUpdate(s, text) {
     startup: {
       kind: "update", cursor, original: lines.join("\n"),
       version: version[1] + " → " + version[2],
-      labels: ["立即更新", "本次跳过", "跳过此版本"],
+      labels: ["更新并重启", "本次跳过", "跳过此版本"],
     },
   };
+}
+
+// npm can outlive the TUI while Herdr still reports an idle Codex agent.
+// A successful update leaves the same pane at an empty PowerShell prompt.
+function codexInstallation(s, text, root, pending) {
+  if (s.kind !== "codex" || s.native) return;
+  if (!pending && !text.includes("Updating Codex via") && !text.includes("Update ran successfully!")) return;
+  const lines = text.split("\n").map((line) => line.trim()).filter(Boolean);
+  const last = lines.at(-1) ?? "";
+  const prompt = /^PS (.+)>$/i.exec(last);
+  const success = lines.findLastIndex((line) =>
+    /^(?:🎉\s*)?Update ran successfully! Please restart Codex\.$/u.test(line));
+  const start = lines.findLastIndex((line) =>
+    /^Updating Codex via `npm install -g @openai\/codex`\.{3}$/.test(line));
+  const marker = Math.max(start, success);
+  if (marker < 0 && !pending) return;
+  // Between Enter and npm's first output even the launcher can look idle.
+  if (pending && marker < 0 && !prompt && !text.includes(">_ OpenAI Codex") && !/^PS .+>./i.test(last))
+    return "installing";
+  // Old updater text may still be in scrollback after a new command or launch.
+  if (lines.slice(marker + 1, prompt ? -1 : undefined).some((line) =>
+    /^(?:>_ OpenAI Codex|›|Update available ·|PS .+>)/.test(line))) return;
+  if (prompt) {
+    if (s.scrolled || !root || path.relative(root, prompt[1]) !== "") return;
+    if (s.status !== "terminal") return "installing";
+    if (success >= 0 && success >= start && success === lines.length - 2) return "restart";
+    if (start >= 0 || pending) return "failed";
+    return;
+  }
+  if (pending || start >= 0 || success === lines.length - 1) return "installing";
 }
 
 // Unknown layouts, truncated paths and ordinary permission prompts stay manual.
@@ -253,6 +283,15 @@ function createHost({ binary, topic, codexVersion, spawnProcess = spawn, execute
     }
   }
   let starting;
+  // Only a confirmed update choice can authorize one automatic restart.
+  const updates = new Map();
+  const startingAgain = new Set();
+  const restarted = new Set();
+  function startAgent(kind, label, pane) {
+    const start = ["agent", "start", label, "--kind", kind, "--pane", pane, "--timeout", "6500"];
+    if (launchArgs[kind].length) start.push("--", ...launchArgs[kind]);
+    return call(start);
+  }
   async function startServer() {
     try {
       await snapshot();
@@ -289,9 +328,7 @@ function createHost({ binary, topic, codexVersion, spawnProcess = spawn, execute
     let note;
     if (kind !== "shell") {
       try {
-        const start = ["agent", "start", label, "--kind", kind, "--pane", p.pane_id, "--timeout", "6500"];
-        if (launchArgs[kind].length) start.push("--", ...launchArgs[kind]);
-        await call(start);
+        await startAgent(kind, label, p.pane_id);
       } catch (e) {
         // A timed-out startup may already have produced a live named agent.
         // Re-read the same terminal instead of launching a second process.
@@ -310,13 +347,26 @@ function createHost({ binary, topic, codexVersion, spawnProcess = spawn, execute
     const s = await current(id);
     const recent = !forInput && s.scrollback && s.rows && s.status !== "blocked";
     const source = recent ? ["recent-unwrapped", "--lines", expanded ? "4000" : "400"] : ["visible"];
-    const text = stripVTControlCharacters(
-      await call(["pane", "read", s.pane, "--source", ...source, "--format", "text", "--raw"], true),
-    )
-      .replace(/\r\n?/g, "\n")
-      .replace(/\n$/, "");
+    const capture = !forInput && !expanded && !s.scrollback && s.rows &&
+      (s.kind === "codex" || s.kind === "claude") && s.status !== "terminal" && s.status !== "blocked";
+    const raw = await call(["pane", "read", s.pane, "--source", ...source, "--format", capture ? "ansi" : "text", "--raw"], true);
+    const text = stripVTControlCharacters(raw).replace(/\r\n?/g, "\n").replace(/\n$/, "");
     const visible = recent ? text.split("\n").slice(-s.rows).join("\n") : text;
-    const request = codexApproval(s, visible, codexVersion);
+    const job = updates.get(id);
+    const pending = job && job.label === s.label && job.pane === s.pane && Date.now() < job.until;
+    const update = startingAgain.has(id) ? "starting" : codexInstallation(s, text, topic.workspaceRoot, pending);
+    if (update === "restart" && recent) return inspect(id, true);
+    if (update) {
+      if (update === "failed") updates.delete(id);
+      const stamp = digest(JSON.stringify([s.id, s.label, s.pane, visible]));
+      const info = {
+        update, stamp, autoRestart: update === "restart" && !!pending,
+        blocked: true, ready: false, choices: [], login: false,
+      };
+      return { s, text, info };
+    }
+    if (job && !s.scrolled) updates.delete(id);
+    const request = codexApproval(s, visible, restarted.has(id) ? undefined : codexVersion);
     const info = screenInfo(s, visible, topic.workspaceRoot, request ?? null);
     info.permission = permissions.badge(s, visible);
     // Unwrapped scrollback is only a display source. Bind startup choices to a real viewport.
@@ -329,14 +379,41 @@ function createHost({ binary, topic, codexVersion, spawnProcess = spawn, execute
       );
       if (start >= 0) body = lines.slice(0, start).join("\n");
     }
-    return { s, text: body, info };
+    const screen = capture && !info.blocked && !info.login && !info.onboarding ? raw : undefined;
+    return { s, text: body, info, screen };
   }
   // Alternate-screen agents can replace the entire viewport on each turn.
   // Only remember text actually seen in this pane, never an inferred log or a draft.
   const seen = new Map();
-  function remember(s, pane) {
-    const key = JSON.stringify([s.id, s.pane, s.label, s.native]);
-    const old = seen.get(key) ?? [];
+  const paneKey = (s) => JSON.stringify([s.id, s.pane, s.label, s.native]);
+  // Keep actual styled rows from existing chat polls until the terminal is
+  // attached. No extra reads, transcript lookups or editable prompt snapshots.
+  const screens = new Map();
+  function retainScreen(s, raw, sequence) {
+    if (!raw || raw.length > 128 * 1024) return;
+    const key = paneKey(s);
+    const frames = screens.get(key) ?? { items: [], size: 0, sequence: 0 };
+    if (sequence <= frames.sequence) return;
+    const lines = raw.split(/\r?\n/);
+    const plain = lines.map(stripVTControlCharacters);
+    const prompt = plain.findLastIndex((line) => /^[›❯](?:\s|$)/u.test(line));
+    if (prompt <= 0 || !plain.slice(prompt + 1).some((line) => /\? for shortcuts/.test(line))) return;
+    const frame = lines.slice(0, prompt).join("\n").trimEnd();
+    if (!frame || /[\x00-\x09\x0b-\x1f\x7f-\x9f]/.test(frame.replace(/\x1b\[[\d;:]*m/g, ""))) return;
+    frames.sequence = sequence;
+    if (frames.items.at(-1) === frame) return;
+    frames.items.push(frame);
+    frames.size += frame.length;
+    while (frames.size > 512 * 1024 || frames.items.length > 64) frames.size -= frames.items.shift().length;
+    if (!screens.has(key) && screens.size >= 6) screens.delete(screens.keys().next().value);
+    screens.set(key, frames);
+  }
+  let readSequence = 0;
+  function remember(s, pane, sequence) {
+    const key = paneKey(s);
+    const cached = seen.get(key);
+    if (cached && cached.sequence > sequence) return cached.messages;
+    const old = cached?.messages ?? [];
     const first = pane.findIndex((m) => m.role === "user");
     if (first < 0) return pane.length ? pane : old;
     const current = pane.slice(first);
@@ -351,16 +428,26 @@ function createHost({ binary, topic, codexVersion, spawnProcess = spawn, execute
         break;
       }
     }
-    const merged = [...old.slice(0, start), ...current].slice(-100);
+    // A resize or subsequent output can clip an answer already seen in full.
+    // Retain the more complete chat answer.
+    const prior = old[start + 1];
+    const part = current[1];
+    if (part?.partial && prior?.role === "assistant" && prior.text.length > part.text.length &&
+        prior.text.endsWith(part.text)) {
+      current[1] = { ...prior, durationMs: part.durationMs ?? prior.durationMs };
+    }
+    const merged = foldRedraws([...old.slice(0, start), ...current]).slice(-100);
     if (merged.reduce((n, m) => n + m.text.length, 0) <= 256 * 1024) {
       if (!seen.has(key) && seen.size >= 12) seen.delete(seen.keys().next().value);
-      seen.set(key, merged);
+      seen.set(key, { sequence, messages: merged });
     }
     return merged;
   }
   async function view(id, expanded = false) {
-    const { s, text, info } = await inspect(id, false, expanded);
-    if (info.startup || info.onboarding || (s.kind === "claude" && info.login && !s.native))
+    const sequence = ++readSequence;
+    const { s, text, info, screen } = await inspect(id, false, expanded);
+    retainScreen(s, screen, sequence);
+    if (info.update || info.startup || info.onboarding || (s.kind === "claude" && info.login && !s.native))
       return { ...s, ...info, messages: [] };
     const limit = expanded ? 1000 : 100;
     const timing = {};
@@ -369,7 +456,7 @@ function createHost({ binary, topic, codexVersion, spawnProcess = spawn, execute
       s.status === "terminal" ? [] : await transcript(topic.workspaceRoot, s, pane, expanded).catch(() => []);
     const visible =
       !s.native && !s.scrollback && s.kind === "codex" && s.status !== "terminal" && !info.login
-        ? remember(s, pane)
+        ? remember(s, pane, sequence)
         : pane;
     const merged = chatMessages(native, text, s.kind, native.length ? pane : visible, limit);
     const working = s.status === "working" || !!info.approval || timing.startedAt != null;
@@ -388,43 +475,6 @@ function createHost({ binary, topic, codexVersion, spawnProcess = spawn, execute
   async function history(id) {
     const { messages } = await view(id, true);
     return { messages };
-  }
-  // A full-screen TUI can have no host scrollback. Supply only the part
-  // preceding this screen from a verified public transcript. Never replay
-  // a draft, raw tool payload or terminal escape sequence from a log.
-  async function terminalPrefix(id) {
-    const { s, text, info } = await inspect(id, true);
-    if (s.scrollback || info.login || info.startup || info.onboarding || s.status === "terminal") return "";
-    const pane = paneMessages(text, s.kind);
-    const record = await transcript(topic.workspaceRoot, s, pane, true).catch(() => []);
-    const prompt = pane.find((m) => m.role === "user");
-    const index = record.findLastIndex((m) => m.role === "user" && m.text.trim() === prompt?.text.trim());
-    if (index < 0) return "";
-    const clipped = pane.at(-1)?.partial && pane.filter((m) => m.role === "user").length === 1;
-    const end = clipped ? record.length - 1 : index;
-    const prefix = record.slice(0, end).flatMap((m) => m.steps ?? [m]);
-    const last = record.at(-1);
-    if (clipped && last?.role === "assistant") {
-      const anchor = pane
-        .at(-1)
-        .text.split("\n")
-        .map(
-          (line) =>
-            line
-              .trim()
-              .replace(/^\|\s*/, "")
-              .split(" | ")[0],
-        )
-        .find((part) => part.length >= 4 && last.text.includes(part));
-      const before = anchor && last.text.slice(0, last.text.indexOf(anchor)).trimEnd();
-      if (before) prefix.push({ role: "assistant", text: before });
-    }
-    return prefix
-      .map(
-        (m) => (m.role === "user" ? "› " : "• ") + stripVTControlCharacters(m.text).replaceAll("\n", "\n  "),
-      )
-      .join("\n\n")
-      .slice(-128 * 1024);
   }
   const choosing = new Set();
   const confirmed = new Map();
@@ -490,7 +540,48 @@ function createHost({ binary, topic, codexVersion, spawnProcess = spawn, execute
     if (!canSubmit()) throw Error("会话控制权已变化，请重新核对。");
     if (confirmed.size >= 64) confirmed.delete(confirmed.keys().next().value);
     confirmed.set(s.id, stamp);
-    return call(["agent", "send-keys", s.label, "enter"]);
+    const updating = startup.kind === "update" && index === 0;
+    if (updating) {
+      if (updates.size >= 64) updates.delete(updates.keys().next().value);
+      updates.set(s.id, { label: s.label, pane: s.pane, until: Date.now() + 10 * 60_000 });
+    }
+    try {
+      return await call(["agent", "send-keys", s.label, "enter"]);
+    } catch (error) {
+      if (updating) updates.delete(s.id);
+      throw error;
+    }
+  }
+  async function restartCodex(id, stamp, automatic, canSubmit = () => true) {
+    if (choosing.has(id)) throw Error("会话正在处理，请稍候。");
+    choosing.add(id);
+    try {
+      const { s, info } = await inspect(id, true);
+      if (info.update !== "restart" || stamp !== info.stamp || (automatic && !info.autoRestart) || !canSubmit())
+        throw Error("会话已变化，请重新核对更新结果。");
+      updates.delete(id);
+      const { process_info: processInfo } = await call(["pane", "process-info", "--pane", s.pane]);
+      const foreground = processInfo?.foreground_processes;
+      if (foreground?.length !== 1 || !/^(pwsh|powershell)(\.exe)?$/i.test(path.basename(foreground[0].argv0 || "")))
+        throw Error("终端尚未返回 PowerShell，请在终端核对。");
+      const next = await inspect(id, true);
+      if (next.info.update !== "restart" || next.info.stamp !== stamp || !canSubmit())
+        throw Error("终端已变化，未启动 Codex。");
+      startingAgain.add(id);
+      permissions.forget(id);
+      // The old version's approval layout is no longer verified for this pane.
+      restarted.add(id);
+      try {
+        await startAgent("codex", s.label, s.pane);
+      } catch {
+        const late = await current(id).catch(() => null);
+        if (!late || late.label !== s.label || late.pane !== s.pane || late.status === "terminal")
+          throw Error("未能确认 Codex 已启动，请查看终端后重试。");
+      }
+    } finally {
+      startingAgain.delete(id);
+      choosing.delete(id);
+    }
   }
   async function send(id, text, stamp, index, canSubmit = () => true) {
     if (choosing.has(id)) throw Error("正在处理当前会话，请稍候。");
@@ -516,7 +607,7 @@ function createHost({ binary, topic, codexVersion, spawnProcess = spawn, execute
     await call(["agent", "prompt", s.label, text]);
   }
   async function attach(id, cols, rows, emit) {
-    await current(id);
+    const session = await current(id);
     permissions.forget(id);
     const clamp = (v) => Math.min(500, Math.max(2, Math.floor(v) || 80));
     const proc = spawnProcess(
@@ -534,6 +625,9 @@ function createHost({ binary, topic, codexVersion, spawnProcess = spawn, execute
       { ...options, stdio: ["pipe", "pipe", "ignore"] },
     );
     let stopped = false;
+    const key = paneKey(session);
+    if (!session.scrollback) emit({ capture: { key, screens: screens.get(key)?.items ?? [] } });
+    screens.delete(key);
     // Herdr turns a scroll into arrow keys in alternate-screen programs.
     // Verify real scrollback before scrolling and share that check across a
     // wheel burst. Typing, resizing or detaching cancels any pending movement.
@@ -616,8 +710,8 @@ function createHost({ binary, topic, codexVersion, spawnProcess = spawn, execute
     create,
     view,
     history,
-    terminalPrefix,
     permission,
+    restartCodex,
     decideTool,
     send,
     attach,
@@ -625,6 +719,9 @@ function createHost({ binary, topic, codexVersion, spawnProcess = spawn, execute
       const s = await current(id);
       if (s.label !== label) throw Error("会话已变化，请刷新后重试。");
       await call(["pane", "close", s.pane]);
+      screens.delete(paneKey(s));
+      updates.delete(id);
+      restarted.delete(id);
     },
   };
 }
