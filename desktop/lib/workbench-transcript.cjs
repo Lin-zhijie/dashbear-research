@@ -80,6 +80,9 @@ function clockMs(value) {
   return ((+match[1] || 0) * 3600 + (+match[2] || 0) * 60 + (+match[3] || 0)) * 1000;
 }
 
+// Codex right-aligns quota notices just above the composer. They belong to
+// the terminal, not to a pasted question, reply or the transcript match.
+const quotaFooter = /^\s*⚠\uFE0F?\s*(?:weekly|\d+\s*h(?:our)?) limit:\s*\d{1,3}% left\s*·\s*resets at [^·\n]{1,80}·\s*\/status$/i;
 function paneMessages(text, kind, limit = 100, timing = {}) {
   if (!["codex", "claude"].includes(kind)) return [];
   const lines = text.split(/\r?\n/).map((line) => line.trimEnd());
@@ -92,6 +95,13 @@ function paneMessages(text, kind, limit = 100, timing = {}) {
   if (menu >= 0 && !lines.slice(menu + 1).some((line) => /^[•●]\s|^[›❯]\s+(?!\d[.)])/.test(line)))
     lines.length = menu;
   const separator = /^\s*[─━╌]{5,}\s*$/u;
+  if (kind === "codex") {
+    for (let i = 0; i < lines.length; i++) {
+      if (quotaFooter.test(lines[i]) && (i === lines.length - 1 || separator.test(lines[i + 1]))) {
+        lines[i] = "";
+      }
+    }
+  }
   const user = kind === "codex" ? /^›(?:\s+(.*))?$/u : /^❯(?:\s+(.*))?$/u;
   const assistant = kind === "codex" ? /^•\s+(.*)$/u : /^●\s+(.*)$/u;
   // The editable prompt uses the same glyph as a submitted message. Exclude
@@ -495,12 +505,14 @@ async function loadRecord(root, s, inferred, expanded) {
         if (inferred) {
           const header = JSON.parse((await readRange(f, Math.min(stat.size, 128 * 1024))).split("\n", 1)[0]);
           const meta = header.payload;
+          // A desktop-hosted Codex TUI can inherit the vscode source. Its
+          // user thread and both IDs must agree before checking cwd and turns.
+          const hostedTui = meta?.source === "vscode" && meta.originator === "codex-tui" &&
+            meta.thread_source === "user" && meta.session_id === s.native;
           if (
             header.type !== "session_meta" ||
             meta?.id !== s.native ||
-            // A CLI inherited from a desktop process can carry its parent's
-            // originator. Prefer the actual session source when present.
-            (meta.source == null ? meta.originator !== "codex-tui" : meta.source !== "cli") ||
+            (!hostedTui && (meta.source == null ? meta.originator !== "codex-tui" : meta.source !== "cli")) ||
             !meta.cwd ||
             path.relative(root, meta.cwd) !== ""
           )
