@@ -3,6 +3,7 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { renderMarkdown } from "../desktop/renderer-src/markdown.js";
 
 const require = createRequire(import.meta.url);
 const { paneMessages, chatMessages, transcript } = require("../desktop/lib/workbench-transcript.cjs");
@@ -27,6 +28,50 @@ const frame = (skip: number, answer = today, seconds = 36) => [
 ].join("\n");
 
 describe("Codex pane redraws", () => {
+  it.each(["• ", "  "])("keeps the diagram, table and conclusion in a reply starting with %j", (prefix) => {
+    const diagram = [
+      "      本地管理中心",
+      "            │",
+      "        云端内核",
+      "     ┌──────┴──────┐",
+      "  模型调度      工具调度",
+      "     └──────┬──────┘",
+      "          项目",
+    ].join("\n");
+    const screen = [
+      "› 请分析架构", prefix + "## 五、架构建议", "", ...diagram.split("\n").map(line => "  " + line),
+      "", "  职责如下。", "", ...table, "", "  最后建议统一管理。", "  Worked for 3m 40s • 15:36",
+      "──────────", "› 未发送的草稿", "──────────",
+    ].join("\n");
+    const messages = paneMessages(screen, "codex");
+    expect(messages).toHaveLength(2);
+    expect(messages[1]).toMatchObject({ role: "assistant", durationMs: 220000 });
+    const html = renderMarkdown(messages[1].text, { passive: true });
+    expect(html).toContain("<pre><code>" + diagram + "</code></pre>");
+    expect(html).toContain("<p>职责如下。</p>");
+    expect(html).toContain("<td>汇总研究空白</td>");
+    expect(html).toMatch(/<p>最后建议统一管理。<\/p>$/);
+  });
+
+  it("separates a diagram scrolled up to the pinned question from the question itself", () => {
+    const screen = "› 架构\n        管理中心\n           │\n        云端内核\n  结论\n  Worked for 3s • 15:01";
+    expect(paneMessages(screen, "codex")).toEqual([
+      { role: "user", text: "架构" },
+      { role: "assistant", partial: true, durationMs: 3000, text: "```\n      管理中心\n         │\n      云端内核\n```\n结论" },
+    ]);
+  });
+
+  it("preserves fenced trees without including tool details or swallowing the next turn", () => {
+    const tree = "```text\n├─ src\n│  └─ a.ts\n└─ tests\n```";
+    const screen = [
+      "› 目录", "• Ran tree", "  └ private", "  │ hidden", "• " + tree.replaceAll("\n", "\n  "),
+      "  说明", "› 继续", "• 好",
+    ].join("\n");
+    expect(paneMessages(screen, "codex").map((m: any) => m.text)).toEqual([
+      "目录", "Ran tree", tree + "\n说明", "继续", "好",
+    ]);
+  });
+
   it("keeps Codex quota footers out of the current prompt and the preceding reply", () => {
     const warning = " ".repeat(120) + "⚠ weekly limit: 25% left · resets at 12:30 on 01 Jan · /status";
     const footer = "\n" + warning + "\n─────────\n› Ask Codex to do anything\n─────────\n";

@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { BrandMark, ChevronDownIcon, ChevronRightIcon, CopyIcon, SettingsIcon, ShieldFileIcon, TerminalIcon, WrenchIcon } from "../icons.js";
 import { SessionMenu } from "./SessionMenu.js";
+import SessionConsole from "./SessionConsole.js";
 import { AgentAlert } from "./AgentAlert.js";
 import { messageIssue } from "./agent-issue.js";
 import {
@@ -83,7 +84,6 @@ const status: Record<string, string> = {
 };
 const drafts = new Map<string, string>();
 const selected = new Map<string, string>();
-const Console = React.lazy(() => import("./SessionConsole.js"));
 
 function MessageCopy({ text }: { text: string }) {
   const [result, setResult] = useState("");
@@ -1118,15 +1118,13 @@ export default function Sessions({
                   )}
                 </div>
               ) : mode !== "chat" ? (
-                <React.Suspense fallback={<small>正在连接终端…</small>}>
-                  <Console
-                    key={id}
-                    id={id}
-                    topic={topic.id}
-                    kind={current.kind}
-                    configure={() => configure(current.kind)}
-                  />
-                </React.Suspense>
+                <SessionConsole
+                  key={id}
+                  id={id}
+                  topic={topic.id}
+                  kind={current.kind}
+                  configure={() => configure(current.kind)}
+                />
               ) : (
                 <Chat
                   key={id}

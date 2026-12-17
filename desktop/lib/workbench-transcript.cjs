@@ -33,13 +33,35 @@ function tableCells(line, rule) {
   return cells.map((c) => c.trim());
 }
 
-function restoreTables(lines) {
+const diagramEdge = /^\s*[│┃┌┐└┘├┤┬┴┼╭╮╰╯]/u;
+function startsDiagram(line, next) {
+  return diagramEdge.test(line) || (/^ +\S/.test(line) && diagramEdge.test(next));
+}
+
+function restoreMarkdown(lines) {
   const out = [];
   let fenced = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i],
       rule = lines[i + 1];
-    if (/^\s*```/.test(line)) fenced = !fenced;
+    if (/^\s*```/.test(line)) {
+      fenced = !fenced;
+      out.push(line);
+      continue;
+    }
+    // Codex can render diagrams without their Markdown fences. Keep indented
+    // labels and connectors together so HTML doesn't collapse their spacing.
+    if (!fenced && startsDiagram(line, rule)) {
+      out.push("```", line);
+      while (i + 1 < lines.length) {
+        const next = lines[i + 1];
+        if (!diagramEdge.test(next) && !/^ +\S/.test(next)) break;
+        if (/^\s*```/.test(next) || tableRule.test(next) || tableRule.test(lines[i + 2])) break;
+        out.push(lines[++i]);
+      }
+      out.push("```");
+      continue;
+    }
     if (fenced || !line || !tableRule.test(rule)) {
       out.push(line);
       continue;
@@ -138,7 +160,7 @@ function paneMessages(text, kind, limit = 100, timing = {}) {
   let block, pendingDuration;
   function flush() {
     if (!block) return;
-    const body = (block.role === "assistant" && kind === "codex" ? restoreTables(block.lines) : block.lines)
+    const body = (block.role === "assistant" && kind === "codex" ? restoreMarkdown(block.lines) : block.lines)
       .join("\n")
       .trimEnd();
     if (body) {
@@ -211,6 +233,7 @@ function paneMessages(text, kind, limit = 100, timing = {}) {
         block.role === "user" &&
         block.unmarked &&
         (((block.footer || block.lines.at(-1) === "") && /^  \S/.test(line)) ||
+          (block.footer && line.startsWith("  ") && startsDiagram(line, lines[i + 1])) ||
           /^\s*#{1,6}\s+/.test(line) || tableRule.test(line) || tableRule.test(lines[i + 1])) &&
         !separator.test(line)
       ) {
@@ -226,7 +249,10 @@ function paneMessages(text, kind, limit = 100, timing = {}) {
       } else if (
         separator.test(line) ||
         (kind === "claude" && block.role === "user" && /^\s+Thought for (?:\d+[hms]\s*)+$/.test(line)) ||
-        /^(?:\S|\s*[└│⎿╰]|\s*← for agents|\s*\? for shortcuts)|esc to interrupt|· f2 to view/.test(line)
+        // Indented box drawing in a Codex answer is content. Tool blocks
+        // still end at their output gutter and never expose command output.
+        ((kind !== "codex" || block.role !== "assistant") && /^\s*[└│╰]/.test(line)) ||
+        /^(?:\S|\s*⎿|\s*← for agents|\s*\? for shortcuts)|esc to interrupt|· f2 to view/.test(line)
       ) {
         flush();
       } else if (block.role !== "tool") {

@@ -59,7 +59,7 @@ export interface AgentConnection {
 }
 
 export interface KernelSnapshot {
-  state: "stopped" | "starting" | "running" | "error";
+  state: "stopped" | "starting" | "running" | "stopping" | "building" | "error";
   pid?: number;
   endpoint?: string;
   startedAt?: string;
@@ -81,6 +81,7 @@ export interface ConfigSummary {
 }
 
 export interface ManagerState {
+  pluginGeneration?: number;
   kernel: KernelSnapshot;
   agentStatus: {
     agents: AgentConnection[];

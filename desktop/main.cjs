@@ -39,14 +39,13 @@ const {
 } = require("./lib/run-documents.cjs");
 const {
   ensurePluginStandaloneRunning,
-  getPluginGuidanceSnapshots,
-  invokePluginAction,
-  listPlugins,
   listCliCommands,
-  reloadPlugins,
   resolvePluginUiAssetPath,
   resolvePluginWorkspacePath,
+  resolvePluginAsset,
 } = require("./lib/plugins.cjs");
+const embeddedPlugins = require("./lib/embedded-plugins.cjs").createEmbeddedPlugins();
+const { getPluginGuidanceSnapshots, invokePluginAction, listPlugins, reloadPlugins } = embeddedPlugins;
 
 protocol.registerSchemesAsPrivileged([
   { scheme: "dashbear-run-pdf", privileges: { standard: true, secure: true, stream: true } },
@@ -168,6 +167,7 @@ function appIcon(size = 256) {
 
 function snapshot() {
   return {
+    pluginGeneration: embeddedPlugins.generation,
     kernel: kernelProcess?.snapshot(configSummary) ?? {
       state: "stopped",
       error: undefined,
@@ -179,7 +179,30 @@ function snapshot() {
   };
 }
 
+// Supervisor replacements can occur without a click in this window. Observe the
+// local runtime file only. Probe the endpoint on change and while recovering.
+function watchKernelInstance() {
+  const { watchFile, unwatchFile } = require("node:fs");
+  const { runtimePaths } = require("./lib/kernel-runtime.cjs");
+  const file = runtimePaths(configPath()).state;
+  let timer;
+  let closed = false;
+  async function refresh() {
+    if (closed || !configSummary || kernelProcess.busy) return;
+    const next = await kernelProcess.refresh(configSummary).catch(() => null);
+    if (closed || !next) return;
+    if (next.state === "starting") schedule();
+  }
+  function schedule() {
+    clearTimeout(timer);
+    if (!closed) timer = setTimeout(refresh, 750);
+  }
+  watchFile(file, { persistent: false, interval: 1000 }, schedule);
+  app.once("will-quit", () => { closed = true; clearTimeout(timer); unwatchFile(file, schedule); });
+}
+
 function publishState() {
+  if (kernelProcess) embeddedPlugins.observe(kernelProcess.snapshot(configSummary));
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send("manager:state", snapshot());
   }
@@ -1196,8 +1219,12 @@ function registerIpc() {
 }
 
 const PLUGIN_MIME_TYPES = {
+  ".avif": "image/avif",
+  ".bmp": "image/bmp",
+  ".ico": "image/x-icon",
   ".pdf": "application/pdf",
   ".png": "image/png",
+  ".gif": "image/gif",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".svg": "image/svg+xml",
@@ -1246,21 +1273,32 @@ function registerPluginProtocol() {
         return new Response("Not Found", { status: 404 });
       }
       const topic = await managerTopic(topicId);
-      const target = await resolvePluginWorkspacePath(
-        pluginId,
-        topic.workspaceRoot,
-        relPath,
-        await pluginOptions(),
-      );
+      const workspaceImage = parsed.searchParams.get("workspace-image") === "1";
+      let target;
+      if (workspaceImage) {
+        const file = await resolveWorkspacePath(topic.workspaceRoot, relPath);
+        if (!file.isFile) return new Response("Not Found", { status: 404 });
+        target = file.absolutePath;
+        if (!PLUGIN_MIME_TYPES[path.extname(target).toLowerCase()]?.startsWith("image/")) {
+          return new Response("Unsupported image", { status: 415 });
+        }
+      } else {
+        target = await resolvePluginAsset(pluginId, topic.workspaceRoot, relPath, await pluginOptions());
+      }
       const stat = await fs.stat(target).catch(() => undefined);
       if (!stat || !stat.isFile()) {
         return new Response("Not Found", { status: 404 });
       }
+      const ext = path.extname(target).toLowerCase();
       const upstream = await net.fetch(pathToFileURL(target).href);
       const headers = new Headers(upstream.headers);
-      const ext = path.extname(target).toLowerCase();
+      if (workspaceImage) {
+        headers.set("Cache-Control", "no-store");
+        headers.set("X-Content-Type-Options", "nosniff");
+        headers.set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'");
+      }
       headers.set("Content-Type", PLUGIN_MIME_TYPES[ext] ?? "application/octet-stream");
-      headers.set("Content-Disposition", `inline; filename="${path.basename(target)}"`);
+      headers.set("Content-Disposition", "inline");
       return new Response(upstream.body, {
         status: upstream.status,
         statusText: upstream.statusText,
@@ -1299,6 +1337,7 @@ function registerPluginUiProtocol() {
       const upstream = await net.fetch(pathToFileURL(target).href);
       const headers = new Headers(upstream.headers);
       const ext = path.extname(target).toLowerCase();
+      headers.set("Cache-Control", "no-store");
       headers.set("Content-Type", PLUGIN_UI_MIME_TYPES[ext] ?? "application/octet-stream");
       // 内嵌是方案 A 的核心能力：不得阻断 iframe 承载与内层 PDF iframe。
       headers.delete("X-Frame-Options");
@@ -1342,6 +1381,7 @@ if (selectedRoot !== projectRoot) {
       agentStatus = { agents: [], error: "内核初始化失败，请在「内核服务」查看详情。" };
       publishState();
     }
+    watchKernelInstance();
     if (smokeScreenshot) void runSmokeCapture();
   });
   app.on("window-all-closed", () => {

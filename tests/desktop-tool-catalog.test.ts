@@ -41,7 +41,9 @@ describe("desktop catalog", () => {
     try {
       const dir = await fixture("first", "./scripts/setup.mjs");
       const script = join(dir, "scripts/setup.mjs");
-      await writeFile(script, "import {writeFileSync} from 'node:fs';writeFileSync('entry.js', 'built');");
+      await writeFile(script, "import {writeFileSync,readFileSync} from 'node:fs';import {join} from 'node:path';" +
+        "const pkg=JSON.parse(readFileSync(join(process.env.DASHBEAR_HOST_PACKAGES,'document-kit/package.json')));" +
+        "if(pkg.name==='@dashbear/document-kit')writeFileSync('entry.js', 'built');");
       const ready = await fixture("ready");
       await writeFile(join(ready, "entry.js"), "built");
       await writeFile(join(ready, "scripts/setup.mjs"), "process.exit(9)");

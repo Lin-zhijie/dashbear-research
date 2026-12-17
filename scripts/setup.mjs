@@ -37,7 +37,7 @@ async function setup() {
   if (major < 22 || (major === 22 && minor < 12) || major === 23 || major === 25) {
     throw Error("请切换到兼容的 Node.js LTS 版本（22.12+ 的 22.x、24.x 或 26.x）。");
   }
-  for (const file of ["package-lock.json", "packages/plugin-sdk/package.json", "packages/ui-tokens/package.json", "desktop/main.cjs"]) {
+  for (const file of ["package-lock.json", "packages/plugin-sdk/package.json", "packages/ui-tokens/package.json", "packages/document-kit/package.json", "desktop/main.cjs"]) {
     if (!existsSync(file)) throw Error("项目缺少 " + file + "，请完整解压仓库。");
   }
   try { npm("--version"); }

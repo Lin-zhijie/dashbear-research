@@ -226,6 +226,7 @@ export interface PluginHostBridge {
     openInOs(relativePath: string): Promise<void>;
   };
   resolveAssetUrl(relativePath: string): string;
+  resolveWorkspaceImageUrl?(relativePath: string): string;
   openExternalUrl(url: string): Promise<void>;
   readonly ui: {
     toast(message: string, level?: "info" | "success" | "error"): void;
@@ -233,6 +234,7 @@ export interface PluginHostBridge {
   /** Optional progressive enhancement available only in embedded host mode */
   readonly host?: {
     openRun?(runId: string): void;
+    openFile?(relativePath: string): void;
   };
 }
 

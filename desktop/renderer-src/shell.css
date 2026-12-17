@@ -1,3 +1,4 @@
+@import "@dashbear/document-kit/styles.css";
 /* DashBear Desktop Shell — MiniMax / Codex / Magpie Product-Grade Aesthetic */
 
 :root {
@@ -1249,44 +1250,6 @@
   color: var(--db-ink-secondary);
 }
 
-
-.db-prose .db-md-left { text-align: left; }
-.db-prose .db-md-center { text-align: center; }
-.db-prose .db-md-right { text-align: right; }
-.db-prose :is(.db-md-left, .db-md-center, .db-md-right) img.db-md-image {
-  display: inline-block;
-  vertical-align: middle;
-  margin: 0;
-  background: transparent;
-  border: none;
-}
-.db-prose details { margin: 0.85em 0; }
-.db-prose summary { cursor: pointer; font-weight: 600; }
-.db-prose details[open] > summary { margin-bottom: 0.6em; }
-
-/* ===== Markdown 报告图片（任务报告阅读器内联预览） ===== */
-.db-prose img.db-md-image {
-  display: block;
-  max-width: 100%;
-  height: auto;
-  margin: 0.9em 0;
-  border: 1px solid var(--db-border-subtle);
-  border-radius: var(--db-radius-md);
-  background: var(--db-bg-surface);
-}
-
-.db-prose .db-md-image-pending,
-.db-prose .db-md-image-unavailable {
-  display: inline-block;
-  max-width: 100%;
-  padding: 2px 8px;
-  border: 1px dashed var(--db-border);
-  border-radius: var(--db-radius-sm);
-  color: var(--db-ink-muted);
-  font-size: 12.5px;
-  line-height: 1.6;
-  word-break: break-all;
-}
 
 /* ===== Plugin iframe host (Plan A: generic <iframe> hosting the plugin's own dist-ui/) ===== */
 .db-plugin-iframe {

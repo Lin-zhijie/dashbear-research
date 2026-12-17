@@ -20,6 +20,7 @@ export const PLUGIN_BRIDGE_METHODS = [
   "openExternalUrl",
   "ui.toast",
   "host.openRun",
+  "host.openFile",
 ] as const;
 
 export type PluginBridgeMethod = (typeof PLUGIN_BRIDGE_METHODS)[number];

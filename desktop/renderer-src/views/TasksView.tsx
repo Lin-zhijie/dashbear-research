@@ -10,15 +10,15 @@ import {
   FolderIcon,
 } from "../icons.js";
 import {
-  collectMarkdownImageSources,
-  renderMarkdownWithToc,
-  type MarkdownImageState,
-} from "../markdown.js";
-import { classifyImageSource, resolveRunRelativeImagePath } from "../run-image-paths.js";
+  ImageReader, MarkdownReader, PdfReader, prepareMarkdown, resolveDocumentPath, TextReader,
+} from "@dashbear/document-kit";
 import type { TasksSubRoute } from "../navigation-history.js";
 import type { ReportItem, RunTreeNode, TopicRecord } from "../types.js";
 
+import { topicImageUrl, useTopicImages } from "./TopicMarkdown.js";
+
 interface Props {
+  onOpenFile: (path: string) => void;
   visible: boolean;
   topic: TopicRecord;
   initialQueue?: string;
@@ -211,6 +211,7 @@ export const TasksView: React.FC<Props> = ({
   navRequest,
   onNavChange,
   refreshToken,
+  onOpenFile,
   onFocusConsumed,
   onToast,
 }) => {
@@ -234,8 +235,6 @@ export const TasksView: React.FC<Props> = ({
   const [treeQuery, setTreeQuery] = useState("");
   const [loaded, setLoaded] = useState<{ key: string; doc: any } | null>(null);
   const [selection, setSelection] = useState<{ runId: string; report?: string; files?: string } | null>(null);
-  const [imageStates, setImageStates] = useState<Record<string, MarkdownImageState>>({});
-  const imageCacheRef = useRef<Map<string, MarkdownImageState>>(new Map());
 
   const [detailTab, setDetailTab] = useState<NonNullable<TasksSubRoute["detailTab"]>>("report");
   const [selectedPatchId, setSelectedPatchId] = useState<string | null>(null);
@@ -492,7 +491,6 @@ export const TasksView: React.FC<Props> = ({
     let alive = true;
     const cached = bundle.docs.get(docPath);
     setLoaded(cached ? { key: docKey, doc: cached } : null);
-    setImageStates({});
     void readDocument(selectedRunId, readerDir, docPath).then(doc => {
       if (!alive) return;
       remember(bundle.docs, docPath, doc, 16);
@@ -565,12 +563,12 @@ export const TasksView: React.FC<Props> = ({
   }, [navRequest]);
 
   const markdownText = docObj?.kind === "markdown" ? (docObj.content ?? "") : "";
-  const { html, toc } = useMemo(
-    () => renderMarkdownWithToc(markdownText, {
-      imageState: src => imageStates[src] ?? { status: "unavailable", reason: "无法解析的图片地址" },
-    }),
-    [markdownText, imageStates],
-  );
+  const runFolder = String(detail?.run?.relativeDirectory ?? "").replaceAll("\\", "/").replace(/\/+$/, "");
+  const markdownPath = [runFolder, docObj?.relativePath ?? docPath].filter(Boolean).join("/");
+  const prepared = useMemo(() => prepareMarkdown(markdownText, markdownPath, topic.workspaceRoot),
+    [markdownText, markdownPath, topic.workspaceRoot]);
+  const { toc } = prepared;
+  const loadImage = useTopicImages(topic.id, refreshToken + revision);
 
   useLayoutEffect(() => {
     const reader = readerRef.current;
@@ -600,75 +598,6 @@ export const TasksView: React.FC<Props> = ({
       .catch(error => onToast(String(error), true));
   };
 
-  // 报告图片：按文档收集来源，经 readRunDocument 内联为 data URL（受 Run 目录边界与体积上限保护）
-  useEffect(() => {
-    if (!visible || detailTab === "patches" || detail?.run?.id !== selectedRunId) return;
-    const sources = docObj?.kind === "markdown" ? collectMarkdownImageSources(markdownText) : [];
-    if (!selectedRunId || sources.length === 0) {
-      setImageStates({});
-      return;
-    }
-    let alive = true;
-    const dirHint = detail?.run?.directoryPath ?? selectedListRun?.directoryPath;
-    const cacheKey = (src: string) => `${selectedRunId}::${docPath}::${src}`;
-    const seeded: Record<string, MarkdownImageState> = {};
-    const pending: Array<{ src: string; relativePath: string }> = [];
-
-    for (const { src } of sources) {
-      const cachedState = imageCacheRef.current.get(cacheKey(src));
-      if (cachedState) {
-        seeded[src] = cachedState;
-        continue;
-      }
-      const classified = classifyImageSource(docObj.relativePath ?? docPath, src);
-      if (classified.kind === "data") {
-        seeded[src] = { status: "ready", url: classified.url };
-      } else if (classified.kind === "external") {
-        seeded[src] = { status: "unavailable", reason: "外部图片不内联显示", externalHref: classified.url };
-      } else if (classified.kind === "unsupported") {
-        seeded[src] = { status: "unavailable", reason: classified.reason };
-      } else {
-        seeded[src] = { status: "pending" };
-        pending.push({ src, relativePath: classified.path });
-      }
-    }
-    setImageStates(seeded);
-    if (pending.length === 0) return;
-
-    void (async () => {
-      const resolved: Record<string, MarkdownImageState> = {};
-      await Promise.all(pending.map(async ({ src, relativePath }) => {
-        let state: MarkdownImageState;
-        try {
-          const doc = await window.dashbear.readRunDocument({
-            runId: selectedRunId,
-            relativePath,
-            directoryPath: dirHint,
-          });
-          if (doc?.kind === "image" && doc.dataUrl) {
-            state = { status: "ready", url: doc.dataUrl };
-          } else if (doc?.kind === "missing") {
-            state = { status: "unavailable", reason: "文件不存在", relativePath };
-          } else if (doc?.kind === "binary") {
-            state = { status: "unavailable", reason: doc.reason ?? "不是可内联预览的图片", relativePath };
-          } else {
-            state = { status: "unavailable", reason: "不是图片文件", relativePath };
-          }
-        } catch (error) {
-          state = {
-            status: "unavailable",
-            reason: error instanceof Error ? error.message : String(error),
-            relativePath,
-          };
-        }
-        if (alive) remember(imageCacheRef.current, cacheKey(src), state, 32);
-        resolved[src] = state;
-      }));
-      if (alive) setImageStates(prev => ({ ...prev, ...resolved }));
-    })();
-
-    return () => { alive = false; };
-  }, [visible, detailTab, selectedRunId, docPath, markdownText, docObj?.kind, detail?.run?.id, detail?.run?.directoryPath, selectedListRun?.directoryPath]);
   const visibleTree = useMemo(() => filterTree(runTree, treeQuery), [runTree, treeQuery]);
 
   const handleDocClick = async (e: React.MouseEvent<HTMLDivElement>) => {
@@ -683,9 +612,10 @@ export const TasksView: React.FC<Props> = ({
     const rel = anchor.getAttribute("data-rel-href");
     if (rel && selectedRunId) {
       e.preventDefault();
-      const target = anchor.closest(".db-md-image-unavailable") ? rel
-        : resolveRunRelativeImagePath(docObj?.relativePath ?? docPath, rel);
-      if (!target) return onToast("链接超出当前任务目录或路径无效", true);
+      const file = resolveDocumentPath(markdownPath, rel, topic.workspaceRoot);
+      if (!file) return onToast("文件不在当前课题内或路径无效", true);
+      if (!runFolder || !file.startsWith(runFolder + "/")) return onOpenFile(file);
+      const target = file.slice(runFolder.length + 1);
       openRunFile(target, detailTab === "report" && /^(README\.md|docs\/.+\.(md|markdown|pdf))$/i.test(target) ? "report" : "files");
     }
   };
@@ -694,7 +624,6 @@ export const TasksView: React.FC<Props> = ({
     queueCacheRef.current.clear();
     if (selectedRunId) runCacheRef.current.delete(selectedRunId);
     patchTextCacheRef.current.clear();
-    imageCacheRef.current.clear();
     requests.current.clear();
     setRevision(value => value + 1);
   };
@@ -1313,7 +1242,7 @@ export const TasksView: React.FC<Props> = ({
                     </div>
                     {docLoading ? <div className="db-empty">正在读取文档…</div>
                     : docObj?.kind === "pdf" ? (
-                      <iframe key={docKey} className="db-run-pdf" title={docPath}
+                      <PdfReader key={docKey} className="db-run-pdf" title={docPath}
                         src={"dashbear-run-pdf://document/?" + new URLSearchParams({ run: detail.run.id, path: docObj.relativePath })} />
                     ) : (
                       <div className="db-reader-page">
@@ -1321,11 +1250,13 @@ export const TasksView: React.FC<Props> = ({
                           className="db-reader-main"
                           onScroll={e => remember(positions.current, docKey, e.currentTarget.scrollTop, 160)}>
                           {docObj?.kind === "markdown" && markdownText ? (
-                            <div className="db-prose" onClick={handleDocClick} dangerouslySetInnerHTML={{ __html: html }} />
+                            <MarkdownReader key={JSON.stringify([docKey, selectedVersion, refreshToken, revision])}
+                              workspaceRoot={topic.workspaceRoot} path={markdownPath} prepared={prepared} loadImage={loadImage}
+                              visible={visible && !!readerDir} onClick={handleDocClick} />
                           ) : docObj?.kind === "code" ? (
-                            <pre className="db-code-block">{docObj.content}</pre>
-                          ) : docObj?.kind === "image" && docObj.dataUrl ? (
-                            <img src={docObj.dataUrl} alt={docPath} style={{ maxWidth: "100%" }} />
+                            <TextReader text={docObj.content ?? ""} />
+                          ) : docObj?.kind === "image" ? (
+                            <ImageReader src={docObj.dataUrl || topicImageUrl(topic.id, markdownPath)} alt={docPath} style={{ maxWidth: "100%" }} />
                           ) : docObj?.kind === "directory-listing" ? (
                             docObj.entries.map((entry: RunTreeNode) => (
                               <button key={entry.relativePath} className="db-tree-row" type="button"

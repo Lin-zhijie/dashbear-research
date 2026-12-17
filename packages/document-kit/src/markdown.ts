@@ -1,0 +1,380 @@
+export interface TocHeading {
+  id: string;
+  level: number;
+  text: string;
+}
+
+/**
+ * 单张 Markdown 图片的解析状态。渲染器只负责按状态出 HTML，
+ * 不负责加载文件：加载由调用方（例如任务报告阅读器）完成。
+ */
+export type MarkdownImageState =
+  | { status: "ready"; url: string }
+  | { status: "pending" }
+  | {
+      status: "unavailable";
+      reason: string;
+      externalHref?: string;
+      relativePath?: string;
+    };
+
+export interface MarkdownRenderOptions {
+  /** 多条聊天消息共存时不生成全局锚点，也不激活外部链接和图片。 */
+  passive?: boolean;
+  /** 返回某张图片当前的状态；省略时图片降级为普通链接，不产生破损图标。 */
+  imageState?: (src: string) => MarkdownImageState | undefined;
+}
+
+export interface MarkdownImageSource {
+  src: string;
+  alt: string;
+}
+
+type InlineSegment =
+  | { kind: "text"; text: string }
+  | { kind: "code"; text: string }
+  | { kind: "link"; label: string; target: string }
+  | { kind: "image"; alt: string; src: string; width?: number };
+
+/** 允许一层嵌套（图片包在链接里、链接包在图片 alt 里）的标签与目标片段。 */
+const NESTED_LABEL = String.raw`(?:[^\[\]]|\[[^\]]*\]\([^)\s]*\))*`;
+const LINK_TARGET = String.raw`(<[^<>]*>|[^\s)]+)`;
+const LINK_TITLE = String.raw`(?:\s+(?:"[^"]*"|'[^']*'))?`;
+
+const INLINE_TOKEN_PATTERN = new RegExp(
+  [
+    // 行内代码：内部不再解析任何语法
+    String.raw`(` + "`+" + String.raw`)([^` + "`" + String.raw`]+?)\1`,
+    String.raw`!\[(` + NESTED_LABEL + String.raw`)\]\(\s*` + LINK_TARGET + LINK_TITLE + String.raw`\s*\)`,
+    String.raw`\[(` + NESTED_LABEL + String.raw`)\]\(\s*` + LINK_TARGET + LINK_TITLE + String.raw`\s*\)`,
+    // 内嵌 HTML <img>：只取 src/alt 和数字宽度
+    String.raw`<img\b[^>]*>`,
+  ].join("|"),
+  "gi",
+);
+
+const MAX_INLINE_DEPTH = 3;
+
+export function escapeHtml(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function stripAngleBrackets(target: string): string {
+  const value = String(target ?? "").trim();
+  return value.startsWith("<") && value.endsWith(">") ? value.slice(1, -1).trim() : value;
+}
+
+function parseHtmlImgTag(tag: string): (MarkdownImageSource & { width?: number }) | null {
+  const srcMatch = /\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
+  if (!srcMatch) return null;
+  const src = (srcMatch[1] ?? srcMatch[2] ?? srcMatch[3] ?? "").trim();
+  if (!src) return null;
+  const altMatch = /\balt\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
+  const alt = (altMatch?.[1] ?? altMatch?.[2] ?? altMatch?.[3] ?? "").trim();
+  const width = /\swidth\s*=\s*["']?([1-9]\d{0,3})["']?(?=\s|\/?>)/i.exec(tag);
+  return { src, alt, ...(width ? { width: Number(width[1]) } : {}) };
+}
+
+function splitInlineSegments(line: string): InlineSegment[] {
+  const segments: InlineSegment[] = [];
+  const pattern = new RegExp(INLINE_TOKEN_PATTERN.source, "gi");
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(line)) !== null) {
+    if (match.index > lastIndex) {
+      segments.push({ kind: "text", text: line.slice(lastIndex, match.index) });
+    }
+    const [full, codeFence, codeBody, imageAlt, imageTarget, linkLabel, linkTarget] = match;
+    if (codeFence !== undefined) {
+      segments.push({ kind: "code", text: codeBody ?? "" });
+    } else if (imageTarget !== undefined) {
+      segments.push({ kind: "image", alt: imageAlt ?? "", src: stripAngleBrackets(imageTarget) });
+    } else if (linkTarget !== undefined) {
+      segments.push({ kind: "link", label: linkLabel ?? "", target: stripAngleBrackets(linkTarget) });
+    } else {
+      const parsed = parseHtmlImgTag(full);
+      if (parsed) segments.push({ kind: "image", ...parsed });
+      else segments.push({ kind: "text", text: full });
+    }
+    lastIndex = pattern.lastIndex;
+  }
+  if (lastIndex < line.length) {
+    segments.push({ kind: "text", text: line.slice(lastIndex) });
+  }
+  return segments;
+}
+
+function renderEmphasis(text: string): string {
+  let out = escapeHtml(text).replace(/&lt;br\s*\/?&gt;/gi, "<br />");
+  out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  out = out.replace(/(^|[^*])\*([^*]+)\*/g, "$1<em>$2</em>");
+  return out.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
+}
+
+function renderAnchor(labelHtml: string, target: string): string {
+  const safeTarget = escapeHtml(target);
+  if (/^https?:\/\//i.test(target)) {
+    return `<a href="${safeTarget}" data-external-href="${safeTarget}">${labelHtml}</a>`;
+  }
+  return `<a href="#rel:${encodeURIComponent(target)}" data-rel-href="${safeTarget}">${labelHtml}</a>`;
+}
+
+function renderImage(alt: string, src: string, options?: MarkdownRenderOptions, width?: number): string {
+  const safeAlt = escapeHtml(alt);
+  const safeSrc = escapeHtml(src);
+  const label = safeAlt || safeSrc;
+
+  if (!options?.imageState) {
+    // 没有加载能力的视图：降级为可点击链接，避免出现破损图标。
+    return renderAnchor(`图片：${label}`, src);
+  }
+
+  const state = options.imageState(src);
+  if (state?.status === "ready" && state.url) {
+    return `<img class="db-md-image" src="${escapeHtml(state.url)}" alt="${safeAlt}"${width ? ` width="${width}"` : ""} data-md-image-src="${safeSrc}" />`;
+  }
+  if (state?.status === "pending") {
+    return `<span class="db-md-image db-md-image-pending"${width ? ` data-md-width="${width}"` : ""} data-md-image-src="${safeSrc}">图片加载中：${label}</span>`;
+  }
+
+  const parts = [`<span class="db-md-image db-md-image-unavailable" data-md-image-src="${safeSrc}">图片无法显示：${label}`];
+  if (state?.status === "unavailable") {
+    if (state.reason) parts.push(`（${escapeHtml(state.reason)}）`);
+    if (state.externalHref) {
+      parts.push(` ${renderAnchor("打开外部链接", state.externalHref)}`);
+    } else if (state.relativePath) {
+      parts.push(` ${renderAnchor("在任务文件中打开", state.relativePath)}`);
+    }
+  } else {
+    parts.push("（无法解析图片地址）");
+  }
+  parts.push("</span>");
+  return parts.join("");
+}
+
+function renderInline(raw: string, options?: MarkdownRenderOptions, depth = 0): string {
+  const out: string[] = [];
+  for (const segment of splitInlineSegments(String(raw ?? ""))) {
+    if (segment.kind === "text") {
+      out.push(renderEmphasis(segment.text));
+    } else if (segment.kind === "code") {
+      out.push(`<code>${escapeHtml(segment.text)}</code>`);
+    } else if (segment.kind === "link") {
+      const inner = depth < MAX_INLINE_DEPTH
+        ? renderInline(segment.label, options, depth + 1)
+        : escapeHtml(segment.label);
+      out.push(options?.passive ? inner : renderAnchor(inner, segment.target));
+    } else if (!segment.src) {
+      out.push(escapeHtml(`![${segment.alt}]()`));
+    } else {
+      out.push(options?.passive ? escapeHtml(segment.alt || segment.src) : renderImage(segment.alt, segment.src, options, segment.width));
+    }
+  }
+  return out.join("");
+}
+
+// Standalone HTML comments are not visible and must not trigger image reads.
+function documentLines(markdown: string): string[] {
+  const lines = String(markdown ?? "").replace(/\r\n/g, "\n").split("\n");
+  if (!markdown?.includes("<!--")) return lines;
+  let code = false;
+  let comment = false;
+  return lines.map(line => {
+    const trimmed = line.trim();
+    if (!comment && trimmed.startsWith("```")) code = !code;
+    if (code || (!comment && !trimmed.startsWith("<!--"))) return line;
+    const end = line.indexOf("-->");
+    comment = end === -1;
+    return comment ? "" : line.slice(end + 3);
+  });
+}
+
+/**
+ * 收集文档中出现的图片来源（去重、跳过围栏代码块与行内代码）。
+ * 调用方据此决定要加载哪些图片文件。
+ */
+export function collectMarkdownImageSources(markdown: string): MarkdownImageSource[] {
+  const lines = documentLines(markdown);
+  const sources: MarkdownImageSource[] = [];
+  const seen = new Set<string>();
+  let inCode = false;
+
+  const push = (src: string, alt: string) => {
+    const value = src.trim();
+    if (!value || seen.has(value)) return;
+    seen.add(value);
+    sources.push({ src: value, alt });
+  };
+
+  const scan = (line: string, depth: number) => {
+    for (const segment of splitInlineSegments(line)) {
+      if (segment.kind === "image") {
+        push(segment.src, segment.alt);
+      } else if (segment.kind === "link" && depth < MAX_INLINE_DEPTH) {
+        scan(segment.label, depth + 1);
+      }
+    }
+  };
+
+  for (const line of lines) {
+    if (line.trim().startsWith("```")) {
+      inCode = !inCode;
+      continue;
+    }
+    if (inCode) continue;
+    scan(line, 0);
+  }
+  return sources;
+}
+
+export function renderMarkdownWithToc(
+  markdown: string,
+  options?: MarkdownRenderOptions,
+): { html: string; toc: TocHeading[] } {
+  const lines = documentLines(markdown);
+  const out: string[] = [];
+  const toc: TocHeading[] = [];
+  let inCode = false;
+  let codeLines: string[] = [];
+  let listTag: "ul" | "ol" | null = null;
+  let headingSeq = 0;
+  const blocks: { name: string; tag: string }[] = [];
+
+  const closeList = () => {
+    if (listTag) {
+      out.push(`</${listTag}>`);
+      listTag = null;
+    }
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (line.trim().startsWith("```")) {
+      closeList();
+      if (inCode) {
+        out.push(`<pre><code>${escapeHtml(codeLines.join("\n"))}</code></pre>`);
+        codeLines = [];
+        inCode = false;
+      } else {
+        inCode = true;
+      }
+      continue;
+    }
+    if (inCode) {
+      codeLines.push(line);
+      continue;
+    }
+    if (!line.trim()) {
+      closeList();
+      continue;
+    }
+
+    // Generate only known layout elements. Never copy arbitrary HTML or attributes.
+    const closing = /^\s*<\/(div|p|center|details|summary)\s*>\s*$/i.exec(line);
+    if (closing) {
+      closeList();
+      if (blocks.at(-1)?.name === closing[1]!.toLowerCase()) out.push(`</${blocks.pop()!.tag}>`);
+      continue;
+    }
+    const block = /^\s*<(div|p|center|details|summary)(\s[^>]*)?>(?:(.*)<\/\1\s*>)?\s*$/i.exec(line);
+    if (block) {
+      closeList();
+      const name = block[1]!.toLowerCase();
+      const attrs = block[2] ?? "";
+      const tag = name === "details" || name === "summary" ? name : "div";
+      const align = name === "center" ? "center"
+        : /\salign\s*=\s*["']?(left|center|right)["']?(?=\s|$)/i.exec(attrs)?.[1]?.toLowerCase();
+      const open = tag === "details" && /\sopen(?:\s|=|$)/i.test(attrs);
+      out.push(`<${tag}${align ? ` class="db-md-${align}"` : ""}${open ? " open" : ""}>`);
+      if (block[3] !== undefined) {
+        out.push(renderInline(block[3], options), `</${tag}>`);
+      } else {
+        blocks.push({ name, tag });
+      }
+      continue;
+    }
+
+    const heading = /^(#{1,6})\s+(.+)$/.exec(line);
+    if (heading) {
+      closeList();
+      const level = heading[1]!.length;
+      const text = heading[2]!.trim();
+      const id = `md-h-${++headingSeq}`;
+      if (level <= 3) toc.push({ id, level, text });
+      const anchor = options?.passive ? "" : ` id="${id}"`;
+      out.push(`<h${level}${anchor}>${renderInline(text, options)}</h${level}>`);
+      continue;
+    }
+
+    if (/^[-*_]{3,}\s*$/.test(line.trim())) {
+      closeList();
+      out.push("<hr />");
+      continue;
+    }
+
+    if (line.trim().startsWith(">")) {
+      closeList();
+      out.push(`<blockquote>${renderInline(line.trim().replace(/^>\s?/, ""), options)}</blockquote>`);
+      continue;
+    }
+
+    if (line.includes("|") && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1]!)) {
+      closeList();
+      const parseRow = (row: string) => row.trim().replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map(c => c.replaceAll("\\|", "|").trim());
+      const headers = parseRow(line);
+      i += 1;
+      const rows: string[][] = [];
+      while (i + 1 < lines.length && lines[i + 1]!.includes("|") && lines[i + 1]!.trim() !== "") {
+        i += 1;
+        rows.push(parseRow(lines[i]!));
+      }
+      out.push(
+        `<table><thead><tr>${headers.map(h => `<th>${renderInline(h, options)}</th>`).join("")}</tr></thead><tbody>${rows
+          .map(r => `<tr>${headers.map((_h, idx) => `<td>${renderInline(r[idx] ?? "", options)}</td>`).join("")}</tr>`)
+          .join("")}</tbody></table>`,
+      );
+      continue;
+    }
+
+    const ulMatch = /^\s*[-*+]\s+(.+)$/.exec(line);
+    if (ulMatch) {
+      if (listTag !== "ul") {
+        closeList();
+        listTag = "ul";
+        out.push("<ul>");
+      }
+      out.push(`<li>${renderInline(ulMatch[1]!, options)}</li>`);
+      continue;
+    }
+
+    const olMatch = /^\s*\d+\.\s+(.+)$/.exec(line);
+    if (olMatch) {
+      if (listTag !== "ol") {
+        closeList();
+        listTag = "ol";
+        out.push("<ol>");
+      }
+      out.push(`<li>${renderInline(olMatch[1]!, options)}</li>`);
+      continue;
+    }
+
+    closeList();
+    out.push(`<p>${renderInline(line, options)}</p>`);
+  }
+
+  closeList();
+  if (inCode) {
+    out.push(`<pre><code>${escapeHtml(codeLines.join("\n"))}</code></pre>`);
+  }
+  while (blocks.length) out.push(`</${blocks.pop()!.tag}>`);
+  return { html: out.join("\n"), toc };
+}
+
+export function renderMarkdown(markdown: string, options?: MarkdownRenderOptions): string {
+  return renderMarkdownWithToc(markdown, options).html;
+}

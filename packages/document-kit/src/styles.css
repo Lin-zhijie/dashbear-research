@@ -1,0 +1,48 @@
+.db-prose .db-md-left { text-align: left; }
+.db-prose .db-md-center { text-align: center; }
+.db-prose .db-md-right { text-align: right; }
+.db-prose :is(.db-md-left, .db-md-center, .db-md-right) img.db-md-image {
+  display: inline-block;
+  vertical-align: middle;
+  margin: 0;
+  background: transparent;
+  border: none;
+}
+.db-prose details { margin: 0.85em 0; }
+.db-prose summary { cursor: pointer; font-weight: 600; }
+.db-prose details[open] > summary { margin-bottom: 0.6em; }
+
+/* ===== Markdown 报告图片 ===== */
+.db-prose img.db-md-image {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0.9em 0;
+  border: 1px solid var(--db-border-subtle);
+  border-radius: var(--db-radius-md);
+  background: var(--db-bg-surface);
+}
+
+.db-prose .db-md-image-pending,
+.db-prose .db-md-image-unavailable {
+  display: inline-block;
+  max-width: 100%;
+  padding: 2px 8px;
+  border: 1px dashed var(--db-border);
+  border-radius: var(--db-radius-sm);
+  color: var(--db-ink-muted, var(--muted));
+  font-size: 12.5px;
+  line-height: 1.6;
+  word-break: break-all;
+}
+
+.db-file-code .cm-editor { height: 100%; font-size: 14px; }
+.db-file-code .cm-scroller { font-family: var(--db-font-mono); line-height: 1.62; }
+.db-file-code .cm-editor.cm-focused { outline: none; }
+.db-file-code .cm-content { padding-bottom: 36px; }
+.db-file-code .cm-gutters { background: var(--db-bg-sidebar); color: var(--db-ink-muted); border-color: var(--db-border-subtle); }
+
+.db-document-editor { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); flex: 1; min-height: 0; min-width: 0; gap: 14px; }
+.db-document-editor[data-mode="split"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.db-document-editor > * { min-width: 0; min-height: 0; margin-bottom: 0; overflow: auto; }
+.db-document-editor > textarea { width: 100%; height: 100%; resize: none; }

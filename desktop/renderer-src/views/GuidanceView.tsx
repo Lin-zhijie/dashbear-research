@@ -6,7 +6,7 @@ import {
   FileTextIcon,
   FolderIcon,
 } from "../icons.js";
-import { renderMarkdown } from "../markdown.js";
+import { renderMarkdown, TextEditor } from "@dashbear/document-kit";
 import type { GuidanceSubRoute } from "../navigation-history.js";
 
 interface Props {
@@ -547,7 +547,7 @@ export const GuidanceView: React.FC<Props> = ({ navRequest, onNavChange, onToast
             </div>
             <div className="db-field">
               <label>Markdown 正文</label>
-              <textarea className="db-textarea" rows={7} value={newContent} onChange={e => setNewContent(e.target.value)} />
+              <TextEditor rows={7} value={newContent} onChange={setNewContent} />
             </div>
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
               <button type="button" className="db-btn" onClick={() => setNewOpen(false)}>取消</button>

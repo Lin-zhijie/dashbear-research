@@ -23,6 +23,8 @@ interface Props {
   pluginsRevision?: number;
   /** 该 iframe 是否允许驻留（跨课题全局 LRU 判定）。 */
   alive: boolean;
+  visible: boolean;
+  onOpenFile: (path: string) => void;
   /** 宿主历史栈回放的导航现场。 */
   navRequest?: { seq: number; state?: PluginBridgeState } | null;
   /** 被 LRU 淘汰后重新进入时用于恢复现场的缓存。 */
@@ -61,7 +63,9 @@ export const PluginHostView: React.FC<Props> = ({
   accent,
   refreshToken,
   pluginsRevision = 0,
-  alive,
+  alive: retained,
+  visible,
+  onOpenFile,
   navRequest,
   cachedState,
   onPluginNavigate,
@@ -71,6 +75,13 @@ export const PluginHostView: React.FC<Props> = ({
   onOpenRun,
   onToast,
 }) => {
+  // After a restart only the foreground frame starts immediately.
+  const [visited, setVisited] = useState(visible);
+  useEffect(() => {
+    if (!retained) setVisited(false);
+    else if (visible) setVisited(true);
+  }, [visible, retained]);
+  const alive = retained && (visible || visited);
   const pluginId = plugin.manifest.id;
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const instanceIdRef = useRef<string>("");
@@ -202,6 +213,13 @@ export const PluginHostView: React.FC<Props> = ({
           onToast(String(input.message ?? ""), input.level === "error");
           return { ok: true };
         }
+        case "host.openFile": {
+          const path = (params as { relativePath?: unknown })?.relativePath;
+          if (typeof path !== "string" || !path || /^(?:[a-z]+:|[/\\])/i.test(path) ||
+              path.split(/[/\\]/).includes("..") || path.includes("\0")) throw Error("无效的课题文件路径");
+          onOpenFile(path);
+          return { ok: true };
+        }
         case "host.openRun": {
           const input = (params ?? {}) as { runId?: string };
           if (typeof input.runId === "string" && input.runId.length > 0) {
@@ -213,7 +231,7 @@ export const PluginHostView: React.FC<Props> = ({
           throw new Error("宿主未实现的方法：" + method);
       }
     },
-    [pluginId, topic.id, onOpenRun, onToast],
+    [pluginId, topic.id, onOpenRun, onOpenFile, onToast],
   );
 
   const handleBridgeEvent = useCallback(

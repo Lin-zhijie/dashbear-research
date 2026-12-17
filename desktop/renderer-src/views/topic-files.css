@@ -134,11 +134,6 @@
 .db-edit-pair > .db-reader-main { flex: 1; box-sizing: border-box; padding: 0; }
 .db-edit-pair .db-prose { padding: 18px 26px 40px; }
 .db-file-code + .db-reader-main { border-left: 1px solid var(--db-border); }
-.db-file-code .cm-editor { height: 100%; font-size: 14px; }
-.db-file-code .cm-scroller { font-family: var(--db-font-mono); line-height: 1.62; }
-.db-file-code .cm-editor.cm-focused { outline: none; }
-.db-file-code .cm-content { padding-bottom: 36px; }
-.db-file-code .cm-gutters { background: var(--db-bg-sidebar); color: var(--db-ink-muted); border-color: var(--db-border-subtle); }
 .db-file-error { padding: 7px 14px; background: color-mix(in srgb, orange 12%, transparent); overflow-wrap: anywhere; }
 .db-file-error button { margin-left: 12px; }
 .db-editor-blank {

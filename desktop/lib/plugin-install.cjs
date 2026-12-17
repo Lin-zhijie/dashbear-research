@@ -13,6 +13,8 @@ async function file(root, candidate) {
 function runInstaller(cwd, entry) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.env.DASHBEAR_NODE_EXE || "node", [entry], {
+      // Build-time input only. Never persist an absolute host path in the plugin.
+      env: { ...process.env, DASHBEAR_HOST_PACKAGES: path.resolve(__dirname, "../../packages") },
       cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
     });
     let tail = "";

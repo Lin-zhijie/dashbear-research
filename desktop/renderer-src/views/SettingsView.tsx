@@ -147,7 +147,7 @@ export const SettingsView: React.FC<Props> = ({
           <div className="db-page-header">
             <div>
               <h1>{globalViewTitles.kernel}</h1>
-              <p className="db-page-subtitle">管理本机 DashBear MCP 内核服务、运行指标与实时日志。</p>
+              <p className="db-page-subtitle">启停和重启内核时，嵌入插件同步生效。独立版服务不受影响。</p>
             </div>
             <div className="db-toolbar-group">
               <button type="button" className="db-btn db-btn-primary" data-testid="btn-start-kernel" disabled={!!busyAction} onClick={() => void runAction("start", window.dashbear.startKernel, "内核已启动")}>启动</button>
@@ -209,8 +209,13 @@ export const SettingsView: React.FC<Props> = ({
           <div className="db-page-header">
             <div>
               <h1>{globalViewTitles.plugins}</h1>
-              <p className="db-page-subtitle">选择插件目录完成安装。支持独立运行的插件也可以从这里打开。</p>
+              <p className="db-page-subtitle">嵌入插件随内核启动、暂停和重载。独立运行的服务不受影响。</p>
             </div>
+            <button type="button" className="db-btn" data-testid="restart-kernel-plugins"
+              disabled={!!busyAction || kernelState === "starting" || kernelState === "stopping" || kernelState === "building"}
+              onClick={() => void runAction("restart", window.dashbear.restartKernel, "内核已重启，嵌入插件将按需重新加载")}>
+              {busyAction === "restart" ? "正在重启…" : "重启内核和插件"}
+            </button>
           </div>
 
           <div className="db-section-card" data-testid="settings-plugin-paths">
@@ -257,7 +262,7 @@ export const SettingsView: React.FC<Props> = ({
                 <div>
                   <h3 style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
                     {p.manifest.displayName}
-                    <span className="db-pill">独立小核：{p.manifest.standaloneName}</span>
+                    <span className="db-pill">{!p.enabled ? "未启用" : kernelState !== "running" ? "随内核暂停" : p.loadError ? "加载失败" : "随内核运行"}</span>
                     <span className="db-pill">ID: {p.manifest.id}</span>
                   </h3>
                   <div style={{ fontSize: 12.5, color: "var(--db-ink-muted)", marginTop: 4 }}>

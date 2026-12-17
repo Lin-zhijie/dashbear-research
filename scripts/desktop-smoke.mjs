@@ -217,6 +217,17 @@ const assertions = [
     state?.docDefaultMode?.previewActive === true
     && state?.docDefaultMode?.editorHidden === true,
   ],
+  ...(process.env.DASHBEAR_SMOKE_DOCUMENT_KIT ? [[
+    "嵌入式报告按文档位置读取中文图片、保留后续正文",
+    pluginAudit.pluginId && state?.pluginUi?.document?.protocol === "dashbear-plugin:"
+      && state.pluginUi.document.width > 0 && state.pluginUi.document.tail,
+  ], [
+    "文献台跨目录显示任务配图，文件链接打开课题文件台",
+    state?.pluginUi?.fromRun && state?.pluginUi?.document?.cross > 0 && state?.pluginUi?.document?.fileOpened,
+  ], [
+    "嵌入插件随内核暂停和重启，恢复草稿",
+    state?.pluginUi?.draft && state.pluginUi.paused && state.pluginUi.restarted && state.pluginUi.restored,
+  ]] : []),
   ...(state?.pluginUi?.available === true
     ? [[
         "插件 iframe（方案 A）已挂载并加载插件自带前端脚本",

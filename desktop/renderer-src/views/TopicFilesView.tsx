@@ -1,8 +1,7 @@
 import React, { lazy, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ChevronDownIcon, CloseIcon, FileIcon, FolderIcon } from "../icons.js";
-import { TopicMarkdown } from "./TopicMarkdown.js";
-import { resolveRunRelativeImagePath } from "../run-image-paths.js";
-import { useSplitScroll } from "../split-scroll.js";
+import { topicImageUrl, TopicMarkdown } from "./TopicMarkdown.js";
+import { resolveDocumentPath, DocumentModes, ImageReader, PdfReader, TextReader, useSplitScroll } from "@dashbear/document-kit";
 import type { TopicFilePreview, TopicRecord } from "../types.js";
 import { basename, dirty, editorsFor, type EditorTab, type FileEditors, type Mode } from "./file-editors.js";
 import { TopicFileTree } from "./TopicFileTree.js";
@@ -117,9 +116,9 @@ export function TopicFilesView({ topic, visible, refreshToken, path, onNavigate,
       return;
     }
     const href = anchor.getAttribute("data-rel-href") ?? "";
-    const target = resolveRunRelativeImagePath(path, href);
-    if (!target || /^(?:[a-z]+:|[/\\])/i.test(href)) {
-      onToast("只能打开当前课题内的相对路径", true);
+    const target = resolveDocumentPath(path, href, topic.workspaceRoot);
+    if (!target) {
+      onToast("文件不在当前课题内或路径无效", true);
       return;
     }
     open(target);
@@ -172,7 +171,7 @@ export function TopicFilesView({ topic, visible, refreshToken, path, onNavigate,
       {!tab ? <div className="db-editor-blank">
         <FileIcon size={42} /><strong>从左侧选择文件</strong>
         <span>单击临时打开，双击保留标签</span>
-      </div> : <EditorPane key={path} {...{ group, tab, topicId, visible, follow, reveal }} token={refreshToken + revision} />}
+      </div> : <EditorPane workspaceRoot={topic.workspaceRoot} key={path} {...{ group, tab, topicId, visible, follow, reveal }} token={refreshToken + revision} />}
     </section>
     {closeTarget && <div className="db-modal-backdrop">
       <div className="db-modal" role="dialog" aria-modal="true" aria-label="保存更改">
@@ -192,8 +191,8 @@ export function TopicFilesView({ topic, visible, refreshToken, path, onNavigate,
   </div>;
 }
 
-function EditorPane({ tab, group, topicId, visible, token, follow, reveal }: {
-  tab: EditorTab; group: FileEditors; topicId: string; visible: boolean; token: number;
+function EditorPane({ workspaceRoot, tab, group, topicId, visible, token, follow, reveal }: {
+  workspaceRoot: string; tab: EditorTab; group: FileEditors; topicId: string; visible: boolean; token: number;
   follow: React.MouseEventHandler; reveal: (path: string) => void;
 }) {
   const { doc, path, mode } = tab;
@@ -213,11 +212,7 @@ function EditorPane({ tab, group, topicId, visible, token, follow, reveal }: {
   return <div className="db-files-pane" data-testid="topic-file-preview">
     <div className="db-reader-path">
       <span title={path}>{path.split("/").join("  ›  ")}</span>
-      {markdown && editable && <div className="db-seg">
-        {([["preview", "预览"], ["edit", "编辑"], ["split", "双栏"]] as [Mode, string][]).map(([value, label]) =>
-          <button type="button" key={value} data-file-mode={value} className={mode === value ? "is-active" : ""}
-            onClick={() => { tab.mode = value; group.changed(); }}>{label}</button>)}
-      </div>}
+      {markdown && editable && <DocumentModes mode={mode} change={value => { tab.mode = value; group.changed(); }} />}
       <button type="button" className="db-btn db-btn-ghost sm" onClick={() => reveal(path)}>在文件夹中显示</button>
       <button type="button" className="db-btn sm" disabled={tab.saving || tab.loading} onClick={reload}>重新加载</button>
       {editable && <button type="button" data-file-save className="db-btn db-btn-primary sm" title="保存 (Ctrl+S)"
@@ -230,23 +225,23 @@ function EditorPane({ tab, group, topicId, visible, token, follow, reveal }: {
       {doc.canExpand && <button type="button" className="db-btn sm" onClick={() => void group.read(topicId, tab, { full: true })}>完整加载并编辑</button>}
     </div>}
     {!doc ? <div className="db-editor-blank">{!tab.error && "正在读取文件…"}</div>
-      : doc.kind === "pdf" ? <iframe title={basename(path)} className="db-run-pdf"
+      : doc.kind === "pdf" ? <PdfReader title={basename(path)} className="db-run-pdf"
         src={"dashbear-run-pdf://document/?" + new URLSearchParams({ topic: topicId, path, v: String(token) })} />
       : doc.kind === "image" && failedImage !== doc ? <div className="db-reader-main">
-          <img className="db-files-image" src={doc.dataUrl} alt={basename(path)} onError={() => setFailedImage(doc)} />
+          <ImageReader className="db-files-image" src={doc.dataUrl || topicImageUrl(topicId, path)} alt={basename(path)} onError={() => setFailedImage(doc)} />
         </div>
       : doc.kind === "binary" || doc.kind === "image" ? <ExternalFile topicId={topicId} path={path} reason={doc.reason}
           readText={() => void group.read(topicId, tab, { forceText: true })} />
       : <div className="db-edit-pair">
           {editable && (!markdown || mode !== "preview") &&
             <Suspense fallback={<div className="db-editor-blank">正在加载编辑器…</div>}>
-              <CodeEditor tab={tab} group={group} onScroller={setEditor} />
+              <CodeEditor tab={tab} markdown={markdown} revision={doc.hash} onChange={text => group.edit(tab, text)} onScroller={setEditor} />
             </Suspense>}
           {markdown && (mode !== "edit" || !editable) &&
             <div className="db-reader-main" ref={preview} onScroll={e => { tab.previewTop = e.currentTarget.scrollTop; }}>
-              <TopicMarkdown key={token} path={path} topicId={topicId} text={previewText} visible={visible} follow={follow} />
+              <TopicMarkdown workspaceRoot={workspaceRoot} key={token} path={path} topicId={topicId} text={previewText} visible={visible} follow={follow} />
             </div>}
-          {!markdown && !editable && <div className="db-reader-main"><pre className="db-code-block">{tab.text}</pre></div>}
+          {!markdown && !editable && <div className="db-reader-main"><TextReader text={tab.text} /></div>}
         </div>}
     <footer className="db-file-status">
       {doc && <>{dirty(tab) ? "未保存" : tab.forced || doc.truncated ? "只读" : ""}

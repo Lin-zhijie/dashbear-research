@@ -178,13 +178,17 @@ function resolveEnabledSet(enabledIds, allIds) {
  */
 async function listPlugins(enabledIds, options = {}) {
   const scan = await ensureScan(options);
-  const plugins = await loadAllPlugins(options);
+  const plugins = options.metadataOnly ? [] : await loadAllPlugins(options);
   const discoveredIds = scan.descriptors.map(item => item.manifest.id);
   const enabledSet = resolveEnabledSet(enabledIds, discoveredIds);
   const byId = new Map(plugins.map(plugin => [plugin.manifest.id, plugin]));
   const entries = [];
   for (const descriptor of scan.descriptors) {
     const plugin = byId.get(descriptor.manifest.id);
+    if (options.metadataOnly) {
+      entries.push({ manifest: descriptor.manifest, enabled: enabledSet.has(descriptor.manifest.id), runtime: [] });
+      continue;
+    }
     if (!plugin) {
       entries.push({
         manifest: descriptor.manifest,
@@ -233,16 +237,29 @@ async function getPluginGuidanceSnapshots(enabledIds, options = {}) {
   return Promise.all(active.map(plugin => plugin.getGuidanceSnapshot("embedded")));
 }
 
+async function resolvePluginAsset(pluginId, workspaceRoot, relativePath, options = {}) {
+  const { realpath } = require("node:fs/promises");
+  const { baseRoot: base, target } = await pluginPath(pluginId, workspaceRoot, relativePath, options);
+  const [root, scope, asset] = await Promise.all([workspaceRoot, base, target].map(file => realpath(file)));
+  assertInside(root, scope);
+  return assertInside(scope, asset);
+}
+
 async function resolvePluginWorkspacePath(pluginId, workspaceRoot, relativePath, options = {}) {
-  const plugin = await getPlugin(pluginId, options);
+  return (await pluginPath(pluginId, workspaceRoot, relativePath, options)).target;
+}
+
+async function pluginPath(pluginId, workspaceRoot, relativePath, options) {
+  const plugin = await findDescriptor(pluginId, options);
+  if (!plugin) throw Error("未找到插件：" + pluginId);
   const pluginDir = plugin.manifest.workspaceDir;
   const baseRoot = path.resolve(workspaceRoot, pluginDir);
   const clean = String(relativePath ?? "").replaceAll("\\", "/").replace(/^\/+/, "");
-  if (!clean) return baseRoot;
+  if (!clean) return { baseRoot, target: baseRoot };
   const target = clean.startsWith(pluginDir + "/")
     ? path.resolve(workspaceRoot, clean)
     : path.resolve(baseRoot, clean);
-  return assertInside(baseRoot, target);
+  return { baseRoot, target: assertInside(baseRoot, target) };
 }
 
 /**
@@ -396,6 +413,7 @@ module.exports = {
   invokePluginAction,
   getPluginGuidanceSnapshots,
   resolvePluginWorkspacePath,
+  resolvePluginAsset,
   resolvePluginUiAssetPath,
   ensurePluginStandaloneRunning,
   probePluginStandalone,

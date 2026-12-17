@@ -31,6 +31,7 @@ const CODE_EXTENSIONS = new Map([
 ]);
 
 const IMAGE_MIME_TYPES = new Map([
+  [".bmp", "image/bmp"], [".ico", "image/x-icon"], [".avif", "image/avif"],
   [".png", "image/png"],
   [".jpg", "image/jpeg"],
   [".jpeg", "image/jpeg"],
@@ -386,16 +387,16 @@ async function previewFile(resolved, discoveredReports) {
 
   if (IMAGE_MIME_TYPES.has(extension)) {
     if (resolved.size > MAX_IMAGE_BYTES) {
+      // Stream large images through the workspace protocol, without duplicating bytes in IPC.
       return {
         exists: true,
         directoryMissing: false,
-        kind: "binary",
+        kind: "image",
         relativePath: resolved.relativePath,
         title: path.basename(resolved.relativePath),
         extension,
         size: resolved.size,
         updatedAt: resolved.updatedAt,
-        reason: "图片体积超过内联预览上限（4 MB），请使用系统程序打开。",
         discoveredReports,
       };
     }

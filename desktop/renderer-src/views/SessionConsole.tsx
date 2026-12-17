@@ -1,23 +1,57 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Terminal } from "@xterm/xterm";
-import { FitAddon } from "@xterm/addon-fit";
-import { trackRows } from "./terminal-rows.js";
-import "@xterm/xterm/css/xterm.css";
 import { message } from "./LocalTools.js";
 import { terminalIssue } from "./agent-issue.js";
 import { AgentAlert } from "./AgentAlert.js";
 
-export default function Console({
-  topic,
-  id,
-  kind,
-  configure,
-}: {
+type Props = {
   topic: string;
   id: string;
   kind: string;
   configure: () => void;
-}) {
+};
+
+// Keep the lazy chunk independent of the app entry. A UI rebuild can replace
+// the entry while an older window is still waiting for its first terminal.
+const LazyConsole = React.lazy(async () => {
+  const runtime = await import("./terminal-runtime.js");
+  return { default: (props: Props) => <Console {...props} runtime={runtime} /> };
+});
+
+// The session portal belongs to the sidebar, outside the workspace boundary.
+export default class SessionConsole extends React.Component<Props> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    if (this.state.failed) {
+      return (
+        <div className="wb-empty" role="alert">
+          <strong>终端暂时无法打开</strong>
+          <p>请先保存未提交的输入，再重新加载窗口。</p>
+          <button className="db-btn" onClick={() => window.location.reload()}>
+            重新加载窗口
+          </button>
+        </div>
+      );
+    }
+    return (
+      <React.Suspense fallback={<small>正在连接终端…</small>}>
+        <LazyConsole {...this.props} />
+      </React.Suspense>
+    );
+  }
+}
+
+function Console({
+  topic,
+  id,
+  kind,
+  configure,
+  runtime: { Terminal, FitAddon, trackRows },
+}: Props & { runtime: typeof import("./terminal-runtime.js") }) {
   const [issue, setIssue] = useState<ReturnType<typeof terminalIssue>>();
   const el = useRef<HTMLDivElement>(null);
   const [error, setError] = useState("");

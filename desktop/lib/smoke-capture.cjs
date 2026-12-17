@@ -306,6 +306,12 @@ async function runDesktopSmoke({
       "utf8",
     );
 
+    if (process.env.DASHBEAR_SMOKE_DOCUMENT_KIT) {
+      const reports = path.join(rootA, pluginWorkspaceDir, "briefings");
+      await fs.copyFile(path.join(rootA, "bear.png"), path.join(reports, "示意 图.png"));
+      await fs.appendFile(path.join(reports, "modular-kernels.md"), "\n![文档图片](./示意%20图.png)\n\n图片后正文。\n");
+    }
+
     // 创建课题 A 与课题 B
     const topicA = await callTool(credentials.endpoint, credentials.token, "research_create_topic", {
       title: "管理台验收课题 A",
@@ -345,6 +351,14 @@ async function runDesktopSmoke({
     await fs.appendFile(path.join(runA.run.directoryPath, "docs/design-notes.md"), "\n\n[预览 PDF](示例.pdf)\n\n" + "长报告正文。\n\n".repeat(100));
     await fs.writeFile(path.join(runA.run.directoryPath, "docs/示例.pdf"), MINI_PDF);
     await fs.writeFile(path.join(runA.run.directoryPath, "other.md"), "# 其他文件");
+    if (process.env.DASHBEAR_SMOKE_DOCUMENT_KIT) {
+      const docs = path.join(runA.run.directoryPath, "docs");
+      await fs.copyFile(path.join(rootA, "bear.png"), path.join(docs, "plot.png"));
+      const ref = "../../" + runA.run.relativeDirectory + "/docs/";
+      await fs.appendFile(path.join(rootA, pluginWorkspaceDir, "briefings", "modular-kernels.md"),
+        "\n![跨任务配图](" + ref + "plot.png)\n\n[打开跨任务文件](" + ref + "示例.pdf)\n");
+      await fs.writeFile(path.join(docs, "cross.md"), "# 跨模块预览\n\n![课题内图片](../../../../bear.png)\n\n[跨目录文件](../../../../bear.png)\n");
+    }
     await fs.mkdir(path.join(runA.run.directoryPath, "docs/专题"));
     await fs.writeFile(path.join(runA.run.directoryPath, "docs/专题/验收.md"), "# 验收记录");
     await callTool(credentials.endpoint, credentials.token, "research_update_run_progress", {
@@ -857,6 +871,38 @@ async function runDesktopSmoke({
     await sleep(450);
     const navAfterSideButton = await readActiveNavState();
 
+    if (process.env.DASHBEAR_SMOKE_DOCUMENT_KIT && pluginNavSelector) {
+      await mainWindow.webContents.executeJavaScript(
+        "document.querySelector(" + JSON.stringify(pluginNavSelector) + ")?.click()");
+      await sleep(700);
+      const frame = await findPluginFrame(mainWindow, pluginId);
+      pluginUi.document = await frame?.executeJavaScript(`(async () => {
+        const tab = document.querySelector("[data-document-reports]");
+        const label = tab?.textContent;
+        tab?.click();
+        for (let i = 0; i < 100; i++) {
+          const image = document.querySelector(".db-prose img.db-md-image");
+          const cross = document.querySelector('img[alt="跨任务配图"]');
+          if (image?.naturalWidth && cross?.naturalWidth) return { label, width: image.naturalWidth, cross: cross.naturalWidth,
+            protocol: new URL(image.src).protocol, tail: document.body.innerText.includes("图片后正文") };
+          await new Promise(r => setTimeout(r, 40));
+        }
+        return { label, error: document.body.innerText.slice(-300) };
+      })()`);
+      await capture(mainWindow, smokeScreenshot, "-plugin-document");
+      await frame.executeJavaScript("document.querySelector('.db-prose a[data-rel-href]')?.click()");
+      pluginUi.document.fileOpened = await mainWindow.webContents.executeJavaScript(`(async () => {
+        for (let i = 0; i < 100; i++) {
+          const pdf = document.querySelector('[data-testid=topic-file-preview] iframe.db-run-pdf');
+          if (pdf && new URL(pdf.src).searchParams.get('path')?.endsWith('/docs/示例.pdf')) return true;
+          await new Promise(r => setTimeout(r, 35));
+        }
+        return false;
+      })()`);
+      await mainWindow.webContents.executeJavaScript(
+        "document.querySelector(" + JSON.stringify(pluginNavSelector) + ")?.click()");
+    }
+
     // 6. 多课题切换（从「全部课题」页面打开课题 B 页签，再点页签切回 A）+ Keep-Alive 状态保留验证
     await mainWindow.webContents.executeJavaScript(`(async () => {
       document.querySelector('[data-testid="all-topics-entry"]')?.click();
@@ -1132,6 +1178,51 @@ async function runDesktopSmoke({
       };
     })()`);
 
+    let priorFrame;
+    if (process.env.DASHBEAR_SMOKE_DOCUMENT_KIT && pluginNavSelector) {
+      pluginUi.fromRun = await mainWindow.webContents.executeJavaScript(`(async () => {
+        const wait = async selector => {
+          for (let i = 0; i < 120; i++) {
+            const el = document.querySelector(selector);
+            if (el) return el;
+            await new Promise(r => setTimeout(r, 30));
+          }
+          return null;
+        };
+        document.querySelector('[data-nav-module=tasks]')?.click();
+        (await wait('[data-task-detail-tab=report]'))?.click();
+        if (!document.querySelector('[data-run-report="docs/cross.md"]')) {
+          const folder = await wait('[data-report-folder="docs"]');
+          if (folder?.getAttribute("aria-expanded") === "false") folder.click();
+        }
+        (await wait('[data-run-report="docs/cross.md"]'))?.click();
+        const picture = await wait('[data-testid=run-report-reader] img[alt="课题内图片"]');
+        if (!picture) return false;
+        document.querySelector('[data-testid=run-report-reader] a[data-rel-href]')?.click();
+        const image = await wait('[data-testid=topic-file-preview] img[alt="bear.png"]');
+        return !!image && picture.naturalWidth > 0;
+      })()`);
+      await mainWindow.webContents.executeJavaScript("document.querySelector(" + JSON.stringify(pluginNavSelector) + ")?.click()");
+      await sleep(600);
+      const frame = await findPluginFrame(mainWindow, pluginId);
+      priorFrame = frame.url;
+      pluginUi.draft = await frame.executeJavaScript(`(async () => {
+        document.querySelector("[data-document-reports]")?.click();
+        const wait = () => new Promise(r => setTimeout(r, 40));
+        for (let n=0; n<80; n++) {
+          const edit = [...document.querySelectorAll("button")].find(b => b.textContent.trim()==="编辑" && !b.disabled);
+          if (edit) { edit.click(); break; }
+          await wait();
+        }
+        await wait();
+        const input = document.querySelector(".db-document-editor textarea");
+        if (!input) return false;
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input, input.value+"未保存重启测试");
+        input.dispatchEvent(new Event("input", { bubbles:true }));
+        await wait();
+        return true;
+      })()`);
+    }
     // 11. 验证「内核服务」生命周期（含真实点击 UI 停止/启动/重启按钮后状态保持 running）
     await mainWindow.webContents.executeJavaScript(`document.querySelector('[data-nav-global="kernel"]')?.click()`);
     await sleep(350);
@@ -1139,6 +1230,7 @@ async function runDesktopSmoke({
     const reusedLifecycle = await kernelProcess.initialize(configSummary);
     await mainWindow.webContents.executeJavaScript(`document.querySelector('[data-testid="btn-stop-kernel"]')?.click()`);
     const stoppedState = await waitForKernelState(mainWindow, "stopped");
+    if (priorFrame) pluginUi.paused = !await findPluginFrame(mainWindow, pluginId);
     const uiPillWhenStopped = await mainWindow.webContents.executeJavaScript(`document.querySelector('[data-testid="kernel-status-pill"]')?.textContent ?? ''`);
     await mainWindow.webContents.executeJavaScript(`document.querySelector('[data-testid="btn-start-kernel"]')?.click()`);
     const afterStart = await waitForKernelState(mainWindow, "running");
@@ -1147,6 +1239,21 @@ async function runDesktopSmoke({
     await waitForKernelState(mainWindow, "running", afterStart.kernel.pid);
     const uiPillAfterRestart = await mainWindow.webContents.executeJavaScript(`document.querySelector('[data-testid="kernel-status-pill"]')?.textContent ?? ''`);
     const startedLifecycle = await kernelProcess.refresh(configSummary);
+    if (priorFrame) {
+      await mainWindow.webContents.executeJavaScript(`document.querySelector('[data-topic-tab="${topicA.topic.id}"] .db-tab-main')?.click()`);
+      await sleep(300);
+      await mainWindow.webContents.executeJavaScript("document.querySelector(" + JSON.stringify(pluginNavSelector) + ")?.click()");
+      await sleep(550);
+      const after = await findPluginFrame(mainWindow, pluginId);
+      pluginUi.restarted = !!after && after.url !== priorFrame;
+      pluginUi.restored = await after?.executeJavaScript(`(async () => {
+        for(let n=0;n<80;n++) {
+          if(document.querySelector(".db-document-editor textarea")?.value.includes("未保存重启测试")) return true;
+          await new Promise(r => setTimeout(r, 40));
+        }
+        return false;
+      })()`);
+    }
     mainWindow.close();
     const hiddenLifecycle = { visible: mainWindow.isVisible(), ...(await kernelProcess.refresh(configSummary)) };
     showWindow();

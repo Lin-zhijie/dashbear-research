@@ -170,6 +170,7 @@ interface TopicSlotProps {
   alivePluginKeys: string[];
   /** 插件清单版本：路径或启用状态变更后递增，用于重新加载已挂载的插件 iframe。 */
   pluginsRevision: number;
+  pluginGeneration: number;
   /** 宿主解析后的主题（light/dark）与强调色，原样下发给插件 iframe。 */
   resolvedTheme: "light" | "dark";
   resolvedAccent: string;
@@ -206,6 +207,7 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
   onToast,
   alivePluginKeys,
   pluginsRevision,
+  pluginGeneration,
   resolvedTheme,
   resolvedAccent,
   getPluginState,
@@ -250,6 +252,11 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
     },
     [onUpdateSession, onNavigateTopicLocation],
   );
+
+  const openTopicFile = useCallback((filePath: string) => {
+    onUpdateSession({ activeModule: "files", filePath });
+    onNavigateTopicLocation("files", { filePath });
+  }, [onUpdateSession, onNavigateTopicLocation]);
 
   const handleNavigateModule = useCallback(
     (mod: TopicModuleId, opts?: { tasksQueue?: string }) => {
@@ -302,6 +309,7 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
             plugins={plugins}
             visible={visible && active === "overview"}
             refreshToken={tokenFor("overview")}
+            onOpenFile={openTopicFile}
             onNavigateModule={handleNavigateModule}
             onTopicDeleted={onTopicDeleted}
             onToast={onToast}
@@ -314,6 +322,7 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
           <TasksView
             topic={topic}
             visible={visible && active === "tasks"}
+            onOpenFile={openTopicFile}
             initialQueue={tasksQueueHint}
             focusRunId={session.focusRunId}
             navRequest={tasksNavRequest}
@@ -363,7 +372,11 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
           const frameKey = topic.id + "::" + p.manifest.id;
           return (
             <div key={p.manifest.id} className={`db-topic-slot ${active === modId ? "" : "is-hidden"}`}>
-              <PluginHostView
+              {!pluginGeneration ? <div className="db-empty" data-testid="plugin-paused">
+                内核未就绪，嵌入插件已暂停。内核启动后自动恢复。
+              </div> : <PluginHostView key={pluginGeneration + ":" + pluginsRevision}
+                visible={visible && active === modId}
+                onOpenFile={openTopicFile}
                 plugin={p}
                 topic={topic}
                 theme={resolvedTheme}
@@ -383,7 +396,7 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
                 onShortcut={onShortcut}
                 onOpenRun={handleOpenRun}
                 onToast={onToast}
-              />
+              />}
             </div>
           );
         })}
@@ -921,7 +934,8 @@ export const App: React.FC = () => {
       state: Record<string, unknown>,
       mode: "push" | "replace",
     ) => {
-      pluginStateCacheRef.current.set(topicId + "::" + pluginId, state);
+      const key = topicId + "::" + pluginId;
+      pluginStateCacheRef.current.set(key, { ...pluginStateCacheRef.current.get(key), ...state });
       recordTopicLocation(topicId, `plugin:${pluginId}`, { pluginState: state }, mode);
     },
     [recordTopicLocation],
@@ -1013,9 +1027,11 @@ export const App: React.FC = () => {
     () => createTopicRefresh(() => window.dashbear.listTopics(), applyTopics),
     [applyTopics],
   );
+  const pluginRequest = useRef(0);
   const refreshPlugins = useCallback(() => {
+    const request = ++pluginRequest.current;
     void window.dashbear.listPlugins().then(list => {
-      if (Array.isArray(list)) setPlugins(list);
+      if (request === pluginRequest.current && Array.isArray(list)) setPlugins(list);
     }, () => {});
   }, []);
   const refreshTopicsAndPlugins = useCallback(() => {
@@ -1032,10 +1048,12 @@ export const App: React.FC = () => {
   useEffect(() => {
     let alive = true;
     let initialized = false;
+    let previousGeneration: number | undefined;
     const receive = (next: ManagerState) => {
       setManagerState(next);
-      if (!initialized || next.kernel.state === "running") {
-        refreshPlugins();
+      if (!initialized || next.pluginGeneration !== previousGeneration) refreshPlugins();
+      previousGeneration = next.pluginGeneration;
+      if (next.kernel.state === "running") {
         // Initial entry is handled by watchAllTopics when the manager becomes ready.
         if (initialized || globalViewRef.current || activeTopicIdRef.current) void refreshTopics();
       }
@@ -1676,6 +1694,7 @@ export const App: React.FC = () => {
                   onTopicDeleted={handleTopicDeleted}
                   onToast={showToast}
                   alivePluginKeys={alivePluginKeys}
+                  pluginGeneration={managerState?.pluginGeneration ?? 0}
                   pluginsRevision={pluginsRevision}
                   resolvedTheme={resolvedTheme}
                   resolvedAccent={resolvedAccent}

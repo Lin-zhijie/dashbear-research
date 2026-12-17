@@ -1,8 +1,10 @@
 import React, { useState } from "react";
-import { useSplitScroll } from "../split-scroll.js";
-import { TopicMarkdown } from "./TopicMarkdown.js";
+import { DocumentModes, MarkdownEditor, resolveDocumentPath } from "@dashbear/document-kit";
+import { useTopicImages } from "./TopicMarkdown.js";
 
 interface Props {
+  onOpenFile: (path: string) => void;
+  workspaceRoot: string;
   topicId: string;
   visible: boolean;
   refreshToken: number;
@@ -27,7 +29,7 @@ interface Props {
 
 /** 课题级 Markdown 文档的查看、编辑与保存（双栏 / 编辑 / 预览）。 */
 export const TopicDocEditor: React.FC<Props> = ({
-  topicId,
+  topicId, workspaceRoot, onOpenFile,
   visible,
   refreshToken,
   testIdPrefix,
@@ -47,38 +49,12 @@ export const TopicDocEditor: React.FC<Props> = ({
 }) => {
   // 默认先给预览：打开文档即读到排版后的正文，需要改动再切到编辑或双栏。
   const [mode, setMode] = useState<"split" | "edit" | "preview">("preview");
-  const preview = React.useRef<HTMLDivElement>(null);
-  const setEditor = useSplitScroll(mode, preview);
+  const loadImage = useTopicImages(topicId, refreshToken);
 
   return (
     <div data-testid={`${testIdPrefix}-pane`}>
       <div className="db-toolbar-group" style={{ flexWrap: "wrap", marginBottom: 10 }}>
-        <div className="db-seg">
-          <button
-            type="button"
-            className={mode === "preview" ? "is-active" : ""}
-            data-testid={`${testIdPrefix}-mode-preview`}
-            onClick={() => setMode("preview")}
-          >
-            预览
-          </button>
-          <button
-            type="button"
-            className={mode === "edit" ? "is-active" : ""}
-            data-testid={`${testIdPrefix}-mode-edit`}
-            onClick={() => setMode("edit")}
-          >
-            编辑
-          </button>
-          <button
-            type="button"
-            className={mode === "split" ? "is-active" : ""}
-            data-testid={`${testIdPrefix}-mode-split`}
-            onClick={() => setMode("split")}
-          >
-            双栏
-          </button>
-        </div>
+        <DocumentModes mode={mode} change={setMode} prefix={testIdPrefix} />
         <button
           type="button"
           className="db-btn"
@@ -134,40 +110,18 @@ export const TopicDocEditor: React.FC<Props> = ({
         </details>
       ) : null}
 
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: mode === "split" ? "repeat(2, minmax(0, 1fr))" : "1fr",
-          height: mode === "split" ? 480 : undefined,
-          gap: 14,
-          minHeight: 360,
-        }}
-      >
-        {mode !== "preview" && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            <textarea
-              ref={setEditor}
-              className="db-textarea"
-              data-testid={`${testIdPrefix}-editor`}
-              style={{ flex: 1, minHeight: 320, resize: mode === "split" ? "none" : undefined }}
-              value={content}
-              onChange={e => onChange(e.target.value)}
-              placeholder={emptyHint}
-            />
-          </div>
-        )}
-        {mode !== "edit" && (
-          <div ref={preview} data-testid={`${testIdPrefix}-preview`} className="db-section-card" style={{ marginBottom: 0, overflowY: "auto", maxHeight: 480 }}>
-            {content.trim() ? (
-              <TopicMarkdown key={topicId + ":" + label + ":" + refreshToken} topicId={topicId}
-                path={label} text={content} visible={visible} />
-            ) : (
-              <div className="db-empty">
-                <span>{emptyHint}</span>
-              </div>
-            )}
-          </div>
-        )}
+      <div style={{ display: "flex", height: mode === "split" ? 480 : 400 }}>
+        <MarkdownEditor workspaceRoot={workspaceRoot} onClick={event => {
+          const anchor = (event.target as HTMLElement).closest("a");
+          if (!anchor) return;
+          event.preventDefault();
+          const external = anchor.dataset.externalHref;
+          if (external) return void window.dashbear.openExternalUrl(external);
+          const file = resolveDocumentPath(label, anchor.dataset.relHref ?? "", workspaceRoot);
+          if (file) onOpenFile(file);
+        }} mode={mode} path={label} text={content} prefix={testIdPrefix} active={visible}
+          placeholder={emptyHint} previewClass="db-section-card" loadImage={loadImage} onChange={onChange}
+          onSave={() => { if (dirty && !saving && !loading) onSave(); }} />
       </div>
     </div>
   );
