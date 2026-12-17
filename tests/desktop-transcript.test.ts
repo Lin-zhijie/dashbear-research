@@ -27,6 +27,17 @@ const frame = (skip: number, answer = today, seconds = 36) => [
 ].join("\n");
 
 describe("Codex pane redraws", () => {
+  it("keeps Codex quota footers out of the current prompt and the preceding reply", () => {
+    const warning = " ".repeat(120) + "⚠ weekly limit: 25% left · resets at 12:30 on 01 Jan · /status";
+    const footer = "\n" + warning + "\n─────────\n› Ask Codex to do anything\n─────────\n";
+    const ask = "› " + first;
+    expect(paneMessages(ask + footer, "codex")).toEqual([{ role: "user", text: first }]);
+    expect(paneMessages(ask + "\n• " + today + footer, "codex")).toEqual([
+      { role: "user", text: first }, { role: "assistant", text: today },
+    ]);
+    expect(paneMessages("› " + warning.trim() + "\n• 好", "codex")[0].text).toBe(warning.trim());
+    expect(paneMessages("› 解释这段话\n  ⚠ weekly limit: 25% left\n• 好", "codex")[0].text).toContain("25%");
+  });
   it("separates a clipped table even when there is a later explicit reply", () => {
     const messages = paneMessages(frame(0), "codex");
     expect(messages[0]).toEqual({ role: "user", text: first });
@@ -93,6 +104,41 @@ describe("Codex pane redraws", () => {
 });
 
 describe("Codex chat log matching", () => {
+  it("recovers the ordered public turns of a desktop-hosted Codex TUI but rejects unrelated editor logs", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "dashbear-tui-history-"));
+    vi.stubEnv("CODEX_HOME", root);
+    try {
+      const id = "019b76da-a800-7000-8000-000000000019";
+      const dir = path.join(root, "sessions", "2026", "01", "01");
+      await fs.mkdir(dir, { recursive: true });
+      const file = path.join(dir, "rollout-test-" + id + ".jsonl");
+      const last = "请开始下一轮";
+      const answer = "本轮工作已经开始，结果将依次显示在这里。";
+      const header = { id, cwd: root, session_id: id, thread_source: "user", originator: "codex-tui", source: "vscode" };
+      const write = () => fs.writeFile(file, [
+        { type: "session_meta", payload: header },
+        { type: "response_item", payload: { role: "user", content: "hidden" } },
+        ...[first, ending, second, today, last, answer].map((message, i) => ({
+          type: "event_msg", payload: { type: i % 2 ? "agent_message" : "user_message", message },
+        })),
+      ].map((row) => JSON.stringify(row)).join("\n"));
+      await fs.writeFile(path.join(root, "history.jsonl"), JSON.stringify({ session_id: id, text: last }));
+      await write();
+      const pane = paneMessages("› " + last + "\n• " + answer, "codex");
+      const read = (id: string) => transcript(root, { id, kind: "codex" }, pane);
+      expect((await read("A")).map((m: any) => m.text)).toEqual([first, ending, second, today, last, answer]);
+      header.thread_source = "subagent";
+      await write();
+      expect(await read("B")).toEqual([]);
+      header.thread_source = "user";
+      header.session_id = "019b76da-a800-7000-8000-000000000020";
+      await write();
+      expect(await read("C")).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
   it("reads appended CLI turns when an open log keeps its old mtime and inherits a desktop originator", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "dashbear-viewport-"));
     const now = vi.spyOn(Date, "now");
