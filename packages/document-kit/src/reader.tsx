@@ -106,11 +106,16 @@ export function MarkdownReader({ text, path, workspaceRoot, prepared, loadImage,
       }
     };
   }, [markup, path, workspaceRoot, visible, loadImage]);
-  return <div key={path} ref={root} className="db-prose" onClick={onClick} dangerouslySetInnerHTML={markup} />;
+  return <div key={path} data-document-path={path} ref={root} className="db-prose" onClick={onClick} dangerouslySetInnerHTML={markup} />;
 }
 
-export function PdfReader(props: React.ComponentProps<"iframe"> & { src: string; title: string }) {
-  return <iframe {...props} />;
+const PdfView = React.lazy(() => import("./pdf.js"));
+export function PdfReader(props: { src: string; title: string; path: string; className?: string; active?: boolean }) {
+  return <div className={"db-pdf " + (props.className ?? "")} data-pdf-src={props.src} data-document-path={props.path}>
+    <React.Suspense fallback={<div className="db-pdf-wait">正在打开 PDF…</div>}>
+      <PdfView key={props.src} {...props} />
+    </React.Suspense>
+  </div>;
 }
 
 export function ImageReader(props: React.ComponentProps<"img"> & { alt: string }) {

@@ -2,12 +2,119 @@ const { promises: fs } = require("node:fs");
 const path = require("node:path");
 const { net } = require("electron");
 
-const MINI_PDF = Buffer.from(
-  "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>\nendobj\n4 0 obj\n<< /Length 54 >>\nstream\nBT\n/F1 12 Tf\n72 700 Td\n(DashBear Desktop Smoke) Tj\nET\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n",
-  "latin1",
-);
+const MINI_PDF = (() => {
+  const stream = "BT\n/F1 18 Tf\n72 700 Td\n(DashBear Desktop Smoke) Tj\nET\n";
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+    "<< /Length " + stream.length + " >>\nstream\n" + stream + "endstream",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ];
+  let pdf = "%PDF-1.4\n";
+  const offsets = objects.map((body, i) => {
+    const offset = pdf.length;
+    pdf += (i+1) + " 0 obj\n" + body + "\nendobj\n";
+    return String(offset).padStart(10,"0") + " 00000 n \n";
+  });
+  const xref = pdf.length;
+  return Buffer.from(pdf + "xref\n0 6\n0000000000 65535 f \n" + offsets.join("") +
+    "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n" + xref + "\n%%EOF\n", "latin1");
+})();
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+// Isolated smoke profile only. No prompt from this test reaches a real session.
+function mockLeader(topic, ipc) {
+  if (!process.env.DASHBEAR_SMOKE_WORKSPACE) throw Error("Requires the isolated desktop smoke workspace");
+  const sessions = ["codex","claude"].map(kind => ({ kind, id: "fixture-" + kind, label: "test-" + kind, status:"idle" }));
+  const calls = [];
+  let count = 0;
+  ipc.handle("desk:request", (_event, op, d) => {
+    if (op === "tools") return [{ id:"herdr", selected:"fixture" }];
+    if (d.topic !== topic) throw Error("Unexpected topic");
+    if (op === "list") return sessions.slice(0, ++count);
+    if (op === "view") return { ...sessions.find(s => s.id === d.id), ready:true, choices:[],
+      messages:[{role:"assistant",text:"可以边读边添加批注，最后一起讨论。"}] };
+    if (op === "send") {
+      calls.push(d);
+      if (calls.length === 1) throw Error("模拟发送失败");
+      return true;
+    }
+    throw Error("Unexpected operation " + op);
+  });
+  return calls;
+}
+
+async function checkLeader(action) {
+  const sleep = () => new Promise(r => setTimeout(r, 40));
+  const wait = async selector => {
+    for (let n = 0; n < 90; n++) {
+      const el = [...document.querySelectorAll(selector)].find(e => e.getClientRects().length);
+      if (el) return el;
+      await sleep();
+    }
+    throw Error("Leader smoke missing " + selector + " " + document.body.innerText.slice(-230));
+  };
+  if (action === "report" || action === "pdf") {
+    const el = await wait(action === "report" ? ".db-prose h1" : "[data-testid=topic-file-preview] .textLayer span");
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+    el.dispatchEvent(new PointerEvent("pointerup", {bubbles:true, button:0}));
+    if (action === "report") return;
+    (await wait(".ld-picker button:last-child:enabled")).click();
+    (await wait(".ld-count")).click();
+    await wait(".ld-note + .ld-note");
+    return;
+  }
+  if (action === "save") {
+    (await wait(".ld-picker button:enabled")).click();
+    const input = await wait(".ld-editor textarea[aria-label=批注内容]");
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input,"请比较两处论据。");
+    input.dispatchEvent(new Event("input",{bubbles:true}));
+    await sleep();
+    (await wait(".ld-editor [type=submit]")).click();
+    await wait(".ld-ball span");
+    return;
+  }
+  if (action === "switch") {
+    (await wait(".ld-header .db-btn")).click();
+    await wait(".ld-flag[aria-pressed=true]");
+    await wait(".wb-composer");
+    if (document.querySelector(".ld-ball,.ld-panel") || document.querySelectorAll(".ld-flag").length !== 1) return false;
+    (await wait("[data-nav-module=sessions]")).click();
+    (await wait(".ld-flag[aria-pressed=false]:enabled")).click();
+    await sleep();
+    if (document.querySelectorAll(".ld-flag[aria-pressed=true]").length !== 1) return false;
+    (await wait("[data-nav-module=files]")).click();
+    (await wait(".ld-ball")).click();
+    (await wait(".ld-count")).click();
+    await wait(".ld-note + .ld-note");
+    await wait(".wb-send:enabled");
+    await sleep();
+    return document.querySelectorAll(".wb-composer").length === 1 && !document.querySelector(".ld-panel .xterm");
+  }
+  if (action === "origin") {
+    (await wait(".ld-note .ld-reference")).click();
+    for (let n=0; n<100; n++) {
+      if (getSelection()?.toString().includes("模块化科研内核领域简报") &&
+          document.querySelector('[data-testid=topic-file-preview][data-document-path$="modular-kernels.md"]')) return true;
+      await sleep();
+    }
+    return false;
+  }
+  (await wait(".ld-panel .wb-send:enabled")).click();
+  await wait(".ld-panel [role=alert]");
+  await wait(".ld-note + .ld-note");
+  (await wait(".ld-panel .wb-send:enabled")).click();
+  await sleep();
+  const cleared = !document.querySelector(".ld-count");
+  (await wait(".ld-header .db-icon-btn")).click();
+  await wait(".ld-ball");
+  return cleared;
+}
 
 async function capture(mainWindow, basePng, suffix = "") {
   const target = suffix ? basePng.replace(/\.png$/i, `${suffix}.png`) : basePng;
@@ -159,7 +266,7 @@ async function capturePluginUi(mainWindow, pluginId) {
   const ui = await frame.executeJavaScript(`(() => {
     const text = document.body?.innerText ?? "";
     const resizers = document.querySelectorAll("[data-col-resizer]").length;
-    const nested = [...document.querySelectorAll("iframe")].map(f => f.getAttribute("src") || "");
+    const nested = [...document.querySelectorAll("iframe,[data-pdf-src]")].map(f => f.dataset.pdfSrc || f.getAttribute("src") || "");
     return {
       textLength: text.length,
       resizers,
@@ -519,13 +626,13 @@ async function runDesktopSmoke({
       positions.subDoc = reader().scrollTop;
       const scrollIsolated = atTop && restored && near(positions.subDoc, 210);
       link.click();
-      const pdf = await wait('iframe.db-run-pdf');
+      const pdf = await wait('.db-run-pdf[data-pdf-src]');
       const pdfRail = !!find('[data-run-report="README.md"]') && !find('[data-testid=run-doc-outline] button');
       return {
         rows: slot.querySelectorAll('[data-run-row]').length, initialPatchLabel,
         dragged, resized, remembered, keyboard, reset, separateScroll, positions,
         isolated, fixed, scoped, switched, pdfRail, folded, hasFilesTree, subDocLoaded, outlineCount, scrollIsolated,
-        hasArchivedTab: Boolean(find('[data-queue-tab=archived]')), pdf: pdf.src,
+        hasArchivedTab: Boolean(find('[data-queue-tab=archived]')), pdf: pdf.dataset.pdfSrc,
       };
     })()`);
     tasksUi.startsOnOverview = startsOnOverview;
@@ -603,10 +710,10 @@ async function runDesktopSmoke({
       (await wait('[data-topic-file="课题资料/说明.md"]')).click();
       const link = await wait('[data-testid=topic-file-preview] [data-rel-href="样例.pdf"]');
       link.click();
-      const frame = await wait('[data-testid=topic-file-preview] iframe');
+      const frame = await wait('[data-testid=topic-file-preview] [data-pdf-src]');
       const stable = width === document.querySelector('.db-files-list').clientWidth;
       const pinned = document.querySelectorAll('.db-editor-tabs .db-editor-tab').length === 2;
-      return { firstMs, heights, includesHidden, csv, tree, stable, reused, pinned, pdf: frame.src };
+      return { firstMs, heights, includesHidden, csv, tree, stable, reused, pinned, pdf: frame.dataset.pdfSrc };
     })()`);
     const topicPdf = await net.fetch(filesUi.pdf);
     filesUi.pdfLoaded = topicPdf.ok && Buffer.from(await topicPdf.arrayBuffer()).equals(MINI_PDF);
@@ -876,6 +983,20 @@ async function runDesktopSmoke({
         "document.querySelector(" + JSON.stringify(pluginNavSelector) + ")?.click()");
       await sleep(700);
       const frame = await findPluginFrame(mainWindow, pluginId);
+      pluginUi.pdfText = await frame.executeJavaScript(`(async () => {
+        document.querySelector('tbody tr')?.click();
+        for (let i=0;i<75;i++) {
+          const pdf = [...document.querySelectorAll("button")].find(b => b.textContent.trim()==="PDF 正文");
+          if (pdf) { pdf.click(); break; }
+          await new Promise(r => setTimeout(r,40));
+        }
+        for (let i=0;i<100;i++) {
+          const layer = document.querySelector(".db-pdf .textLayer span");
+          if (layer) return layer.textContent;
+          await new Promise(r => setTimeout(r,40));
+        }
+        return document.body.innerText.slice(-160);
+      })()`);
       pluginUi.document = await frame?.executeJavaScript(`(async () => {
         const tab = document.querySelector("[data-document-reports]");
         const label = tab?.textContent;
@@ -890,15 +1011,30 @@ async function runDesktopSmoke({
         return { label, error: document.body.innerText.slice(-300) };
       })()`);
       await capture(mainWindow, smokeScreenshot, "-plugin-document");
+      const runCheck = (action, target = mainWindow.webContents) =>
+        target.executeJavaScript("(" + checkLeader.toString() + ")(" + JSON.stringify(action) + ")");
+      const calls = mockLeader(topicA.topic.id, mainWindow.webContents.ipc);
+      await runCheck("report", frame);
+      await runCheck("save");
       await frame.executeJavaScript("document.querySelector('.db-prose a[data-rel-href]')?.click()");
       pluginUi.document.fileOpened = await mainWindow.webContents.executeJavaScript(`(async () => {
         for (let i = 0; i < 100; i++) {
-          const pdf = document.querySelector('[data-testid=topic-file-preview] iframe.db-run-pdf');
-          if (pdf && new URL(pdf.src).searchParams.get('path')?.endsWith('/docs/示例.pdf')) return true;
+          const pdf = document.querySelector('[data-testid=topic-file-preview] .db-run-pdf[data-pdf-src]');
+          if (pdf && new URL(pdf.dataset.pdfSrc).searchParams.get('path')?.endsWith('/docs/示例.pdf')) return true;
           await new Promise(r => setTimeout(r, 35));
         }
         return false;
       })()`);
+      await runCheck("pdf");
+      pluginUi.oneChat = await runCheck("switch");
+      await capture(mainWindow, smokeScreenshot, "-leader");
+      pluginUi.source = await runCheck("origin");
+      const cleared = await runCheck("submit");
+      const sent = calls[1];
+      mainWindow.webContents.ipc.removeHandler("desk:request");
+      pluginUi.batch = cleared && calls.length === 2 && sent.text === calls[0].text && sent.label === "test-claude"
+        && sent.text.includes("请比较两处论据。") && sent.text.includes("modular-kernels.md")
+        && sent.text.includes("示例.pdf · 第 1 页") && sent.text.includes("DashBear Desktop Smoke");
       await mainWindow.webContents.executeJavaScript(
         "document.querySelector(" + JSON.stringify(pluginNavSelector) + ")?.click()");
     }
@@ -912,6 +1048,7 @@ async function runDesktopSmoke({
     })()`);
     const topicBActive = await mainWindow.webContents.executeJavaScript(`(() => ({
       slotsMounted: document.querySelectorAll('[data-topic-slot]').length,
+      isolated: !document.querySelector(".ld-ball,.ld-panel,.ld-flag"),
       visibleTopic: document.querySelector('[data-topic-visible="true"]')?.dataset.topicSlot ?? null,
     }))()`);
 
@@ -925,6 +1062,7 @@ async function runDesktopSmoke({
       const slotA = document.querySelector('[data-topic-slot="${topicA.topic.id}"]');
       const editor = slotA?.querySelector('[data-testid="topic-agents-editor"]');
       return {
+        leaderRestored: document.querySelector(".ld-flag[aria-pressed=true]")?.ariaLabel.includes("会话 2"),
         preservedDraft: (editor?.value ?? '').includes('课题 A 跨切换保活草稿'),
         slotsMounted: document.querySelectorAll('[data-topic-slot]').length,
       };
@@ -935,6 +1073,7 @@ async function runDesktopSmoke({
       slotA?.querySelector('[data-testid="topic-agents-save-btn"]')?.click();
     })()`);
     await sleep(600);
+    if (process.env.DASHBEAR_SMOKE_DOCUMENT_KIT) pluginUi.isolated = !!topicBActive.isolated && !!keepAliveCheck.leaderRestored;
     const savedAgentsFile = await fs.readFile(path.join(rootA, "AGENTS.md"), "utf8").catch(() => "");
 
     // 4c. 概览页 README.md：编辑并保存后真实落盘（首读要走内核 MCP，先轮询到已加载再编辑）

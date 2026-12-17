@@ -209,7 +209,7 @@ function EditorPane({ workspaceRoot, tab, group, topicId, visible, token, follow
     if (dirty(tab) && !window.confirm("重新加载将丢弃当前草稿，确定读取磁盘版本吗？")) return;
     void group.read(topicId, tab, { reload: true });
   };
-  return <div className="db-files-pane" data-testid="topic-file-preview">
+  return <div data-document-path={path} className="db-files-pane" data-testid="topic-file-preview">
     <div className="db-reader-path">
       <span title={path}>{path.split("/").join("  ›  ")}</span>
       {markdown && editable && <DocumentModes mode={mode} change={value => { tab.mode = value; group.changed(); }} />}
@@ -225,7 +225,7 @@ function EditorPane({ workspaceRoot, tab, group, topicId, visible, token, follow
       {doc.canExpand && <button type="button" className="db-btn sm" onClick={() => void group.read(topicId, tab, { full: true })}>完整加载并编辑</button>}
     </div>}
     {!doc ? <div className="db-editor-blank">{!tab.error && "正在读取文件…"}</div>
-      : doc.kind === "pdf" ? <PdfReader title={basename(path)} className="db-run-pdf"
+      : doc.kind === "pdf" ? <PdfReader path={path} active={visible} title={basename(path)} className="db-run-pdf"
         src={"dashbear-run-pdf://document/?" + new URLSearchParams({ topic: topicId, path, v: String(token) })} />
       : doc.kind === "image" && failedImage !== doc ? <div className="db-reader-main">
           <ImageReader className="db-files-image" src={doc.dataUrl || topicImageUrl(topicId, path)} alt={basename(path)} onError={() => setFailedImage(doc)} />

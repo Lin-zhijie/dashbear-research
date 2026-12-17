@@ -1242,10 +1242,10 @@ export const TasksView: React.FC<Props> = ({
                     </div>
                     {docLoading ? <div className="db-empty">正在读取文档…</div>
                     : docObj?.kind === "pdf" ? (
-                      <PdfReader key={docKey} className="db-run-pdf" title={docPath}
+                      <PdfReader path={markdownPath} active={visible} key={docKey} className="db-run-pdf" title={docPath}
                         src={"dashbear-run-pdf://document/?" + new URLSearchParams({ run: detail.run.id, path: docObj.relativePath })} />
                     ) : (
-                      <div className="db-reader-page">
+                      <div data-document-path={markdownPath} className="db-reader-page">
                         <div key={docKey} ref={readerRef}
                           className="db-reader-main"
                           onScroll={e => remember(positions.current, docKey, e.currentTarget.scrollTop, 160)}>

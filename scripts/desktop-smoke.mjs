@@ -225,6 +225,18 @@ const assertions = [
     "文献台跨目录显示任务配图，文件链接打开课题文件台",
     state?.pluginUi?.fromRun && state?.pluginUi?.document?.cross > 0 && state?.pluginUi?.document?.fileOpened,
   ], [
+    "文献台嵌入 PDF 渲染文字层",
+    state?.pluginUi?.pdfText === "DashBear Desktop Smoke",
+  ], [
+    "单会话自动选 Leader，切换后浮窗和会话页互斥",
+    state?.pluginUi?.oneChat && state.pluginUi.isolated,
+  ], [
+    "从批注跳转到课题文件并选中来源文字",
+    state?.pluginUi?.source,
+  ], [
+    "嵌入报告和 PDF 页码合并，发送失败保留，重试成功清除",
+    state?.pluginUi?.batch,
+  ], [
     "嵌入插件随内核暂停和重启，恢复草稿",
     state?.pluginUi?.draft && state.pluginUi.paused && state.pluginUi.restarted && state.pluginUi.restored,
   ]] : []),

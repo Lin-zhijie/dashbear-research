@@ -50,7 +50,7 @@ export function MarkdownEditor({ path, workspaceRoot, mode, text, onChange, onSa
   const preview = React.useRef<HTMLDivElement>(null);
   const setEditor = useSplitScroll(mode, preview);
   const deferred = React.useDeferredValue(text);
-  return <div className="db-document-editor" data-mode={mode}>
+  return <div data-document-path={path} className="db-document-editor" data-mode={mode}>
     {mode !== "preview" && <TextEditor ref={setEditor} data-testid={prefix && prefix + "-editor"}
       aria-label={"编辑 " + path} value={text} onChange={onChange} onSave={onSave} placeholder={placeholder} />}
     {mode !== "edit" && <div ref={preview} className={previewClass} data-testid={prefix && prefix + "-preview"}>

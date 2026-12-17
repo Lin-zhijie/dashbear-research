@@ -236,6 +236,16 @@ export const PluginHostView: React.FC<Props> = ({
 
   const handleBridgeEvent = useCallback(
     (event: string, payload: unknown) => {
+      if (event === "document-selection") {
+        const frame = iframeRef.current;
+        if (!visible || !frame) return;
+        const rect = frame.getBoundingClientRect();
+        const item = payload as { x: number; y: number } | null;
+        const selection = item && Number.isFinite(item.x) && Number.isFinite(item.y)
+          ? { ...item, x: rect.left + item.x, y: rect.top + item.y } : null;
+        window.dispatchEvent(new CustomEvent("dashbear:document-selection", { detail: { topic: topic.id, selection } }));
+        return;
+      }
       if (event === "nav-push") {
         const input = (payload ?? {}) as { state?: PluginBridgeState; mode?: string };
         const state = input.state ?? {};
@@ -264,7 +274,7 @@ export const PluginHostView: React.FC<Props> = ({
         }
       }
     },
-    [onPluginNavigate, onPluginStateSnapshot, onHistoryTrigger, onShortcut],
+    [onPluginNavigate, onPluginStateSnapshot, onHistoryTrigger, onShortcut, topic.id, visible],
   );
 
   useEffect(() => {

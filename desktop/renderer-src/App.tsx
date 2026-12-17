@@ -49,6 +49,7 @@ import {
   type TasksSubRoute,
   type ToolsSubRoute,
 } from "./navigation-history.js";
+import { revealReference } from "./leader/reveal.js";
 import { globalViewTitles } from "./types.js";
 import type {
   AccentMode,
@@ -1087,6 +1088,12 @@ export const App: React.FC = () => {
     }));
   }, []);
 
+  const leaderSource = globalView ? globalViewTitles[globalView]
+    : plugins.find(p => activeSession?.activeModule === "plugin:" + p.manifest.id)?.manifest.displayName
+      ?? ({ overview: "概览", tasks: "任务", files: "文件", git: "Git", sessions: "会话" } as Record<string, string>)[activeSession?.activeModule ?? ""]
+      ?? activeTopic?.title ?? "课题";
+  const cancelReveal = useRef<(() => void) | undefined>(undefined);
+  useEffect(() => () => cancelReveal.current?.(), [activeTopicId]);
   const handleSelectModule = (moduleId: TopicModuleId) => {
     if (!activeTopicId) return;
     setGlobalView(null);
@@ -1425,6 +1432,17 @@ export const App: React.FC = () => {
                   topic={activeTopic}
                   active={!globalView && activeSession?.activeModule === "sessions"}
                   stage={sessionStage}
+                  source={leaderSource}
+                  jump={note => {
+                    if (!note.path) return;
+                    const filePath = note.path;
+                    setGlobalView(null);
+                    updateTopicSession(activeTopic.id, { activeModule: "files", filePath });
+                    commitHistory(buildTopicLocation(activeTopic.id,"files",{filePath}),"push");
+                    cancelReveal.current?.();
+                    cancelReveal.current = revealReference(activeTopic.id, note,
+                      () => showToast("已尝试打开来源，未找到完全匹配的原文。", true));
+                  }}
                   refreshToken={activeSession?.refreshToken ?? 0}
                   activate={() => handleSelectModule("sessions")}
                   configure={agent => { setAgentTarget(agent); openGlobalView("agents"); }}

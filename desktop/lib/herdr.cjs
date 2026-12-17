@@ -583,9 +583,10 @@ function createHost({ binary, topic, codexVersion, spawnProcess = spawn, execute
       choosing.delete(id);
     }
   }
-  async function send(id, text, stamp, index, canSubmit = () => true) {
+  async function send(id, text, stamp, index, canSubmit = () => true, expectedLabel) {
     if (choosing.has(id)) throw Error("正在处理当前会话，请稍候。");
     const { s, info } = await inspect(id, true);
+    if (expectedLabel !== undefined && expectedLabel !== s.label) throw Error("会话已变化，请重新核对接收人。");
     if (index != null) {
       if (!Number.isInteger(index) || !info.choices[index] || stamp !== info.stamp)
         throw Error("问题已变化，请在终端重新核对。");
@@ -603,6 +604,7 @@ function createHost({ binary, topic, codexVersion, spawnProcess = spawn, execute
     if (!s.ready || info.blocked) throw Error("当前不能发送普通消息，请查看原始终端。");
     if (typeof text !== "string" || !text.trim() || text.includes("\0") || text.length > 12000)
       throw Error("请输入 1～12000 字符。");
+    if (!canSubmit()) throw Error("会话控制权已变化，请重新核对。");
     if (text.trimStart().startsWith("/")) permissions.forget(id);
     await call(["agent", "prompt", s.label, text]);
   }

@@ -1,3 +1,5 @@
+import { Batch, Flag, LeaderOverlay, useLeader, type LeaderState } from "../leader/Leader.js";
+import { canLead, composeMessage, identity, type Note } from "../leader/model.js";
 import { globalViewTitles } from "../types.js";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -19,6 +21,7 @@ import { LocalTools, toolName, message, type Tool } from "./LocalTools.js";
 import type { TopicRecord } from "../types.js";
 import { renderMarkdown } from "../markdown.js";
 import "./workbench.css";
+const draftKey = (topic: string, id: string, label: string) => JSON.stringify([topic, id, label]);
 
 type Step = { role: string; text: string; partial?: boolean };
 type ChatMessage = Step & {
@@ -323,13 +326,15 @@ function Conversation({
 }
 
 function Chat({
-  topic,
+  topic, label, annotations,
   id,
   onScreen,
   terminal,
   configure,
 }: {
   topic: string;
+  label: string;
+  annotations?: LeaderState;
   id: string;
   onScreen: (screen: Screen) => void;
   terminal: (guided?: boolean) => void;
@@ -338,7 +343,9 @@ function Chat({
   const [screen, setScreen] = useState<Screen>(),
     [error, setError] = useState(""),
     [sending, setSending] = useState(false);
-  const [text, setText] = useState(drafts.get(id) || ""),
+  const key = draftKey(topic, id, label);
+  const attached = annotations?.notes.filter(n => n.included) ?? [];
+  const [text, setText] = useState(drafts.get(key) || ""),
     [last, setLast] = useState("");
   const [rev, setRev] = useState(0);
   const [showJump, setShowJump] = useState(false);
@@ -399,6 +406,7 @@ function Chat({
       if (!document.hidden) {
         try {
           const s: Screen = await window.dashbear.desk("view", { topic, id });
+          if (s.label !== label) throw Error("会话已更换，请重新选择 Leader。");
           if (s.status === "working") delay = 650;
           if (alive) {
             setScreen(s);
@@ -421,7 +429,7 @@ function Chat({
       alive = false;
       clearTimeout(timer);
     };
-  }, [topic, id, rev, onScreen, permissionBusy, restarting, restartCodex]);
+  }, [topic, id, label, rev, onScreen, permissionBusy, restarting, restartCodex]);
   const followLatest = useCallback(() => {
     if (follow.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
   }, []);
@@ -478,7 +486,14 @@ function Chat({
     followLatest();
   }
   async function send(index?: number, decision?: ToolDecision) {
-    if (sending || permissionBusy) return;
+    if (sending || permissionBusy || annotations?.pending || annotations?.editor) return;
+    const batch = index == null && !decision ? attached : [];
+    const payload = composeMessage(text, batch);
+    if (batch.length && payload.length > 12000) {
+      setLast("合并消息共 " + payload.length + " 个字符，超过 CLI 单条 12000 字符限制。请展开批注分批勾选，或缩短选文。");
+      return;
+    }
+    let locked = false;
     setSending(true);
     setLast("");
     try {
@@ -489,11 +504,19 @@ function Chat({
         setRev((v) => v + 1);
         return;
       }
-      await window.dashbear.desk("send", { topic, id, text, index, stamp: screen?.stamp });
+      if (batch.length && annotations) {
+        annotations.shelf.start();
+        locked = true;
+      }
+      await window.dashbear.desk("send", { topic, id, label, text: payload, index, stamp: screen?.stamp });
+      if (locked) {
+        annotations!.shelf.finish(batch);
+        locked = false;
+      }
       const updating = screen?.startup?.kind === "update" && index === 0;
       if (updating) attempted.current = "";
       if (index == null) {
-        drafts.delete(id);
+        if (drafts.get(key) === text) drafts.delete(key);
         setText("");
       }
       setScreen(
@@ -506,7 +529,7 @@ function Chat({
             status: "working",
             choices: [],
             startup: undefined,
-            messages: index == null ? [...s.messages, { role: "user", text }] : s.messages,
+            messages: index == null ? [...s.messages, { role: "user", text: payload }] : s.messages,
           },
       );
       setRev((v) => v + 1);
@@ -514,10 +537,11 @@ function Chat({
     } catch (e) {
       setLast(message(e));
     } finally {
+      if (locked) annotations!.shelf.finish([]);
       setSending(false);
     }
   }
-  const canSend = !!screen?.ready && !screen.blocked && !!text.trim() && !sending && !permissionBusy;
+  const canSend = !!screen?.ready && !screen.blocked && (!!text.trim() || !!attached.length) && !sending && !permissionBusy && !annotations?.pending && !annotations?.editor;
   const canChange = screen?.ready && !screen.blocked && !sending;
   const emptyChat = screen?.ready && !screen.blocked && !history && !screen.messages.length;
   const issue = messageIssue(screen?.messages.at(-1));
@@ -606,6 +630,7 @@ function Chat({
         </div>
       </div>
       {last && <p role="alert">{last}</p>}
+      {annotations && <Batch state={annotations} />}
       <div className="wb-composer">
         {showJump && (
           <button className="wb-jump" aria-label="回到最新消息" title="回到最新消息" onClick={jumpToLatest}>
@@ -639,12 +664,12 @@ function Chat({
                   ? "请在上方选择回答"
                   : screen?.blocked
                     ? "请在终端完成当前交互"
-                    : "输入消息"
+                    : attached.length ? "补充要求（可选）" : "输入消息"
           }
           onChange={(e) => {
             setText(e.target.value);
             if (drafts.size >= 60) drafts.delete(drafts.keys().next().value!);
-            drafts.set(id, e.target.value);
+            drafts.set(key, e.target.value);
           }}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -707,7 +732,7 @@ function Chat({
           <button
             className="wb-send"
             aria-label="发送消息"
-            title="发送消息 (Enter)"
+            title={attached.length ? "发送消息及 " + attached.length + " 条批注 (Enter)" : "发送消息 (Enter)"}
             disabled={!canSend}
             onClick={() => void send()}
           >
@@ -735,6 +760,8 @@ type SessionProps = {
   topic: TopicRecord;
   active: boolean;
   stage: HTMLDivElement | null;
+  source: string;
+  jump: (note: Note) => void;
   refreshToken: number;
   activate: () => void;
   notify: (message: string, error?: boolean) => void;
@@ -743,7 +770,7 @@ type SessionProps = {
 export default function Sessions({
   topic,
   active,
-  stage,
+  stage, source, jump,
   refreshToken,
   activate,
   notify,
@@ -752,6 +779,8 @@ export default function Sessions({
   const storageKey = "dashbear.sessionPages." + topic.id;
   const [rows, setRows] = useState<Page[]>(() => readPages(localStorage.getItem(storageKey)));
   const pages = useRef(rows);
+  const state = useLeader(topic.id, rows, active, source, jump);
+  const {leader, shown} = state;
   const [tools, setTools] = useState<Tool[]>([]);
   const [manage, setManage] = useState("");
   const missingRuntime = tools.find((t) => t.id === "herdr" && !t.selected);
@@ -854,14 +883,14 @@ export default function Sessions({
       if (ticket === seq.current) setLoading(false);
     }
   }
-  // Outside the session module, the sidebar only needs the local page index.
+  // Opening chat validates the cached index; the collapsed bubble never polls.
   useEffect(() => {
-    if (active) void load();
+    if (active || shown) void load();
     else setLoading(false);
     return () => {
       seq.current++;
     };
-  }, [active, refreshToken]);
+  }, [active, shown, refreshToken]);
 
   useEffect(() => {
     if (!active || manage) return;
@@ -921,7 +950,7 @@ export default function Sessions({
       await window.dashbear.desk("close", { topic: topic.id, id: page.id, label: page.label });
       const next = selectionAfterRemoval(pages.current, page.id);
       save(pages.current.filter((p) => p.id !== page.id));
-      drafts.delete(page.id);
+      drafts.delete(draftKey(topic.id, page.id, page.label));
       if (page.id === id) pick(next);
     } catch (e) {
       notify(message(e), true);
@@ -958,6 +987,10 @@ export default function Sessions({
                 : ""}
           </small>
         </button>
+        {canLead(page) && <button className="db-icon-btn ld-flag"
+          aria-label={"将" + page.title + "设为 Leader"} aria-pressed={leader === page}
+          title={leader === page ? "本课题 Leader" : "设为本课题 Leader"} disabled={busy || state.pending}
+          onClick={() => state.choose(page)}><Flag filled={leader === page}/></button>}
         <button
           className="db-icon-btn wb-more"
           aria-label={page.title + " 的更多操作"}
@@ -974,6 +1007,17 @@ export default function Sessions({
   const target = menu?.page;
   return (
     <>
+      <LeaderOverlay state={state} active={active} topicName={topic.title}
+        status={leader ? status[leader.status] || toolName(leader.kind) : ""}
+        visit={() => { state.show(false); if (leader) pick(leader); activate(); }}>
+        {leader && (notice || missingRuntime ? <div className="ld-empty">
+          {notice || "未检测到 Herdr，请进入会话检查运行环境。"}
+          <button className="db-btn" onClick={() => void load()}>重新连接</button>
+        </div> : !loaded ? <div className="ld-empty">正在连接会话…</div> : <Chat key={identity(leader)} topic={topic.id} id={leader.id} label={leader.label}
+          annotations={state} onScreen={updateStatus}
+          terminal={() => { state.show(false); pick(leader); setMode("terminal"); activate(); }}
+          configure={() => configure(leader.kind)} />)}
+      </LeaderOverlay>
       <div className="wb wb-nav">
         <div className="wb-nav-head">
           <button
@@ -1127,7 +1171,9 @@ export default function Sessions({
                 />
               ) : (
                 <Chat
-                  key={id}
+                  key={identity(current)}
+                  label={current.label}
+                  annotations={leader === current ? state : undefined}
                   id={id}
                   onScreen={updateStatus}
                   topic={topic.id}

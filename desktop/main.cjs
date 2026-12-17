@@ -48,7 +48,7 @@ const embeddedPlugins = require("./lib/embedded-plugins.cjs").createEmbeddedPlug
 const { getPluginGuidanceSnapshots, invokePluginAction, listPlugins, reloadPlugins } = embeddedPlugins;
 
 protocol.registerSchemesAsPrivileged([
-  { scheme: "dashbear-run-pdf", privileges: { standard: true, secure: true, stream: true } },
+  { scheme: "dashbear-run-pdf", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
   {
     scheme: "dashbear-plugin",
     privileges: {
@@ -966,6 +966,7 @@ function registerIpc() {
       const upstream = await net.fetch(pathToFileURL(file.absolutePath).href);
       const headers = new Headers(upstream.headers);
       headers.set("Content-Type", "application/pdf");
+      headers.set("Access-Control-Allow-Origin", "null");
       headers.set("Content-Disposition", "inline");
       headers.set("Cache-Control", "no-store");
       return new Response(upstream.body, { status: upstream.status, headers });
@@ -1297,6 +1298,7 @@ function registerPluginProtocol() {
         headers.set("X-Content-Type-Options", "nosniff");
         headers.set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'");
       }
+      if (ext === ".pdf") headers.set("Access-Control-Allow-Origin", "dashbear-plugin-ui://" + parsed.hostname);
       headers.set("Content-Type", PLUGIN_MIME_TYPES[ext] ?? "application/octet-stream");
       headers.set("Content-Disposition", "inline");
       return new Response(upstream.body, {

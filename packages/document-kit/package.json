@@ -1,6 +1,6 @@
 {
   "name": "@dashbear/document-kit",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "type": "module",
   "exports": {
@@ -8,20 +8,21 @@
     "./markdown": "./src/markdown.ts",
     "./paths": "./src/paths.ts",
     "./code": "./src/CodeEditor.tsx",
+    "./pdf-assets": "./src/pdf-assets.mjs",
     "./styles.css": "./src/styles.css"
   },
   "files": [
     "src"
   ],
   "peerDependencies": {
-    "react": "^19.0.0",
     "@codemirror/commands": "6.11.2",
     "@codemirror/language": "6.13.1",
     "@codemirror/language-data": "6.5.2",
     "@codemirror/state": "6.7.6",
     "@codemirror/theme-one-dark": "6.1.3",
     "@codemirror/view": "6.44.3",
-    "codemirror": "6.0.2"
+    "codemirror": "6.0.2",
+    "react": "^19.0.0"
   },
   "peerDependenciesMeta": {
     "@codemirror/commands": {
@@ -45,5 +46,8 @@
     "codemirror": {
       "optional": true
     }
+  },
+  "dependencies": {
+    "pdfjs-dist": "6.4.299"
   }
 }

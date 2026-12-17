@@ -36,6 +36,7 @@ export const PLUGIN_TO_HOST_EVENTS = [
   "history-trigger",
   "shortcut",
   "state-snapshot",
+  "document-selection",
 ] as const;
 
 export type PluginToHostEvent = (typeof PLUGIN_TO_HOST_EVENTS)[number];

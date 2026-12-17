@@ -83,7 +83,7 @@ function registerWorkbench({ app, ipcMain, safeStorage }, window, lookup) {
         tools.refresh();
         return host.restartCodex(d.id, d.stamp, d.automatic === true, canSubmit);
       }
-      if (op === "send") return host.send(d.id, d.text, d.stamp, d.index, canSubmit);
+      if (op === "send") return host.send(d.id, d.text, d.stamp, d.index, canSubmit, d.label);
       return host.decideTool(d.id, d.stamp, d.decision, canSubmit);
     }
     if (op === "close") return host.close(d.id, d.label);
