@@ -1,6 +1,6 @@
 const { spawn } = require("node:child_process");
 const path = require("node:path");
-const fs = require("node:fs/promises");
+const { nativeCodex } = require("./codex-cli.cjs");
 const { createInterface } = require("node:readline");
 const { stripVTControlCharacters } = require("node:util");
 
@@ -32,21 +32,6 @@ function sessionTitle(agent, pane, root) {
   return [...title].slice(0, 100).join("");
 }
 
-async function executable(file) {
-  if (!file || !path.isAbsolute(file)) return;
-  if (process.platform !== "win32" || /\.exe$/i.test(file)) return file;
-  if (!/codex\.cmd$/i.test(file)) return;
-  const arch = process.arch === "arm64" ? "arm64" : "x64";
-  const triple = (arch === "arm64" ? "aarch64" : "x86_64") + "-pc-windows-msvc";
-  const scope = path.join(path.dirname(file), "node_modules", "@openai");
-  for (const base of [path.join(scope,"codex","node_modules","@openai"),scope]) {
-    for (const dir of ["bin","codex"]) {
-      const target = path.join(base, "codex-win32-" + arch,"vendor",triple,dir,"codex.exe");
-      if ((await fs.stat(target).catch(() => null))?.isFile()) return target;
-    }
-  }
-}
-
 // One short-lived local RPC connection. No terminal input, resume, or model turn.
 // Titles are never interpolated into a command or logged with a transcript.
 async function renameThread(file, root, threadId, title, verify, start = spawn) {
@@ -62,7 +47,7 @@ async function codexModels(file,root,start = spawn) {
 // Query a short-lived, read-only catalog on explicit picker open. This
 // app-server does not own the live Herdr thread or answer its approvals.
 async function localRpc(file, root, start, rename) {
-  const bin = await executable(file);
+  const bin = await nativeCodex(file);
   if (!bin) return false;
   return new Promise(resolve => {
     const args = ["app-server","--listen","stdio://"];

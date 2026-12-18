@@ -13,9 +13,9 @@ function createAgentConnections(projectRoot, options = {}) {
   const probe = options.probe ?? probeMcpReadiness;
   const adapters = {
     codex: {
-      inspect: c => codex.inspectCodexRegistration(projectRoot, c),
-      enable: () => codex.registerWithCodex(projectRoot),
-      disable: () => codex.unregisterFromCodex(projectRoot),
+      inspect: (c, cli) => codex.inspectCodexRegistration(projectRoot, cli, c),
+      enable: cli => codex.registerWithCodex(projectRoot, cli),
+      disable: cli => codex.unregisterFromCodex(projectRoot, cli),
     },
     dsh: { inspect: dsh.inspectDshRegistration, enable: dsh.registerWithDsh, disable: dsh.unregisterFromDsh },
     antigravity: { inspect: antigravity.inspectAntigravityRegistration, enable: antigravity.registerWithAntigravity,
@@ -31,7 +31,7 @@ function createAgentConnections(projectRoot, options = {}) {
       return { ...base, kind: "blocked", hint: "请安装或启用 Codex CLI，再重新检测。" };
     }
     try {
-      const result = agent.format ? await inspectJsonAgent(agent, context) : await adapters[id].inspect(context);
+      const result = agent.format ? await inspectJsonAgent(agent, context) : await adapters[id].inspect(context, agent.cli);
       const registered = result.registered;
       if (id === "mcode") {
         const needsHeader = registered && result.headerState !== "token";
@@ -70,7 +70,7 @@ function createAgentConnections(projectRoot, options = {}) {
     if (before.registered === enabled) return;
     const result = agent.format
       ? await setJsonAgent(agent, enabled, auth, options.ensure)
-      : await adapters[id][enabled ? "enable" : "disable"]();
+      : await adapters[id][enabled ? "enable" : "disable"](agent.cli);
     if (result.registered !== enabled || result.foreign || result.blocked) {
       throw Error("客户端没有确认变更，请检查配置后重试。");
     }

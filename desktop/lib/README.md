@@ -11,6 +11,7 @@
 | [kernel-process.cjs](kernel-process.cjs) | 连接独立后台内核、真实状态监测、串行启动停止重启与停止意图管理。 |
 | [kernel-runtime.cjs](kernel-runtime.cjs) | 每配置运行目录、持久状态、进程存活与有界认证 MCP 握手的公共约定。 |
 | [agent-discovery.cjs](agent-discovery.cjs) | 通过可执行文件、桌面安装位置和专属配置发现本机客户端。 |
+| [codex-cli.cjs](codex-cli.cjs) | 定位 Windows 商店版 Codex 内置 CLI 和 npm 安装的原生可执行文件。 |
 | [agent-connections.cjs](agent-connections.cjs) | 按客户端选择接入方式，共用一次协议探测，变更后复查登记。 |
 | [json-agent-registration.cjs](json-agent-registration.cjs) | 按客户端格式局部编辑 JSON 和 JSONC，保留注释、其他服务和手动配置。 |
 | [codex-registration.cjs](codex-registration.cjs) | 分开检查 Codex 注册配置与实际连通性，通过 Codex CLI 注册与解绑。 |

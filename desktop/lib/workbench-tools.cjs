@@ -1,6 +1,7 @@
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const os = require("node:os");
+const { storeCodex } = require("./codex-cli.cjs");
 const { execFile } = require("node:child_process");
 const { promisify, stripVTControlCharacters } = require("node:util");
 const execute = promisify(execFile);
@@ -325,6 +326,10 @@ function makeTools(dir) {
           }),
         );
         const candidates = [...new Set(found.filter(Boolean))];
+        if (win && id === "codex" && !candidates.length && !process.env.DASHBEAR_CODEX_EXE) {
+          const bundled = await storeCodex(powershell);
+          if (bundled) candidates.push(bundled);
+        }
         const selected = candidates.includes(picks[id]) ? picks[id] : candidates[0];
         let version;
         if (selected && packages.has(id)) {

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const require = createRequire(import.meta.url);
 const { discoverAgents } = require("../desktop/lib/agent-discovery.cjs");
 const { createAgentConnections } = require("../desktop/lib/agent-connections.cjs");
+const codex = require("../desktop/lib/codex-registration.cjs");
 const { parse } = require("jsonc-parser");
 const auth = { endpoint: "http://127.0.0.1:1/mcp", token: "test-only-not-a-real-key" };
 let home: string;
@@ -29,6 +30,54 @@ afterEach(async () => {
 });
 
 describe("local client evidence", () => {
+  it("uses the current Store package CLI for discovery and MCP even when PATH only finds config", async () => {
+    await add(".codex/config.toml");
+    const queryStore = vi.fn();
+    const discover = () => discoverAgents({ home, env, platform: "win32", queryStore });
+    const inspect = vi.spyOn(codex, "inspectCodexRegistration").mockResolvedValue({ registered: false });
+    const enable = vi.spyOn(codex, "registerWithCodex").mockResolvedValue({ registered: true });
+    const disable = vi.spyOn(codex, "unregisterFromCodex").mockResolvedValue({ registered: false });
+    const manager = createAgentConnections(home, { discover, credentials: async () => auth,
+      probe: async () => ({ ready: true }) });
+    const install = async (version: string) => {
+      const root = path.join("Windows Apps", "OpenAI.Codex_" + version);
+      queryStore.mockResolvedValue(path.join(home, root));
+      return add(path.join(root, "app/resources/codex.exe"));
+    };
+    const first = await install("1");
+    expect((await manager.scan()).agents).toMatchObject([
+      { id: "codex", kind: "switch", source: "命令行", evidence: first, registered: false },
+    ]);
+    expect(inspect).toHaveBeenCalledWith(home, first, expect.objectContaining(auth));
+    const updated = await install("2");
+    await manager.setEnabled("codex", true);
+    expect(enable).toHaveBeenCalledWith(home, updated);
+    inspect.mockResolvedValue({ registered: true });
+    await manager.setEnabled("codex", false);
+    expect(disable).toHaveBeenCalledWith(home, updated);
+  });
+
+  it("keeps explicit and PATH installs ahead of the Store and never launches the desktop GUI as a CLI", async () => {
+    const root = path.join(home, "Store");
+    await add("Store/app/Codex.exe");
+    const config = await add(".codex/config.toml");
+    const queryStore = vi.fn(async () => root);
+    const discover = () => discoverAgents({ home, env, platform: "win32", queryStore });
+    const local = await add("client bin/codex.cmd");
+    const override = await add("other/codex.exe");
+    env.DASHBEAR_CODEX_EXE = override;
+    expect(await discover()).toMatchObject([{ cli: override }]);
+    delete env.DASHBEAR_CODEX_EXE;
+    expect(await discover()).toMatchObject([{ cli: local }]);
+    expect(queryStore).not.toHaveBeenCalled();
+    await fs.unlink(local);
+    expect(await discover()).toMatchObject([{ source: "本机配置", evidence: config, cli: undefined }]);
+    queryStore.mockRejectedValueOnce(new Error("AppX unavailable"));
+    expect(await discover()).toMatchObject([{ source: "本机配置", cli: undefined }]);
+    await fs.unlink(config);
+    expect(await discover()).toEqual([]);
+  });
+
   it("ignores skills, empty homes and caches, deduplicates clients and redetects installs", async () => {
     await add(".gemini/antigravity/logs/test");
     await add(".cursor/skills/a/SKILL.md");

@@ -1,6 +1,8 @@
 const { promises: fs, constants } = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { storeCodex } = require("./codex-cli.cjs");
+const { powershell } = require("./workbench-tools.cjs");
 
 async function present(file, executable = false) {
   try {
@@ -11,7 +13,11 @@ async function present(file, executable = false) {
 }
 
 // Fixed, client-specific evidence. A shared parent, a skills folder or logs are not an installation.
-async function discoverAgents({ env = process.env, home = os.homedir(), platform = process.platform } = {}) {
+async function discoverAgents({
+  env = process.env, home = os.homedir(), platform = process.platform,
+  // Isolated scans (e.g. desktop smoke tests) must not probe the host's packages.
+  queryStore = env === process.env ? powershell : undefined,
+} = {}) {
   const win = platform === "win32";
   const mac = platform === "darwin";
   const user = (...parts) => path.join(home, ...parts);
@@ -81,7 +87,11 @@ async function discoverAgents({ env = process.env, home = os.homedir(), platform
       ...[config, ...markers].filter(Boolean).map(file => ({ file, source: "本机配置" })),
     ];
     const hits = await Promise.all(evidence.map(({ file, source }) => present(file, !win && source === "命令行")));
-    const first = evidence[hits.indexOf(true)];
+    let first = evidence[hits.indexOf(true)];
+    if (win && agent.id === "codex" && !override && first?.source !== "命令行" && queryStore) {
+      const file = await storeCodex(queryStore);
+      if (file) first = { file, source: "命令行" };
+    }
     if (!first) return;
     return { id: agent.id, name: agent.name, config, source: first.source, evidence: first.file,
       format: agent.format, manual: agent.manual, cli: first.source === "命令行" ? first.file : undefined };
