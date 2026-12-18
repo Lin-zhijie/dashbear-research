@@ -65,9 +65,8 @@ contextBridge.exposeInMainWorld("dashbear", {
   readTopicFile: request => ipcRenderer.invoke("manager:read-topic-file", request),
   openTopicFile: request => ipcRenderer.invoke("manager:open-topic-file", request),
   revealTopicFile: request => ipcRenderer.invoke("manager:reveal-topic-file", request),
-  listRunReports: request => ipcRenderer.invoke("manager:list-run-reports", request),
+  listRunFiles: request => ipcRenderer.invoke("manager:list-run-files", request),
   readRunDocument: request => ipcRenderer.invoke("manager:read-run-document", request),
-  listRunTree: request => ipcRenderer.invoke("manager:list-run-tree", request),
   openRunPath: request => ipcRenderer.invoke("manager:open-run-path", request),
   // 模块化插件通用桥接（无硬编码特定领域逻辑）
   listPlugins: () => ipcRenderer.invoke("manager:list-plugins"),

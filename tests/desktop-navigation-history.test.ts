@@ -18,13 +18,13 @@ const topicATasksRun1: NavLocation = {
   kind: "topic",
   topicId: "top_a",
   module: "tasks",
-  tasks: { queue: "active", runId: "run_1", docPath: "README.md", detailTab: "report" },
+  tasks: { queue: "active", runId: "run_1", docPath: "README.md", detailTab: "files" },
 };
 const topicATasksRun1Doc: NavLocation = {
   kind: "topic",
   topicId: "top_a",
   module: "tasks",
-  tasks: { queue: "active", runId: "run_1", docPath: "docs/notes.md", detailTab: "report" },
+  tasks: { queue: "active", runId: "run_1", docPath: "docs/notes.md", detailTab: "files" },
 };
 const topicAPluginCatalog: NavLocation = {
   kind: "topic",

@@ -1,7 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { TaskRequests, queueKey, remember } from "../task-requests.js";
 import {
-  BookOpenIcon,
   OutlineIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -13,7 +12,7 @@ import {
   ImageReader, MarkdownReader, PdfReader, prepareMarkdown, resolveDocumentPath, TextReader,
 } from "@dashbear/document-kit";
 import type { TasksSubRoute } from "../navigation-history.js";
-import type { ReportItem, RunTreeNode, TopicRecord } from "../types.js";
+import type { RunFileItem, RunTreeNode, TopicRecord } from "../types.js";
 
 import { topicImageUrl, useTopicImages } from "./TopicMarkdown.js";
 
@@ -60,13 +59,13 @@ function ReportRail({ topicId, children }: { topicId: string; children: [React.R
   }
 
   return (
-    <aside className="db-doc-rail db-report-rail" data-testid="run-right-rail" aria-label="报告导航"
+    <aside className="db-doc-rail db-report-rail" data-testid="run-right-rail" aria-label="文件导航"
       style={{ gridTemplateRows: `minmax(0, ${percent}fr) auto minmax(0, ${100 - percent}fr)` }}>
       {children[0]}
       <div className="db-report-splitter" data-testid="report-splitter" role="separator" tabIndex={0}
-        aria-label="调整报告列表与目录高度" aria-orientation="horizontal"
+        aria-label="调整文件列表与目录高度" aria-orientation="horizontal"
         aria-valuemin={MIN_SPLIT} aria-valuemax={MAX_SPLIT} aria-valuenow={percent}
-        aria-valuetext={`报告列表占 ${percent}%`} title="上下拖动或按 ↑ ↓ 调整高度，双击恢复等分"
+        aria-valuetext={`文件列表占 ${percent}%`} title="上下拖动或按 ↑ ↓ 调整高度，双击恢复等分"
         onPointerDown={e => {
           if (e.button !== 0 || !e.isPrimary || drag.current) return;
           const grip = e.currentTarget;
@@ -102,39 +101,43 @@ function ReportRail({ topicId, children }: { topicId: string; children: [React.R
   );
 }
 
-interface ReportNavProps {
+interface FileNavProps {
   current: string;
   onOpen: (path: string) => void;
 }
 
-function ReportLink({ path, title, depth, current, onOpen }: ReportNavProps & {
+function FileLink({ path, title, depth, current, onOpen }: FileNavProps & {
   path: string; title: string; depth: number;
 }) {
   return (
     <button type="button" className={`db-tree-row ${current === path ? "is-active" : ""}`}
-      aria-current={current === path ? "page" : undefined} title={path} data-run-report={path}
+      aria-current={current === path ? "page" : undefined} title={path} data-run-tree-file={path}
       style={{ paddingLeft: 10 + depth * 16 }} onClick={() => onOpen(path)}>
-      <FileTextIcon size={14} /><span className="db-tree-label">{title}</span>
+      {/\.(md|markdown)$/i.test(path) ? <FileTextIcon size={14} /> : <FileIcon size={14} />}
+      <span className="db-tree-label">{title}</span>
     </button>
   );
 }
 
-interface ReportFolderProps extends ReportNavProps {
+interface FileFolderProps extends FileNavProps {
   runId: string;
   directoryPath: string;
   folder: string;
+  query?: string;
   depth: number;
   token: string;
   visible: boolean;
   requests: TaskRequests;
-  cache: Map<string, ReportItem[]>;
+  cache: Map<string, RunFileItem[]>;
 }
 
-function ReportFolder(props: ReportFolderProps) {
+function FileFolder(props: FileFolderProps) {
   const { runId, directoryPath, folder, depth, current, onOpen, visible, requests, cache, token } = props;
-  const [expanded, setExpanded] = useState(depth === 0 || current.startsWith(folder + "/"));
+  const query = props.query ?? "";
+  const recursive = !!query;
+  const [expanded, setExpanded] = useState(!folder || folder === "docs" || current.startsWith(folder + "/"));
   const [limit, setLimit] = useState(100);
-  const key = JSON.stringify(["reports", runId, directoryPath, folder, token]);
+  const key = JSON.stringify(["files", runId, directoryPath, folder, recursive, token]);
   const [items, setItems] = useState(() => cache.get(key));
   const [error, setError] = useState("");
   useEffect(() => {
@@ -147,7 +150,7 @@ function ReportFolder(props: ReportFolderProps) {
     setItems(cached);
     setError("");
     if (cached) return;
-    void requests.read(key, () => window.dashbear.listRunReports({ runId, directoryPath, folder }))
+    void requests.read(key, () => window.dashbear.listRunFiles({ runId, directoryPath, folder, recursive }))
       .then(list => {
         if (!live) return;
         remember(cache, key, list, 48);
@@ -156,22 +159,26 @@ function ReportFolder(props: ReportFolderProps) {
     return () => { live = false; };
   }, [visible, expanded, key, cache, requests]);
 
-  const active = items?.findIndex(item => item.relativePath === current || current.startsWith(item.relativePath + "/")) ?? -1;
+  const filtered = useMemo(() => query
+    ? items?.filter(item => item.relativePath.toLowerCase().includes(query))
+    : items, [items, query]);
+  const active = filtered?.findIndex(item => item.relativePath === current || current.startsWith(item.relativePath + "/")) ?? -1;
   const count = Math.max(limit, active + 1);
+  const indent = folder ? depth + 1 : depth;
   return <>
-    <button className="db-tree-row" type="button" aria-expanded={expanded} data-report-folder={folder}
+    {folder && <button className="db-tree-row" type="button" aria-expanded={expanded} data-run-folder={folder}
       style={{ paddingLeft: 5 + depth * 16 }} onClick={() => setExpanded(value => !value)}>
       {expanded ? <ChevronDownIcon size={12} /> : <ChevronRightIcon size={12} />}
       <FolderIcon size={14} /><span className="db-tree-label">{folder.split("/").pop()}</span>
-    </button>
-    {expanded && (error || !items?.length
-      ? <div className="db-report-note">{error || (items ? "暂无报告" : "正在读取…")}</div>
+    </button>}
+    {expanded && (error || !filtered?.length
+      ? <div className="db-report-note">{error || (!filtered ? "正在读取…" : query ? "无匹配文件" : "空目录")}</div>
       : <>
-          {items.slice(0, count).map(item => item.directory
-            ? <ReportFolder {...props} key={item.relativePath} folder={item.relativePath} depth={depth + 1} />
-            : <ReportLink key={item.relativePath} path={item.relativePath} title={item.title}
-                depth={depth + 1} current={current} onOpen={onOpen} />)}
-          {items.length > count && <button type="button" className="db-tree-row" onClick={() => setLimit(count + 100)}>加载更多</button>}
+          {filtered.slice(0, count).map(item => item.directory
+            ? <FileFolder {...props} key={item.relativePath} folder={item.relativePath} depth={indent} />
+            : <FileLink key={item.relativePath} path={item.relativePath} title={item.title}
+                depth={indent} current={current} onOpen={onOpen} />)}
+          {filtered.length > count && <button type="button" className="db-tree-row" onClick={() => setLimit(count + 100)}>加载更多</button>}
         </>)}
   </>;
 }
@@ -179,28 +186,7 @@ function ReportFolder(props: ReportFolderProps) {
 interface CachedRunBundle {
   detail: any;
   listedPatchCount?: number;
-  tree?: RunTreeNode[];
-  treeToken?: number;
   docs: Map<string, any>;
-}
-
-function filterTree(nodes: RunTreeNode[], query: string): RunTreeNode[] {
-  const q = query.trim().toLowerCase();
-  if (!q) return nodes;
-  const out: RunTreeNode[] = [];
-  for (const node of nodes) {
-    if (node.type === "file") {
-      if (node.name.toLowerCase().includes(q) || node.relativePath.toLowerCase().includes(q)) {
-        out.push(node);
-      }
-    } else {
-      const kids = filterTree(node.children ?? [], q);
-      if (kids.length > 0 || node.name.toLowerCase().includes(q)) {
-        out.push({ ...node, children: kids });
-      }
-    }
-  }
-  return out;
 }
 
 export const TasksView: React.FC<Props> = ({
@@ -228,15 +214,12 @@ export const TasksView: React.FC<Props> = ({
 
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [detail, setDetail] = useState<any>(null);
-  const reportCache = useRef(new Map<string, ReportItem[]>());
-  const [treeLoading, setTreeLoading] = useState(false);
-  const [runTree, setRunTree] = useState<RunTreeNode[]>([]);
-  const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set(["docs", "artifacts", "evidence", "patches"]));
+  const fileCache = useRef(new Map<string, RunFileItem[]>());
   const [treeQuery, setTreeQuery] = useState("");
   const [loaded, setLoaded] = useState<{ key: string; doc: any } | null>(null);
-  const [selection, setSelection] = useState<{ runId: string; report?: string; files?: string } | null>(null);
+  const [selection, setSelection] = useState<{ runId: string; path: string } | null>(null);
 
-  const [detailTab, setDetailTab] = useState<NonNullable<TasksSubRoute["detailTab"]>>("report");
+  const [detailTab, setDetailTab] = useState<NonNullable<TasksSubRoute["detailTab"]>>("files");
   const [selectedPatchId, setSelectedPatchId] = useState<string | null>(null);
   const [patchContent, setPatchContent] = useState<string>("");
   const [patchLoading, setPatchLoading] = useState(false);
@@ -478,8 +461,7 @@ export const TasksView: React.FC<Props> = ({
 
   const readerDir = visible && detailTab !== "patches" && detail?.run?.id === selectedRunId
     ? detail?.run?.directoryPath : undefined;
-  const paths = selection?.runId === selectedRunId ? selection : null;
-  const docPath = (detailTab === "files" ? paths?.files : paths?.report) ?? "README.md";
+  const docPath = selection?.runId === selectedRunId ? selection.path : "README.md";
   const docKey = JSON.stringify([selectedRunId, docPath]);
   const docObj = loaded?.key === docKey ? loaded.doc : null;
   const docLoading = loaded?.key !== docKey;
@@ -504,34 +486,11 @@ export const TasksView: React.FC<Props> = ({
     return () => { alive = false; };
   }, [readerDir, docKey, selectedVersion, refreshToken, revision]);
 
-  useLayoutEffect(() => {
-    if (!readerDir || !selectedRunId) return;
-    const bundle = runCacheRef.current.get(selectedRunId);
-    if (!bundle) return;
-    let alive = true;
-    if (detailTab === "files") {
-      setRunTree(bundle.tree ?? []);
-      setTreeLoading(!bundle.tree);
-      if (bundle.treeToken === refreshToken) return;
-      void requests.current.read("tree:" + readerDir, () =>
-        window.dashbear.listRunTree({ runId: selectedRunId, directoryPath: readerDir })
-      ).then(tree => {
-        if (!alive) return;
-        bundle.treeToken = refreshToken;
-        bundle.tree = tree;
-        setRunTree(tree);
-      }).catch(error => {
-        if (alive) onToast(String(error), true);
-      }).finally(() => { if (alive) setTreeLoading(false); });
-    }
-    return () => { alive = false; };
-  }, [readerDir, selectedRunId, detailTab, selectedVersion, revision, refreshToken]);
-
-  const openRunFile = (path: string, tab: "report" | "files" = detailTab === "files" ? "files" : "report") => {
+  const openRunFile = (path: string) => {
     if (!selectedRunId) return;
-    setSelection({ ...paths, runId: selectedRunId, [tab]: path });
-    setDetailTab(tab);
-    onNavChange?.({ queue, runId: selectedRunId, docPath: path, detailTab: tab }, "push");
+    setSelection({ runId: selectedRunId, path });
+    setDetailTab("files");
+    onNavChange?.({ queue, runId: selectedRunId, docPath: path, detailTab: "files" }, "push");
   };
 
   // Apply browser-like back/forward navigation requests from the shell
@@ -551,11 +510,7 @@ export const TasksView: React.FC<Props> = ({
     const tab = sub.detailTab ?? detailTab;
     setDetailTab(tab);
     const target = sub.runId === undefined ? selectedRunId : sub.runId;
-    if (target && tab !== "patches" && sub.docPath) {
-      setSelection(prev => ({
-        ...(prev?.runId === target ? prev : {}), runId: target, [tab]: sub.docPath,
-      }));
-    }
+    if (target && sub.docPath) setSelection({ runId: target, path: sub.docPath });
     if (sub.runId !== undefined && sub.runId !== selectedRunId) {
       pendingRunIdRef.current = sub.runId;
       if (!queueChanged) setSelectedRunId(sub.runId);
@@ -598,8 +553,6 @@ export const TasksView: React.FC<Props> = ({
       .catch(error => onToast(String(error), true));
   };
 
-  const visibleTree = useMemo(() => filterTree(runTree, treeQuery), [runTree, treeQuery]);
-
   const handleDocClick = async (e: React.MouseEvent<HTMLDivElement>) => {
     const anchor = (e.target as HTMLElement).closest("a");
     if (!anchor) return;
@@ -616,7 +569,7 @@ export const TasksView: React.FC<Props> = ({
       if (!file) return onToast("文件不在当前课题内或路径无效", true);
       if (!runFolder || !file.startsWith(runFolder + "/")) return onOpenFile(file);
       const target = file.slice(runFolder.length + 1);
-      openRunFile(target, detailTab === "report" && /^(README\.md|docs\/.+\.(md|markdown|pdf))$/i.test(target) ? "report" : "files");
+      openRunFile(target);
     }
   };
 
@@ -837,54 +790,6 @@ export const TasksView: React.FC<Props> = ({
       onToast(error instanceof Error ? error.message : String(error), true);
     }
   };
-
-  const renderTreeNodes = (nodes: RunTreeNode[], depth = 0): React.ReactNode =>
-    nodes.map(node => {
-      if (node.type === "directory") {
-        const isOpen = expandedDirs.has(node.relativePath) || treeQuery.trim().length > 0;
-        return (
-          <div key={node.relativePath}>
-            <button
-              type="button"
-              className="db-tree-row"
-              style={{ paddingLeft: 6 + depth * 14 }}
-              onClick={() => {
-                setExpandedDirs(prev => {
-                  const next = new Set(prev);
-                  if (next.has(node.relativePath)) next.delete(node.relativePath);
-                  else next.add(node.relativePath);
-                  return next;
-                });
-              }}
-            >
-              <span className="db-nav-icon" style={{ width: 13 }}>
-                {isOpen ? <ChevronDownIcon size={12} /> : <ChevronRightIcon size={12} />}
-              </span>
-              <span className="db-nav-icon"><FolderIcon size={14} /></span>
-              <span className="db-tree-label">{node.name}</span>
-            </button>
-            {isOpen && node.children && node.children.length > 0 && renderTreeNodes(node.children, depth + 1)}
-          </div>
-        );
-      }
-
-      const isActive = docPath === node.relativePath;
-      const isMd = node.extension === ".md" || node.extension === ".markdown";
-      return (
-        <button
-          key={node.relativePath}
-          type="button"
-          className={`db-tree-row ${isActive ? "is-active" : ""}`}
-          style={{ paddingLeft: 22 + depth * 14 }}
-          data-run-tree-file={node.relativePath}
-          onClick={() => void openRunFile(node.relativePath)}
-          title={node.relativePath}
-        >
-          <span className="db-nav-icon">{isMd ? <FileTextIcon size={14} /> : <FileIcon size={14} />}</span>
-          <span className="db-tree-label">{node.name}</span>
-        </button>
-      );
-    });
 
   const activeQueueMeta = QUEUES.find(q => q.id === queue);
   const isArchivedRun = detail?.run?.status === "archived" || queue === "archived";
@@ -1156,17 +1061,9 @@ export const TasksView: React.FC<Props> = ({
                     {detail.run.favorite ? "★ 已收藏" : "☆ 收藏"}
                   </button>
                   <div className="db-seg">
-                    <button
-                      type="button"
-                      className={detailTab === "report" ? "is-active" : ""}
-                      data-task-detail-tab="report"
-                      onClick={() => openRunFile(paths?.report ?? "README.md", "report")}
-                    >
-                      任务报告
-                    </button>
                     <button type="button" className={detailTab === "files" ? "is-active" : ""}
-                      data-task-detail-tab="files" onClick={() => openRunFile(paths?.files ?? "README.md", "files")}>
-                      任务文件
+                      data-task-detail-tab="files" onClick={() => openRunFile(docPath)}>
+                      文件
                     </button>
                     <button
                       type="button"
@@ -1211,30 +1108,17 @@ export const TasksView: React.FC<Props> = ({
 
               {detailTab !== "patches" ? (
                 <div className="db-reader-wrap">
-                  {detailTab === "files" && (
-                    <aside className="db-doc-rail" data-testid="run-files-tree">
-                      <div className="db-doc-rail-header">
-                        <input className="db-tree-search" value={treeQuery}
-                          onChange={e => setTreeQuery(e.target.value)} placeholder="筛选文件…" />
-                      </div>
-                      <div className="db-doc-rail-body">
-                        {treeLoading ? "正在读取文件…" : visibleTree.length ? renderTreeNodes(visibleTree) : "无匹配文件"}
-                      </div>
-                    </aside>
-                  )}
-                  <section className="db-run-reader" data-testid={detailTab === "report" ? "run-report-reader" : "run-file-reader"}>
+                  <section className="db-run-reader" data-testid="run-file-reader">
                     <div className="db-reader-path">
                       <span title={detail.run.relativeDirectory + "/" + docPath}>{detail.run.relativeDirectory}/{docPath}</span>
                       {docObj?.kind === "pdf" && (
                         <button className="db-btn sm" type="button" onClick={openExternalFile}>外部打开 PDF</button>
                       )}
-                      {detailTab === "report" && (
-                        <button type="button" className="db-btn db-btn-ghost sm" aria-expanded={reportRailOpen}
-                          data-testid="toggle-report-rail" onClick={() => setReportRailOpen(value => !value)}>
-                          {reportRailOpen ? "收起侧栏" : "展开侧栏"}
-                        </button>
-                      )}
-                      {docPath !== "README.md" && (detailTab === "files" || !reportRailOpen) && (
+                      <button type="button" className="db-btn db-btn-ghost sm" aria-expanded={reportRailOpen}
+                        data-testid="toggle-report-rail" onClick={() => setReportRailOpen(value => !value)}>
+                        {reportRailOpen ? "收起侧栏" : "展开侧栏"}
+                      </button>
+                      {docPath !== "README.md" && (!reportRailOpen || treeQuery.trim()) && (
                         <button className="db-btn db-btn-ghost sm" type="button" onClick={() => openRunFile("README.md")}>
                           返回 README.md
                         </button>
@@ -1260,7 +1144,7 @@ export const TasksView: React.FC<Props> = ({
                           ) : docObj?.kind === "directory-listing" ? (
                             docObj.entries.map((entry: RunTreeNode) => (
                               <button key={entry.relativePath} className="db-tree-row" type="button"
-                                onClick={() => openRunFile(entry.relativePath, "files")}>
+                                onClick={() => openRunFile(entry.relativePath)}>
                                 {entry.name}{entry.type === "directory" ? "/" : ""}
                               </button>
                             ))
@@ -1276,28 +1160,32 @@ export const TasksView: React.FC<Props> = ({
                       </div>
                     )}
                   </section>
-                  {detailTab === "report" && reportRailOpen && (
+                  {reportRailOpen && (
                     <ReportRail key={topic.id} topicId={topic.id}>
                       <section>
-                        <h3 className="db-doc-rail-header"><BookOpenIcon size={15} />切换报告</h3>
-                        <nav className="db-doc-rail-body" aria-label="切换报告" data-testid="run-report-list" key={detail.run.id}>
-                          <ReportLink path="README.md" title="README.md" depth={0} current={docPath} onOpen={openRunFile} />
-                          <ReportFolder folder="docs" depth={0} current={docPath} onOpen={openRunFile}
+                        <div className="db-doc-rail-header">
+                          <FolderIcon size={15} />文件
+                          <input className="db-tree-search" type="search" aria-label="筛选文件" value={treeQuery}
+                            onChange={e => setTreeQuery(e.target.value)} placeholder="筛选文件…" />
+                        </div>
+                        <nav className="db-doc-rail-body" aria-label="任务目录" data-testid="run-files-tree" key={detail.run.id}>
+                          <FileFolder key={treeQuery.trim() ? "search" : "root"} folder="" depth={0}
+                            query={treeQuery.trim().toLowerCase()} current={docObj?.relativePath ?? docPath} onOpen={openRunFile}
                             runId={detail.run.id} directoryPath={detail.run.directoryPath}
                             token={JSON.stringify([refreshToken, selectedVersion, revision])} visible={visible}
-                            cache={reportCache.current} requests={requests.current} />
+                            cache={fileCache.current} requests={requests.current} />
                         </nav>
                       </section>
                       <section>
-                        <h3 className="db-doc-rail-header"><OutlineIcon size={15} />本报告目录</h3>
-                        <nav className="db-doc-rail-body" aria-label="本报告目录" data-testid="run-doc-outline" key={docKey}>
+                        <h3 className="db-doc-rail-header"><OutlineIcon size={15} />文档大纲</h3>
+                        <nav className="db-doc-rail-body" aria-label="文档大纲" data-testid="run-doc-outline" key={docKey}>
                           {toc.length ? toc.map(h => (
                             <button key={h.id} type="button" className={`db-toc-link lvl-${h.level}`} title={h.text}
                               onClick={() => readerRef.current?.querySelector("#" + h.id)?.scrollIntoView({ behavior: "smooth", block: "start" })}>
                               {h.text}
                             </button>
                           )) : <div className="db-report-note">{docLoading ? "正在读取…" : docObj?.kind === "pdf"
-                            ? "请在 PDF 阅读器中查看书签" : "当前报告暂无标题"}</div>}
+                            ? "请在 PDF 阅读器中查看书签" : "当前文件暂无标题"}</div>}
                         </nav>
                       </section>
                     </ReportRail>
@@ -1431,7 +1319,7 @@ export const TasksView: React.FC<Props> = ({
           ) : (
             <div className="db-empty" style={{ marginTop: 64 }}>
               <strong>选择一个任务查看详情</strong>
-              <span>左侧列表展示当前队列中的 Run，点击即可阅读任务报告与文件目录。</span>
+              <span>左侧列表展示当前队列中的 Run，点击即可浏览任务中的文件。</span>
             </div>
           )}
         </div>

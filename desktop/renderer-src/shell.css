@@ -866,7 +866,8 @@
   justify-content: flex-start;
   gap: 8px;
   margin: 0;
-  padding: 10px 14px;
+  height: 40px;
+  padding: 0 14px;
   font-size: 13px;
   font-weight: 600;
   color: var(--db-ink);
@@ -874,6 +875,7 @@
   border-bottom-color: var(--db-border);
 }
 
+.db-report-rail .db-tree-search { flex: 1; min-width: 0; margin: 0; font-weight: 400; }
 .db-report-rail section:last-child { background: var(--db-bg-surface); }
 
 .db-report-splitter {

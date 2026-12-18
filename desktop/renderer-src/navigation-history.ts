@@ -14,7 +14,7 @@ export interface TasksSubRoute {
   queue?: string;
   runId?: string | null;
   docPath?: string;
-  detailTab?: "report" | "files" | "patches";
+  detailTab?: "files" | "patches";
 }
 
 export interface GitSubRoute {

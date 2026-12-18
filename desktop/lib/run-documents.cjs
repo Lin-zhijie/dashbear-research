@@ -59,7 +59,7 @@ function normalizeRelativeInput(relativePath) {
   if (/^[a-zA-Z]:/.test(raw) || raw.startsWith("\\\\") || raw.startsWith("/")) {
     throw new Error("只允许读取当前 Run 目录内的相对路径");
   }
-  const stripped = raw.split("#")[0].split("?")[0].replaceAll("\\", "/").trim();
+  const stripped = raw.replaceAll("\\", "/").trim();
   if (stripped === "" || stripped === ".") return ".";
   return stripped.replace(/^\.\//, "").replace(/\/+$/, "");
 }
@@ -161,7 +161,7 @@ function extractReportIndexLinks(markdown) {
     if (/^(?:[a-z]+:|#)/i.test(target)) continue;
     links.push({
       label,
-      relativePath: target.replace(/^\.\//, "").replaceAll("\\", "/"),
+      relativePath: target.split(/[?#]/, 1)[0].replace(/^\.\//, "").replaceAll("\\", "/"),
     });
   }
   return links;
@@ -271,22 +271,30 @@ async function readTextWithLimit(filePath, maxBytes, source = false) {
   }
 }
 
-// 阅读器单独请求报告索引，不在读取正文、图片或补丁时扫描其他文档。
-async function listRunReports(runDirectory, folder = "docs") {
-  if (typeof folder !== "string" || folder.split("/")[0] !== "docs" ||
-      folder.split("/").some(part => !part || part === "." || part === ".." || part.includes("\\"))) {
-    throw new Error("报告目录必须位于 docs 内");
-  }
-  const directory = await resolveWorkspacePath(runDirectory, folder, "Run");
+// 浏览只读当前一级。仅在筛选时汇总文件路径，不读正文或跟随链接。
+async function listRunFiles(runDirectory, folder = "", recursive = false) {
+  if (typeof folder !== "string" || (folder && folder.split("/").some(
+    part => !part || part === "." || part === ".." || part.includes("\\")
+  ))) throw new Error("无效的 Run 子目录");
+  const directory = await resolveWorkspacePath(runDirectory, folder || ".", "Run");
   if (!directory.isDirectory) return [];
-  const entries = await fs.readdir(directory.absolutePath, { withFileTypes: true });
   const names = new Intl.Collator("zh-CN", { numeric: true });
-  return entries
-    .filter(entry => entry.isDirectory() || (entry.isFile() && /\.(md|markdown|pdf)$/i.test(entry.name)))
-    .map(entry => ({
-      relativePath: folder + "/" + entry.name, title: entry.name, directory: entry.isDirectory(),
-    }))
-    .sort((a, b) => Number(b.directory) - Number(a.directory) || names.compare(a.title, b.title));
+  const items = [];
+  async function visit(dir, prefix) {
+    const entries = await fs.readdir(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory() && !entry.isFile()) continue;
+      const relativePath = prefix + entry.name;
+      if (recursive && entry.isDirectory()) {
+        await visit(path.join(dir, entry.name), relativePath + "/");
+      } else {
+        items.push({ relativePath, title: recursive ? relativePath : entry.name, directory: entry.isDirectory() });
+      }
+    }
+  }
+  await visit(directory.absolutePath, folder ? folder + "/" : "");
+  return items.sort((a, b) => Number(b.relativePath === "README.md") - Number(a.relativePath === "README.md")
+    || Number(b.directory) - Number(a.directory) || names.compare(a.title, b.title));
 }
 
 // 兼容独立文档读取的历史报告发现，不用于管理台侧栏。
@@ -454,50 +462,6 @@ async function previewFile(resolved, discoveredReports) {
   };
 }
 
-const TREE_IGNORED = new Set(["tmp", ".git", "node_modules"]);
-
-async function listRunTree(runDirectory, maxDepth = 4) {
-  const root = path.resolve(runDirectory);
-  const stat = await fs.stat(root).catch(() => undefined);
-  if (!stat || !stat.isDirectory()) return [];
-
-  async function walk(dir, relPrefix, depth) {
-    if (depth > maxDepth) return [];
-    const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
-    const nodes = [];
-    for (const entry of entries) {
-      if (entry.isSymbolicLink()) continue;
-      if (TREE_IGNORED.has(entry.name)) continue;
-      const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
-      if (entry.isDirectory()) {
-        const children = await walk(path.join(dir, entry.name), rel, depth + 1);
-        nodes.push({
-          name: entry.name,
-          relativePath: rel,
-          type: "directory",
-          children,
-        });
-      } else if (entry.isFile()) {
-        nodes.push({
-          name: entry.name,
-          relativePath: rel,
-          type: "file",
-          extension: path.extname(entry.name).toLowerCase(),
-        });
-      }
-    }
-    nodes.sort((a, b) => {
-      if (a.type !== b.type) return a.type === "directory" ? -1 : 1;
-      if (a.name === "README.md") return -1;
-      if (b.name === "README.md") return 1;
-      return a.name.localeCompare(b.name, "zh-CN");
-    });
-    return nodes;
-  }
-
-  return walk(root, "", 0);
-}
-
 // 只读当前一级。隐藏文件、未登记目录与深层目录和普通文件一样可访问。
 async function listTopicFiles(root, relativePath) {
   const directory = await resolveWorkspacePath(root, relativePath);
@@ -575,8 +539,7 @@ module.exports = {
   saveTopicFile,
   readTopicFile,
   resolveWorkspacePath,
-  listRunReports,
-  listRunTree,
+  listRunFiles,
   readRunDocument,
   resolveRunFilePath,
 };

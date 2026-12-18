@@ -32,7 +32,7 @@ export const globalViewTitles = {
 } as const;
 export type GlobalViewId = keyof typeof globalViewTitles;
 
-export interface ReportItem {
+export interface RunFileItem {
   relativePath: string;
   title: string;
   directory: boolean;
@@ -42,8 +42,6 @@ export interface RunTreeNode {
   name: string;
   relativePath: string;
   type: "directory" | "file";
-  extension?: string;
-  children?: RunTreeNode[];
 }
 
 export interface AgentConnection {
@@ -211,9 +209,8 @@ export interface DashBearBridge {
   reversePatch: (request: { runId: string; patchId: string; reason?: string }) => Promise<any>;
   reconcileRuns: (request: any) => Promise<any>;
   getTopicHandoff: (topicId: string) => Promise<any>;
-  listRunReports: (request: { runId: string; directoryPath?: string; folder?: string }) => Promise<ReportItem[]>;
+  listRunFiles: (request: { runId: string; directoryPath?: string; folder?: string; recursive?: boolean }) => Promise<RunFileItem[]>;
   readRunDocument: (request: { runId: string; relativePath?: string; directoryPath?: string }) => Promise<any>;
-  listRunTree: (request: { runId: string; directoryPath?: string }) => Promise<RunTreeNode[]>;
   openRunPath: (request: { runId: string; relativePath?: string; mode?: "open" | "reveal" }) => Promise<any>;
   listPlugins: () => Promise<PluginDescriptor[]>;
   reloadPlugins?: () => Promise<PluginDescriptor[]>;

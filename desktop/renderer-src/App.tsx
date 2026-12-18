@@ -248,7 +248,7 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
     (runId: string) => {
       onUpdateSession({ activeModule: "tasks", focusRunId: runId });
       onNavigateTopicLocation("tasks", {
-        tasks: { runId, docPath: "README.md", detailTab: "report" },
+        tasks: { runId, docPath: "README.md", detailTab: "files" },
       });
     },
     [onUpdateSession, onNavigateTopicLocation],

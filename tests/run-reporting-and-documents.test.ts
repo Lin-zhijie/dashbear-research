@@ -6,11 +6,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import { structuredContent, startTestKernel, type TestKernel } from "./helpers.js";
 
 const require = createRequire(import.meta.url);
-const { readRunDocument, listRunReports, resolveRunFilePath, listTopicFiles, readTopicFile, saveTopicFile } = require("../desktop/lib/run-documents.cjs") as {
+const { readRunDocument, listRunFiles, resolveRunFilePath, listTopicFiles, readTopicFile, saveTopicFile } = require("../desktop/lib/run-documents.cjs") as {
   listTopicFiles: (root: string, relativePath: string) => Promise<Array<{ name: string; directory: boolean }>>;
   saveTopicFile: (root: string, request: { relativePath: string; content: string; expectedHash: unknown }) => Promise<{ hash: string }>;
   readTopicFile: (root: string, relativePath: string, options?: { forceText?: boolean; full?: boolean }) => Promise<Record<string, unknown>>;
-  listRunReports: (runDir: string, folder?: string) => Promise<Array<{ relativePath: string; directory: boolean }>>;
+  listRunFiles: (runDir: string, folder?: string, recursive?: boolean) => Promise<Array<{ relativePath: string; directory: boolean }>>;
   readRunDocument: (runDir: string, relativePath?: string, includeReports?: boolean) => Promise<Record<string, unknown>>;
   resolveRunFilePath: (runDir: string, relativePath?: string) => Promise<Record<string, unknown>>;
 };
@@ -100,11 +100,13 @@ describe("任务报告（README 化）与第四层 reportingGuidance 即时引�
     expect(guidance.recommendedSections).toEqual(
       expect.arrayContaining(["背景与前因", "目标", "范围", "方案与推进", "结果", "报告索引", "一级资产"]),
     );
+    expect(guidance.taskReportResponsibilities.join("\n")).toContain("「文件」页");
     expect(guidance.taskReportResponsibilities.join("\n")).toContain("前因后果");
     expect(guidance.taskReportResponsibilities.join("\n")).toContain("报告索引");
     expect(guidance.taskReportResponsibilities.join("\n")).toContain("一级资产");
     expect(guidance.taskReportResponsibilities.join("\n")).toContain("对人阅读引导");
     expect(guidance.structuredAnnotationResponsibilities.join("\n")).toContain("research_update_run_progress");
+    expect(guidance.structuredAnnotationResponsibilities.join("\n")).toContain("progress.json");
     expect(guidance.updateProgressTemplate?.tool).toBe("research_update_run_progress");
     expect(guidance.updateProgressTemplate?.arguments.runId).toBe(created.run.id);
     expect(guidance.updateProgressTemplate?.arguments).not.toHaveProperty("status");
@@ -185,7 +187,7 @@ describe("任务报告（README 化）与第四层 reportingGuidance 即时引�
     expect(detailAfter.readmes.some(item => item.path.replaceAll("\\", "/").includes("/tmp/"))).toBe(false);
     expect(detailAfter.summary.attentionReasons).not.toContain("README_OR_INDEX_DRIFT");
 
-    // 5. 管理台 UI 遵循「正常即安静」：不渲染易变「待补全」徽章与横幅，也不用泛化「异常」污染结构化标注页签
+    // 5. 管理台 UI 遵循「正常即安静」：不渲染易变「待补全」徽章与横幅，也不在任务详情标签上显示笼统的「异常」
     const appJs = await fs.readFile(path.resolve("desktop/renderer-src/views/TasksView.tsx"), "utf8");
     expect(appJs).not.toContain("待补全");
     expect(appJs).not.toContain("run-doc-pending-banner");
@@ -396,12 +398,23 @@ describe("管理台 Run 文档安全读取模块（desktop/lib/run-documents.cjs
     await fs.mkdir(path.join(runDir, "docs/专题"));
     await fs.writeFile(path.join(runDir, "docs/专题/说明.markdown"), "嵌套报告");
     await fs.writeFile(path.join(runDir, "docs/internal.json"), "{}");
-    expect((await listRunReports(runDir)).map(item => item.relativePath).sort())
-      .toEqual(["docs/README.md", "docs/plan.md", "docs/report.md", "docs/专题", "docs/图 表.PDF"]);
-    expect(await listRunReports(runDir, "docs/专题")).toEqual([
+    const rootFiles = (await listRunFiles(runDir)).map(item => item.relativePath);
+    expect(rootFiles[0]).toBe("README.md");
+    expect(rootFiles).toEqual(expect.arrayContaining(["docs", "other.md", "evidence"]));
+    expect(rootFiles).not.toContain("docs/internal.json");
+    expect((await listRunFiles(runDir, "docs")).map(item => item.relativePath).sort())
+      .toEqual(["docs/README.md", "docs/internal.json", "docs/plan.md", "docs/report.md", "docs/专题", "docs/图 表.PDF"]);
+    expect(await listRunFiles(runDir, "docs/专题")).toEqual([
       { relativePath: "docs/专题/说明.markdown", title: "说明.markdown", directory: false },
     ]);
-    await expect(listRunReports(runDir, "docs/../evidence")).rejects.toThrow(/docs/);
+    const deep = "artifacts/一/二/三/四/五";
+    await fs.mkdir(path.join(runDir, deep), { recursive: true });
+    await fs.writeFile(path.join(runDir, deep, "数据 #1.csv"), "a,b");
+    expect(await listRunFiles(runDir, deep)).toMatchObject([{ relativePath: deep + "/数据 #1.csv" }]);
+    expect(await readRunDocument(runDir, deep + "/数据 #1.csv", false)).toMatchObject({ content: "a,b" });
+    expect((await listRunFiles(runDir, "", true)).map(item => item.relativePath))
+      .toEqual(expect.arrayContaining([deep + "/数据 #1.csv", "docs/internal.json", "other.md"]));
+    await expect(listRunFiles(runDir, "../outside")).rejects.toThrow(/Run/);
     expect((await readRunDocument(runDir, "README.md", false)).discoveredReports).toEqual([]);
 
     // 2. 点击有 README 的目录自动解析为 <dir>/README.md

@@ -32,8 +32,7 @@ const {
   saveTopicFile,
   readTopicFile,
   resolveWorkspacePath,
-  listRunReports,
-  listRunTree,
+  listRunFiles,
   readRunDocument,
   resolveRunFilePath,
 } = require("./lib/run-documents.cjs");
@@ -916,12 +915,10 @@ function registerIpc() {
     const input = plainObject(request, "Run 文档读取参数无效");
     return readRunDocument(await runDirectory(input), input.relativePath, false);
   });
-  ipcMain.handle("manager:list-run-reports", async (_event, request) => {
-    const input = plainObject(request, "Run 报告列表参数无效");
-    return listRunReports(await runDirectory(input), input.folder);
+  ipcMain.handle("manager:list-run-files", async (_event, request) => {
+    const input = plainObject(request, "Run 文件列表参数无效");
+    return listRunFiles(await runDirectory(input), input.folder, input.recursive === true);
   });
-  ipcMain.handle("manager:list-run-tree", async (_event, request) =>
-    listRunTree(await runDirectory(plainObject(request, "Run 文件树读取参数无效"))));
 
   // 只接受课题 ID 和相对路径。合并同一课题并发读取时的目录查询。
   const pendingRoots = new Map();

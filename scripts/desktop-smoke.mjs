@@ -170,18 +170,18 @@ const assertions = [
     && !state?.designAudit?.navModules?.includes("archive"),
   ],
   [
-    "新开概览、课题文件、Patch 首屏计数、报告与文件隔离、双区侧栏拖动与恢复、滚动恢复、PDF 和已归档队列",
+    "新开概览、课题文件、Patch 首屏计数、文件统一阅读与筛选、双区侧栏拖动与恢复、滚动恢复、PDF 和已归档队列",
     state?.tasksUi?.rows >= 1
     && state?.tasksUi?.hasFilesTree === true
     && state?.tasksUi?.subDocLoaded === true
     && state?.tasksUi?.outlineCount >= 2
     && state?.tasksUi?.hasArchivedTab === true
     && state?.tasksUi?.startsOnOverview === true
-    && state?.tasksUi?.isolated === true
+    && state?.tasksUi?.unified && state.tasksUi.filtered && state.tasksUi.slowRead
     && state.tasksUi.initialPatchLabel === "Patch 0"
     && state?.tasksUi?.folded === true
     && state.tasksUi.resized && state.tasksUi.remembered && state.tasksUi.keyboard && state.tasksUi.reset && state.tasksUi.separateScroll
-    && state.tasksUi.fixed && state.tasksUi.scoped && state.tasksUi.switched && state.tasksUi.pdfRail
+    && state.tasksUi.fixed && state.tasksUi.allFiles && state.tasksUi.switched && state.tasksUi.pdfRail
     && state?.tasksUi?.scrollIsolated === true
     && state?.tasksUi?.pdfLoaded === true
     && state?.filesUi?.includesHidden && state.filesUi.csv && state.filesUi.pdfLoaded

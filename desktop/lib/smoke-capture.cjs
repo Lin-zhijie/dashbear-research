@@ -995,6 +995,9 @@ async function runDesktopSmoke({
     await fs.appendFile(path.join(runA.run.directoryPath, "docs/design-notes.md"), "\n\n[预览 PDF](示例.pdf)\n\n" + "长报告正文。\n\n".repeat(100));
     await fs.writeFile(path.join(runA.run.directoryPath, "docs/示例.pdf"), MINI_PDF);
     await fs.writeFile(path.join(runA.run.directoryPath, "other.md"), "# 其他文件");
+    await fs.mkdir(path.join(runA.run.directoryPath, "evidence"), { recursive: true });
+    await Promise.all(Array.from({ length: 120 }, (_, i) =>
+      fs.writeFile(path.join(runA.run.directoryPath, "evidence", "result-" + i + ".txt"), String(i))));
     if (process.env.DASHBEAR_SMOKE_DOCUMENT_KIT) {
       const docs = path.join(runA.run.directoryPath, "docs");
       await fs.copyFile(path.join(rootA, "bear.png"), path.join(docs, "plot.png"));
@@ -1059,7 +1062,7 @@ async function runDesktopSmoke({
       const sideStyle = getComputedStyle(document.querySelector('[data-testid="sidebar"]'));
       const globalNavs = [...document.querySelectorAll('[data-nav-global]')].map(el => el.dataset.navGlobal);
       const navModules = [...document.querySelectorAll('[data-nav-module]')].map(el => el.dataset.navModule);
-      const prose = document.querySelector('[data-testid="run-report-reader"] .db-prose');
+      const prose = document.querySelector('[data-testid="run-file-reader"] .db-prose');
       return {
         mainBgColor: mainStyle.backgroundColor,
         sidebarBgColor: sideStyle.backgroundColor,
@@ -1091,7 +1094,17 @@ async function runDesktopSmoke({
     await sleep(120);
     await capture(mainWindow, smokeScreenshot, "-resized");
 
-    // 先读长报告，验证独立滚动位置，再进入文件页并检查 PDF。
+    // 在同一阅读页切换报告、普通文件和 PDF。故意延迟 other.md，验证旧响应不会覆盖 JSON。
+    const { readRunDocument } = require("./run-documents.cjs");
+    let slowRead = false;
+    mainWindow.webContents.ipc.handle("manager:read-run-document", async (_, input) => {
+      if (input.runId !== runA.run.id) throw Error("Unexpected task");
+      if (input.relativePath === "other.md") {
+        slowRead = true;
+        await sleep(200);
+      }
+      return readRunDocument(runA.run.directoryPath, input.relativePath, false);
+    });
     const tasksUi = await mainWindow.webContents.executeJavaScript(`(async () => {
       const slot = document.querySelector('[data-topic-slot="${topicA.topic.id}"]');
       const find = selector => slot.querySelector(selector);
@@ -1101,15 +1114,16 @@ async function runDesktopSmoke({
         return find(selector);
       };
       const paint = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-      const isolated = !find('[data-testid=run-files-tree]') && !find('[data-task-detail-tab=annotations]');
+      const unified = !find('[data-task-detail-tab=report]') && find('[data-task-detail-tab=files].is-active')?.textContent.trim() === '文件'
+        && slot.querySelectorAll('[data-task-detail-tab]').length === 2;
       const initialPatchLabel = find('[data-task-detail-tab=patches]')?.textContent.trim();
-      const reader = () => find('[data-testid=run-report-reader] .db-reader-main');
+      const reader = () => find('[data-testid=run-file-reader] .db-reader-main');
       reader().scrollTop = 420;
       await paint();
       const grip = () => find('[data-testid=report-splitter]');
       const ratio = () => Number(grip().getAttribute('aria-valuenow'));
       const dragged = ratio();
-      const resized = dragged < 50 && dragged >= 20 && find('[data-testid=run-report-list]').clientHeight <
+      const resized = dragged < 50 && dragged >= 20 && find('[data-testid=run-files-tree]').clientHeight <
         find('[data-testid=run-doc-outline]').clientHeight;
       find('[data-testid=toggle-report-rail]').click();
       await paint();
@@ -1123,7 +1137,7 @@ async function runDesktopSmoke({
       await paint();
       const reset = ratio() === 50;
       const rail = find('[data-testid=run-right-rail]');
-      const list = find('[data-testid=run-report-list]');
+      const list = find('[data-testid=run-files-tree]');
       const outline = find('[data-testid=run-doc-outline]');
       const fixed = rail.getBoundingClientRect().left >= reader().getBoundingClientRect().right - 1 &&
         list.getBoundingClientRect().bottom <= outline.getBoundingClientRect().top &&
@@ -1138,10 +1152,10 @@ async function runDesktopSmoke({
       const positions = { scale: devicePixelRatio, list: list.scrollTop, outline: outline.scrollTop, report: reader().scrollTop };
       const separateScroll = near(positions.list, 20) && near(positions.outline, 45) && near(positions.report, 420);
       rail.style.removeProperty('height');
-      const scoped = !find('[data-run-report="other.md"]') && !find('[data-run-report="contract.json"]');
-      (await wait('[data-report-folder="docs/专题"]')).click();
-      await wait('[data-run-report="docs/专题/验收.md"]');
-      (await wait('[data-run-report="docs/design-notes.md"]')).click();
+      const allFiles = !!find('[data-run-tree-file="other.md"]') && !!find('[data-run-tree-file="contract.json"]');
+      (await wait('[data-run-folder="docs/专题"]')).click();
+      await wait('[data-run-tree-file="docs/专题/验收.md"]');
+      (await wait('[data-run-tree-file="docs/design-notes.md"]')).click();
       await wait('[data-rel-href="示例.pdf"]');
       const subDocLoaded = reader().textContent.includes('任务文件树与文档大纲清晰隔离');
       const atTop = reader().scrollTop === 0;
@@ -1149,34 +1163,52 @@ async function runDesktopSmoke({
       await paint();
       const outlineCount = slot.querySelectorAll('[data-testid=run-doc-outline] button').length;
       const switched = find('[data-testid=run-doc-outline]').textContent.includes('隔离方案') &&
-        !!find('[data-run-report="docs/design-notes.md"][aria-current=page]');
+        !!find('[data-run-tree-file="docs/design-notes.md"][aria-current=page]');
       find('[data-testid=toggle-report-rail]').click();
       await paint();
       const folded = !find('[data-testid=run-right-rail]');
       find('[data-testid=toggle-report-rail]').click();
-      (await wait('[data-run-report="README.md"]')).click();
+      (await wait('[data-run-tree-file="README.md"]')).click();
       await wait('[data-rel-href="docs/design-notes.md"]');
       positions.restored = reader().scrollTop;
       const restored = near(positions.restored, 420);
-      find('[data-task-detail-tab=files]').click();
+      const filter = find('[aria-label="筛选文件"]');
+      const search = value => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(filter, value);
+        filter.dispatchEvent(new Event("input", { bubbles: true }));
+      };
+      search("专题/验收");
+      await wait('[data-run-tree-file="docs/专题/验收.md"]');
+      const filtered = !find('[data-run-tree-file="contract.json"]');
+      search("");
+      (await wait('[data-run-tree-file="other.md"]')).click();
+      await paint();
       (await wait('[data-run-tree-file="contract.json"]')).click();
       await wait('[data-testid=run-file-reader] pre');
-      const hasFilesTree = Boolean(find('[data-testid=run-files-tree]'));
-      find('[data-task-detail-tab=report]').click();
+      await new Promise(r => setTimeout(r, 250));
+      const hasFilesTree = !!find('[data-testid=run-right-rail] [data-run-tree-file="contract.json"][aria-current=page]')
+        && !!find('[data-testid=run-file-reader] pre') && !find('[data-testid=run-doc-outline] button');
+      find('[data-task-detail-tab=patches]').click();
+      await wait('[data-testid=run-patches-pane]');
+      find('[data-task-detail-tab=files]').click();
+      await wait('[data-testid=run-file-reader] pre');
+      (await wait('[data-run-tree-file="README.md"]')).click();
       (await wait('[data-rel-href="docs/design-notes.md"]')).click();
       const link = await wait('[data-rel-href="示例.pdf"]');
       positions.subDoc = reader().scrollTop;
       const scrollIsolated = atTop && restored && near(positions.subDoc, 210);
       link.click();
       const pdf = await wait('.db-run-pdf[data-pdf-src]');
-      const pdfRail = !!find('[data-run-report="README.md"]') && !find('[data-testid=run-doc-outline] button');
+      const pdfRail = !!find('[data-run-tree-file="README.md"]') && !find('[data-testid=run-doc-outline] button');
       return {
         rows: slot.querySelectorAll('[data-run-row]').length, initialPatchLabel,
         dragged, resized, remembered, keyboard, reset, separateScroll, positions,
-        isolated, fixed, scoped, switched, pdfRail, folded, hasFilesTree, subDocLoaded, outlineCount, scrollIsolated,
+        unified, fixed, allFiles, filtered, switched, pdfRail, folded, hasFilesTree, subDocLoaded, outlineCount, scrollIsolated,
         hasArchivedTab: Boolean(find('[data-queue-tab=archived]')), pdf: pdf.dataset.pdfSrc,
       };
     })()`);
+    mainWindow.webContents.ipc.removeHandler("manager:read-run-document");
+    tasksUi.slowRead = slowRead;
     tasksUi.startsOnOverview = startsOnOverview;
     const pdf = await net.fetch(tasksUi.pdf);
     tasksUi.pdfLoaded = pdf.ok && pdf.headers.get("Content-Type") === "application/pdf"
@@ -2051,15 +2083,15 @@ async function runDesktopSmoke({
           return null;
         };
         document.querySelector('[data-nav-module=tasks]')?.click();
-        (await wait('[data-task-detail-tab=report]'))?.click();
-        if (!document.querySelector('[data-run-report="docs/cross.md"]')) {
-          const folder = await wait('[data-report-folder="docs"]');
+        (await wait('[data-task-detail-tab=files]'))?.click();
+        if (!document.querySelector('[data-run-tree-file="docs/cross.md"]')) {
+          const folder = await wait('[data-run-folder="docs"]');
           if (folder?.getAttribute("aria-expanded") === "false") folder.click();
         }
-        (await wait('[data-run-report="docs/cross.md"]'))?.click();
-        const picture = await wait('[data-testid=run-report-reader] img[alt="课题内图片"]');
+        (await wait('[data-run-tree-file="docs/cross.md"]'))?.click();
+        const picture = await wait('[data-testid=run-file-reader] img[alt="课题内图片"]');
         if (!picture) return false;
-        document.querySelector('[data-testid=run-report-reader] a[data-rel-href]')?.click();
+        document.querySelector('[data-testid=run-file-reader] a[data-rel-href]')?.click();
         const image = await wait('[data-testid=topic-file-preview] img[alt="bear.png"]');
         return !!image && picture.naturalWidth > 0;
       })()`);
