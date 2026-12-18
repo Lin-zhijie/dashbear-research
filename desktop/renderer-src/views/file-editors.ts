@@ -16,6 +16,7 @@ export interface EditorTab {
   scrollTop?: number;
   scrollLeft?: number;
   previewTop?: number;
+  pdfPage?: number;
 }
 
 export const dirty = (tab: EditorTab) => !!tab.doc?.hash && tab.doc.content !== tab.text;
@@ -26,6 +27,8 @@ export class FileEditors {
   tabs: EditorTab[] = [];
   expanded = new Set<string>([""]);
   width = 268;
+  treeFilter = "";
+  treeOpen = true;
   private listeners = new Set<() => void>();
   private version = 0;
 
@@ -118,6 +121,61 @@ export class FileEditors {
   }
 }
 
+// The read-only session group has its own tabs and tree, never the topic editor's drafts.
+export class SessionFiles extends FileEditors {
+  shown = false;
+  tree = true;
+  path = "";
+  panelPercent = 54;
+  constructor() {
+    super();
+    this.width = 212;
+  }
+  // Keep positions and tabs when leaving a session, without retaining file bodies in every session.
+  retainContent() {
+    recent.delete(this);
+    recent.add(this);
+    if (recent.size <= 6) return;
+    const oldest = recent.values().next().value!;
+    recent.delete(oldest);
+    // Replace the tab objects so late reads fail the identity check in read().
+    oldest.tabs = oldest.tabs.map(({doc, loading, ...tab}) => ({...tab, text: ""}));
+  }
+  toggle() {
+    this.shown = !this.shown;
+    this.changed();
+  }
+  navigate(path: string) {
+    this.path = path;
+    if (!path) this.tree = true;
+    this.changed();
+  }
+}
+const recent = new Set<SessionFiles>();
+const sessionGroups = new Map<string, Map<string, SessionFiles>>();
+export function sessionFilesFor(topic: string, session: string) {
+  let groups = sessionGroups.get(topic);
+  if (!groups) sessionGroups.set(topic, groups = new Map());
+  let group = groups.get(session);
+  if (!group) groups.set(session, group = new SessionFiles());
+  return group;
+}
+export function moveSessionFiles(topic: string, from: string, to: string) {
+  const groups = sessionGroups.get(topic);
+  const files = groups?.get(from);
+  if (groups && files && !groups.has(to)) {
+    groups.set(to, files);
+    groups.delete(from);
+  }
+}
+export function pruneSessionFiles(topic: string, live: Set<string>) {
+  const groups = sessionGroups.get(topic);
+  if (groups) for (const [key, files] of groups) if (!live.has(key)) {
+    recent.delete(files);
+    groups.delete(key);
+  }
+}
+
 const workspaces = new Map<string, FileEditors>();
 export function editorsFor(topicId: string) {
   if (!workspaces.has(topicId)) workspaces.set(topicId, new FileEditors());
@@ -133,7 +191,11 @@ export function canCloseEditors(topicId: string) {
   return !changed.length || window.confirm("关闭课题将丢弃以下文件的未保存更改，确定继续吗？\n" +
     changed.map(tab => tab.path).join("\n"));
 }
-export function forgetEditors(topicId: string) { workspaces.delete(topicId); }
+export function forgetEditors(topicId: string) {
+  workspaces.delete(topicId);
+  pruneSessionFiles(topicId, new Set());
+  sessionGroups.delete(topicId);
+}
 
 if (typeof window !== "undefined") window.addEventListener("beforeunload", event => {
   if ([...workspaces.values()].some(group => group.tabs.some(tab => tab.saving || dirty(tab)))) {

@@ -1,12 +1,13 @@
 const path = require("node:path");
 const { createHost } = require("./herdr.cjs");
 const { makeTools } = require("./workbench-tools.cjs");
-const { makeProviders } = require("./workbench-providers.cjs");
+const { makeProviders, sessionRoute } = require("./workbench-providers.cjs");
 
 function registerWorkbench({ app, ipcMain, safeStorage }, window, lookup) {
   const dir = path.join(app.getPath("userData"), "workbench");
   const tools = makeTools(dir),
     providers = makeProviders(dir, safeStorage);
+  const catalogs = new Map();
   const hosts = new Map(),
     streams = new Map();
   function valid(event) {
@@ -42,10 +43,11 @@ function registerWorkbench({ app, ipcMain, safeStorage }, window, lookup) {
     if (op === "provider") return providers(d.action, d);
     const key = d.topic;
     let entry = hosts.get(key);
-    if (!entry || op === "create" || op === "list" || op === "close") {
-      const topic = await lookup(key);
-      const all = await tools.list();
+    if (!entry || op === "create" || op === "catalog" || op === "resume" || op === "list" || op === "rename" || op === "close") {
+      const [topic, all] = await Promise.all([lookup(key), tools.list()]);
+      entry = hosts.get(key);
       const bin = all.find((t) => t.id === "herdr")?.selected;
+      if (!bin && op === "create") return { need: "herdr" };
       if (!bin) throw Error("内置会话需要 Herdr，请前往「AI 工具管理」的「会话运行环境」安装。");
       const codexVersion = all.find((t) => t.id === "codex")?.version;
       if (
@@ -63,27 +65,58 @@ function registerWorkbench({ app, ipcMain, safeStorage }, window, lookup) {
         if (hosts.size >= 24) hosts.delete(hosts.keys().next().value);
         hosts.set(key, entry);
       }
+      if (op === "rename") return entry.host.rename(d.id, d.label, d.title, all.find(t => t.id === "codex")?.selected);
+      if (op === "catalog") {
+        const tool = all.find(t=>t.id === "codex");
+        if (!tool?.selected) return [];
+        const signature = JSON.stringify([key, tool.selected, tool.version, topic.workspaceRoot]);
+        const cached = catalogs.get(signature);
+        if (cached && cached.until > Date.now()) return cached.models;
+        const models = require("./session-title.cjs").codexModels(tool.selected,topic.workspaceRoot);
+        if (catalogs.size >= 8) catalogs.delete(catalogs.keys().next().value);
+        catalogs.set(signature,{ models, until:Date.now()+60000 });
+        return models;
+      }
+      if (op === "resume") {
+        const agent = all.find(t => t.id === d.kind)?.selected;
+        if (!agent || d.kind === "herdr") throw Error("未检测到所选 CLI");
+        if (d.consent !== true) throw Error("请确认恢复目标");
+        let route = [];
+        if (["codex", "claude"].includes(d.kind)) {
+          const profiles = ["current", "official"].includes(d.provider) ? [] : (await providers("list", {})).items;
+          route = await sessionRoute(dir, d.kind, profiles, d.provider, d.model);
+        }
+        return entry.host.resume(d, agent, route, () => valid(event) && hosts.get(key) === entry);
+      }
       if (op === "create") {
         const agent = all.find((t) => t.id === d.kind)?.selected;
-        if (!agent && d.kind !== "shell") throw Error("未检测到所选 CLI");
-        return entry.host.create(d.kind, agent);
+        if (!agent && d.kind !== "shell") return { need: d.kind };
+        return entry.host.create(d.kind, agent, undefined, (session) => {
+          try {
+            if (typeof d.token === "string" && valid(event) && hosts.get(key) === entry)
+              event.sender.send("desk:session-opened", d.token, session);
+          } catch { /* A closed renderer must not interrupt an already created pane. */ }
+        });
       }
     }
     const host = entry.host;
+    if (op === "predecessors") return host.predecessors(d.ids);
+    if (op === "recovery") return host.recovery(d.id, d.label);
     if (op === "list") return host.list();
     if (op === "view") return host.view(d.id);
-    if (op === "history") return host.history(d.id);
-    if (op === "send" || op === "decideTool" || op === "permission" || op === "restartCodex") {
+    if (op === "history") return host.history(d.id, d.cursor);
+    if (op === "modelMenu" || op === "send" || op === "decideTool" || op === "permission" || op === "restartCodex") {
       const canSubmit = () =>
         valid(event) &&
         hosts.get(key) === entry &&
         ![...streams.values()].some((stream) => stream.topic === key && stream.id === d.id);
+      if (op === "modelMenu") return host.modelMenu(d.id, d.label, canSubmit);
       if (op === "permission") return host.permission(d.id, d.mode, d.expected, canSubmit);
       if (op === "restartCodex") {
         tools.refresh();
         return host.restartCodex(d.id, d.stamp, d.automatic === true, canSubmit);
       }
-      if (op === "send") return host.send(d.id, d.text, d.stamp, d.index, canSubmit, d.label);
+      if (op === "send") return host.send(d.id, d.text, d.stamp, d.index, canSubmit, d.label, d.confirmed === true);
       return host.decideTool(d.id, d.stamp, d.decision, canSubmit);
     }
     if (op === "close") return host.close(d.id, d.label);

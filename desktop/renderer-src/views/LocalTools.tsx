@@ -13,6 +13,9 @@ const names: Record<string, string> = {
   herdr: "Herdr",
   gemini: "Gemini CLI",
   opencode: "OpenCode",
+  copilot: "GitHub Copilot",
+  kimi: "Kimi Code",
+  qwen: "Qwen Code",
 };
 export const toolName = (id: string) => names[id] || id;
 export const message = (e: unknown) =>

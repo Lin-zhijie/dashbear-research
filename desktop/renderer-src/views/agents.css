@@ -15,7 +15,7 @@
 .ag-list > p { padding-block: 26px; font-size: 13px; text-align: center; color: var(--db-ink-muted); }
 .ag-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; padding: 12px 0; border-top: 1px solid var(--db-border-subtle); column-gap: 16px; }
 .ag-row summary { cursor: pointer; list-style: none; min-height: 28px; font-size: 13px; }
-.ag-row summary strong { font-weight: 550; }
+.ag-row summary strong { font-weight: inherit; }
 .ag-row summary svg { color: var(--db-ink-muted); }
 .ag-row details[open] svg { transform: rotate(90deg); }
 .ag-row summary:hover { color: var(--db-accent); }

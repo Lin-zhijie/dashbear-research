@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acceptSelection, composeMessage, identity, resolveLeader, type Note } from "../desktop/renderer-src/leader/model.js";
+import { acceptSelection, composeMessage, parseAnnotations, identity, resolveLeader, type Note } from "../desktop/renderer-src/leader/model.js";
 import { Shelf } from "../desktop/renderer-src/leader/store.js";
 
 const a = {id:"1", label:"first", title:"会话一", kind:"codex", status:"idle", archived:false};
@@ -26,6 +26,18 @@ describe("课题 Leader", () => {
     expect(text).toContain("docs/报告.md · 讨论");
     expect(text).toContain("我的批注：解释图表");
     expect(text.endsWith("总结")).toBe(true);
+  });
+  it("已发批注按数量折叠，保留多段评论、引用和补充消息，非完整信封原样显示", () => {
+    const batch = [note,{...note,comment:"首段\n\n第二段"}];
+    const text = composeMessage("再看图 1\n\n比较两组",batch);
+    const result = parseAnnotations(text.replace(/\n/g,"\r\n"));
+    expect(result?.notes).toHaveLength(2);
+    expect(result?.notes[0]?.quote).toBe(note.quote);
+    expect(result?.notes[1]?.comment).toBe("首段\n\n第二段");
+    expect(result?.body).toBe("再看图 1\n\n比较两组");
+    expect(parseAnnotations(composeMessage("",[note]))?.body).toBe("");
+    expect(parseAnnotations(text.split("> ")[0]!)).toBeUndefined();
+    expect(parseAnnotations("## 批注 1\n\n正文")).toBeUndefined();
   });
   it("拒绝跨根路径、空选区和无效坐标", () => {
     const selection = {quote:"正文",x:1,y:2,path:"literature/papers/a/paper.pdf",page:3};

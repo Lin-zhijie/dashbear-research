@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import "@dashbear/ui-tokens/tokens.css";
 import "@dashbear/ui-tokens/base.css";
 import "./shell.css";
+import "./workspace.css";
 import { App } from "./App.js";
 
 const rootEl = document.getElementById("root");

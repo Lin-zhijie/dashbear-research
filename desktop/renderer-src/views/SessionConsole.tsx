@@ -8,6 +8,7 @@ type Props = {
   id: string;
   kind: string;
   configure: () => void;
+  showChat: () => void;
 };
 
 // Keep the lazy chunk independent of the app entry. A UI rebuild can replace
@@ -50,11 +51,13 @@ function Console({
   id,
   kind,
   configure,
+  showChat,
   runtime: { Terminal, FitAddon, trackRows },
 }: Props & { runtime: typeof import("./terminal-runtime.js") }) {
   const [issue, setIssue] = useState<ReturnType<typeof terminalIssue>>();
   const el = useRef<HTMLDivElement>(null);
   const [error, setError] = useState("");
+  const [ratePrompt, setRatePrompt] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     const node = el.current!;
@@ -144,7 +147,15 @@ function Console({
           for (let i = Math.max(0, term.rows - 40); i < term.rows; i++) {
             rows.push(buf.getLine(buf.baseY + i)?.translateToString(true) ?? "");
           }
-          const next = terminalIssue(rows.join("\n"));
+          const text = rows.join("\n");
+          // A navigation hint only. The chat adapter checks the current pane
+          // again before it displays or submits any choice.
+          const next = terminalIssue(text);
+          if (kind === "codex") {
+            const tail = text.slice(text.lastIndexOf("Approaching rate limits"));
+            setRatePrompt(/Switch to [\w.-]+ for lower credit usage\?/.test(tail) &&
+              /Keep current model/.test(tail) && /enter\s+select\s+·\s+esc\s+back\s*$/i.test(tail));
+          }
           setIssue((old) => (old?.title === next?.title && old?.retry === next?.retry ? old : next));
         }, 300);
       });
@@ -207,6 +218,12 @@ function Console({
           >
             重连
           </button>
+        </div>
+      )}
+      {ratePrompt && !error && (
+        <div className="wb-rate-hint">
+          <span>即将达到用量上限</span>
+          <button type="button" className="db-btn" onClick={showChat}>在聊天中选择模型</button>
         </div>
       )}
       <div className="wb-console" ref={el} />

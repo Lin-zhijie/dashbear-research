@@ -446,43 +446,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Sidebar Bottom Footer (MiniMax compact footer bar) */
-.db-sidebar-footer {
-  height: 44px;
-  padding: 0 10px;
-  border-top: 1px solid var(--db-border-subtle);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-.db-footer-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 4px 8px;
-  border-radius: 7px;
-  border: none;
-  background: transparent;
-  color: var(--db-ink-secondary);
-  font-size: 12px;
-  cursor: pointer;
-  min-width: 0;
-}
-
-.db-footer-status:hover {
-  background: var(--db-bg-hover);
-  color: var(--db-ink);
-}
-
-.db-footer-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-}
-
 /* ===== Main Content Canvas (Pure White in Light Mode) ===== */
 .db-main {
   flex: 1;

@@ -6,11 +6,13 @@ export function AgentAlert({
   kind,
   issue,
   configure,
+  resume,
   terminal,
 }: {
   kind: string;
   issue: NonNullable<ReturnType<typeof agentIssue>>;
   configure: () => void;
+  resume?: () => void;
   terminal?: () => void;
 }) {
   return (
@@ -39,7 +41,8 @@ export function AgentAlert({
             查看终端
           </button>
         )}
-        <button className="db-btn primary" onClick={configure}>
+        {resume && <button className="db-btn primary" onClick={resume}>恢复会话</button>}
+        <button className={resume ? "db-btn" : "db-btn primary"} onClick={configure}>
           配置 {toolName(kind)}
         </button>
       </div>

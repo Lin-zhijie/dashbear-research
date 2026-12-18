@@ -3,13 +3,14 @@ import { ChevronDownIcon, CloseIcon, FileIcon, FolderIcon } from "../icons.js";
 import { topicImageUrl, TopicMarkdown } from "./TopicMarkdown.js";
 import { resolveDocumentPath, DocumentModes, ImageReader, PdfReader, TextReader, useSplitScroll } from "@dashbear/document-kit";
 import type { TopicFilePreview, TopicRecord } from "../types.js";
-import { basename, dirty, editorsFor, type EditorTab, type FileEditors, type Mode } from "./file-editors.js";
+import { basename, dirty, editorsFor, type EditorTab, type FileEditors, type SessionFiles, type Mode } from "./file-editors.js";
 import { TopicFileTree } from "./TopicFileTree.js";
 import "./topic-files.css";
 
 const CodeEditor = lazy(() => import("./CodeEditor.js"));
 
 interface Props {
+  side?: SessionFiles;
   topic: TopicRecord;
   visible: boolean;
   refreshToken: number;
@@ -18,9 +19,10 @@ interface Props {
   onToast: (message: string, error?: boolean) => void;
 }
 
-export function TopicFilesView({ topic, visible, refreshToken, path, onNavigate, onToast }: Props) {
+export function TopicFilesView({ side, topic, visible, refreshToken, path, onNavigate, onToast }: Props) {
   const topicId = topic.id;
-  const group = editorsFor(topicId);
+  const group = side ?? editorsFor(topicId);
+  const root = useRef<HTMLDivElement>(null);
   useSyncExternalStore(group.subscribe, group.snapshot);
   const [width, setWidth] = useState(group.width);
   const [closeTarget, setCloseTarget] = useState<EditorTab>();
@@ -33,9 +35,10 @@ export function TopicFilesView({ topic, visible, refreshToken, path, onNavigate,
   const navigate = useRef(onNavigate);
   navigate.current = onNavigate;
   const open = useCallback((target: string, pinned = false) => {
+    if (side?.path && (root.current?.clientWidth ?? 0) < 660) side.tree = false;
     group.open(target, pinned);
     navigate.current(target);
-  }, [group]);
+  }, [group, side]);
 
   useLayoutEffect(() => {
     if (!visible || !path) return;
@@ -86,8 +89,9 @@ export function TopicFilesView({ topic, visible, refreshToken, path, onNavigate,
   };
 
   useEffect(() => {
-    if (!visible) return;
+    if (!visible || side) return;
     const shortcut = (event: KeyboardEvent) => {
+      if (event.target instanceof Element && event.target.closest(".ld-panel,.ld-editor")) return;
       if (closeTarget && event.key === "Escape") { setCloseTarget(undefined); return; }
       if (!tab || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
       const key = event.key.toLowerCase();
@@ -100,7 +104,7 @@ export function TopicFilesView({ topic, visible, refreshToken, path, onNavigate,
     };
     window.addEventListener("keydown", shortcut, true);
     return () => window.removeEventListener("keydown", shortcut, true);
-  }, [visible, tab, closeTarget, topicId]);
+  }, [visible, tab, closeTarget, topicId, side]);
 
   const reveal = (relativePath: string) => {
     void window.dashbear.revealTopicFile({ topicId, relativePath: relativePath || "." })
@@ -141,7 +145,8 @@ export function TopicFilesView({ topic, visible, refreshToken, path, onNavigate,
     </div>;
   });
 
-  return <div className="db-files" data-testid="view-files">
+  return <div ref={root} className="db-files" data-testid={side ? "session-files" : "view-files"}>
+    {(!side || side.tree) && <>
     <aside className="db-files-list" style={{ width }}
       onClickCapture={keepDoubleClickTarget} onDoubleClickCapture={keepDoubleClickTarget}>
       <div className="db-explorer-heading">
@@ -149,10 +154,10 @@ export function TopicFilesView({ topic, visible, refreshToken, path, onNavigate,
         <button type="button" title="刷新文件" aria-label="刷新文件" onClick={() => setRevision(n => n + 1)}>↻</button>
         <button type="button" title="打开课题目录" aria-label="打开课题目录" onClick={() => reveal(".")}><FolderIcon /></button>
       </div>
-      <button className="db-open-heading" type="button" aria-expanded={showOpen} onClick={() => setShowOpen(value => !value)}>
+      {!side && <button className="db-open-heading" type="button" aria-expanded={showOpen} onClick={() => setShowOpen(value => !value)}>
         {showOpen ? "⌄" : "›"}　打开的编辑器
-      </button>
-      {showOpen && <div ref={openList} className="db-open-editors">{tabButtons(true)}</div>}
+      </button>}
+      {!side && showOpen && <div ref={openList} className="db-open-editors">{tabButtons(true)}</div>}
       <TopicFileTree group={group} visible={visible} active={path} topicId={topicId} token={refreshToken + revision}
         title={topic.title || basename(topic.workspaceRoot.replaceAll("\\", "/"))} open={open} />
     </aside>
@@ -160,18 +165,19 @@ export function TopicFilesView({ topic, visible, refreshToken, path, onNavigate,
       e.currentTarget.setPointerCapture(e.pointerId);
     }} onPointerMove={e => {
       if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
-      const start = e.currentTarget.parentElement!.getBoundingClientRect().left;
-      group.width = Math.max(186, Math.min(520, e.clientX - start));
+      const rect = e.currentTarget.parentElement!.getBoundingClientRect();
+      group.width = Math.max(186, Math.min(520, side ? rect.right - e.clientX : e.clientX - rect.left));
       setWidth(group.width);
     }} />
+    </>}
     <section className="db-files-workspace">
       {group.tabs.length > 0 && <div ref={tabs} className="db-editor-tabs" onWheel={e => {
         if (e.deltaY) e.currentTarget.scrollLeft += e.deltaY;
       }}>{tabButtons(false)}</div>}
       {!tab ? <div className="db-editor-blank">
-        <FileIcon size={42} /><strong>从左侧选择文件</strong>
+        <FileIcon size={42} /><strong>从{side ? "右" : "左"}侧选择文件</strong>
         <span>单击临时打开，双击保留标签</span>
-      </div> : <EditorPane workspaceRoot={topic.workspaceRoot} key={path} {...{ group, tab, topicId, visible, follow, reveal }} token={refreshToken + revision} />}
+      </div> : <EditorPane readOnly={!!side} workspaceRoot={topic.workspaceRoot} key={path} {...{ group, tab, topicId, visible, follow, reveal }} token={refreshToken + revision} />}
     </section>
     {closeTarget && <div className="db-modal-backdrop">
       <div className="db-modal" role="dialog" aria-modal="true" aria-label="保存更改">
@@ -191,15 +197,15 @@ export function TopicFilesView({ topic, visible, refreshToken, path, onNavigate,
   </div>;
 }
 
-function EditorPane({ workspaceRoot, tab, group, topicId, visible, token, follow, reveal }: {
-  workspaceRoot: string; tab: EditorTab; group: FileEditors; topicId: string; visible: boolean; token: number;
+function EditorPane({ readOnly, workspaceRoot, tab, group, topicId, visible, token, follow, reveal }: {
+  readOnly: boolean; workspaceRoot: string; tab: EditorTab; group: FileEditors; topicId: string; visible: boolean; token: number;
   follow: React.MouseEventHandler; reveal: (path: string) => void;
 }) {
   const { doc, path, mode } = tab;
   const previewText = useDeferredValue(tab.text);
   const [failedImage, setFailedImage] = useState<TopicFilePreview>();
   const markdown = doc?.kind === "markdown";
-  const editable = !!doc?.hash;
+  const editable = !readOnly && !!doc?.hash;
   const preview = useRef<HTMLDivElement>(null);
   const setEditor = useSplitScroll(mode, preview);
   useLayoutEffect(() => {
@@ -209,7 +215,7 @@ function EditorPane({ workspaceRoot, tab, group, topicId, visible, token, follow
     if (dirty(tab) && !window.confirm("重新加载将丢弃当前草稿，确定读取磁盘版本吗？")) return;
     void group.read(topicId, tab, { reload: true });
   };
-  return <div data-document-path={path} className="db-files-pane" data-testid="topic-file-preview">
+  return <div data-document-path={path} className="db-files-pane" data-testid={readOnly ? "session-file-preview" : "topic-file-preview"}>
     <div className="db-reader-path">
       <span title={path}>{path.split("/").join("  ›  ")}</span>
       {markdown && editable && <DocumentModes mode={mode} change={value => { tab.mode = value; group.changed(); }} />}
@@ -222,10 +228,10 @@ function EditorPane({ workspaceRoot, tab, group, topicId, visible, token, follow
     </div>
     {tab.error && <div role="alert" className="db-file-error">{tab.error}</div>}
     {doc?.truncated && <div className="db-file-error">只读预览前 512 KB
-      {doc.canExpand && <button type="button" className="db-btn sm" onClick={() => void group.read(topicId, tab, { full: true })}>完整加载并编辑</button>}
+      {doc.canExpand && <button type="button" className="db-btn sm" onClick={() => void group.read(topicId, tab, { full: true })}>{readOnly ? "完整加载" : "完整加载并编辑"}</button>}
     </div>}
     {!doc ? <div className="db-editor-blank">{!tab.error && "正在读取文件…"}</div>
-      : doc.kind === "pdf" ? <PdfReader path={path} active={visible} title={basename(path)} className="db-run-pdf"
+      : doc.kind === "pdf" ? <PdfReader path={path} initialPage={tab.pdfPage ?? 1} onPageChange={page => { tab.pdfPage = page; }} active={visible} title={basename(path)} className="db-run-pdf"
         src={"dashbear-run-pdf://document/?" + new URLSearchParams({ topic: topicId, path, v: String(token) })} />
       : doc.kind === "image" && failedImage !== doc ? <div className="db-reader-main">
           <ImageReader className="db-files-image" src={doc.dataUrl || topicImageUrl(topicId, path)} alt={basename(path)} onError={() => setFailedImage(doc)} />
@@ -241,10 +247,10 @@ function EditorPane({ workspaceRoot, tab, group, topicId, visible, token, follow
             <div className="db-reader-main" ref={preview} onScroll={e => { tab.previewTop = e.currentTarget.scrollTop; }}>
               <TopicMarkdown workspaceRoot={workspaceRoot} key={token} path={path} topicId={topicId} text={previewText} visible={visible} follow={follow} />
             </div>}
-          {!markdown && !editable && <div className="db-reader-main"><TextReader text={tab.text} /></div>}
+          {!markdown && !editable && <div className="db-reader-main" ref={preview} onScroll={e => { tab.previewTop = e.currentTarget.scrollTop; }}><TextReader text={tab.text} /></div>}
         </div>}
     <footer className="db-file-status">
-      {doc && <>{dirty(tab) ? "未保存" : tab.forced || doc.truncated ? "只读" : ""}
+      {doc && <>{dirty(tab) ? "未保存" : readOnly || tab.forced || doc.truncated ? "只读" : ""}
         <span>{doc.size?.toLocaleString()} 字节</span>
         {editable && <><span>UTF-8</span><span>{doc.eol}</span></>}
         <span>{basename(path).split(".").pop()?.toUpperCase()}</span></>}

@@ -57,7 +57,9 @@ function Page({ view, number, width, active }: { view: View; number: number; wid
   </div>;
 }
 
-export default function PdfView({ src, title, active = true }: { src: string; title: string; active?: boolean }) {
+export default function PdfView({ src, title, active = true, initialPage, onPageChange }: {
+  src: string; title: string; active?: boolean; initialPage?: number; onPageChange?: (page: number) => void;
+}) {
   const [view, setView] = useState<View>();
   const external = /^https?:/i.test(src) && new URL(src).origin !== location.origin;
   const [native, setNative] = useState(external);
@@ -69,16 +71,18 @@ export default function PdfView({ src, title, active = true }: { src: string; ti
   const scroll = useRef<HTMLDivElement>(null);
   const editing = useRef(false);
   useEffect(() => {
-    if (native) return;
+    if (native || error) return;
     const el = scroll.current!;
-    const resize = new ResizeObserver(() => {
+    const measure = () => {
       if (el.clientWidth) setFit(Math.max(150, el.clientWidth - 24));
-    });
+    };
+    measure();
+    const resize = new ResizeObserver(measure);
     resize.observe(el);
     return () => resize.disconnect();
-  }, [native]);
+  }, [native, error]);
   useEffect(() => {
-    if (native) return;
+    if (native || error) return;
     let live = true;
     const stop = new AbortController();
     let port: Worker | undefined;
@@ -98,32 +102,46 @@ export default function PdfView({ src, title, active = true }: { src: string; ti
       const first = (await doc.getPage(1)).getViewport({ scale: 1 });
       if (live) setView({ doc, ratio: first.height / first.width });
     }
-    void open().catch(() => { if (live) { setError(true); setNative(true); } });
+    void open().catch(() => { if (live) setError(true); });
     return () => {
       live = false;
       stop.abort();
       void Promise.resolve(task?.destroy()).catch(() => {}).finally(() => { worker?.destroy(); port?.terminate(); });
     };
-  }, [src, native]);
+  }, [src, native, error]);
   function jump(n: number) {
-    if (!view) return;
+    if (!view || !fit || !scroll.current) return;
     const target = Math.max(1, Math.min(view.doc.numPages, Math.round(n) || page));
     const el = scroll.current!;
     const child = el.children[target - 1] as HTMLElement;
+    if (!child) return;
     el.scrollTop = child.offsetTop - 10;
     setPage(target);
     setInput(String(target));
   }
+  const restored = useRef(false);
+  React.useLayoutEffect(() => {
+    if (native || !view || !fit || restored.current) return;
+    restored.current = true;
+    if (initialPage && initialPage > 1) jump(initialPage);
+  }, [native, view, fit, initialPage]);
+  useEffect(() => {
+    if (view && restored.current && !native) onPageChange?.(page);
+  }, [page, view, native, onPageChange]);
   function changeZoom(value: number) {
     setZoom(Math.min(3, Math.max(.5, value)));
     requestAnimationFrame(() => { if (scroll.current) jump(page); });
   }
+  if (error) return <div className="db-pdf-recovery" role="alert" data-no-annotation="">
+    <span>PDF 无法读取，请检查文件是否可用。</span>
+    <button type="button" className="db-btn" onClick={() => setError(false)}>重试</button>
+    <button type="button" className="db-btn" onClick={() => { setError(false); setNative(true); }}>使用原生预览</button>
+  </div>;
   if (native) return <>
     {!external && <div className="db-pdf-tools" data-no-annotation="">
-      {error && <span>无法启用文字层，已切换到原生阅读器。</span>}
       <button onClick={() => {
         setView(undefined); setPage(1); setInput("1"); setError(false); setNative(false);
-      }}>{error ? "重试文字层" : "返回文字阅读"}</button>
+      }}>返回文字阅读</button>
     </div>}
     <iframe src={src} title={title} />
   </>;
@@ -134,7 +152,7 @@ export default function PdfView({ src, title, active = true }: { src: string; ti
         onChange={event => setInput(event.target.value)} onBlur={() => { editing.current = false; jump(Number(input)); }}
         onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }} />
       <span>/ {view?.doc.numPages ?? "…"}</span>
-      <button disabled={!view || page >= view.doc.numPages} onClick={() => jump(page + 1)} title="下一页">›</button>
+      <button disabled={!view || !fit || page >= view.doc.numPages} onClick={() => jump(page + 1)} title="下一页">›</button>
       <button onClick={() => changeZoom(zoom - .15)} title="缩小">−</button>
       <button onClick={() => changeZoom(1)} title="适应宽度">{zoom === 1 ? "适宽" : Math.round(zoom * 100) + "%"}</button>
       <button onClick={() => changeZoom(zoom + .15)} title="放大">+</button>

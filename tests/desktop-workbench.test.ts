@@ -1,5 +1,6 @@
 import { installTools, installing, watchInstallation, type Installation } from "../desktop/renderer-src/views/tool-install.js";
 import { createRequire } from "node:module";
+import { composeMessage, parseAnnotations } from "../desktop/renderer-src/leader/model.js";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
@@ -10,6 +11,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderMarkdown } from "../desktop/renderer-src/markdown.js";
 import { messageIssue, terminalIssue } from "../desktop/renderer-src/views/agent-issue.js";
 import {
+  byTool,
+  latestOpen,
+  visitPage,
   readPages,
   pageIndex,
   reconcilePages,
@@ -17,6 +21,7 @@ import {
 } from "../desktop/renderer-src/views/session-pages.js";
 const require = createRequire(import.meta.url);
 const { makeProviders, validate, render } = require("../desktop/lib/workbench-providers.cjs");
+const { renameThread } = require("../desktop/lib/session-title.cjs");
 const { createHost, describe: sessions, sessionName, screenInfo } = require("../desktop/lib/herdr.cjs");
 const { decode, chatMessages, paneMessages, transcript } = require("../desktop/lib/workbench-transcript.cjs");
 const { groupActivity } = require("../desktop/lib/workbench-activity.cjs");
@@ -44,7 +49,16 @@ describe("workbench CLI permissions", () => {
     });
     for (const [kind, flags] of Object.entries(expected)) {
       calls.length = 0;
-      await host.create(kind, path.join(os.tmpdir(), kind));
+      const events: unknown[] = [];
+      const result = await host.create(kind, path.join(os.tmpdir(), kind), undefined, (session: unknown) => {
+        events.push(session, calls.map(command => command[0]));
+      });
+      expect(result.session).toMatchObject({id:"t",kind});
+      if (kind === "claude" || kind === "codex") {
+        expect(events[0]).toEqual(result.session);
+        expect(events[1]).toContain("workspace");
+        expect(events[1]).not.toContain("agent");
+      } else expect(events).toEqual([]);
       const creation = calls.find((c) => c[0] === "workspace")!;
       expect(creation.filter((arg) => arg.startsWith("OPENCODE_PERMISSION="))).toEqual(
         kind === "opencode" ? ['OPENCODE_PERMISSION={"*":"allow"}'] : [],
@@ -365,6 +379,20 @@ describe("multi-model providers", () => {
     encryptString: (v: string) => Buffer.from(v),
     decryptString: (v: Buffer) => v.toString(),
   };
+  it("exposes domestic MiniMax Responses on exact legacy endpoints only, without rewriting profiles",async()=>{
+    const file=path.join(root,"providers.json");
+    const urls={claude:"https://api.minimaxi.com/anthropic"};
+    const codex="https://api.minimaxi.com/v1";
+    const p=validate({...draft,agent:"claude",models:["MiniMax-M4"],urls});
+    const custom={...urls,codex:"https://api.minimaxi.com/custom"};
+    const proxy={claude:"https://api.minimaxi.com.example.org/anthropic"};
+    const raw=JSON.stringify({items:[p,{...p,urls:custom},{...p,urls:proxy}],active:{}});
+    await fs.writeFile(file,raw);
+    const data=await makeProviders(root,fakeStore)("list",{});
+    expect(data.presets).toContainEqual({name:"MiniMax（国内）",...urls,codex});
+    expect(data.items.map((v:{urls:unknown})=>v.urls)).toEqual([{...urls,codex},custom,proxy]);
+    expect(await fs.readFile(file,"utf8")).toEqual(raw);
+  });
   it("retrieves only deduplicated IDs via the correct catalog, without persisting drafts", async () => {
     const http = vi.fn(async () =>
       Response.json({
@@ -641,6 +669,86 @@ describe("topic session navigation", () => {
     { id: "b", label: "db-shell-bbb", kind: "shell", status: "shell" },
     { id: "c", label: "db-claude-ccc", kind: "claude", status: "idle" },
   ];
+  it("follows stripped titles from the matching agent only and drops the repeated directory", () => {
+    const label = "db-codex-123456789abc";
+    const agent = { agent: "codex", name: label, terminal_id: "a", terminal_title_stripped: "复核结论 | Topic" };
+    const snapshot = {
+      panes: [{ terminal_id: "a", workspace_id: 1 }],
+      workspaces: [{ workspace_id: 1, label }], agents: [agent],
+    };
+    const title = () => sessions(snapshot, "D:/work/Topic")[0].nativeTitle;
+    expect(title()).toBe("复核结论");
+    agent.terminal_title_stripped = "Codex CLI | Topic";
+    expect(title()).toBeUndefined();
+    agent.terminal_title_stripped = "草稿 | 其他";
+    expect(title()).toBe("草稿 | 其他");
+    agent.name = "other";
+    expect(title()).toBeUndefined();
+  });
+  it("migrates numbered rows, keeps aliases, and groups without reordering peers", () => {
+    const original = reconcilePages([], live);
+    original[1]!.title = "本地名称";
+    original[2]!.localTitle = true;
+    const saved = readPages(pageIndex(original));
+    const update = live.map(p => ({ ...p, nativeTitle: "实验" }));
+    const rows = reconcilePages(saved, [...update, { ...live[0]!, id: "d", label: "other" }]);
+    expect(rows.map(r => r.title)).toEqual(["实验", "本地名称", "会话 3", "会话 2"]);
+    expect(byTool(rows).map(([key, items]) => [key, items.map(i => i.id)]))
+      .toEqual([["codex", ["a", "d"]], ["claude", ["c"]], ["shell", ["b"]]]);
+    const again = reconcilePages(readPages(pageIndex(rows)), [{ ...live[0]!, nativeTitle: "新标题" }]);
+    expect(again[0]!.title).toBe("新标题");
+  });
+  it("keeps tools fixed, tracks actual visits within each tool and resists reordered snapshots", () => {
+    const frames = [...live,{...live[0]!,id:"d",label:"new"},{...live[2]!,id:"e",label:"newer"}];
+    const order = (rows:ReturnType<typeof reconcilePages>)=>byTool(rows).map(([k,items])=>[k,...items.map(x=>x.id)]);
+    const start = reconcilePages([],frames);
+    const used = visitPage(visitPage(start,"d","new",22),"e","newer",22);
+    const reloaded = reconcilePages(readPages(pageIndex(used)),[...frames].reverse());
+    expect(order(reloaded)).toEqual([["codex","d","a"],["claude","e","c"],["shell","b"]]);
+    expect(latestOpen(reloaded)?.id).toBe("e");
+    const changed = visitPage(reloaded,"a",live[0]!.label,23);
+    expect(order(changed)).toEqual([["codex","a","d"],["claude","e","c"],["shell","b"]]);
+    expect(selectionAfterRemoval(changed,"a")?.id).toBe("d");
+    expect(visitPage(changed,"a","wrong",88)).toBe(changed);
+    changed.find(p=>p.id==="a")!.archived=true;
+    expect(latestOpen(changed)?.id).toBe("e");
+    expect(visitPage(changed,"a",live[0]!.label,90)).toBe(changed);
+  });
+  it("revalidates the thread and current pane before writing a Codex name, without starting a turn", async () => {
+    const root = os.tmpdir();
+    const threadId = "019b76da-a800-7000-8000-000000000001";
+    const thread = { id: threadId, cwd: root };
+    const calls: { method: string; params: unknown }[] = [];
+    function start() {
+      const child = Object.assign(new EventEmitter(), {
+        stdin: new PassThrough(), stdout: new PassThrough(), kill: vi.fn(), exitCode: null,
+      });
+      child.stdin.on("data", (line) => {
+        const request = JSON.parse(line.toString());
+        calls.push(request);
+        if (request.id == null) return;
+        const result = request.method === "thread/read" ? { thread } : {};
+        queueMicrotask(() => child.stdout.write(JSON.stringify({ id: request.id, result }) + "\n"));
+      });
+      return child;
+    }
+    const attempt = (same = true, title = "阅读笔记") =>
+      renameThread(process.execPath, root, threadId, title, async () => same, start);
+    expect(await attempt(true, "非法\n标题")).toBe(false);
+    expect(calls).toEqual([]);
+    expect(await attempt(false)).toBe(false);
+    thread.cwd = path.join(root, "other");
+    expect(await attempt()).toBe(false);
+    thread.cwd = root;
+    thread.id = "other";
+    expect(await attempt()).toBe(false);
+    expect(calls.some(c => c.method === "thread/name/set")).toBe(false);
+    thread.id = threadId;
+    calls.length = 0;
+    expect(await attempt()).toBe(true);
+    expect(calls.map(r => r.method)).toEqual(["initialize", "initialized", "thread/read", "thread/name/set"]);
+    expect(calls.at(-1)?.params).toEqual({ threadId, name: "阅读笔记" });
+  });
   it("persists only display data and keeps names and archives independent of list order", () => {
     const pages = reconcilePages([], live);
     pages[0]!.title = "课题总结";
@@ -685,6 +793,34 @@ describe("Herdr", () => {
       { role: "assistant", text: paragraph + "\n\n• " + listItem + "\n\n### 2. 其他", partial: true },
     ]);
     expect(paneMessages("› 第一行\n  第二行\n\n• 答复", "codex")[0].text).toBe("第一行\n第二行");
+  });
+  it("keeps echoed annotations in one user turn before and after a failed model request", async () => {
+    const label = "db-codex-112233445566";
+    const snapshot = {
+      workspaces:[{workspace_id:1,label}], panes:[{workspace_id:1,terminal_id:"T",pane_id:"P",scroll:{viewport_rows:48}}],
+      agents:[{agent:"codex",terminal_id:"T",name:label,agent_status:"idle",interactive_ready:true}],
+    };
+    const note = {id:"a", source:"报告.md", quote:"一段\n\n第二段", comment:"", included:true};
+    const title = "请重新梳理研究方向";
+    const payload = composeMessage(title,[note]);
+    const echo = "› " + payload.replaceAll("\n","\n  ");
+    const failed = echo + "\n\n■ Your access token could not be refreshed because you have since logged out or signed in to another account.";
+    let frame = echo.split("\n")[0]!;
+    const host = createHost({binary:"herdr",topic:{id:"fixture",workspaceRoot:root},
+      execute:async (_:string,args:string[]) => ({stdout:args[2] === "api" ? JSON.stringify({result:{snapshot}}) : frame})});
+    await host.view("T");
+    for (frame of [echo, failed, failed]) {
+      const view = await host.view("T");
+      expect(view.messages.map((m:{role:string}) => m.role)).toEqual(frame === echo ? ["user"] : ["user","error"]);
+      expect(view.messages[0].text).toBe(payload);
+      expect(parseAnnotations(view.messages[0].text)).toMatchObject({body:title,notes:[{quote:note.quote}]});
+      expect(view.more).toBe(false);
+    }
+    const batch = composeMessage("继续",[note,{...note,id:"b",comment:"第一段\n\n第二段"}]);
+    const wrapped = "› " + batch.replaceAll("\n","\n  ").replace("仅作资料", "仅作\n  资料");
+    expect(paneMessages(wrapped,"codex")).toEqual([{role:"user",text:batch}]);
+    const answered = paneMessages(wrapped + "\n\n• 真正的回复\n  ## 批注 1", "codex");
+    expect(answered).toEqual([{role:"user",text:batch},{role:"assistant",text:"真正的回复\n## 批注 1"}]);
   });
   it("recovers a clipped Codex table immediately after the pinned prompt", () => {
     const rule = "  ────── ──────────────── ────────── ────── ────────";
@@ -891,7 +1027,9 @@ describe("Herdr", () => {
     await fs.writeFile(path.join(dir, "rollout-" + date + "T12-00-00-" + id + ".jsonl"), log);
     const s = { id: "term", kind: "codex" };
     const visible = paneMessages(scrolled, "codex");
-    const record = await transcript(root, s, visible);
+    const checked = vi.fn();
+    const record = await transcript(root, s, visible, false, checked);
+    expect(checked).toHaveBeenCalledWith(id);
     expect(chatMessages(record, scrolled, "codex")).toEqual([
       { role: "user", text: "你好" },
       { role: "assistant", text: "你好！" },
@@ -1266,6 +1404,113 @@ describe("Herdr", () => {
     expect(paneMessages(pane, "claude")).toEqual(expected);
     expect(chatMessages(decode(turn, "claude"), pane, "claude")).toEqual(expected);
     expect(decode(turn + "\n" + turn, "claude")).toEqual([...expected, ...expected]);
+  });
+  it("recognizes the rate limit overlay independently from scrollback and confirms the actual cursor", async () => {
+    const label = "db-codex-000000000056";
+    const s = {kind:"codex",status:"blocked"};
+    const snapshot = {
+      workspaces:[{workspace_id:1,label}], panes:[{workspace_id:1,terminal_id:"T",pane_id:"P"}],
+      agents:[{agent:"codex",terminal_id:"T",name:label,agent_status:"blocked"}],
+    };
+    const pane = (index=0, model="gpt-6-luna") => [
+      "• 1. earlier question", "  2. permission", "  3. no", "",
+      " Approaching rate limits", " Switch to " + model + " for lower credit usage?", "",
+      ...["1. Switch to " + model + "                    Fast and affordable model for easier tasks",
+          "2. Keep current model",
+          "3. Keep current model (never show again)    Hide future rate limit reminders about this model"]
+        .map((v,i) => (i===index ? "› " : "  ")+v),
+      "", "  enter select · esc back",
+    ].join("\n");
+    const result = screenInfo(s,pane());
+    expect(result.rate.labels).toEqual(["切换到 gpt-6-luna","继续使用当前模型","继续使用当前模型，以后不再提醒"]);
+    expect(result.choices).toHaveLength(3);
+    expect(screenInfo({...s,status:"idle"},pane()).rate.cursor).toBe(0);
+    expect(screenInfo(s,"Update Model Permissions\n" + pane()).rate.cursor).toBe(0);
+    expect(screenInfo({...s,scrolled:true},pane()).choices).toEqual([]);
+    expect(screenInfo(s,pane().replace("Keep current model","Trust this folder")).choices).toEqual([]);
+    expect(screenInfo(s,pane()+"\nAllow?").rate).toBeUndefined();
+    const keys:string[] = [];
+    let text = pane(), altered = true;
+    const host = createHost({topic:{id:"topic",workspaceRoot:root},binary:"herdr",
+      execute: async (_:string,args:string[]) => {
+        if (args[2] === "pane") return {stdout:text};
+        if (args[3] === "send-keys") {
+          keys.push(...args.slice(5));
+          if (args[5] === "down") text = pane(args.length-5,altered?"another-model":undefined);
+        }
+        return {stdout:JSON.stringify({result:{snapshot}})};
+      },
+    });
+    const view = await host.view("T");
+    await expect(host.send("T","",view.stamp,1)).rejects.toThrow("变化");
+    expect(keys.splice(0)).toEqual(["down"]);
+    text = pane(); altered = false;
+    await host.send("T","",view.stamp,2);
+    expect(keys).toEqual(["down","down","enter"]);
+    await expect(host.send("T","",(await host.view("T")).stamp,2)).rejects.toThrow("已提交");
+  });
+  it.each(["idle", "blocked"])("keeps the turn above the live rate prompt (%s) without binding keys to scrollback", async (status) => {
+    const label = "db-codex-000000000057";
+    const agent = {agent:"codex", terminal_id:"T", name:label, agent_status:status, interactive_ready:true};
+    const snapshot = {
+      workspaces:[{workspace_id:1,label}],
+      panes:[{workspace_id:1,terminal_id:"T",pane_id:"P",scroll:{viewport_rows:14,max_offset_from_bottom:300}}],
+      agents:[agent],
+    };
+    const menu = [
+      "  Worked for 2m 7s • 19:52", " ", " ",
+      "  Approaching rate limits", "  Switch to gpt-6-luna for lower credit usage?", " ", " ",
+      "› 1. Switch to gpt-6-luna                   Fast and affordable model for easier tasks.      ",
+      "  2. Keep current model",
+      "  3. Keep current model (never show again)  Hide future rate limit reminders about switching models",
+      " ", "  enter select · esc back     ",
+    ].join("\n");
+    const viewport = "  这是回复末尾。\n\n" + menu;
+    const body = "› 复核报告\n\n• 实验结论如下。\n" + "  当前报告的分析。\n".repeat(25) + viewport;
+    const reads: string[] = [];
+    let visible = viewport;
+    const host = createHost({topic:{id:"topic",workspaceRoot:root},binary:"herdr",
+      execute: async (_:string,args:string[]) => {
+        if (args[2] === "api") return {stdout:JSON.stringify({result:{snapshot}})};
+        reads.push(args[6]!);
+        return {stdout:args[6] === "visible" ? visible : body};
+      },
+    });
+    const view = await host.view("T");
+    expect(view).toMatchObject({blocked:true,ready:false,rate:{model:"gpt-6-luna",cursor:0}});
+    expect(view.choices).toHaveLength(3);
+    expect(view.stamp).toBe(screenInfo(sessions(snapshot)[0],viewport).stamp);
+    expect(view.messages.map((m:{role:string})=>m.role)).toEqual(["user","assistant"]);
+    expect(view.messages.at(-1)).toMatchObject({durationMs:127000, text:expect.stringContaining("实验结论如下")});
+    expect(view.messages.at(-1).text).toContain("这是回复末尾。");
+    expect(JSON.stringify(view.messages)).not.toMatch(/Approaching rate limits|Keep current model/);
+    expect(reads.sort()).toEqual(["recent-unwrapped","visible"]);
+    const history = await host.history("T");
+    expect(history.messages).toEqual(view.messages);
+    visible = "› Ask Codex to do anything";
+    const closed = await host.view("T");
+    expect(closed.rate).toBeUndefined();
+    expect(closed.choices).toEqual([]);
+    await expect(host.send("T","",view.stamp,1)).rejects.toThrow("变化");
+    expect(reads.every(x => x === "visible" || x === "recent-unwrapped")).toBe(true);
+  });
+  it("projects public commands, selected MCP fields and timings without raw results or reasoning", () => {
+    const event = (item:object) => JSON.stringify({type:"event_msg",payload:{type:"item_completed",item,turn_id:"t"}});
+    const rows = [
+      event({type:"UserMessage",content:[{type:"Text",text:"检查"}]}),
+      event({type:"CommandExecution",id:"one",command:["pwsh","-Command","git status"],exit_code:0,
+        aggregated_output:"hidden",duration:{secs:0,nanos:21000000}}),
+      event({type:"Reasoning",text:"hidden"}),
+      event({type:"McpToolCall",id:"two",server:"context-mode",tool:"ctx_execute",
+        arguments:{intent:"核对版本",language:"javascript",code:"console.log(version)",password:"hidden"},result:"hidden"}),
+      event({type:"CommandExecution",id:"three",command:["curl","Authorization: Bearer hidden"]}),
+      event({type:"AgentMessage",phase:"final_answer",content:[{type:"Text",text:"完成"}]}),
+    ];
+    const out = groupActivity(decode(rows.join("\n"),"codex",true),false);
+    expect(out[1].steps[0].detail).toContain("git status\n退出码 0\n用时 21 ms");
+    expect(out[1].steps[1]).toMatchObject({summary:"核对版本",detail:expect.stringContaining("console.log(version)")});
+    expect(out[1].finished).toBe(true);
+    expect(JSON.stringify(out)).not.toContain("hidden");
   });
   it("translates only a verified Codex update screen and rechecks the version before Enter", async () => {
     const label = "db-codex-000000000047";

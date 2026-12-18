@@ -8,6 +8,11 @@ contextBridge.exposeInMainWorld("dashbear", {
     ipcRenderer.on("desk:install-progress", handler);
     return () => ipcRenderer.removeListener("desk:install-progress", handler);
   },
+  onSessionOpened(token, callback) {
+    const handler = (_, id, session) => { if (id === token) callback(session); };
+    ipcRenderer.on("desk:session-opened", handler);
+    return () => ipcRenderer.removeListener("desk:session-opened", handler);
+  },
   onTerminal(token, callback) {
     const handler = (_, id, frame) => { if (id === token) callback(frame); };
     ipcRenderer.on("desk:frame", handler);

@@ -63,6 +63,7 @@
     "@dashbear/document-kit": "*"
   },
   "devDependencies": {
+    "@lobehub/icons-static-svg": "1.107.0",
     "@modelcontextprotocol/client": "2.4.0",
     "@types/better-sqlite3": "9.6.0",
     "@types/node": "26.6.11",

@@ -47,7 +47,7 @@ export class Shelf {
     this.change(notes.some(n => n.id === note.id) ? notes.map(n => n.id === note.id ? note : n) : [...notes, note]);
   }
   start() {
-    if (this.state.pending) throw Error("正在向该课题的 Leader 提交批注");
+    if (this.state.pending) throw Error("正在向本课题的 Bear 提交批注");
     this.patch({ pending: true });
   }
   finish(sent: Note[]) {

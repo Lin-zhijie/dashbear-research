@@ -90,7 +90,7 @@ import { SettingsView } from "./views/SettingsView.js";
 const globalNavGroups = [
   [["kernel", CpuIcon]],
   [["mcp", PlugIcon], ["agents", WrenchIcon], ["plugins", BlocksIcon]],
-  [["guidance", BookOpenIcon], ["tools", BookOpenIcon]],
+  [["guidance", BookOpenIcon], ["tools", TerminalIcon]],
   [["diagnostics", ActivityIcon]],
 ] as const;
 
@@ -386,7 +386,7 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
                 alive={alivePluginKeys.includes(frameKey)}
                 pluginsRevision={pluginsRevision}
                 navRequest={pluginNavRequestFor(p.manifest.id)}
-                cachedState={getPluginState(topic.id, p.manifest.id)}
+                readCachedState={() => getPluginState(topic.id, p.manifest.id)}
                 onPluginNavigate={(state, mode) =>
                   onPluginNavigate(topic.id, p.manifest.id, state, mode)
                 }
@@ -496,7 +496,7 @@ export const App: React.FC = () => {
   // Sidebar width & smooth drag-resize
   const [sidebarWidth, setSidebarWidth] = useState(() => {
     const saved = Number(window.localStorage.getItem("dashbear.sidebarWidth"));
-    return Number.isFinite(saved) && saved >= 200 && saved <= 380 ? saved : 236;
+    return Number.isFinite(saved) && saved >= 200 && saved <= 380 ? saved : 288;
   });
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [sessionStage, setSessionStage] = useState<HTMLDivElement | null>(null);
@@ -1304,6 +1304,8 @@ export const App: React.FC = () => {
   }, [topics, switcherQuery]);
 
   const kernelState = managerState?.kernel?.state ?? "stopped";
+  const kernelDescription = kernelState === "running" ? "运行中" :
+    kernelState === "starting" ? "启动中" : kernelState === "error" ? "内核异常" : "已停止";
   const resolvedDark = theme === "dark" || (theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
   /** 下发给插件 iframe 的主题与强调色（首帧 URL 与 init 消息共用同一份值）。 */
   const resolvedTheme: "light" | "dark" = theme === "system" ? (resolvedDark ? "dark" : "light") : theme;
@@ -1329,15 +1331,6 @@ export const App: React.FC = () => {
             <button
               type="button"
               className="db-icon-btn"
-              data-testid="topic-switcher-trigger"
-              onClick={() => { setSwitcherOpen(true); setSwitcherQuery(""); }}
-              title="搜索切换课题 (Ctrl+K)"
-            >
-              <SearchIcon size={15} />
-            </button>
-            <button
-              type="button"
-              className="db-icon-btn"
               data-testid="toggle-sidebar-btn"
               onClick={() => setSidebarCollapsed(true)}
               title="折叠侧栏"
@@ -1347,156 +1340,143 @@ export const App: React.FC = () => {
           </div>
         </div>
 
-        <div className="db-sidebar-scroll">
-          <div data-testid="sidebar-global-nav" className="db-global-nav">
-            {globalNavGroups.map(group => (
-              <div key={group[0][0]} className="db-global-group">
-                {group.map(([id, Icon]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    className={`db-nav-item ${globalView === id ? "is-active" : ""}`}
-                    data-nav-global={id}
-                    onClick={() => {
-                      if (id === "agents") setAgentTarget("");
-                      openGlobalView(id);
-                    }}
-                  >
-                    <span className="db-nav-item-left">
-                      <span className="db-nav-icon"><Icon size={15} /></span>
-                      <span className="db-nav-item-label">{globalViewTitles[id]}</span>
-                    </span>
-                    {id === "kernel" && <span className={`db-dot is-${kernelState}`} />}
-                  </button>
-                ))}
-              </div>
-            ))}
-          </div>
-
-          <div className="db-side-divider" />
-
-          <div data-testid="sidebar-workspace-nav">
-            {enabledPlugins.length > 0 && (
-              <>
-                <div className="db-nav-group-head">
-                  <span className="db-nav-group-label">扩展模块</span>
-                </div>
-                {enabledPlugins.map(p => {
-                  const modId: TopicModuleId = `plugin:${p.manifest.id}`;
-                  return (
+        <div className="db-sidebar-panes">
+          <div className="db-rail">
+            <div data-testid="sidebar-global-nav" className="db-global-nav">
+              {globalNavGroups.map(group => (
+                <div key={group[0][0]} className="db-global-group">
+                  {group.map(([id, Icon]) => (
                     <button
-                      key={p.manifest.id}
+                      key={id}
                       type="button"
-                      className={`db-nav-item ${!globalView && activeSession?.activeModule === modId ? "is-active" : ""}`}
-                      data-nav-module={modId}
-                      disabled={!activeTopic}
-                      onClick={() => handleSelectModule(modId)}
+                      className={`db-nav-item ${globalView === id ? "is-active" : ""}`}
+                      data-nav-global={id}
+                      aria-current={globalView === id ? "page" : undefined}
+                      aria-label={globalViewTitles[id]}
+                      aria-description={id === "kernel" ? kernelDescription : undefined}
+                      onClick={() => {
+                        if (id === "agents") setAgentTarget("");
+                        openGlobalView(id);
+                      }}
                     >
                       <span className="db-nav-item-left">
-                        <span className="db-nav-icon"><LibraryIcon size={15} /></span>
-                        <span className="db-nav-item-label">{p.manifest.displayName}</span>
+                        <span className="db-nav-icon"><Icon size={18} /></span>
+                        <span className="db-nav-item-label" data-description={id === "kernel" ? kernelDescription : undefined}>{globalViewTitles[id]}</span>
                       </span>
-                      <span className="db-nav-badge">{p.manifest.standaloneName}</span>
+                      {id === "kernel" && <span aria-hidden="true" className={`db-dot is-${kernelState}`} />}
                     </button>
-                  );
-                })}
-              </>
-            )}
-            <div className="db-nav-group-head" style={{ marginTop: enabledPlugins.length ? 8 : 0 }}>
-              <span className="db-nav-group-label">课题</span>
+                  ))}
+                </div>
+              ))}
             </div>
-            {[
-              { id: "overview" as TopicModuleId, label: "概览", icon: <OverviewIcon size={15} /> },
-              { id: "tasks" as TopicModuleId, label: "任务", icon: <ListChecksIcon size={15} /> },
-              { id: "files" as TopicModuleId, label: "文件", icon: <FolderIcon size={15} /> },
-              { id: "git" as TopicModuleId, label: "Git", icon: <GitBranchIcon size={15} /> },
-            ].map(item => (
+
+            <div className="db-footer-actions">
               <button
-                key={item.id}
                 type="button"
-                className={`db-nav-item ${!globalView && activeSession?.activeModule === item.id ? "is-active" : ""}`}
-                data-nav-module={item.id}
-                disabled={!activeTopic}
-                onClick={() => handleSelectModule(item.id)}
+                className="db-icon-btn"
+                data-testid="topbar-theme-toggle"
+                onClick={() => setTheme(resolvedDark ? "light" : "dark")}
+                title={resolvedDark ? "切换浅色主题" : "切换深色主题"}
               >
-                <span className="db-nav-item-left">
-                  <span className="db-nav-icon">{item.icon}</span>
-                  <span className="db-nav-item-label">{item.label}</span>
-                </span>
+                {resolvedDark ? <SunIcon size={15} /> : <MoonIcon size={15} />}
               </button>
-            ))}
-            {activeTopic ? (
-              <React.Suspense fallback={<button className="db-nav-item" disabled>会话</button>}>
-                <Sessions
-                  key={activeTopic.id}
-                  topic={activeTopic}
-                  active={!globalView && activeSession?.activeModule === "sessions"}
-                  stage={sessionStage}
-                  source={leaderSource}
-                  jump={note => {
-                    if (!note.path) return;
-                    const filePath = note.path;
-                    setGlobalView(null);
-                    updateTopicSession(activeTopic.id, { activeModule: "files", filePath });
-                    commitHistory(buildTopicLocation(activeTopic.id,"files",{filePath}),"push");
-                    cancelReveal.current?.();
-                    cancelReveal.current = revealReference(activeTopic.id, note,
-                      () => showToast("已尝试打开来源，未找到完全匹配的原文。", true));
-                  }}
-                  refreshToken={activeSession?.refreshToken ?? 0}
-                  activate={() => handleSelectModule("sessions")}
-                  configure={agent => { setAgentTarget(agent); openGlobalView("agents"); }}
-                  notify={showToast}
-                />
-              </React.Suspense>
-            ) : (
-              <button className="db-nav-item" disabled data-nav-module="sessions">
-                <span className="db-nav-item-left"><TerminalIcon size={15} />会话</span>
+              <button
+                type="button"
+                className={`db-icon-btn ${globalView === "appearance" ? "active" : ""}`}
+                data-nav-global="appearance"
+                onClick={() => openGlobalView("appearance")}
+                title="外观与通用设置"
+              >
+                <SettingsIcon size={15} />
               </button>
-            )}
+            </div>
           </div>
-        </div>
-
-        {/* Bottom Compact Footer */}
-        <div className="db-sidebar-footer">
-          <button
-            type="button"
-            className="db-footer-status"
-            data-testid="kernel-status-pill"
-            onClick={() => openGlobalView("kernel")}
-            title="内核服务状态"
-          >
-            <span className={`db-dot is-${kernelState}`} />
-            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              {kernelState === "running"
-                ? `运行中 :${managerState?.config?.port ?? 37621}`
-                : kernelState === "starting"
-                  ? "启动中..."
-                  : kernelState === "error"
-                    ? "内核异常"
-                    : "已停止"}
-            </span>
-          </button>
-
-          <div className="db-footer-actions">
-            <button
-              type="button"
-              className="db-icon-btn"
-              data-testid="topbar-theme-toggle"
-              onClick={() => setTheme(resolvedDark ? "light" : "dark")}
-              title={resolvedDark ? "切换浅色主题" : "切换深色主题"}
-            >
-              {resolvedDark ? <SunIcon size={15} /> : <MoonIcon size={15} />}
+          <div className="db-sidebar-scroll">
+            <button type="button" className="db-quick-search" data-testid="topic-switcher-trigger"
+              title="搜索切换课题 (Ctrl+K)" aria-keyshortcuts="Control+k"
+              onClick={() => { setSwitcherOpen(true); setSwitcherQuery(""); }}>
+              <SearchIcon size={16} />搜索课题<kbd>Ctrl K</kbd>
             </button>
-            <button
-              type="button"
-              className={`db-icon-btn ${globalView === "appearance" ? "active" : ""}`}
-              data-nav-global="appearance"
-              onClick={() => openGlobalView("appearance")}
-              title="外观与通用设置"
-            >
-              <SettingsIcon size={15} />
-            </button>
+            <div data-testid="sidebar-workspace-nav">
+              {enabledPlugins.length > 0 && (
+                <>
+                  <div className="db-nav-group-head">
+                    <span className="db-nav-group-label">扩展模块</span>
+                  </div>
+                  {enabledPlugins.map(p => {
+                    const modId: TopicModuleId = `plugin:${p.manifest.id}`;
+                    return (
+                      <button
+                        key={p.manifest.id}
+                        type="button"
+                        className={`db-nav-item ${!globalView && activeSession?.activeModule === modId ? "is-active" : ""}`}
+                        data-nav-module={modId}
+                        disabled={!activeTopic}
+                        onClick={() => handleSelectModule(modId)}
+                      >
+                        <span className="db-nav-item-left">
+                          <span className="db-nav-icon"><LibraryIcon size={15} /></span>
+                          <span className="db-nav-item-label">{p.manifest.displayName}</span>
+                        </span>
+                        {p.manifest.standaloneName !== p.manifest.displayName &&
+                          <span className="db-nav-badge">{p.manifest.standaloneName}</span>}
+                      </button>
+                    );
+                  })}
+                </>
+              )}
+              <nav className="db-topic-nav" aria-label="课题导航">
+                {[
+                  { id: "overview" as TopicModuleId, label: "概览", icon: <OverviewIcon size={15} /> },
+                  { id: "tasks" as TopicModuleId, label: "任务", icon: <ListChecksIcon size={15} /> },
+                  { id: "files" as TopicModuleId, label: "文件", icon: <FolderIcon size={15} /> },
+                  { id: "git" as TopicModuleId, label: "Git", icon: <GitBranchIcon size={15} /> },
+                ].map(item => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`db-nav-item ${!globalView && activeSession?.activeModule === item.id ? "is-active" : ""}`}
+                    data-nav-module={item.id}
+                    disabled={!activeTopic}
+                    onClick={() => handleSelectModule(item.id)}
+                  >
+                    <span className="db-nav-item-left">
+                      <span className="db-nav-icon">{item.icon}</span>
+                      <span className="db-nav-item-label">{item.label}</span>
+                    </span>
+                  </button>
+                ))}
+              </nav>
+              {activeTopic ? (
+                <React.Suspense fallback={<button className="db-nav-item" disabled>会话</button>}>
+                  <Sessions
+                    key={activeTopic.id}
+                    topic={activeTopic}
+                    active={!globalView && activeSession?.activeModule === "sessions"}
+                    stage={sessionStage}
+                    source={leaderSource}
+                    jump={note => {
+                      if (!note.path) return;
+                      const filePath = note.path;
+                      setGlobalView(null);
+                      updateTopicSession(activeTopic.id, { activeModule: "files", filePath });
+                      commitHistory(buildTopicLocation(activeTopic.id,"files",{filePath}),"push");
+                      cancelReveal.current?.();
+                      cancelReveal.current = revealReference(activeTopic.id, note,
+                        () => showToast("已尝试打开来源，未找到完全匹配的原文。", true));
+                    }}
+                    refreshToken={activeSession?.refreshToken ?? 0}
+                    activate={() => handleSelectModule("sessions")}
+                    configure={agent => { setAgentTarget(agent); openGlobalView("agents"); }}
+                    notify={showToast}
+                  />
+                </React.Suspense>
+              ) : (
+                <button className="db-nav-item" disabled data-nav-module="sessions">
+                  <span className="db-nav-item-left"><TerminalIcon size={15} />会话</span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
@@ -1845,7 +1825,7 @@ export const App: React.FC = () => {
       )}
 
       {toast && (
-        <div className={`db-toast ${toast.isError ? "is-error" : ""}`} data-testid="app-toast">
+        <div className={`db-toast ${toast.isError ? "is-error" : ""}`} role={toast.isError ? "alert" : "status"} data-testid="app-toast">
           {toast.message}
         </div>
       )}

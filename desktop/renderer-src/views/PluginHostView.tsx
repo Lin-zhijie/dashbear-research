@@ -28,7 +28,7 @@ interface Props {
   /** 宿主历史栈回放的导航现场。 */
   navRequest?: { seq: number; state?: PluginBridgeState } | null;
   /** 被 LRU 淘汰后重新进入时用于恢复现场的缓存。 */
-  cachedState?: PluginBridgeState | undefined;
+  readCachedState?: () => PluginBridgeState | undefined;
   onPluginNavigate: (state: PluginBridgeState, mode: "push" | "replace") => void;
   onPluginStateSnapshot: (state: PluginBridgeState) => void;
   onHistoryTrigger: (
@@ -67,7 +67,7 @@ export const PluginHostView: React.FC<Props> = ({
   visible,
   onOpenFile,
   navRequest,
-  cachedState,
+  readCachedState,
   onPluginNavigate,
   onPluginStateSnapshot,
   onHistoryTrigger,
@@ -141,7 +141,9 @@ export const PluginHostView: React.FC<Props> = ({
       refreshToken,
       assetUrlBase,
     };
-    const state = cachedState ?? navRequest?.state;
+    // The iframe can reload independently between host renders. Read the
+    // latest full workspace snapshot at its ready handshake.
+    const state = readCachedState?.() ?? navRequest?.state;
     if (state !== undefined) {
       payload.navRequest = { seq: navRequest?.seq ?? 0, state };
     }
@@ -153,7 +155,7 @@ export const PluginHostView: React.FC<Props> = ({
     topic.title,
     refreshToken,
     assetUrlBase,
-    cachedState,
+    readCachedState,
     navRequest,
     postToPlugin,
   ]);
@@ -240,9 +242,11 @@ export const PluginHostView: React.FC<Props> = ({
         const frame = iframeRef.current;
         if (!visible || !frame) return;
         const rect = frame.getBoundingClientRect();
-        const item = payload as { x: number; y: number } | null;
+        const item = payload as { x: number; y: number; top?: number; right?: number } | null;
         const selection = item && Number.isFinite(item.x) && Number.isFinite(item.y)
-          ? { ...item, x: rect.left + item.x, y: rect.top + item.y } : null;
+          ? { ...item, x: rect.left + item.x, y: rect.top + item.y,
+              top: rect.top + (Number.isFinite(item.top) ? item.top! : item.y - 24),
+              right: rect.left + (Number.isFinite(item.right) ? item.right! : item.x) } : null;
         window.dispatchEvent(new CustomEvent("dashbear:document-selection", { detail: { topic: topic.id, selection } }));
         return;
       }

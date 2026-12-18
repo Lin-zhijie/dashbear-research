@@ -13,7 +13,7 @@ html, body {
   height: 100%;
   background: var(--bg);
   color: var(--fg);
-  font: 400 13px/1.45 var(--font-sans);
+  font: 400 14px/1.5 var(--font-sans);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
@@ -271,8 +271,8 @@ button:disabled {
 /* Comfortable Academic Prose (Markdown Reader — fills available width cleanly) */
 .db-prose {
   color: var(--fg);
-  font-size: 14px;
-  line-height: 1.74;
+  font-size: 15px;
+  line-height: 1.78;
   max-width: none;
   width: 100%;
   word-break: break-word;
@@ -284,9 +284,9 @@ button:disabled {
   line-height: 1.32;
   margin: 1.35em 0 0.55em;
 }
-.db-prose h1 { font-size: 20px; margin-top: 0; padding-bottom: 8px; border-bottom: 1px solid var(--line-2); }
-.db-prose h2 { font-size: 16.5px; }
-.db-prose h3 { font-size: 14.5px; }
+.db-prose h1 { font-size: 23px; margin-top: 0; padding-bottom: 8px; border-bottom: 1px solid var(--line-2); }
+.db-prose h2 { font-size: 18px; }
+.db-prose h3 { font-size: 16px; }
 .db-prose p { margin: 0 0 0.85em; }
 .db-prose ul, .db-prose ol { margin: 0 0 0.9em; padding-left: 1.5em; }
 .db-prose li { margin: 0.28em 0; }
@@ -323,8 +323,8 @@ button:disabled {
 .db-prose table {
   width: 100%;
   border-collapse: collapse;
-  margin: 0.9em 0;
-  font-size: 12.5px;
+  margin: 1.1em 0;
+  font-size: 13.5px;
 }
 .db-prose th, .db-prose td {
   padding: 7px 10px;
@@ -337,9 +337,10 @@ button:disabled {
   font-weight: 600;
 }
 .db-prose a {
-  color: var(--accent);
-  text-decoration: underline;
-  text-underline-offset: 2px;
+  color: color-mix(in srgb, var(--blue) 76%, var(--fg));
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+  text-decoration-line: underline;
+  text-underline-offset: 3px;
 }
 .db-prose hr {
   border: 0;
@@ -421,4 +422,33 @@ button:disabled {
 }
 .db-toast.success {
   border-color: color-mix(in srgb, var(--green) 45%, var(--line));
+}
+
+/* Native details keeps its keyboard interaction. Custom rows already draw an icon. */
+details > summary {
+  list-style: none;
+  cursor: pointer;
+  font-weight: 400;
+}
+details > summary::-webkit-details-marker { display: none; }
+details > summary::marker { content: ""; }
+details > summary > :is(b,strong) { font-weight: inherit; }
+details:not(.wb-action,.ld-sent) > summary:not(:has(> svg))::before,
+.db-chevron {
+  content: "";
+  display: inline-block;
+  flex: none;
+  box-sizing: border-box;
+  width: 7px;
+  height: 7px;
+  margin: 0 10px 2px 2px;
+  border: solid var(--muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+  transition: transform 150ms var(--ease);
+}
+details[open]:not(.wb-action,.ld-sent) > summary:not(:has(> svg))::before,
+[aria-expanded=true] > .db-chevron { transform: rotate(45deg); }
+@media (prefers-reduced-motion: reduce) {
+  details > summary::before, .db-chevron { transition: none; }
 }

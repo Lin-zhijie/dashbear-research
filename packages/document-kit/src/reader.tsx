@@ -109,12 +109,31 @@ export function MarkdownReader({ text, path, workspaceRoot, prepared, loadImage,
   return <div key={path} data-document-path={path} ref={root} className="db-prose" onClick={onClick} dangerouslySetInnerHTML={markup} />;
 }
 
+// A stale import or a rendering exception must not unmount the workspace.
+// A rejected dynamic import is cached for this document. Reload the affected frame
+// only on request, giving the reader a chance to save drafts first.
+class PdfBoundary extends React.Component<React.PropsWithChildren> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return <div className="db-pdf-recovery" role="alert" data-no-annotation="">
+      <span>PDF 阅读器加载失败。请先保存草稿，再重新加载{window.self === window.top ? "页面" : "当前插件"}。</span>
+      <button type="button" className="db-btn" onClick={() => window.location.reload()}>
+        {window.self === window.top ? "重新加载页面" : "重新加载插件"}
+      </button>
+    </div>;
+  }
+}
+
 const PdfView = React.lazy(() => import("./pdf.js"));
-export function PdfReader(props: { src: string; title: string; path: string; className?: string; active?: boolean }) {
+export function PdfReader(props: { src: string; title: string; path: string; className?: string; active?: boolean; initialPage?: number; onPageChange?: (page: number) => void }) {
   return <div className={"db-pdf " + (props.className ?? "")} data-pdf-src={props.src} data-document-path={props.path}>
-    <React.Suspense fallback={<div className="db-pdf-wait">正在打开 PDF…</div>}>
-      <PdfView key={props.src} {...props} />
-    </React.Suspense>
+    <PdfBoundary key={props.src}>
+      <React.Suspense fallback={<div className="db-pdf-wait">正在打开 PDF…</div>}>
+        <PdfView {...props} />
+      </React.Suspense>
+    </PdfBoundary>
   </div>;
 }
 

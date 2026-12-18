@@ -2,8 +2,9 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const os = require("node:os");
 const { glob } = require("node:fs/promises");
-const { publicTurns } = require("./workbench-activity.cjs");
+const { publicTurns, claudeTool } = require("./workbench-activity.cjs");
 const { calling } = require("./workbench-approval.cjs");
+const { intro: annotationIntro } = require("./annotation-format.json");
 const cache = new Map();
 
 // Codex draws a rule per column. Column offsets are terminal cells, not JS
@@ -200,6 +201,16 @@ function paneMessages(text, kind, limit = 100, timing = {}) {
       flush();
       continue;
     }
+    if (kind === "codex" && /^•\s+Hook failed$/.test(line)) {
+      const reason = /^\s+└\s*(.*)$/.exec(lines[i + 1] ?? "");
+      if (reason || !lines[i + 1] || separator.test(lines[i + 1])) {
+        flush();
+        const approval = /^plugin contents changed; hook approval required$/i.test(reason?.[1] ?? "");
+        messages.push({ role: "tool", text: "Hook", hook: approval ? "approval" : "failed" });
+        if (reason) i++;
+        continue;
+      }
+    }
     if (kind === "codex" && calling.test(line)) {
       flush();
       block = { role: "tool", lines: ["Called " + calling.exec(line)[1]] };
@@ -216,6 +227,17 @@ function paneMessages(text, kind, limit = 100, timing = {}) {
       flush();
       const body = (question ?? reply ?? failure)[1] || "";
       if (!body) continue;
+      if (kind === "claude" && reply) {
+        // Only use a terminal summary when the CLI output gutter confirms
+        // a tool row. Never parse the result below it as assistant content.
+        const tool = /^(ToolSearch|Read|Glob|Grep|Bash|PowerShell)\((.*)\)$/.exec(body);
+        if (tool && /^\s*⎿/.test(lines[i+1] ?? "")) {
+          const key = {ToolSearch:"query",Read:"file_path",Glob:"pattern",Grep:"pattern",
+            Bash:"command",PowerShell:"command"}[tool[1]];
+          messages.push(claudeTool({name:tool[1],input:{[key]:tool[2].replace(/^"([^"]*)"$/, "$1")}}));
+          continue;
+        }
+      }
       let role = question ? "user" : failure ? "error" : "assistant";
       if (reply && /^(?:API Error|Invalid API key|Connection refused)/i.test(body)) role = "error";
       if (
@@ -224,7 +246,10 @@ function paneMessages(text, kind, limit = 100, timing = {}) {
       )
         role = "tool";
       if (reply && /^(?:Working|Thinking|Running)\b.*esc to interrupt/i.test(body)) continue;
-      block = { role, lines: [body], unmarked: unmarked.has(i), footer: unmarked.get(i) };
+      // Codex echoes a multiline annotation before any assistant/error marker
+      // exists. Its Markdown headings are still part of the user message.
+      const annotation = role === "user" && kind === "codex" && body === annotationIntro;
+      block = { role, lines: [body], annotation, unmarked: !annotation && unmarked.has(i), footer: unmarked.get(i) };
     } else if (block) {
       if (!line) {
         if (block.lines.at(-1)) block.lines.push("");
@@ -248,7 +273,7 @@ function paneMessages(text, kind, limit = 100, timing = {}) {
         };
       } else if (
         separator.test(line) ||
-        (kind === "claude" && block.role === "user" && /^\s+Thought for (?:\d+[hms]\s*)+$/.test(line)) ||
+        (kind === "claude" && block.role === "user" && /^\s+Thought for (?:\d+[hms]\s*)+(?:\(ctrl\+o to expand\))?$/.test(line)) ||
         // Indented box drawing in a Codex answer is content. Tool blocks
         // still end at their output gutter and never expose command output.
         ((kind !== "codex" || block.role !== "assistant") && /^\s*[└│╰]/.test(line)) ||
@@ -256,7 +281,17 @@ function paneMessages(text, kind, limit = 100, timing = {}) {
       ) {
         flush();
       } else if (block.role !== "tool") {
-        block.lines.push(line.replace(/^ {1,2}/, ""));
+        const continuation = line.replace(/^ {1,2}/, "");
+        // A narrow pane wraps the intro. Keep it identical to the sent text.
+        if (kind === "codex" && block.role === "user" && block.lines.length === 1 &&
+            annotationIntro.startsWith(block.lines[0]) && block.lines[0] + continuation === annotationIntro) {
+          block.lines[0] = annotationIntro;
+          block.annotation = true;
+          block.unmarked = false;
+        } else {
+          // trimEnd removes the space in an empty quoted line.
+          block.lines.push(block.annotation && continuation === ">" ? "> " : continuation);
+        }
       }
     }
   }
@@ -321,6 +356,25 @@ function matchRedraw(before, start, after, index) {
 
 function chatMessages(native, text, kind, pane = paneMessages(text, kind), limit = 100) {
   if (!native.length) return pane;
+  const merged = mergeMessages(native, pane, limit);
+  // Hook diagnostics are terminal-only. Anchor each group to the same turn,
+  // even when native messages take over from the streaming fallback.
+  if (!pane.some(m => m.hook)) return merged;
+  const result = merged.slice();
+  let end = pane.length;
+  for (let j = merged.length - 1; j >= 0 && end > 0; j--) {
+    if (merged[j].role !== "user") continue;
+    let i = end - 1;
+    while (i >= 0 && pane[i].role !== "user") i--;
+    if (i < 0 || pane[i].text !== merged[j].text) break;
+    const notices = pane.slice(i + 1, end).filter(m => m.hook);
+    if (notices.length) result.splice(j + 1, 0, ...notices);
+    end = i;
+  }
+  return result;
+}
+
+function mergeMessages(native, pane, limit) {
   if (pane.at(-1)?.role === "error" && native.at(-1)?.text === pane.at(-1).text)
     return [...native.slice(0, -1), pane.at(-1)];
   // Native logs can trail the TUI during streaming. Only extend a matching
@@ -352,7 +406,13 @@ function chatMessages(native, text, kind, pane = paneMessages(text, kind), limit
   return pane.at(-1)?.role === "error" ? [...native, pane.at(-1)] : native;
 }
 
-function decode(lines, kind, publicOnly = false, limit = 100) {
+function claudeModel(value) {
+  return typeof value === "string" && /^[a-z0-9][\w./:+-]{0,127}(?:\[1m\])?$/i.test(value) &&
+    !/^(?:unknown|synthetic|default|null|undefined|sk-.*|ghp_.*)$/i.test(value) ? value : undefined;
+}
+
+function decode(lines, kind, publicOnly = false, limit = 100, claudeScope, metadata) {
+  const calls = new Map();
   const messages = [];
   const events = [];
   const completed = publicTurns();
@@ -365,6 +425,20 @@ function decode(lines, kind, publicOnly = false, limit = 100) {
     } catch {
       continue;
     }
+    if (kind === "claude" && row?.type === "system" && row.subtype === "turn_duration" &&
+        !row.isSidechain && Number.isFinite(row.durationMs) && row.durationMs >= 0 &&
+        (!claudeScope || (row.sessionId === claudeScope.native && typeof row.cwd === "string" &&
+          path.relative(claudeScope.root, row.cwd) === ""))) {
+      const last = messages.at(-1);
+      if (last?.role === "assistant") last.durationMs = row.durationMs;
+      calls.clear();
+      continue;
+    }
+    // Claude directory names are sanitized and can collide. Validate each
+    // inferred public event before it may contribute to the chat.
+    if (claudeScope && (row?.sessionId !== claudeScope.native ||
+        typeof row.cwd !== "string" || path.relative(claudeScope.root, row.cwd) !== "" ||
+        !["user", "assistant"].includes(row.type) || row.type !== row.message?.role)) continue;
     const data = kind === "codex" ? row?.payload : row?.message;
     if (!data || row.isSidechain || row.isMeta) continue;
     // Claude's api-request-blob mirrors a turn, including its message.role.
@@ -387,10 +461,36 @@ function decode(lines, kind, publicOnly = false, limit = 100) {
       continue;
     }
     if (!["assistant", "user"].includes(data.role)) continue;
+    if (metadata && kind === "claude" && row.type === "assistant" && data.role === "assistant" &&
+        (!row.sessionId || row.sessionId === metadata.native)) {
+      const model = claudeModel(data.model) ?? claudeModel(row.requestedModel);
+      if (model) {
+        metadata.model = model;
+        metadata.event = row.uuid ?? row.timestamp ?? data.id;
+      }
+    }
     const blocks = Array.isArray(data.content) ? data.content : [{ text: data.content }];
     for (const b of blocks) {
-      if (b?.type === "tool_use") messages.push({ role: "tool", text: b.name });
-      else if (
+      if (kind === "claude" && b?.type === "tool_result" && data.role === "user") {
+        const step = calls.get(b.tool_use_id);
+        if (step) {
+          delete step.pending;
+          if (b.is_error === true) step.text += " · 失败";
+          calls.delete(b.tool_use_id);
+        }
+        continue;
+      }
+      if (kind === "claude" && b?.type === "tool_use" && data.role === "assistant") {
+        const step = claudeTool(b);
+        if (typeof b.id === "string" && b.id) {
+          step.pending = true;
+          calls.set(b.id, step);
+        }
+        messages.push(step);
+        continue;
+      }
+      if (kind === "claude" && b?.type && b.type !== "text") continue;
+      if (
         typeof b?.text === "string" &&
         !/^<(environment_context|permissions instructions|system-reminder)|^# AGENTS\.md instructions/.test(
           b.text,
@@ -415,12 +515,13 @@ async function readRange(f, size, start = 0) {
 // This index only supplies a candidate ID. Neither the newest file nor a
 // matching question alone is sufficient to display another turn.
 let historyLookup;
-async function candidateId(prompt) {
-  const file = path.join(codexHome(), "history.jsonl");
+const claudeHome = () => process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
+async function candidateIds(prompt, claudeRoot) {
+  const file = path.join(claudeRoot ? claudeHome() : codexHome(), "history.jsonl");
   const f = await fs.open(file, "r");
   try {
     const { size, mtimeMs } = await f.stat();
-    const key = JSON.stringify([file, size, mtimeMs, prompt]);
+    const key = JSON.stringify([file, size, mtimeMs, prompt, claudeRoot]);
     if (historyLookup?.key === key) return historyLookup.id;
     const len = Math.min(size, 512 * 1024);
     const lines = await readRange(f, len, size - len);
@@ -434,10 +535,13 @@ async function candidateId(prompt) {
       } catch {
         continue;
       }
-      if (typeof row?.text === "string" && row.text.trim() === prompt && uuid.test(row.session_id))
+      if (claudeRoot) {
+        if (typeof row?.project === "string" && path.relative(claudeRoot, row.project) === "" &&
+          typeof row.display === "string" && row.display.trim() === prompt && uuid.test(row.sessionId)) ids.add(row.sessionId);
+      } else if (typeof row?.text === "string" && row.text.trim() === prompt && uuid.test(row.session_id))
         ids.add(row.session_id);
     }
-    const id = ids.size === 1 ? [...ids][0] : undefined;
+    const id = [...ids];
     historyLookup = { key, id };
     return id;
   } finally {
@@ -470,17 +574,155 @@ function matchesReply(answer, visible) {
   return true;
 }
 
-async function transcript(root, s, pane = [], expanded = false) {
+async function codexFile(id) {
+  // UUIDv7 carries the creation timestamp. Look only at its local and UTC dates.
+  if (typeof id !== "string" || !uuid.test(id)) return;
+  const when = new Date(parseInt(id.replaceAll("-", "").slice(0, 12), 16));
+  for (const day of [when, new Date(+when - when.getTimezoneOffset() * 60000)]) {
+    const dir = path.join(codexHome(), "sessions", ...day.toISOString().slice(0, 10).split("-"));
+    for await (const match of glob("rollout-*-" + id + ".jsonl", { cwd: dir }))
+      return path.join(dir, match);
+  }
+}
+
+function userThread(header, root, id) {
+  const meta = header?.payload;
+  const hosted = meta?.source === "vscode" && meta.originator === "codex-tui" &&
+    meta.thread_source === "user" && meta.session_id === id;
+  return header?.type === "session_meta" && meta?.id === id &&
+    (meta.session_id == null || meta.session_id === id) &&
+    (meta.thread_source == null || meta.thread_source === "user") &&
+    (hosted || (meta.source == null ? meta.originator === "codex-tui" : meta.source === "cli")) &&
+    typeof meta.cwd === "string" && !!meta.cwd && path.relative(root, meta.cwd) === "";
+}
+
+const historyBytes = 16 * 1024 * 1024;
+
+// Read complete JSONL rows only. A partial leading row belongs to the next
+// page, including its newline. Offsets are bytes, not JS string lengths.
+async function readBlock(f, end, max, requireNewline = false) {
+  const length = Math.min(end, max);
+  const { buffer, bytesRead } = await f.read(Buffer.alloc(length), 0, length, end - length);
+  if (bytesRead !== length || (requireNewline && buffer[length - 1] !== 10)) throw Error("历史记录已变化");
+  const skip = length === end ? 0 : buffer.indexOf(10) + 1;
+  if (length < end && (!skip || skip === length)) {
+    // Large attachments can occupy a whole block. Only grow a read when
+    // paging backwards, keeping the initial tail read strictly bounded.
+    if (!requireNewline) return { start:end, lines:"" };
+    if (max >= historyBytes) throw Error("单条记录过大");
+    return readBlock(f, end, Math.min(max * 2, historyBytes), true);
+  }
+  return { start:end - length + skip, lines:buffer.toString("utf8", skip) };
+}
+
+function logHeader(lines) {
+  try { return JSON.parse(lines.split("\n", 1)[0]); } catch { return undefined; }
+}
+
+// Only the main process holds log paths. Treat the fork boundary as the
+// parent's immutable end, even if its original window is still receiving turns.
+async function parentBlock(root, id, header, seen, max) {
+  const meta = header.payload;
+  const { thread_id: parent, end_byte_offset: end, end_ordinal_exclusive: next } = meta.history_base;
+  if (seen.length > 12 || seen.includes(parent) || !userThread(header, root, id) ||
+      meta.history_mode !== "paginated" || meta.forked_from_id !== parent ||
+      !Number.isSafeInteger(next) || next < 1 || next !== meta.forked_from_ordinal_exclusive ||
+      next !== header.ordinal || !Number.isSafeInteger(end) || end < 1) throw Error();
+  const file = await codexFile(parent);
+  if (!file) throw Error();
+  const f = await fs.open(file, "r");
+  try {
+    if ((await f.stat()).size < end) throw Error();
+    const block = await readBlock(f, end, max, true);
+    const head = logHeader(block.start ? await readRange(f, Math.min(end, 128 * 1024)) : block.lines);
+    if (!userThread(head, root, parent)) throw Error();
+    const last = JSON.parse(block.lines.slice(block.lines.lastIndexOf("\n", block.lines.length - 2) + 1));
+    if (last.ordinal !== next - 1 || !Number.isSafeInteger(head.ordinal) ||
+        head.ordinal < 0 || head.ordinal >= next) throw Error();
+    return { ...block, file, end, header: head, id: parent, seen: [...seen, parent] };
+  } finally {
+    await f.close();
+  }
+}
+
+async function expandFork(root, id, record, status) {
+  let { messages, header } = record;
+  let remaining = historyBytes - record.size;
+  let seen = [id];
+  while (header?.payload?.history_base && messages.length < 1000 && remaining > 0) {
+    try {
+      const block = await parentBlock(root, id, header, seen, remaining);
+      messages = [...decode(block.lines, "codex", true, 1000 - messages.length), ...messages];
+      if (block.start) break;
+      remaining -= block.end;
+      ({ header, id, seen } = block);
+    } catch {
+      if (status) status.incomplete = true;
+      break;
+    }
+  }
+  return messages;
+}
+
+function previousPage(source) {
+  return source.count || source.start || source.header?.payload?.history_base ? source : undefined;
+}
+
+// Drain already decoded messages first. Never reread the live tail or ask
+// Herdr for thousands of terminal rows when the native log is available.
+async function historyPage(root, source) {
+  let page = source;
+  while (!page.count) {
+    const { kind, id, file, start, header, seen, inferred } = page;
+    let block;
+    if (start) {
+      const f = await fs.open(file, "r");
+      try {
+        if ((await f.stat()).size < start) throw Error();
+        block = await readBlock(f, start, 1024 * 1024, true);
+        if (!block.start && kind === "codex") block.header = logHeader(block.lines);
+      } finally {
+        await f.close();
+      }
+    } else {
+      if (!header?.payload?.history_base) return { messages: [] };
+      block = await parentBlock(root, id, header, seen, 1024 * 1024);
+    }
+    const { lines, ...position } = block;
+    const items = decode(lines, kind, kind === "codex",
+      Infinity, inferred && kind === "claude" ? { root, native: id } : undefined);
+    page = { ...page, ...position, items, count: items.length };
+    if (items.length) break;
+    // Yield even when a log contains long stretches of tool output.
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  let cut = Math.max(0, page.count - 40);
+  // Keep a question, its work and the final answer together when possible.
+  while (cut && cut > page.count - 60 && page.items[cut].role !== "user") cut--;
+  return { messages: page.items.slice(cut, page.count), previous: previousPage({ ...page, count: cut }) };
+}
+
+async function transcript(root, s, pane = [], expanded = false, onVerified, status) {
   if (!["claude", "codex"].includes(s.kind)) return [];
-  if (s.native) return uuid.test(s.native) ? loadRecord(root, s, false, expanded) : [];
-  if (s.kind !== "codex") return [];
+  const display = (id, record) => {
+    if (status && record.claude?.model) status.claude = record.claude;
+    if (status && !expanded && record.file) {
+      status.native = id;
+      status.previous = record.previous;
+    }
+    return expanded && record.header?.payload?.history_base
+      ? expandFork(root, id, record, status) : record.messages;
+  };
+  if (s.native) return uuid.test(s.native) ? display(s.native, await loadRecord(root, s, false, expanded)) : [];
   const pos = pane.findLastIndex((m) => m.role === "user");
   const reply = pane.slice(pos + 1).findLast((m) => m.role === "assistant");
   if (pos < 0 || !reply) return [];
   const prompt = pane[pos].text.trim();
-  const native = await candidateId(prompt);
-  if (!native) return [];
-  const record = await loadRecord(root, { ...s, native }, true, expanded);
+  const candidates = await candidateIds(prompt, s.kind === "claude" ? root : undefined);
+  if (candidates.length !== 1) return [];
+  const native = candidates[0];
+  const source = await loadRecord(root, { ...s, native }, true, expanded);
+  const record = source.messages;
   const i = record.findLastIndex((m) => m.role === "user");
   const last = record.at(-1);
   const answer = last?.role === "progress" ? last.steps.findLast((m) => m.role === "assistant") : last;
@@ -490,32 +732,28 @@ async function transcript(root, s, pane = [], expanded = false) {
     !matchesReply(answer.text, reply.text)
   )
     return [];
-  return record;
+  onVerified?.(native);
+  return display(native, source);
 }
 
 async function loadRecord(root, s, inferred, expanded) {
-  const key = JSON.stringify([root, s.id, s.kind, s.native, inferred, codexHome(), expanded]);
+  const home = s.kind === "claude" ? claudeHome() : codexHome();
+  const key = JSON.stringify([root, s.id, s.kind, s.native, inferred, home, expanded]);
   const last = cache.get(key);
-  if (last && last.next > Date.now()) return last.messages;
+  if (last && last.next > Date.now()) return last;
   let file = last?.file;
   if (!file) {
     if (s.kind === "claude") {
-      const base = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
+      const base = claudeHome();
       file = path.join(base, "projects", root.replace(/[^a-z0-9]/gi, "-"), s.native + ".jsonl");
     } else {
-      const base = codexHome();
-      // UUIDv7 carries the creation timestamp. Look only at its local and UTC dates.
-      const when = new Date(parseInt(s.native.replaceAll("-", "").slice(0, 12), 16));
-      const days = [when, new Date(+when - when.getTimezoneOffset() * 60000)];
-      for (const day of days) {
-        const dir = path.join(base, "sessions", ...day.toISOString().slice(0, 10).split("-"));
-        for await (const match of glob("rollout-*-" + s.native + ".jsonl", { cwd: dir }))
-          file = path.join(dir, match);
-        if (file) break;
-      }
+      file = await codexFile(s.native);
     }
   }
+  const claude = s.kind === "claude" ? {native:s.native} : undefined;
   let messages = [],
+    previous,
+    header,
     mtime,
     size;
   if (file) {
@@ -526,34 +764,53 @@ async function loadRecord(root, s, inferred, expanded) {
       size = stat.size;
       // On Windows the CLI can keep the log open across turns without
       // advancing its last-write timestamp. Appended bytes still invalidate it.
-      if (last?.mtime === mtime && last.size === size) messages = last.messages;
-      else {
-        if (inferred) {
-          const header = JSON.parse((await readRange(f, Math.min(stat.size, 128 * 1024))).split("\n", 1)[0]);
-          const meta = header.payload;
-          // A desktop-hosted Codex TUI can inherit the vscode source. Its
-          // user thread and both IDs must agree before checking cwd and turns.
-          const hostedTui = meta?.source === "vscode" && meta.originator === "codex-tui" &&
-            meta.thread_source === "user" && meta.session_id === s.native;
-          if (
-            header.type !== "session_meta" ||
-            meta?.id !== s.native ||
-            (!hostedTui && (meta.source == null ? meta.originator !== "codex-tui" : meta.source !== "cli")) ||
-            !meta.cwd ||
-            path.relative(root, meta.cwd) !== ""
-          )
-            return [];
-        }
-        const tail = s.kind === "codex" ? 4 * 1024 * 1024 : 512 * 1024;
-        const len = Math.min(stat.size, expanded ? 16 * 1024 * 1024 : tail);
-        messages = decode(await readRange(f, len, stat.size - len), s.kind, inferred, expanded ? 1000 : 100);
+      if (last?.mtime === mtime && last.size === size) {
+        last.next = Date.now() + 800;
+        return last;
+      }
+      if (inferred && s.kind === "codex") {
+        const header = JSON.parse((await readRange(f, Math.min(stat.size, 128 * 1024))).split("\n", 1)[0]);
+        if (!userThread(header, root, s.native)) return { messages: [] };
+      }
+      const tail = s.kind === "codex" ? 4 * 1024 * 1024 : 512 * 1024;
+      const { start, lines } = await readBlock(f, size, expanded ? historyBytes : tail);
+      if (!start && s.kind === "codex") header = logHeader(lines);
+      const items = decode(lines, s.kind, inferred && s.kind === "codex",
+        expanded ? 1000 : Infinity, inferred && s.kind === "claude" ? { root, native: s.native } : undefined, claude);
+      messages = expanded ? items : items.slice(-100);
+      if (!expanded) {
+        previous = previousPage({ items, count: items.length - messages.length, start, file,
+          id: s.native, kind: s.kind, seen: [s.native], inferred, header });
       }
     } finally {
       await f.close();
     }
   }
   if (cache.size >= 12) cache.delete(cache.keys().next().value);
-  cache.set(key, { messages, file, mtime, size, next: Date.now() + (file ? 800 : 10000) });
-  return messages;
+  const record = { messages, previous, header, file, mtime, size, claude, next: Date.now() + (file ? 800 : 10000) };
+  cache.set(key, record);
+  return record;
 }
-module.exports = { transcript, decode, paneMessages, chatMessages, foldRedraws };
+// Only on an explicit resume request. Failed turns have no matching answer.
+// Intersect history IDs with public turns in the same project. Never select
+// the latest thread by timestamp or use the display title for routing.
+async function resumeCandidate(root, s, pane) {
+  if (s.native || !["codex", "claude"].includes(s.kind)) return s.native;
+  const prompts = pane.filter(m => m.role === "user").map(m => m.text.trim());
+  const prompt = prompts.at(-1);
+  if (!prompt) return;
+  const ids = await candidateIds(prompt, s.kind === "claude" ? root : undefined);
+  if (ids.length > 6) return;
+  const matches = [];
+  for (const native of ids) {
+    const { messages: record } = await loadRecord(root, { ...s, native }, true, false);
+    const turns = record.filter(m => m.role === "user");
+    if (turns.at(-1)?.text.trim() !== prompt) continue;
+    // Fork logs may contain only the new suffix, while the TUI shows the parent too.
+    if (turns.length > 1 && prompts.length > 1 && turns.at(-2)?.text.trim() !== prompts.at(-2)) continue;
+    matches.push(native);
+  }
+  if (matches.length === 1) return matches[0];
+}
+
+module.exports = { resumeCandidate, claudeModel, historyPage, transcript, decode, paneMessages, chatMessages, foldRedraws };

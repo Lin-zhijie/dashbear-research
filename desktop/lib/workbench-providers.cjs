@@ -36,11 +36,12 @@ async function inspect(agent) {
 }
 // Presets contain only public routing information. A key is shared between
 // protocols only when the two endpoints have the same origin.
+const miniMaxCN = { name: "MiniMax（国内）", codex: "https://api.minimaxi.com/v1", claude: "https://api.minimaxi.com/anthropic" };
 const presets = [
   { name: "DeepSeek", codex: "https://api.deepseek.com", claude: "https://api.deepseek.com/anthropic" },
   { name: "OpenAI", codex: "https://api.openai.com/v1" },
   { name: "Anthropic", claude: "https://api.anthropic.com" },
-  { name: "MiniMax（国内）", claude: "https://api.minimaxi.com/anthropic" },
+  miniMaxCN,
   { name: "MiniMax（国际）", claude: "https://api.minimax.io/anthropic" },
   { name: "智谱 GLM", claude: "https://open.bigmodel.cn/api/anthropic" },
   { name: "Kimi（国内）", claude: "https://api.moonshot.cn/anthropic" },
@@ -92,6 +93,9 @@ function validate(d) {
 }
 function profile(v) {
   const urls = routes(v);
+  // Older domestic presets saved only the Anthropic URL. Reuse that exact
+  // origin in memory, never infer support from display names or proxies.
+  if (!urls.codex && urls.claude === miniMaxCN.claude) urls.codex = miniMaxCN.codex;
   const models = modelList(v.models ?? [v.model]);
   return { id: v.id, name: v.name, agent: v.agent, url: urls[v.agent], urls, models, model: models[0] };
 }
@@ -382,6 +386,49 @@ function render(original, p) {
     throw Error("配置包含不支持的结构，未修改");
   return next;
 }
+// Per-process overlays are content addressed and contain a reference to the
+// existing DPAPI helper only. Never mutate global settings or export a key
+// through the environment, IPC, shell arguments or a transcript.
+async function sessionRoute(dir, agent, profiles, provider, model, location = target) {
+  const globalPath = location(agent);
+  if (provider === "current") return [];
+  if (!provider) throw Error("请明确选择服务商或当前 CLI 配置");
+  if (typeof model !== "string" || (model && !/^[a-z0-9][a-z0-9_./:+-]{0,127}$/i.test(model)))
+    throw Error("模型 ID 格式不支持");
+  const official = provider === "official";
+  const selected = profiles.find(p => p.id === provider);
+  if (!official && (!selected?.urls[agent] || !selected.models.includes(model)))
+    throw Error("该供应商未提供所选 CLI 或模型，请重新选择。");
+  const raw = await read(globalPath, null);
+  const global = describeModel(agent, raw);
+  const args = model ? ["--model", model] : [];
+  if (agent === "claude") {
+    const env = claudeConfig(raw).env || {};
+    if (Object.keys(process.env).some(k => claudeOverride.test(k) && process.env[k]) ||
+      Object.keys(env).some(k => claudeOverride.test(k) && k !== "ANTHROPIC_BASE_URL" && env[k]))
+      throw Error("已有 Claude 凭据或路由覆盖，请先核对环境与设置。");
+  }
+  if (official) {
+    if (agent === "codex") {
+      const cfg = parse(raw ?? "");
+      if (process.env.OPENAI_BASE_URL || cfg.openai_base_url || cfg.model_providers?.openai)
+        throw Error("请先核对官方服务地址覆盖。");
+      if (global.custom && !model) throw Error("当前默认模型来自其他供应商，请填入官方模型 ID。");
+      return ["-c", "model_provider=openai", ...args];
+    }
+    if (!global.custom) return args;
+    // Do not inherit the saved provider's helper on the official endpoint.
+    return ["--setting-sources", "project,local", ...args];
+  }
+  const body = render("", { ...selected, agent, model, url: selected.urls[agent] });
+  const name = "dashbear-" + hash(body).slice(0, 24);
+  const codex = agent === "codex";
+  const file = codex ? path.join(path.dirname(globalPath), name + ".config.toml") :
+    path.join(dir, "profiles", name + ".json");
+  if (await read(file, null) !== body) await writeAtomic(file, body);
+  return [codex ? "--profile" : "--settings", codex ? name : file, ...args];
+}
+
 function makeProviders(dir, storage, check = inspect, location = target, seal = protect) {
   const file = path.join(dir, "providers.json");
   const load = async () => JSON.parse(await read(file, '{"items":[],"active":{}}'));
@@ -575,4 +622,4 @@ function makeProviders(dir, storage, check = inspect, location = target, seal = 
     return r;
   };
 }
-module.exports = { makeProviders, render, validate, inspect, describeModel };
+module.exports = { sessionRoute, makeProviders, render, validate, inspect, describeModel };

@@ -153,9 +153,9 @@ const assertions = [
   ["桌面图标与全套页面截图正常生成", screenshotExists && state?.desktopIconLoaded === true
     && (await Promise.all(extraScreenshots.map(p => fs.stat(p).then(() => true, () => false)))).every(Boolean)],
   [
-    "纯白主画布 rgb(255,255,255) + rgb(250,250,250) 侧边栏 + 可拖拽调宽 + 全局导航名称、分组与顺序",
+    "纯白主画布 rgb(255,255,255) + rgb(245,245,245) 侧边栏 + 可拖拽调宽 + 全局导航名称、分组与顺序",
     state?.designAudit?.mainBgColor === "rgb(255, 255, 255)"
-    && state?.designAudit?.sidebarBgColor === "rgb(250, 250, 250)"
+    && state?.designAudit?.sidebarBgColor === "rgb(245, 245, 245)" && state.designAudit.rail && state.designAudit.cleanFooter
     && state?.designAudit?.hasSideResizer === true
     && state.designAudit.bearLoaded && state.designAudit.noPluginShortcut && state.designAudit.commitsFirst
     && state.designAudit.runSettings
@@ -199,7 +199,7 @@ const assertions = [
   ],
   [
     "概览页课题 AGENTS.md：受管区块含内核标记，保存后真实落盘（无插件时不含插件段）",
-    state?.agentsManagedCheck?.hasCoreMarker === true
+    state?.agentsManagedCheck?.hasCoreMarker === true && state.agentsManagedCheck.quietDisclosure
     && state?.savedAgentsContainsDraft === true
     && (expectedPluginModule === null
       ? state?.agentsManagedCheck?.hasPluginBlock === false
@@ -226,16 +226,60 @@ const assertions = [
     state?.pluginUi?.fromRun && state?.pluginUi?.document?.cross > 0 && state?.pluginUi?.document?.fileOpened,
   ], [
     "文献台嵌入 PDF 渲染文字层",
-    state?.pluginUi?.pdfText === "DashBear Desktop Smoke",
+    (process.env.DASHBEAR_SMOKE_PDF_SAMPLE ? !!state?.pluginUi?.pdfText : state?.pluginUi?.pdfText === "DashBear Desktop Smoke")
+      && state?.pluginUi?.paper?.first && state.pluginUi.paper.second
+      && (!process.env.DASHBEAR_SMOKE_PDF_FAILURE || (state.pluginUi.recovery?.blocked && state.pluginUi.recovery.survived && state.pluginUi.recovery.fallback)),
   ], [
-    "单会话自动选 Leader，切换后浮窗和会话页互斥",
+    "单会话自动标记为 Bear，小球显示待发数，切换后浮窗和会话页互斥",
     state?.pluginUi?.oneChat && state.pluginUi.isolated,
+  ], [
+    "额度提示显示三项选择并保留模型名",
+    state?.pluginUi?.rate && state.pluginUi.guidedRate && state.pluginUi.manualRate && state.pluginUi.returnRate,
+  ], [
+    "悬浮窗自由调整宽高",
+    state?.pluginUi?.resize,
+  ], [
+    "批注摘要与历史、工作过程分组和逐项详情",
+    state?.pluginUi?.activity && state?.pluginUi?.workspace && state.pluginUi.narrow?.fits && state.pluginUi.narrow.sidebar === 200,
+  ], [
+    "会话侧栏保留 PDF 页码，悬浮窗仅聊天且点击外部收起",
+    state?.pluginUi?.side?.independent && state?.pluginUi?.floatFiles,
+  ], [
+    "会话页和浮窗回复、侧边 Markdown 和 PDF 均可选文并标记来源",
+    state?.pluginUi?.quotes,
   ], [
     "从批注跳转到课题文件并选中来源文字",
     state?.pluginUi?.source,
   ], [
     "嵌入报告和 PDF 页码合并，发送失败保留，重试成功清除",
-    state?.pluginUi?.batch,
+    state?.pluginUi?.batch && state.pluginUi.echo && state.pluginUi.failedEcho,
+  ], [
+    "输入区模型菜单包含原生目录和供应商，并预选目标",
+    state?.pluginUi?.modelPicker && state.pluginUi.modelChoice && state.pluginUi.permissionPicker && state.pluginUi.effortPicker,
+  ], [
+    "Codex 搜索 MiniMax 并正确预选供应商和模型",
+    state?.pluginUi?.filterModels && state.pluginUi.miniMax,
+  ], [
+    "归档独立入口、跨组固定顺序与组内最近访问",
+    state?.pluginUi?.archives && state.pluginUi.restoreArchived,
+  ], [
+    "Hooks 三项选择、信任二次确认与取消",
+    state?.pluginUi?.hookDialog,
+  ], [
+    "分支加载更早对话，重复 Hook 提示收进执行步骤",
+    state?.pluginUi?.hookNotice,
+  ], [
+    "自动加载历史、慢响应切换、顶部连续滚动去重及阅读位置保持",
+    state?.pluginUi?.historyReads?.join() === "recent,recent,first",
+  ], [
+    "Claude 会话页和 Bear 浮窗合并跨页步骤，显示工具详情、用时和当前模型",
+    state?.pluginUi?.claudeDetails && state.pluginUi.claudePanel,
+  ], [
+    "新建会话首帧反馈、提前起草、防重复、不抢焦点、失败保留草稿",
+    state?.pluginUi?.creation && state.pluginUi.created,
+  ], [
+    "认证失败后切换会话供应商，接续并保留未发送草稿",
+    state?.pluginUi?.recoveryConsent && state.pluginUi.sessionRecovered,
   ], [
     "嵌入插件随内核暂停和重启，恢复草稿",
     state?.pluginUi?.draft && state.pluginUi.paused && state.pluginUi.restarted && state.pluginUi.restored,
@@ -308,9 +352,9 @@ const assertions = [
     && state?.lifecycle?.before === state?.lifecycle?.reused
     && state?.lifecycle?.stoppedState === "stopped"
     && state?.lifecycle?.started !== state?.lifecycle?.before
-    && state?.lifecycle?.uiPillWhenStopped?.includes("已停止")
-    && state?.lifecycle?.uiPillAfterStart?.includes("运行中")
-    && state?.lifecycle?.uiPillAfterRestart?.includes("运行中")
+    && state?.lifecycle?.uiKernelWhenStopped?.includes("已停止")
+    && state?.lifecycle?.uiKernelAfterStart?.includes("运行中")
+    && state?.lifecycle?.uiKernelAfterRestart?.includes("运行中")
     && state?.lifecycle?.hidden?.visible === false
     && state?.lifecycle?.hidden?.state === "running"
     && state?.lifecycle?.hidden?.pid === state?.lifecycle?.started,

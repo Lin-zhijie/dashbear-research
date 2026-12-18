@@ -94,8 +94,8 @@ export const TopicDocEditor: React.FC<Props> = ({
 
       {managedBlock ? (
         <details className="db-section-card" open={false}>
-          <summary style={{ cursor: "pointer", fontSize: 13, fontWeight: 600 }}>
-            内核自动维护区块（只读 · 第一层入口 + 已启用插件列表）
+          <summary className="db-managed-summary">
+            内核自动维护区块 <small>只读 · 第一层入口与已启用插件</small>
           </summary>
           {managedNote ? (
             <p style={{ fontSize: 12, color: "var(--db-ink-muted)", margin: "8px 0" }}>{managedNote}</p>

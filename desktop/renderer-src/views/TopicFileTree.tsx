@@ -80,24 +80,25 @@ function Branch(props: BranchProps) {
 }
 
 export const TopicFileTree = memo(function TopicFileTree(props: TreeProps) {
-  const [filter, setFilter] = useState("");
+  const [filter, setFilter] = useState(props.group.treeFilter);
   const [revision, setRevision] = useState(0);
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(props.group.treeOpen);
   const requests = useRef(new TaskRequests());
   return <>
     <div className="db-explorer-heading">
-      <button type="button" aria-expanded={expanded} onClick={() => setExpanded(open => !open)} title={props.title}>
+      <button type="button" aria-expanded={expanded} onClick={() => { props.group.treeOpen = !expanded; setExpanded(!expanded); }} title={props.title}>
         {expanded ? <ChevronDownIcon /> : <ChevronRightIcon />}<strong>{props.title}</strong>
       </button>
       <button type="button" title="全部折叠" aria-label="全部折叠" onClick={() => {
         props.group.expanded.clear();
         setRevision(r => r + 1);
+        props.group.treeOpen = false;
         setExpanded(false);
       }}>⊟</button>
     </div>
     {expanded && <>
       <input type="search" className="db-tree-search" aria-label="筛选已展开目录中的文件" placeholder="筛选已展开目录中的文件"
-        value={filter} onChange={e => setFilter(e.target.value)} />
+        value={filter} onChange={e => { props.group.treeFilter = e.target.value; setFilter(e.target.value); }} />
       <div className="db-files-rows">
         <Branch key={revision} {...props} requests={requests.current} directory="" depth={0} filter={filter.trim().toLowerCase()} />
       </div>

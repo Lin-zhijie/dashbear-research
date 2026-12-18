@@ -13,10 +13,14 @@ function element(node: Node) {
   return node instanceof Element ? node : node.parentElement;
 }
 
-const excluded = '[data-no-annotation],.wb,.xterm,[role=dialog],input,select,[hidden],[aria-hidden=true]';
+const excluded = '[data-no-annotation],.xterm,[role=dialog],input,select,[hidden],[aria-hidden=true]';
+// A chat surface opts in only its reply bodies. Terminal and control text stay out.
+function blocked(el: Element) {
+  return el.closest(excluded) || (el.closest(".wb") && !el.closest("[data-annotation-reply]"));
+}
 function readSelection(event: PointerEvent | KeyboardEvent): DocumentSelection | null {
   const target = event.target;
-  if (!(target instanceof Element) || target.closest(excluded)) return null;
+  if (!(target instanceof Element) || blocked(target)) return null;
   if (target instanceof HTMLTextAreaElement) {
     const { value, selectionStart: a, selectionEnd: b } = target;
     if (a === b || !target.closest("[data-document-path]")) return null;
@@ -29,7 +33,9 @@ function readSelection(event: PointerEvent | KeyboardEvent): DocumentSelection |
   if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
   const range = sel.getRangeAt(0);
   const start = element(range.startContainer), end = element(range.endContainer);
-  if (!start || !end || start.closest(excluded) || end.closest(excluded)) return null;
+  if (!start || !end || blocked(start) || blocked(end)) return null;
+  const reply = start.closest("[data-annotation-reply]");
+  if (reply !== end.closest("[data-annotation-reply]")) return null;
   const doc = start.closest<HTMLElement>("[data-document-path]");
   if (doc !== end.closest("[data-document-path]")) return null;
   const rect = range.getBoundingClientRect();
@@ -50,7 +56,7 @@ function readSelection(event: PointerEvent | KeyboardEvent): DocumentSelection |
 }
 
 // Snapshot before a toolbar click or focus change collapses the range.
-export function watchDocumentSelection(report: (value: DocumentSelection | null) => void) {
+export function watchDocumentSelection(report: (value: DocumentSelection | null, source?: Element) => void) {
   function clear(e: Event) {
     if (!(e.target as Element)?.closest?.("[data-annotation-menu]")) report(null);
   }
@@ -58,7 +64,10 @@ export function watchDocumentSelection(report: (value: DocumentSelection | null)
     if (e instanceof KeyboardEvent && !(e.shiftKey || e.key === "Shift" || (e.key === "a" && (e.ctrlKey || e.metaKey)))) return;
     if (e instanceof PointerEvent && e.button !== 0) return;
     const selection = readSelection(e);
-    if (selection?.quote.trim()) report(selection);
+    if (selection?.quote.trim()) {
+      const start = document.getSelection()?.anchorNode;
+      report(selection, start ? element(start) ?? undefined : undefined);
+    }
   }
   document.addEventListener("pointerdown", clear, true);
   document.addEventListener("pointerup", offer);

@@ -2,6 +2,11 @@
 // terminal contents into a banner, as they can contain request details.
 const problems = [
   [
+    /context_length_exceeded|context (?:window|length).{0,60}(?:exceed|full|limit)|too many input tokens|prompt is too long/i,
+    "会话超过模型的上下文限制",
+    "请切回支持更长上下文的模型，或在原会话中压缩历史后再切换。",
+  ],
+  [
     /ECONNREFUSED|connection refused|连接被拒绝/i,
     "无法连接模型服务",
     "连接被拒绝（ECONNREFUSED）。请核对供应商地址、端口和代理服务是否已启动。",
