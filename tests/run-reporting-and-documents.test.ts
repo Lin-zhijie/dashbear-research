@@ -33,12 +33,14 @@ interface ReportingGuidanceView {
   progressVersion: number;
   scenario: "new-run" | "existing-run";
   writeCount: number;
+  narrativeFocus: string;
+  recommendedGuidanceIds: string[];
+  nextRead?: Array<{ tool: "research_get_guidance"; arguments: { entryId: string }; reason: string }>;
   reportPhases: Array<{ phase: string; when: string; mustCover: string[] }>;
   appendPolicy: string[];
   reportContentContract: string[];
   taskReportResponsibilities: string[];
   structuredAnnotationResponsibilities: string[];
-  recommendedSections: string[];
   hint: string;
   updateProgressTemplate?: {
     tool: "research_update_run_progress";
@@ -86,24 +88,38 @@ describe("任务报告（README 化）与第四层 reportingGuidance 即时引�
     const guidance = created.reportingGuidance!;
     expect(guidance.readmeStatus).toBe("pending");
     expect(guidance.progressVersion).toBe(1);
-    // 新建 Run：两次写作（开局 + 收口），并给出直改/追加规则与内容契约
+    // 新建 Run：两次写作（开局 + 收口），提供自由叙事要求、Playbook 推荐、直改/追加规则与内容契约
     expect(guidance.scenario).toBe("new-run");
     expect(guidance.writeCount).toBe(2);
+    expect(guidance.narrativeFocus).toContain("书面汇报");
+    expect(guidance.narrativeFocus).toContain("前因后果");
+    expect(guidance.recommendedGuidanceIds).toEqual([
+      "gent_wf_code_change",
+      "gent_usage_narrative_report",
+    ]);
+    expect(guidance.nextRead).toEqual([
+      {
+        tool: "research_get_guidance",
+        arguments: { entryId: "gent_wf_code_change" },
+        reason: expect.any(String),
+      },
+      {
+        tool: "research_get_guidance",
+        arguments: { entryId: "gent_usage_narrative_report" },
+        reason: expect.any(String),
+      },
+    ]);
     expect(guidance.reportPhases.map(item => item.phase)).toEqual(["开局（动手前）", "收口（全部做完后）"]);
-    expect(guidance.reportPhases[0]!.mustCover.join("\n")).toContain("朴素需求");
-    expect(guidance.reportPhases[1]!.mustCover.join("\n")).toContain("汇报");
+    expect(guidance.reportPhases[0]!.mustCover.join("\n")).toContain("前因后果");
+    expect(guidance.reportPhases[1]!.mustCover.join("\n")).toContain("结果与依据");
     expect(guidance.appendPolicy.join("\n")).toContain("直接改写");
     expect(guidance.appendPolicy.join("\n")).toContain("追加");
-    expect(guidance.reportContentContract.join("\n")).toContain("朴素需求");
-    expect(guidance.hint).toContain("先写报告再动手");
-    expect(guidance.recommendedSections).toEqual(expect.arrayContaining(["朴素需求", "规划"]));
-    expect(guidance.recommendedSections).toEqual(
-      expect.arrayContaining(["背景与前因", "目标", "范围", "方案与推进", "结果", "报告索引", "一级资产"]),
-    );
+    expect(guidance.reportContentContract.join("\n")).toContain("自主组织结构");
+    expect(guidance.hint).toContain("自由叙事");
+    expect(guidance).not.toHaveProperty("recommendedSections");
     expect(guidance.taskReportResponsibilities.join("\n")).toContain("「文件」页");
     expect(guidance.taskReportResponsibilities.join("\n")).toContain("前因后果");
-    expect(guidance.taskReportResponsibilities.join("\n")).toContain("报告索引");
-    expect(guidance.taskReportResponsibilities.join("\n")).toContain("一级资产");
+    expect(guidance.taskReportResponsibilities.join("\n")).toContain("实时文件树");
     expect(guidance.taskReportResponsibilities.join("\n")).toContain("对人阅读引导");
     expect(guidance.structuredAnnotationResponsibilities.join("\n")).toContain("research_update_run_progress");
     expect(guidance.structuredAnnotationResponsibilities.join("\n")).toContain("progress.json");
@@ -111,16 +127,17 @@ describe("任务报告（README 化）与第四层 reportingGuidance 即时引�
     expect(guidance.updateProgressTemplate?.arguments.runId).toBe(created.run.id);
     expect(guidance.updateProgressTemplate?.arguments).not.toHaveProperty("status");
 
-    // 验证磁盘脚手架 README.md 含叙事骨架与预填的一级资产
+    // 验证磁盘脚手架 README.md 为极简自由叙事起手式（不再强塞 9 个固定空标题与一级资产表）
     const scaffoldReadme = await fs.readFile(path.join(created.run.directoryPath, "README.md"), "utf8");
-    expect(scaffoldReadme).toContain("## 背景与前因");
-    expect(scaffoldReadme).toContain("## 朴素需求");
-    expect(scaffoldReadme).toContain("## 规划");
-    expect(scaffoldReadme).toContain("## 方案与推进");
-    expect(scaffoldReadme).toContain("开局");
-    expect(scaffoldReadme).toContain("## 报告索引");
-    expect(scaffoldReadme).toContain("[contract.json](contract.json)");
-    expect(scaffoldReadme).toContain("[run.json](run.json)");
+    expect(scaffoldReadme).toContain("<!-- dashbear-readme:pending -->");
+    expect(scaffoldReadme).toContain("给 AI 的汇报要求");
+    expect(scaffoldReadme).toContain("前因后果");
+    expect(scaffoldReadme).toContain("在做什么、做到哪了");
+    expect(scaffoldReadme).toContain("目前的结果与依据");
+    expect(scaffoldReadme).toContain("禁止机械堆砌固定小标题");
+    expect(scaffoldReadme).not.toContain("## 朴素需求");
+    expect(scaffoldReadme).not.toContain("## 报告索引");
+    expect(scaffoldReadme).not.toContain("## 一级资产");
 
     // 2. README 仍处于 pending 时，research_get_run 附带 reportingGuidance
     const detailBefore = structuredContent<{
@@ -132,34 +149,19 @@ describe("任务报告（README 化）与第四层 reportingGuidance 即时引�
     expect(detailBefore.reportingGuidance).toBeDefined();
     expect(detailBefore.reportingGuidance!.readmeStatus).toBe("pending");
 
-    // 3. 补全任务报告 README.md 并更新结构化进展标注
+    // 3. 用自由叙事补全任务报告 README.md（不写固定章节名，也不写「## 一级资产」）并更新结构化进展标注
     await fs.writeFile(
       path.join(created.run.directoryPath, "README.md"),
       [
         "# 任务报告样板验证",
         "",
-        "## 背景与前因",
+        "## 为什么做这件事",
         "",
-        "测试任务报告完成后的收敛行为。",
+        "为了验证自由叙事汇报在移除固定章节和一级资产表后仍能被内核正确判定为完成并收敛提示。",
         "",
-        "## 目标",
+        "## 最终验证与结论",
         "",
-        "验证 README 脚手架与第四层 reportingGuidance。",
-        "",
-        "## 范围",
-        "",
-        "- 仅覆盖本测试 Run。",
-        "",
-        "## 结果",
-        "",
-        "已完成任务报告编写与一级资产核对，确认收敛条件生效。",
-        "",
-        "## 一级资产",
-        "",
-        "| 资产 | 用途 |",
-        "|---|---|",
-        "| [contract.json](contract.json) | 任务契约 |",
-        "| [run.json](run.json) | 便携元数据镜像 |",
+        "已写入完整自由叙事正文并核对 [contract.json](contract.json)，确认无需手工抄写文件树即可通过检查。",
         "",
       ].join("\n"),
       "utf8",

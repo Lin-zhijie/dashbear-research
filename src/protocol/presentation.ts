@@ -55,7 +55,7 @@ export function present(name: string, data: Data, summary: boolean): Data {
   }
   if (!summary) return out;
   if (data.run) out.run = pick(data.run,
-    "id topicId runType title goal status version directoryPath relativeDirectory candidateStatus candidatePath baseCommit acceptance nonGoals disposition");
+    "id topicId runType title goal status version categories directoryPath relativeDirectory candidateStatus candidatePath baseCommit acceptance nonGoals disposition");
   if (data.summary) {
     out.summary = pick(data.summary, "queue nextAction attentionReasons patches workspace signals directoryMissing");
   }
@@ -70,13 +70,15 @@ export function present(name: string, data: Data, summary: boolean): Data {
     const workflow = object(data.workflowGuidance);
     out.workflowGuidance = {
       hint: "小改动复用 daily，优先 patch。需要隔离时用 research_prepare_run_workspace。",
+      ...(workflow.recommendedGuidanceIds !== undefined ? { recommendedGuidanceIds: workflow.recommendedGuidanceIds } : {}),
+      ...(workflow.customHints !== undefined ? { customHints: workflow.customHints } : {}),
       lightPatch: pick(workflow.lightPatch, "createPatch"),
       ...(object(data.run).runType === "daily" ? { dailyReport: workflow.dailyReport } : {}),
     };
   }
   if (data.reportingGuidance) {
     const reporting = pick(data.reportingGuidance,
-      "readmePath readmeStatus progressVersion scenario writeCount hint updateProgressTemplate");
+      "readmePath readmeStatus progressVersion scenario writeCount narrativeFocus recommendedGuidanceIds nextRead hint updateProgressTemplate");
     reporting.reportPhases = rows(object(data.reportingGuidance).reportPhases).map(item => pick(item, "phase when"));
     out.reportingGuidance = reporting;
   }

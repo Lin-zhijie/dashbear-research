@@ -90,6 +90,8 @@ async function main(): Promise<void> {
     runGovernanceService,
   );
   const autoArchiveService = new AutoArchiveService(database, archiveService);
+  const guidanceService = new GuidanceService(database);
+  await guidanceService.initialize();
   const runService = new RunService(
     database,
     workspaceService,
@@ -97,10 +99,9 @@ async function main(): Promise<void> {
     suspendService,
     process.env.DASHBEAR_TIMEZONE ?? "Asia/Shanghai",
     autoArchiveService,
+    guidanceService.matchL4Rules.bind(guidanceService),
   );
   const patchService = new PatchService(database);
-  const guidanceService = new GuidanceService(database);
-  await guidanceService.initialize();
   const topicHandoffService = new TopicHandoffService(database);
   const runProgressService = new RunProgressService(database, runGovernanceService.sync);
   // 启动时先从各 active 课题工作区同步已签发 Run 到本机数据库（严格只读工作区，失败不阻止启动）。

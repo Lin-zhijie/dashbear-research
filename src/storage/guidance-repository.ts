@@ -1,6 +1,8 @@
 import type Database from "better-sqlite3";
 import {
-  isBuiltinGuidanceEntryId,
+  BUILTIN_OVERRIDE_GUIDANCE_SOURCE,
+  GLOBAL_GUIDANCE_FLOW_TOPIC_ID,
+  isBuiltinGuidanceEntry,
   type GuidanceCategoryRecord,
   type GuidanceEntryRecord,
   type GuidanceEntryView,
@@ -58,6 +60,7 @@ interface QueryRow {
   caller_id: string;
   caller_kind: string;
   category: string;
+  topic_id: string | null;
   entry_id: string | null;
   task_type: string | null;
   stage: string | null;
@@ -65,6 +68,12 @@ interface QueryRow {
   query_text: string | null;
   returned_entry_ids_json: string;
   created_at: string;
+}
+
+export interface TopicQueryStatRow {
+  topicId: string | null;
+  queryCount: number;
+  lastSeenAt: string;
 }
 
 function parseStringArray(value: string): string[] {
@@ -93,13 +102,16 @@ function categoryFromRow(row: CategoryRow): GuidanceCategoryRecord {
 }
 
 function entryFromRow(row: EntryRow): GuidanceEntryView {
+  const overridden = row.source === BUILTIN_OVERRIDE_GUIDANCE_SOURCE;
+  const builtin = isBuiltinGuidanceEntry({ id: row.id, source: row.source });
   return {
     id: row.id,
     categoryId: row.category_id,
     categorySlug: row.category_slug ?? "",
     categoryTitle: row.category_title ?? "",
     categoryStatus: row.category_status ?? "active",
-    builtin: isBuiltinGuidanceEntryId(row.id),
+    builtin,
+    overridden,
     slug: row.slug,
     title: row.title,
     summary: row.summary,
@@ -119,6 +131,23 @@ function entryFromRow(row: EntryRow): GuidanceEntryView {
     updatedByKind: row.updated_by_kind,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  };
+}
+
+function queryFromRow(row: QueryRow): GuidanceQueryRecord {
+  return {
+    id: row.id,
+    callerId: row.caller_id,
+    callerKind: row.caller_kind,
+    category: row.category,
+    ...(row.topic_id === null ? {} : { topicId: row.topic_id }),
+    ...(row.entry_id === null ? {} : { entryId: row.entry_id }),
+    ...(row.task_type === null ? {} : { taskType: row.task_type }),
+    ...(row.stage === null ? {} : { stage: row.stage }),
+    ...(row.artifact_type === null ? {} : { artifactType: row.artifact_type }),
+    ...(row.query_text === null ? {} : { query: row.query_text }),
+    returnedEntryIds: parseStringArray(row.returned_entry_ids_json),
+    createdAt: row.created_at,
   };
 }
 
@@ -396,18 +425,24 @@ export class GuidanceRepository {
     return this.findEntryById(input.entryId)!;
   }
 
+  deleteEntryById(entryId: string): number {
+    const result = this.db.prepare("DELETE FROM guidance_entries WHERE id = ?").run(entryId);
+    return result.changes;
+  }
+
   insertQuery(record: GuidanceQueryRecord): void {
     this.db.prepare(`
       INSERT INTO guidance_queries(
         id, caller_id, caller_kind, category, scope, topic_id, entry_id,
         task_type, stage, artifact_type, query_text, returned_entry_ids_json,
         created_at
-      ) VALUES (?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       record.id,
       record.callerId,
       record.callerKind,
       record.category,
+      record.topicId ?? null,
       record.entryId ?? null,
       record.taskType ?? null,
       record.stage ?? null,
@@ -416,6 +451,114 @@ export class GuidanceRepository {
       JSON.stringify(record.returnedEntryIds),
       record.createdAt,
     );
+  }
+
+  listRecentQueries(options: {
+    limit?: number;
+    sinceIso?: string;
+    callerId?: string;
+    topicId?: string;
+    excludeAdmin?: boolean;
+  } = {}): GuidanceQueryRecord[] {
+    const conditions: string[] = [];
+    const values: unknown[] = [];
+    if (options.excludeAdmin) {
+      conditions.push("category != 'admin'");
+    }
+    if (options.sinceIso !== undefined && options.sinceIso.trim() !== "") {
+      conditions.push("created_at >= ?");
+      values.push(options.sinceIso.trim());
+    }
+    if (options.callerId !== undefined && options.callerId.trim() !== "") {
+      conditions.push("caller_id = ?");
+      values.push(options.callerId.trim());
+    }
+    if (options.topicId !== undefined && options.topicId.trim() !== "") {
+      const normalizedTopic = options.topicId.trim();
+      if (normalizedTopic === GLOBAL_GUIDANCE_FLOW_TOPIC_ID) {
+        conditions.push("topic_id IS NULL");
+      } else {
+        conditions.push("topic_id = ?");
+        values.push(normalizedTopic);
+      }
+    }
+    let sql = "SELECT * FROM guidance_queries";
+    if (conditions.length > 0) {
+      sql += ` WHERE ${conditions.join(" AND ")}`;
+    }
+    const rawLimit = options.limit ?? 100;
+    const limit = Math.min(Math.max(Math.trunc(rawLimit), 1), 1000);
+    sql += " ORDER BY created_at DESC, rowid DESC LIMIT ?";
+    values.push(limit);
+    return (this.db.prepare(sql).all(...values) as QueryRow[]).map(queryFromRow);
+  }
+
+  listTopicQueryStats(options: {
+    sinceIso?: string;
+    callerId?: string;
+    excludeAdmin?: boolean;
+  } = {}): TopicQueryStatRow[] {
+    const conditions: string[] = [];
+    const values: unknown[] = [];
+    if (options.excludeAdmin) {
+      conditions.push("category != 'admin'");
+    }
+    if (options.sinceIso !== undefined && options.sinceIso.trim() !== "") {
+      conditions.push("created_at >= ?");
+      values.push(options.sinceIso.trim());
+    }
+    if (options.callerId !== undefined && options.callerId.trim() !== "") {
+      conditions.push("caller_id = ?");
+      values.push(options.callerId.trim());
+    }
+    let sql = `
+      SELECT topic_id, COUNT(*) AS query_count, MAX(created_at) AS last_seen_at
+      FROM guidance_queries
+    `;
+    if (conditions.length > 0) {
+      sql += ` WHERE ${conditions.join(" AND ")}`;
+    }
+    sql += " GROUP BY topic_id ORDER BY last_seen_at DESC";
+    const rows = this.db.prepare(sql).all(...values) as Array<{
+      topic_id: string | null;
+      query_count: number;
+      last_seen_at: string;
+    }>;
+    return rows.map(row => ({
+      topicId: row.topic_id,
+      queryCount: row.query_count,
+      lastSeenAt: row.last_seen_at,
+    }));
+  }
+
+  listTopicTitles(): Map<string, string> {
+    const rows = this.db.prepare("SELECT id, title FROM topics").all() as Array<{
+      id: string;
+      title: string;
+    }>;
+    return new Map(rows.map(row => [row.id, row.title]));
+  }
+
+  listRecentEntryAuditDetails(entryId: string, limit = 10): Array<Record<string, unknown>> {
+    const rows = this.db.prepare(`
+      SELECT details_json
+      FROM guidance_audit
+      WHERE entity_kind = 'entry' AND entity_id = ?
+      ORDER BY created_at DESC, rowid DESC
+      LIMIT ?
+    `).all(entryId, limit) as Array<{ details_json: string }>;
+    const results: Array<Record<string, unknown>> = [];
+    for (const row of rows) {
+      try {
+        const parsed = JSON.parse(row.details_json) as unknown;
+        if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+          results.push(parsed as Record<string, unknown>);
+        }
+      } catch {
+        // Ignore malformed audit details.
+      }
+    }
+    return results;
   }
 
   insertAudit(input: {

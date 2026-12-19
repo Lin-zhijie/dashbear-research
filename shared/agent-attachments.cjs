@@ -99,7 +99,17 @@ async function renderManagedBlock(options = {}) {
         : 0;
   const totalTools = CORE_TOOL_COUNT + pluginToolCount;
 
-  let policy = rawPolicy.replaceAll("{{TOTAL_TOOLS}}", String(totalTools));
+  const rawTopicId = typeof options.topicId === "string" ? options.topicId.trim() : "";
+  const bootstrapCall = rawTopicId.length > 0
+    ? `research_get_guidance(category="bootstrap", topicId="${rawTopicId}")`
+    : 'research_get_guidance(category="bootstrap")';
+
+  let policy = rawPolicy
+    .replaceAll("{{TOTAL_TOOLS}}", String(totalTools))
+    .replaceAll("{{BOOTSTRAP_CALL}}", bootstrapCall);
+  if (rawTopicId.length > 0 && !rawPolicy.includes("{{BOOTSTRAP_CALL}}")) {
+    policy = policy.replaceAll('research_get_guidance(category="bootstrap")', bootstrapCall);
+  }
   if (policy.includes(PLUGINS_SLOT)) {
     policy = pluginsSection.length > 0
       ? policy.replace(PLUGINS_SLOT, pluginsSection)

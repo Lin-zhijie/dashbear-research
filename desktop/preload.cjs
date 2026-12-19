@@ -74,6 +74,10 @@ contextBridge.exposeInMainWorld("dashbear", {
   setEnabledPlugins: enabledIds => ipcRenderer.invoke("manager:set-enabled-plugins", enabledIds),
   setPluginPaths: paths => ipcRenderer.invoke("manager:set-plugin-paths", paths),
   listPluginGuidance: () => ipcRenderer.invoke("manager:list-plugin-guidance"),
+  savePluginGuidanceEntry: request =>
+    ipcRenderer.invoke("manager:save-plugin-guidance-entry", request),
+  resetPluginGuidanceEntry: request =>
+    ipcRenderer.invoke("manager:reset-plugin-guidance-entry", request),
   pluginInvoke: request => ipcRenderer.invoke("manager:plugin-invoke", request),
   pluginFsRead: request => ipcRenderer.invoke("manager:plugin-fs-read", request),
   pluginFsWrite: request => ipcRenderer.invoke("manager:plugin-fs-write", request),
@@ -86,6 +90,16 @@ contextBridge.exposeInMainWorld("dashbear", {
     ipcRenderer.invoke("manager:save-guidance-category", category),
   saveGuidanceEntry: entry =>
     ipcRenderer.invoke("manager:save-guidance-entry", entry),
+  resetGuidanceEntry: entryId =>
+    ipcRenderer.invoke("manager:reset-guidance-entry", entryId),
+  getGuidanceFlow: options =>
+    ipcRenderer.invoke("manager:get-guidance-flow", options),
+  manageGuidanceInstructions: request =>
+    ipcRenderer.invoke("manager:manage-guidance-instructions", request),
+  manageL4Rules: request =>
+    ipcRenderer.invoke("manager:manage-l4-rules", request),
+  importGuidanceMarkdown: () =>
+    ipcRenderer.invoke("manager:import-guidance-markdown"),
   listInteractions: limit => ipcRenderer.invoke("manager:list-interactions", limit),
   chooseRoot: title => ipcRenderer.invoke("manager:choose-root", title),
   addPlugin: () => ipcRenderer.invoke("manager:add-plugin"),

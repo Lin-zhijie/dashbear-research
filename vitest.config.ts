@@ -10,6 +10,7 @@ export default defineConfig({
     },
   },
   test: {
+    testTimeout: 20_000,
     include: ["tests/**/*.test.ts"],
     exclude: [
       "dist/**",

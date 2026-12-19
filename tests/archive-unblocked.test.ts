@@ -121,4 +121,34 @@ describe("归档不设前置门禁", () => {
     expect(archived.warnings.join("\n")).toContain("顺延");
     expect(archived.renamedFrom).toBe(occupied);
   });
+
+  it("归档自由叙事 Run README 时不注入 ## 一级资产", async () => {
+    kernel = await startTestKernel();
+    const topicId = await createTopic(kernel);
+    const created = await createRun(kernel, topicId, "自由叙事归档");
+
+    const narrative = [
+      "# 自由叙事归档",
+      "",
+      "本次任务直接以自由叙事说明问题背景、采用方案与验证结果，没有手工维护一级资产表。",
+      "",
+      "## 验证结果",
+      "",
+      "已完成关键路径核对，相关文件直接通过右侧实时文件树浏览。",
+      "",
+    ].join("\n");
+    await fs.writeFile(path.join(created.run.directoryPath, "README.md"), narrative, "utf8");
+
+    const archived = structuredContent<{ archivePath: string; readmePending?: unknown[] }>(
+      await kernel.client.invoke({
+        name: "research_archive_run",
+        arguments: { runId: created.run.id, category: "adopted", summary: "自由叙事归档完成" },
+      }),
+    );
+
+    expect(archived.readmePending).toBeUndefined();
+    const finalReadme = await fs.readFile(path.join(archived.archivePath, "README.md"), "utf8");
+    expect(finalReadme).toBe(narrative);
+    expect(finalReadme).not.toContain("## 一级资产");
+  });
 });

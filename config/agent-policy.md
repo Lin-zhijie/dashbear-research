@@ -15,14 +15,15 @@ DashBear 是一个独立于具体 Agent、模型和聊天界面的科研能力�
 本区块出现即表示当前工作区受 DashBear 科研内核管理。**强制规则**：首次进入本课题会话，或上下文压缩导致已有 bootstrap 失效、当前上下文尚无有效 bootstrap 时，在开始任何实质工作（修改代码/配置/测试/文档、开展调研/实验/分析等）前，**必须先调用一次**：
 
 ```text
-research_get_guidance(category="bootstrap")
+{{BOOTSTRAP_CALL}}
 ```
 
 - 读取后按 `bootstrap.philosophy` 决定复用或新建 Run、按第四层 `workflowGuidance` 判断 Run 类型与 patch 方式并维护任务报告与结构化进展，不得跳过入口直接改动工作区。
+- 产物与资产归属：任务过程、策略取舍、验证证据与阶段结论归当前 Run，跨 Run 复用的专业长期资产归对应插件的工作区目录（Run 只引用不复制）。
 - 经验库只维护跨插件通用的科研经验；课题专属约定、规则和边界以该课题工作区根目录的 AGENTS.md 为准。
 - `bootstrap.philosophy`：主干对外科研设计哲学，说明如何组织课题、Run、改动引导、任务报告与交接。
 - `bootstrap.instructions`：全局输出、权限和安全边界。
-- `bootstrap.entryIndex` 与 `bootstrap.categories`：可进一步读取的通用经验索引。
+- `bootstrap.entryIndex` 与 `bootstrap.categories`：按需补读的通用经验目录——查操作规范、汇报写法与交付质量读 `dashbear_usage`，查具体任务端到端推进打法读 `workflow` Playbook。
 
 已有适用且有效的 bootstrap 时复用，不因新一轮对话或同一任务的下一步而重复读取；上下文压缩后若规则或目录已丢失，必须重新调用一次。bootstrap 不可用时明确报告，不能假装已经读取科研状态。
 

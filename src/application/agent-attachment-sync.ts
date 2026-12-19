@@ -29,6 +29,7 @@ interface RawTopicAgentsResult {
 interface AttachmentsOptions {
   pluginsSection?: string;
   pluginToolCount?: number;
+  topicId?: string;
 }
 
 interface AttachmentsModule {
@@ -77,7 +78,11 @@ export async function syncTopicAgentsBlock(
   topic: TopicRecord,
   pluginHost?: PluginHost,
 ): Promise<TopicAgentsResult> {
-  const raw = await attachments.ensureTopicAgentsBlock(topic.workspaceRoot, optionsForHost(pluginHost));
+  const hostOptions = optionsForHost(pluginHost);
+  const raw = await attachments.ensureTopicAgentsBlock(topic.workspaceRoot, {
+    ...hostOptions,
+    topicId: topic.id,
+  });
   return toResult(topic, raw);
 }
 

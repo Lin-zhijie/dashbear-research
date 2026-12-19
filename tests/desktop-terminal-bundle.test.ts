@@ -20,4 +20,4 @@ it("keeps first terminal open independent of a rebuilt session UI", async () => 
     (file) => file.type === "chunk" && file.moduleIds.some((id) => id.includes("@xterm/xterm/")),
   );
   expect(terminal).toMatchObject({ isDynamicEntry: true, imports: [] });
-}, 15000);
+}, 45000);

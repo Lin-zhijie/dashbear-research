@@ -1,3 +1,5 @@
+import type { CustomL4Hint } from "../application/workflow-guidance.js";
+
 /**
  * 第四层：patch 应用（research_apply_patch）的即时引导。
  * 纯建议、不构成门禁：成功时说明“已应用≠已提交”与回退顺序；
@@ -10,6 +12,7 @@ export interface PatchApplyGuidance {
   hint: string;
   facts: string[];
   recoverySteps: string[];
+  customHints?: CustomL4Hint[];
 }
 
 const SHARED_FACTS = [
@@ -17,8 +20,14 @@ const SHARED_FACTS = [
   "不要回退别人的改动：只处理本 Run 的路径；冲突事实写进进展，别沉默覆盖。",
 ];
 
-export function buildApplyGuidance(state: PatchApplyState): PatchApplyGuidance {
+export function buildApplyGuidance(
+  state: PatchApplyState,
+  customHints?: readonly CustomL4Hint[],
+): PatchApplyGuidance {
   if (state === "applied") {
+    const hints = customHints !== undefined && customHints.length > 0
+      ? customHints.map(({ id, title, hint }) => ({ id, title, hint }))
+      : undefined;
     return {
       state,
       hint: "patch 已应用到正式工作区，但没有提交：它只落在工作区。先跑构建与相关测试，再把结论写进进展与任务报告；要进入正式历史仍需显式提交。",
@@ -28,6 +37,7 @@ export function buildApplyGuidance(state: PatchApplyState): PatchApplyGuidance {
         ...SHARED_FACTS,
       ],
       recoverySteps: [],
+      ...(hints === undefined ? {} : { customHints: hints }),
     };
   }
   return {

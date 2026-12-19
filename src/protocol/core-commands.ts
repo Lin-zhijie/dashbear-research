@@ -25,6 +25,10 @@ export const cliOperations: Readonly<Record<string, string>> = {
 export const guidanceWrites = new Map([
   ["/desktop/guidance/category", "research_upsert_guidance_category"],
   ["/desktop/guidance/entry", "research_upsert_guidance_entry"],
+  ["/desktop/guidance/reset", "research_reset_guidance_entry"],
+  ["/desktop/guidance/flow", "research_get_guidance_flow"],
+  ["/desktop/guidance/instructions", "research_manage_guidance_instructions"],
+  ["/desktop/guidance/l4-rules", "research_manage_l4_rules"],
 ]);
 
 export const supportsDetail = new Set([

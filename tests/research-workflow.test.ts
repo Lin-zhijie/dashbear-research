@@ -205,9 +205,11 @@ describe("Run and patch workflow", { timeout: 30000 }, () => {
         arguments: { runId: first.run.id },
       }),
     );
+    // 自由叙事汇报模式下，子目录由统一文件树直接展示，不再要求或标记 run-directory README。
     const evidenceReadme = lazyEvidence.readmes.find(readme =>
       readme.path === path.join(evidenceDirectory, "README.md"));
-    expect(evidenceReadme?.status).toBe("missing");
+    expect(evidenceReadme).toBeUndefined();
+    expect(lazyEvidence.readmes.some(readme => readme.scope === "run-directory")).toBe(false);
 
     const listed = structuredContent<{
       items: Array<{ run: { id: string }; allowedActions: string[] }>;

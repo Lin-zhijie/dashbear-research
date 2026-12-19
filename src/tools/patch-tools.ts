@@ -2,6 +2,7 @@ import type { CoreRegistry } from "../protocol/core-registry.js";
 import { z } from "zod";
 import type { PatchService } from "../application/patch-service.js";
 import type { RunGovernanceService } from "../application/run-governance-service.js";
+import { toCustomL4Hints, type L4RuleMatcher } from "../application/workflow-guidance.js";
 import { TraceRecorder, type TraceSink } from "../audit/trace.js";
 import { patchStatusSchema } from "../domain/run.js";
 import type { CallerIdentity } from "../domain/types.js";
@@ -44,6 +45,11 @@ const patchApplyGuidanceSchema = z.object({
   hint: z.string(),
   facts: z.array(z.string()),
   recoverySteps: z.array(z.string()),
+  customHints: z.array(z.object({
+    id: z.string(),
+    title: z.string(),
+    hint: z.string(),
+  })).optional(),
 });
 
 const runPatchInputSchema = z.object({
@@ -71,13 +77,17 @@ export interface PatchToolDependencies {
   traceSink: TraceSink;
   /** 用于 patch 生成后的即用即删；缺省时只生成 patch，不释放工作区。 */
   governance?: RunGovernanceService;
+  /** 可选：解析 Run 元数据（runType/categories），供 apply_patch 匹配用户自定义 L4 规则。 */
+  resolveRunContext?: (runId: string) => { runType?: string; categories?: readonly string[] } | undefined;
+  /** 可选：第四层自定义规则匹配器（apply_patch 成功时注入 customHints）。 */
+  l4RuleMatcher?: L4RuleMatcher;
 }
 
 export function registerPatchTools(
   server: CoreRegistry,
   dependencies: PatchToolDependencies,
 ): void {
-  const { caller, service, traceSink, governance } = dependencies;
+  const { caller, service, traceSink, governance, resolveRunContext, l4RuleMatcher } = dependencies;
 
   server.registerTool(
     "research_create_patch",
@@ -192,7 +202,20 @@ export function registerPatchTools(
       const trace = new TraceRecorder(traceSink, "research_apply_patch", caller, input);
       try {
         const patch = await service.apply(caller, input, trace);
-        const output = { patch: service.view(patch), applyGuidance: buildApplyGuidance("applied") };
+        let customHints;
+        if (l4RuleMatcher !== undefined) {
+          try {
+            const runContext = resolveRunContext?.(input.runId);
+            customHints = toCustomL4Hints(l4RuleMatcher({
+              trigger: "apply_patch",
+              ...(runContext?.runType === undefined ? {} : { runType: runContext.runType }),
+              ...(runContext?.categories === undefined ? {} : { categories: runContext.categories }),
+            }));
+          } catch {
+            // 自定义 L4 规则匹配失败不阻塞 patch 应用回执。
+          }
+        }
+        const output = { patch: service.view(patch), applyGuidance: buildApplyGuidance("applied", customHints) };
         await safelyWriteTrace(() => trace.success(output));
         return toolResult(output, trace.traceId);
       } catch (error) {

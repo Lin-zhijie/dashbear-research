@@ -349,8 +349,12 @@ export class ArchiveService {
       };
       const manifestPath = path.join(targetDirectory, "manifest.json");
       await writeJsonAtomic(manifestPath, manifest);
-      // manifest 和已清理的 tmp 会改变 Run 一级资产；归档前同步修复索引。
-      await repairAssetIndex(path.join(targetDirectory, "README.md"));
+      // 仅当历史 Run README 包含受管的「## 一级资产」章节时才同步修复，避免往自由叙事汇报注入额外清单。
+      const archiveReadmePath = path.join(targetDirectory, "README.md");
+      const existingArchiveReadme = await fs.readFile(archiveReadmePath, "utf8").catch(() => "");
+      if (existingArchiveReadme.replaceAll("\r", "").split("\n").some(line => line.trim() === "## 一级资产")) {
+        await repairAssetIndex(archiveReadmePath);
+      }
       // README 修复属于归档内容，必须纳入最终 manifest，避免归档即漂移。
       inventory = await inventoryDirectory(targetDirectory);
       manifest.inventory = inventory;

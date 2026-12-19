@@ -50,6 +50,9 @@ export function registerOperations(registry: CoreRegistry, options: KernelOperat
     caller: options.caller,
     service: options.runService,
     traceSink: options.traceSink,
+    onCallerTopic: (callerId, topicId) => {
+      options.guidanceService?.recordCallerTopic?.(callerId, topicId);
+    },
   });
   registerGuidanceTools(registry, {
     caller: options.caller,
@@ -81,6 +84,11 @@ export function registerOperations(registry: CoreRegistry, options: KernelOperat
     service: options.patchService,
     traceSink: options.traceSink,
     governance: options.runGovernanceService,
+    resolveRunContext: runId => {
+      const run = options.runService?.getRunsRepository?.().findById(runId);
+      return run === undefined ? undefined : { runType: run.runType, categories: run.categories };
+    },
+    l4RuleMatcher: context => options.guidanceService?.matchL4Rules?.(context) ?? [],
   });
   registerArchiveTools(registry, {
     caller: options.caller,

@@ -38,11 +38,14 @@ async function readBlock(root: string): Promise<string> {
 }
 
 describe("受管区块不再注入提交约定", () => {
-  it("同步后受管区块不含提交约定小节", async () => {
+  it("同步后受管区块不含提交约定小节并附带当前课题 topicId 的 bootstrap 调用", async () => {
     const root = await workspace();
-    await syncTopicAgentsBlock(topic(root));
+    const record = topic(root);
+    await syncTopicAgentsBlock(record);
     const block = await readBlock(root);
     expect(block).toContain("<!-- DASHBEAR:AGENTS:BEGIN version=1 -->");
+    expect(block).toContain(`research_get_guidance(category="bootstrap", topicId="${record.id}")`);
+    expect(block).not.toContain("{{BOOTSTRAP_CALL}}");
     expect(block).not.toContain("自动提交：");
     expect(block).not.toContain("当前课题的提交约定");
   });

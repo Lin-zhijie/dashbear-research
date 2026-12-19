@@ -1029,6 +1029,50 @@ function registerIpc() {
     if (!configSummary) configSummary = await getConfigSummary();
     return getPluginGuidanceSnapshots(configSummary?.plugins?.enabled, await pluginOptions());
   });
+  ipcMain.handle("manager:save-plugin-guidance-entry", async (_event, request) => {
+    const input = plainObject(request, "插件指导保存参数无效");
+    const pluginId = typeof input.pluginId === "string" ? input.pluginId.trim() : "";
+    if (!pluginId) throw new Error("缺少 pluginId");
+    if (!configSummary) configSummary = await getConfigSummary();
+    const scope = {
+      scopeId: "__global__",
+      workspaceRoot: configSummary?.configPath ? path.dirname(configSummary.configPath) : process.cwd(),
+      displayName: "全局指导配置",
+    };
+    const payload = input.payload && typeof input.payload === "object" && !Array.isArray(input.payload)
+      ? input.payload
+      : input;
+    const result = await invokePluginAction(pluginId, scope, "guidance.saveEntry", payload, await pluginOptions());
+    let snapshots = null;
+    try {
+      snapshots = await getPluginGuidanceSnapshots(configSummary?.plugins?.enabled, await pluginOptions());
+    } catch {
+      snapshots = null;
+    }
+    return { result, snapshots };
+  });
+  ipcMain.handle("manager:reset-plugin-guidance-entry", async (_event, request) => {
+    const input = plainObject(request, "插件指导恢复参数无效");
+    const pluginId = typeof input.pluginId === "string" ? input.pluginId.trim() : "";
+    if (!pluginId) throw new Error("缺少 pluginId");
+    if (!configSummary) configSummary = await getConfigSummary();
+    const scope = {
+      scopeId: "__global__",
+      workspaceRoot: configSummary?.configPath ? path.dirname(configSummary.configPath) : process.cwd(),
+      displayName: "全局指导配置",
+    };
+    const payload = input.payload && typeof input.payload === "object" && !Array.isArray(input.payload)
+      ? input.payload
+      : input;
+    const result = await invokePluginAction(pluginId, scope, "guidance.resetEntry", payload, await pluginOptions());
+    let snapshots = null;
+    try {
+      snapshots = await getPluginGuidanceSnapshots(configSummary?.plugins?.enabled, await pluginOptions());
+    } catch {
+      snapshots = null;
+    }
+    return { result, snapshots };
+  });
   ipcMain.handle("manager:plugin-invoke", async (_event, request) => {
     const input = plainObject(request, "插件调用参数无效");
     const pluginId = typeof input.pluginId === "string" ? input.pluginId.trim() : "";
@@ -1159,22 +1203,132 @@ function registerIpc() {
     );
   });
   ipcMain.handle("manager:save-guidance-category", async (_event, category) => {
+    const input = plainObject(category, "经验分类参数无效");
     const credentials = await getUserUiRuntimeCredentials();
     return callTool(
       credentials.endpoint,
       credentials.token,
       "research_upsert_guidance_category",
-      category,
+      {
+        ...(input.categoryId !== undefined ? { categoryId: input.categoryId } : {}),
+        ...(input.expectedVersion !== undefined ? { expectedVersion: input.expectedVersion } : {}),
+        slug: input.slug,
+        title: input.title,
+        description: input.description,
+        useWhen: input.useWhen,
+        ...(input.taskTypes !== undefined ? { taskTypes: input.taskTypes } : {}),
+        ...(input.status !== undefined ? { status: input.status } : {}),
+        ...(input.priority !== undefined ? { priority: input.priority } : {}),
+      },
     );
   });
   ipcMain.handle("manager:save-guidance-entry", async (_event, entry) => {
+    const input = plainObject(entry, "经验条目参数无效");
     const credentials = await getUserUiRuntimeCredentials();
     return callTool(
       credentials.endpoint,
       credentials.token,
       "research_upsert_guidance_entry",
-      entry,
+      {
+        ...(input.entryId !== undefined ? { entryId: input.entryId } : {}),
+        ...(input.expectedVersion !== undefined ? { expectedVersion: input.expectedVersion } : {}),
+        categoryId: input.categoryId,
+        slug: input.slug,
+        title: input.title,
+        summary: input.summary,
+        content: input.content,
+        ...(input.taskTypes !== undefined ? { taskTypes: input.taskTypes } : {}),
+        ...(input.stages !== undefined ? { stages: input.stages } : {}),
+        ...(input.artifactTypes !== undefined ? { artifactTypes: input.artifactTypes } : {}),
+        ...(input.triggers !== undefined ? { triggers: input.triggers } : {}),
+        ...(input.prerequisites !== undefined ? { prerequisites: input.prerequisites } : {}),
+        ...(input.acceptanceChecks !== undefined ? { acceptanceChecks: input.acceptanceChecks } : {}),
+        ...(input.status !== undefined ? { status: input.status } : {}),
+        ...(input.source !== undefined ? { source: input.source } : {}),
+      },
     );
+  });
+  ipcMain.handle("manager:reset-guidance-entry", async (_event, entryId) => {
+    const id = typeof entryId === "string"
+      ? entryId.trim()
+      : typeof entryId?.entryId === "string"
+        ? entryId.entryId.trim()
+        : "";
+    if (!id) throw new Error("缺少经验条目 ID");
+    const credentials = await getUserUiRuntimeCredentials();
+    return callTool(
+      credentials.endpoint,
+      credentials.token,
+      "research_reset_guidance_entry",
+      { entryId: id },
+    );
+  });
+  ipcMain.handle("manager:get-guidance-flow", async (_event, options) => {
+    const raw = options === undefined || options === null
+      ? {}
+      : plainObject(options, "AI 学习轨迹查询参数无效");
+    const input = {
+      ...(raw.limit !== undefined ? { limit: raw.limit } : {}),
+      ...(raw.sinceHours !== undefined ? { sinceHours: raw.sinceHours } : {}),
+      ...(raw.sinceIso !== undefined ? { sinceIso: raw.sinceIso } : {}),
+      ...(raw.callerId !== undefined ? { callerId: raw.callerId } : {}),
+      ...(raw.topicId !== undefined ? { topicId: raw.topicId } : {}),
+    };
+    const credentials = await getUserUiRuntimeCredentials();
+    return callTool(
+      credentials.endpoint,
+      credentials.token,
+      "research_get_guidance_flow",
+      input,
+    );
+  });
+  ipcMain.handle("manager:manage-guidance-instructions", async (_event, request) => {
+    const input = plainObject(request, "行为红线参数无效");
+    const credentials = await getUserUiRuntimeCredentials();
+    return callTool(
+      credentials.endpoint,
+      credentials.token,
+      "research_manage_guidance_instructions",
+      {
+        action: input.action,
+        ...(input.items !== undefined ? { items: input.items } : {}),
+      },
+    );
+  });
+  ipcMain.handle("manager:manage-l4-rules", async (_event, request) => {
+    const input = plainObject(request, "动作即时提示规则参数无效");
+    const credentials = await getUserUiRuntimeCredentials();
+    return callTool(
+      credentials.endpoint,
+      credentials.token,
+      "research_manage_l4_rules",
+      {
+        action: input.action,
+        ...(input.rule !== undefined ? { rule: input.rule } : {}),
+        ...(input.ruleId !== undefined ? { ruleId: input.ruleId } : {}),
+      },
+    );
+  });
+  ipcMain.handle("manager:import-guidance-markdown", async () => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: "选择要导入的 Markdown 指导文档",
+      properties: ["openFile"],
+      filters: [{ name: "Markdown", extensions: ["md", "markdown", "txt"] }],
+    });
+    if (result.canceled || !result.filePaths?.[0]) {
+      return { canceled: true };
+    }
+    const targetPath = result.filePaths[0];
+    const stat = await fs.stat(targetPath);
+    if (stat.size > 500_000) {
+      throw new Error("导入的 Markdown 文件超过 500KB 上限");
+    }
+    const content = await fs.readFile(targetPath, "utf8");
+    return {
+      canceled: false,
+      fileName: path.basename(targetPath),
+      content,
+    };
   });
   ipcMain.handle("manager:list-interactions", async (_event, limit) => {
     if (!configSummary) configSummary = await getConfigSummary();

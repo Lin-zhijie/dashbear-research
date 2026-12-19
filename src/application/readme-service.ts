@@ -3,12 +3,12 @@ import path from "node:path";
 import type { RunRecord } from "../domain/run.js";
 import type { TopicRecord } from "../domain/types.js";
 import { ResearchError } from "../errors/research-error.js";
-import { RUN_DIRECTORY_CONVENTIONS } from "./run-files.js";
 
 const PENDING_MARKER = "<!-- dashbear-readme:pending -->";
 const PLACEHOLDERS = [
   "待 Agent 根据实际内容补充",
   "实施和验证完成后更新本文件",
+  "给 AI 的汇报要求（写正式汇报时删掉本段与上面的 pending 标记）",
 ];
 
 export type ReadmeStatus = "complete" | "pending" | "missing" | "incomplete";
@@ -31,13 +31,13 @@ export interface ReadmeRequirement {
 }
 
 /**
- * 收口与归档都不再因 README 拒绝：Run 主 README 与已创建的约定子目录仍然必须完成，
+ * 收口与归档都不再因 README 拒绝：Run 根 README 采用自由叙事检查（存在、已删 pending、有正文且无断链），
  * 不完整时作为待补事实返回，由调用方如实记录在 warnings、readmePending、审计与运行日志中。
+ * Run 子目录由右侧统一文件树直接展示，不再要求维护子目录 README。
  * 父级索引（`runs/`、`runs/<类型>/`、`runs/archive/<类别>/`、`.dashbear/`）由内核自己生成，
- * 并在收口与归档前重建；用户补写的行会被重建抹掉，因此不可能通过补写满足。
  * 父级不完整只作为体检事实记录，不阻塞收口与归档。
  */
-export const CLOSE_BLOCKING_SCOPES: ReadonlySet<ReadmeRequirement["scope"]> = new Set(["run", "run-directory"]);
+export const CLOSE_BLOCKING_SCOPES: ReadonlySet<ReadmeRequirement["scope"]> = new Set(["run"]);
 
 export function blocksClose(requirement: ReadmeRequirement): boolean {
   return requirement.status !== "complete" && CLOSE_BLOCKING_SCOPES.has(requirement.scope);
@@ -49,7 +49,7 @@ export function isAdvisoryReadme(requirement: ReadmeRequirement): boolean {
 
 interface RequirementSpec extends Omit<ReadmeRequirement, "assets" | "missingAssets" | "danglingAssets" | "status"> {
   directoryPath: string;
-  requiredHeading: string;
+  requiredHeading?: string;
   minimumCharacters: number;
 }
 
@@ -58,6 +58,75 @@ function meaningfulText(value: string): string {
     .replace(PENDING_MARKER, "")
     .replaceAll("\r", "")
     .trim();
+}
+
+function meaningfulRunNarrative(markdown: string): string {
+  return markdown
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replaceAll("\r", "")
+    .split("\n")
+    .filter(line => !/^\s*#(?!#)(?:\s+.*)?$/.test(line))
+    .join("\n")
+    .trim();
+}
+
+function stripFencedCodeBlocks(markdown: string): string {
+  const lines = markdown.replaceAll("\r", "").split("\n");
+  const out: string[] = [];
+  let fenceChar: "`" | "~" | undefined;
+  let fenceLen = 0;
+  for (const line of lines) {
+    if (fenceChar === undefined) {
+      const open = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
+      if (open !== null) {
+        fenceChar = open[1]![0] as "`" | "~";
+        fenceLen = open[1]!.length;
+        continue;
+      }
+      out.push(line);
+    } else {
+      const close = new RegExp(`^\\s{0,3}${fenceChar}{${fenceLen},}\\s*$`);
+      if (close.test(line)) {
+        fenceChar = undefined;
+        fenceLen = 0;
+      }
+    }
+  }
+  return out.join("\n");
+}
+
+function normalizeRelativeTarget(rawTarget: string): string | undefined {
+  let target = rawTarget.trim();
+  if (target.length === 0) return undefined;
+  if (target.startsWith("<")) {
+    const end = target.indexOf(">");
+    if (end > 1) {
+      target = target.slice(1, end).trim();
+    }
+  } else {
+    target = target.replace(/\s+(?:"[^"]*"|'[^']*')\s*$/, "").trim();
+  }
+  if (target.length === 0) return undefined;
+  if (/^(?:[a-z][a-z0-9+.-]+:|#|\/\/)/i.test(target)) return undefined;
+  target = target.split(/[?#]/, 1)[0]!.trim();
+  if (target.length === 0) return undefined;
+  target = target.replace(/^\.\//, "").replaceAll("\\", "/");
+  try {
+    return decodeURIComponent(target);
+  } catch {
+    return target;
+  }
+}
+
+export function extractRelativeMarkdownTargets(markdown: string): string[] {
+  const withoutFences = stripFencedCodeBlocks(markdown);
+  const withoutInlineCode = withoutFences.replace(/(`+)[^`\n]*?\1/g, "");
+  const targets: string[] = [];
+  for (const match of withoutInlineCode.matchAll(/\[[^\]]*\]\((<[^>\n]+>|[^)\n]+)\)/g)) {
+    const normalized = normalizeRelativeTarget(match[1]!);
+    if (normalized !== undefined) targets.push(normalized);
+  }
+  return targets;
 }
 
 function sectionBody(markdown: string, heading: string): string | undefined {
@@ -131,11 +200,50 @@ function assetIsIndexed(asset: ReadmeAsset, targets: readonly string[]): boolean
       target === linkPath || (asset.type === "directory" && target.startsWith(`${asset.name}/`))));
 }
 
-async function inspectReadme(spec: RequirementSpec): Promise<ReadmeRequirement> {
-  // tmp/ 是内核临时目录（归档时自动清理），不属于需要 AI 手工登记的一级正式资产。
+async function inspectRunReadme(spec: RequirementSpec): Promise<ReadmeRequirement> {
   const assets = await directAssets(spec.directoryPath, {
-    ...(spec.scope === "run" ? { excludeNames: new Set(["tmp"]) } : {}),
+    excludeNames: new Set(["tmp"]),
   });
+  const base = {
+    path: spec.path,
+    scope: spec.scope,
+    requiredForApply: spec.requiredForApply,
+    requiredSections: [] as string[],
+    assets,
+    missingAssets: [] as string[],
+    danglingAssets: [] as string[],
+  };
+  let markdown: string;
+  try {
+    markdown = await fs.readFile(spec.path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return { ...base, status: "missing" };
+    }
+    throw error;
+  }
+  if (markdown.includes(PENDING_MARKER) || PLACEHOLDERS.some(value => markdown.includes(value))) {
+    return { ...base, status: "pending" };
+  }
+  const narrative = meaningfulRunNarrative(markdown);
+  const targets = extractRelativeMarkdownTargets(markdown);
+  const danglingAssets = [...new Set(
+    (await Promise.all(targets.map(async target => {
+      const resolved = path.resolve(path.dirname(spec.path), target);
+      return await fs.stat(resolved).then(() => undefined, () => target);
+    }))).filter((target): target is string => target !== undefined),
+  )];
+  if (narrative.length < spec.minimumCharacters || danglingAssets.length > 0) {
+    return { ...base, danglingAssets, status: "incomplete" };
+  }
+  return { ...base, danglingAssets: [], status: "complete" };
+}
+
+async function inspectReadme(spec: RequirementSpec): Promise<ReadmeRequirement> {
+  if (spec.scope === "run") {
+    return inspectRunReadme(spec);
+  }
+  const assets = await directAssets(spec.directoryPath);
   const base = {
     path: spec.path,
     scope: spec.scope,
@@ -156,7 +264,7 @@ async function inspectReadme(spec: RequirementSpec): Promise<ReadmeRequirement> 
   if (markdown.includes(PENDING_MARKER) || PLACEHOLDERS.some(value => markdown.includes(value))) {
     return { ...base, missingAssets: assets.map(asset => asset.name), status: "pending" };
   }
-  const content = sectionBody(markdown, spec.requiredHeading);
+  const content = spec.requiredHeading === undefined ? undefined : sectionBody(markdown, spec.requiredHeading);
   const assetSection = sectionBody(markdown, "## 一级资产");
   const targets = markdownTargets(assetSection ?? "");
   const missingAssets = assets
@@ -187,7 +295,7 @@ async function requirementSpecs(topic: TopicRecord, run: RunRecord): Promise<Req
     directoryPath,
     requiredHeading: "## 内容",
     requiredSections: ["## 内容"],
-    minimumCharacters: scope === "run-directory" ? 10 : 12,
+    minimumCharacters: 12,
   });
   const requirements: RequirementSpec[] = [
     {
@@ -211,22 +319,11 @@ async function requirementSpecs(topic: TopicRecord, run: RunRecord): Promise<Req
       path: path.join(run.directoryPath, "README.md"),
       scope: "run",
       directoryPath: run.directoryPath,
-      requiredHeading: "## 结果",
-      requiredSections: ["## 目标", "## 范围", "## 结果"],
+      requiredSections: [],
       minimumCharacters: 20,
       requiredForApply: true,
     },
   ];
-  for (const directory of RUN_DIRECTORY_CONVENTIONS) {
-    if (directory.name === "tmp") continue;
-    const directoryPath = path.join(run.directoryPath, directory.name);
-    if (!(await fs.stat(directoryPath).then(() => true, () => false))) continue;
-    requirements.push({
-      path: path.join(directoryPath, "README.md"),
-      ...commonSections("run-directory", directoryPath),
-      requiredForApply: false,
-    });
-  }
   const projectConfigDirectory = path.join(topic.workspaceRoot, ".dashbear");
   if (await fs.stat(projectConfigDirectory).then(() => true, () => false)) {
     requirements.push({

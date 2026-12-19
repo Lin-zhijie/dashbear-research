@@ -1,0 +1,379 @@
+{
+  "schemaVersion": 1,
+  "categories": [
+    {
+      "id": "gcat_dashbear_usage",
+      "slug": "dashbear_usage",
+      "title": "DashBear 使用与产出规范",
+      "description": "跨领域通用的 DashBear 内核操作规范、自由叙事汇报写法、交付质量防敷衍标准，以及 patch/worktree 与生命周期治理细则。",
+      "useWhen": "需要掌握 DashBear 体系协作方式、撰写 Run 汇报 README、交付前自审结论质量，或处理 worktree/patch/归档/交接时按需读取。",
+      "taskTypes": [
+        "general",
+        "dashbear_usage",
+        "reporting",
+        "quality_audit",
+        "code_change",
+        "governance"
+      ],
+      "priority": 110
+    },
+    {
+      "id": "gcat_workflow",
+      "slug": "workflow",
+      "title": "任务流程 Playbook",
+      "description": "面向典型科研与工程场景的无状态软剧本，明确适用边界、分步推进约束、工具组合、落盘位置与交付前核心自查 3 问。",
+      "useWhen": "开展接手续做、实验消融分析、方案架构规划或正式代码改动时，按当前任务场景选取对应一条 Playbook 读取。",
+      "taskTypes": [
+        "research-resume",
+        "experiment-study",
+        "architecture-plan",
+        "code-change"
+      ],
+      "priority": 105
+    }
+  ],
+  "entries": [
+    {
+      "id": "gent_work_philosophy",
+      "categoryId": "gcat_dashbear_usage",
+      "slug": "work-philosophy",
+      "title": "DashBear 核心行动总纲",
+      "summary": "已在 bootstrap.philosophy 中完整返回，覆盖 DashBear 边界、Run 选型复用、插件资产归属与目录选读规则；已读有效 bootstrap 时直接复用，无需按 entryId 重复读取。",
+      "file": "work-philosophy.md",
+      "taskTypes": [
+        "general",
+        "dashbear_usage"
+      ],
+      "stages": [],
+      "artifactTypes": [],
+      "triggers": [
+        "首次进入课题会话",
+        "上下文压缩后缺少有效 bootstrap",
+        "需要判断建哪类 Run 或如何查 entryIndex"
+      ],
+      "prerequisites": [],
+      "acceptanceChecks": [
+        "优先复用活跃池匹配 Run",
+        "过程归 Run 且长期专业资产归插件目录",
+        "未获用户明确指令不自行 Git 提交"
+      ]
+    },
+    {
+      "id": "gent_usage_narrative_report",
+      "categoryId": "gcat_dashbear_usage",
+      "slug": "narrative-reporting",
+      "title": "Run 自由叙事汇报指南",
+      "summary": "新建 Run 开局写规划、续做更新或收口写 Run 根 README.md 前必读（附好坏示例与反模式）；纯问答不建 Run 或本轮不改 README 时跳过。",
+      "file": "usage/narrative-reporting.md",
+      "taskTypes": [
+        "general",
+        "dashbear_usage",
+        "reporting"
+      ],
+      "stages": [
+        "kickoff",
+        "reporting",
+        "wrapup"
+      ],
+      "artifactTypes": [
+        "run-readme",
+        "report"
+      ],
+      "triggers": [
+        "撰写或更新 Run 根 README.md",
+        "准备删除 dashbear-readme:pending 标记",
+        "向研究者做阶段或结项书面汇报"
+      ],
+      "prerequisites": [],
+      "acceptanceChecks": [
+        "删除 pending 标记且正文自包含讲清前因后果与证据",
+        "未机械套用多段空话标题或手工抄写文件树",
+        "正文所有相对链接均指向真实存在的文件"
+      ]
+    },
+    {
+      "id": "gent_usage_quality_standards",
+      "categoryId": "gcat_dashbear_usage",
+      "slug": "quality-standards",
+      "title": "产物解释质量与防敷衍标准",
+      "summary": "交付分析报告、方案结论、实验总结或 Run 汇报前用于防空话与防逻辑跳步的 4 项硬自审；仅做机械检索或中间临时记录时跳过。",
+      "file": "usage/quality-standards.md",
+      "taskTypes": [
+        "general",
+        "dashbear_usage",
+        "quality_audit",
+        "review"
+      ],
+      "stages": [
+        "analysis",
+        "reporting",
+        "review",
+        "wrapup"
+      ],
+      "artifactTypes": [
+        "run-readme",
+        "report",
+        "analysis",
+        "proposal"
+      ],
+      "triggers": [
+        "准备向研究者输出最终结论或决策建议",
+        "审阅分析文档、实验报告或方案质量",
+        "需要核对证据来源、对比基线与结论边界"
+      ],
+      "prerequisites": [],
+      "acceptanceChecks": [
+        "正面回答原问题而非只汇报过程动作",
+        "关键数据与论断均附基线、分母、条件与因果链",
+        "通过标题替换防空话测试且诚实标明来源与未验证边界"
+      ]
+    },
+    {
+      "id": "gent_usage_patch_worktree",
+      "categoryId": "gcat_dashbear_usage",
+      "slug": "patch-and-worktree",
+      "title": "Patch、工作区隔离与原生 Git 细则",
+      "summary": "需要准备独享 worktree、拆分/叠加/逆序回退多 patch、处理三方合并冲突或确认原生 Git 提交边界时读取；纯文档探索或不改工作区文件时跳过。",
+      "file": "usage/patch-and-worktree.md",
+      "taskTypes": [
+        "dashbear_usage",
+        "code_change",
+        "code-change"
+      ],
+      "stages": [
+        "implementation",
+        "verification",
+        "delivery"
+      ],
+      "artifactTypes": [
+        "patch",
+        "code",
+        "config"
+      ],
+      "triggers": [
+        "使用 research_prepare_run_workspace 或 official-dirty 生成 patch",
+        "多 patch 叠加调优、逆序回退或出现 apply 冲突/后像漂移",
+        "用户要求执行原生 Git 提交或需要确认四类跳过 patch 例外"
+      ],
+      "prerequisites": [],
+      "acceptanceChecks": [
+        "小改未盲目建 worktree 且大改 worktree 已及时释放",
+        "未手工编辑 .patch 文件且未遗留冲突标记",
+        "未越权自行 git commit 且准确区分已应用与已提交"
+      ]
+    },
+    {
+      "id": "gent_usage_lifecycle_handoff",
+      "categoryId": "gcat_dashbear_usage",
+      "slug": "lifecycle-and-handoff",
+      "title": "Run 生命周期、队列治理、跨端同步与课题交接",
+      "summary": "处理 suspended 挂起队列、归档与拉起、漂移核账（reconcile）、跨机 Git 同步或整课题 handoff out/in 时读取；正常单 Run 日常推进时跳过。",
+      "file": "usage/lifecycle-and-handoff.md",
+      "taskTypes": [
+        "dashbear_usage",
+        "governance",
+        "research-resume"
+      ],
+      "stages": [
+        "resume",
+        "governance",
+        "handoff",
+        "archive"
+      ],
+      "artifactTypes": [
+        "handoff",
+        "run-manifest",
+        "progress"
+      ],
+      "triggers": [
+        "看到 suspended/unlanded 队列或 high archiveUrgency 信号",
+        "需要执行 dashbear run archive / reconcile 或拉起已归档 Run",
+        "跨机器同步后接手或执行整课题 handoff out/in"
+      ],
+      "prerequisites": [],
+      "acceptanceChecks": [
+        "未为归档询问用户确认",
+        "实时 MCP 状态与磁盘证据优先于历史交接快照",
+        "单 Run 续做复用 progress.json 而未误用整课题 handoff"
+      ]
+    },
+    {
+      "id": "gent_wf_research_resume",
+      "categoryId": "gcat_workflow",
+      "slug": "research-resume",
+      "title": "Playbook：接手续做与长期研究改向",
+      "summary": "接手已有 active/suspended/archived Run、跨会话续做或对长期研究路线做重大转向时读取；从零启动全新专题任务时改选对应专题 Playbook。",
+      "file": "workflows/research-resume.md",
+      "taskTypes": [
+        "research-resume",
+        "general"
+      ],
+      "stages": [
+        "resume",
+        "pivot"
+      ],
+      "artifactTypes": [
+        "run-readme",
+        "progress",
+        "pivot-memo"
+      ],
+      "triggers": [
+        "调用 research_resume_run 接手旧任务",
+        "跨会话或跨端继续推进未完成 Run",
+        "原研究假设被证伪需要收敛旧路线并转向"
+      ],
+      "prerequisites": [],
+      "acceptanceChecks": [
+        "已核验实时 Run 状态、进展与未落地 patch 而非盲信旧快照",
+        "改向时原 README 保持全文一致且旧失败证据已留存",
+        "本轮结束已留下可零口头解释接手的下一步入口"
+      ],
+      "workflowKey": "research-resume"
+    },
+    {
+      "id": "gent_wf_research_ideation",
+      "categoryId": "gcat_workflow",
+      "slug": "research-ideation",
+      "title": "Playbook：科研构思、前人核查与想法评估",
+      "summary": "提出新研究 Idea、设计核心方法、评估创新点或立项选题前必读，确保动手前先核查前人参考与真实价值；执行已定复现或确定性工程改动时跳过。",
+      "file": "workflows/research-ideation.md",
+      "taskTypes": [
+        "research-ideation",
+        "ideation",
+        "explore",
+        "general"
+      ],
+      "stages": [
+        "ideation",
+        "prior-work-check",
+        "evaluation"
+      ],
+      "artifactTypes": [
+        "run-readme",
+        "ideation-eval",
+        "proposal"
+      ],
+      "triggers": [
+        "提出新的科研 Idea 或核心方法",
+        "评估候选方案的创新性与前人差异",
+        "选题立项或原方向受阻需要重新构思"
+      ],
+      "prerequisites": [],
+      "acceptanceChecks": [
+        "已剥离包装并核查该领域经典与近年前人工作",
+        "明确给出相对最强已有方案的实质差异或诚实止损",
+        "汇报用朴素语言与具体例子讲透全貌，走偏已显式留痕"
+      ],
+      "workflowKey": "research-ideation"
+    },
+    {
+      "id": "gent_wf_experiment_study",
+      "categoryId": "gcat_workflow",
+      "slug": "experiment-study",
+      "title": "Playbook：实验设计、对照消融与数据分析",
+      "summary": "设计对照/消融实验、跑基准测试、排查指标异常或分析定量数据时读取；纯工程功能开发或无实验假设的一次性探针命令时跳过。",
+      "file": "workflows/experiment-study.md",
+      "taskTypes": [
+        "experiment-study",
+        "experiment",
+        "experiment_analysis",
+        "data_analysis"
+      ],
+      "stages": [
+        "design",
+        "execution",
+        "analysis",
+        "reporting"
+      ],
+      "artifactTypes": [
+        "experiment-plan",
+        "evidence-log",
+        "analysis-report"
+      ],
+      "triggers": [
+        "制定实验设计、对照基线与消融方案",
+        "执行模型/算法/系统评测并记录复现依据",
+        "分析实验数据、定位指标回退或异常波动"
+      ],
+      "prerequisites": [],
+      "acceptanceChecks": [
+        "实验命令、代码/数据版本、seed、样本量与原始输出路径齐全可复现",
+        "失败组、退化结果与子集回退如实披露无樱桃采摘",
+        "结论未越过当前实验口径与样本边界"
+      ],
+      "workflowKey": "experiment-study"
+    },
+    {
+      "id": "gent_wf_architecture_plan",
+      "categoryId": "gcat_workflow",
+      "slug": "architecture-plan",
+      "title": "Playbook：方案规划、路线对比与架构设计",
+      "summary": "动手大改前需要对比多条技术路线、编写 RFC/架构设计或划定多模块接口契约时读取；范围清晰的局部小修或用户已指定唯一实现方案时跳过。",
+      "file": "workflows/architecture-plan.md",
+      "taskTypes": [
+        "architecture-plan",
+        "design",
+        "planning",
+        "review"
+      ],
+      "stages": [
+        "scoping",
+        "design",
+        "review"
+      ],
+      "artifactTypes": [
+        "rfc",
+        "architecture-doc",
+        "comparison-matrix"
+      ],
+      "triggers": [
+        "制定技术选型、系统架构方案或重构路线图",
+        "设计跨模块契约、数据模型与兼容迁移策略",
+        "用户要求先给方案评审而不直接改代码"
+      ],
+      "prerequisites": [],
+      "acceptanceChecks": [
+        "方案扎根于实查代码/现状并写清 Non-Goals 与硬约束",
+        "至少对比两条真实可行路线并诚实说明推荐方案代价",
+        "停在决策边界并给出可拍板的具体待决问题"
+      ],
+      "workflowKey": "architecture-plan"
+    },
+    {
+      "id": "gent_wf_code_change",
+      "categoryId": "gcat_workflow",
+      "slug": "code-change",
+      "title": "Playbook：工程代码与配置正式改动交付",
+      "summary": "实施会产生长期状态变化的代码、配置、测试、脚本或结构文档修改时读取；纯问答调研、未拍板的设计探索或只读审查时跳过。",
+      "file": "workflows/code-change.md",
+      "taskTypes": [
+        "code-change",
+        "code_change",
+        "implementation"
+      ],
+      "stages": [
+        "implementation",
+        "verification",
+        "delivery"
+      ],
+      "artifactTypes": [
+        "code",
+        "config",
+        "test",
+        "patch"
+      ],
+      "triggers": [
+        "创建或推进 change 类型 Run 修改代码/配置/测试",
+        "通过 patch 闭环落地改动并完成构建测试验证",
+        "准备收口代码交付并向用户汇报改动与验证结果"
+      ],
+      "prerequisites": [],
+      "acceptanceChecks": [
+        "正式改动已走 patch 闭环或属四类例外并写清理由",
+        "已执行真实编译/测试验证并登记 verification 收据",
+        "未擅自 git commit 且准确报告 patch/归档/提交状态"
+      ],
+      "workflowKey": "code-change"
+    }
+  ]
+}

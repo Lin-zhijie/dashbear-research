@@ -4,6 +4,7 @@ import type { GuidanceService } from "../application/guidance-service.js";
 import { TraceRecorder, type TraceSink } from "../audit/trace.js";
 import {
   guidanceStatusSchemaValues,
+  l4RuleTriggerValues,
   type GuidanceCategoryRecord,
   type GuidanceEntryView,
 } from "../domain/guidance.js";
@@ -13,6 +14,7 @@ import { safelyWriteTrace, toolError, toolResult } from "./tool-common.js";
 
 const guidanceStatusSchema = z.enum(guidanceStatusSchemaValues);
 const identifierListSchema = z.array(z.string().trim().min(1).max(80)).max(50);
+const phraseListSchema = z.array(z.string().trim().min(1).max(240)).max(50);
 const slugSchema = z.string().trim().regex(/^[a-z0-9][a-z0-9_-]{1,63}$/i);
 
 const categorySchema = z.object({
@@ -40,11 +42,14 @@ const entrySchema = z.object({
   categoryTitle: z.string(),
   categoryStatus: guidanceStatusSchema,
   builtin: z.boolean(),
+  overridden: z.boolean().optional(),
   slug: z.string(),
   title: z.string(),
   summary: z.string(),
   contentPath: z.string(),
   content: z.string().optional(),
+  builtinContent: z.string().optional(),
+  builtinUpdateAvailable: z.boolean().optional(),
   taskTypes: z.array(z.string()),
   stages: z.array(z.string()),
   artifactTypes: z.array(z.string()),
@@ -66,10 +71,11 @@ const categoryResultSchema = categorySchema.extend({
   entries: z.array(entrySchema).optional(),
 });
 
-// 课题作用域已彻底移除：strict 让仍携带 topicId 或 scope 的旧调用明确失败，而不是被静默忽略。
+// 经验库保持跨课题通用，不按课题分域（scope 仍禁止传入）；可选 topicId 仅用于按课题归因 AI 学习轨迹，不影响返回内容。
 const getInputSchema = z.object({
   category: z.string().trim().min(1).max(80).default("bootstrap"),
   entryId: z.string().trim().min(1).max(80).optional(),
+  topicId: z.string().trim().min(1).max(80).optional(),
   taskType: z.string().trim().min(1).max(80).optional(),
   stage: z.string().trim().min(1).max(80).optional(),
   artifactType: z.string().trim().min(1).max(80).optional(),
@@ -124,11 +130,145 @@ const upsertEntryInputSchema = z.object({
   taskTypes: identifierListSchema.default([]),
   stages: identifierListSchema.default([]),
   artifactTypes: identifierListSchema.default([]),
-  triggers: identifierListSchema.default([]),
-  prerequisites: identifierListSchema.default([]),
-  acceptanceChecks: identifierListSchema.default([]),
+  triggers: phraseListSchema.default([]),
+  prerequisites: phraseListSchema.default([]),
+  acceptanceChecks: phraseListSchema.default([]),
   status: guidanceStatusSchema.default("active"),
   source: z.string().trim().min(1).max(160).default("manual"),
+});
+
+const resetEntryInputSchema = z.object({
+  entryId: z.string().trim().min(1).max(80),
+}).strict();
+
+const getFlowInputSchema = z.object({
+  limit: z.number().int().min(1).max(500).default(100),
+  sinceIso: z.string().trim().min(1).max(64).nullish(),
+  sinceHours: z.number().positive().max(24 * 365).nullish(),
+  callerId: z.string().trim().max(120).nullish(),
+  topicId: z.string().trim().max(120).nullish(),
+}).strict();
+
+const flowOutputSchema = z.object({
+  traceId: z.string(),
+  generatedAt: z.string(),
+  summary: z.object({
+    totalQueries: z.number().int().nonnegative(),
+    bootstrapCalls: z.number().int().nonnegative(),
+    contentReads: z.number().int().nonnegative(),
+    uniqueEntriesRead: z.number().int().nonnegative(),
+    totalActiveEntries: z.number().int().nonnegative(),
+    coverageRatio: z.number().min(0).max(1),
+  }),
+  callers: z.array(z.object({
+    callerId: z.string(),
+    callerKind: z.string(),
+    queryCount: z.number().int().nonnegative(),
+    lastSeenAt: z.string(),
+  })),
+  topics: z.array(z.object({
+    topicId: z.string(),
+    title: z.string(),
+    queryCount: z.number().int().nonnegative(),
+    lastSeenAt: z.string(),
+  })),
+  nodeStats: z.record(z.string(), z.object({
+    entryId: z.string(),
+    title: z.string(),
+    categoryId: z.string(),
+    contentReadCount: z.number().int().nonnegative(),
+    indexSeenCount: z.number().int().nonnegative(),
+    lastHitAt: z.string().nullable(),
+    lastReadAt: z.string().nullable(),
+    callers: z.array(z.string()),
+    overridden: z.boolean(),
+  })),
+  events: z.array(z.object({
+    id: z.string(),
+    at: z.string(),
+    callerId: z.string(),
+    callerKind: z.string(),
+    mode: z.enum(["bootstrap", "entry", "category"]),
+    category: z.string(),
+    topicId: z.string().optional(),
+    entryId: z.string().optional(),
+    taskType: z.string().optional(),
+    artifactType: z.string().optional(),
+    query: z.string().optional(),
+    returnedEntryIds: z.array(z.string()),
+    returnedEntries: z.array(z.object({
+      id: z.string(),
+      title: z.string(),
+      categoryId: z.string(),
+      overridden: z.boolean(),
+    })),
+  })),
+});
+
+const instructionRuleInputSchema = z.object({
+  id: z.string().trim().min(1).max(80).optional(),
+  text: z.string().trim().min(1).max(2_000),
+  builtin: z.boolean().optional(),
+  enabled: z.boolean().default(true),
+  overridden: z.boolean().optional(),
+  builtinText: z.string().optional(),
+});
+
+const instructionRuleOutputSchema = z.object({
+  id: z.string(),
+  text: z.string(),
+  builtin: z.boolean(),
+  enabled: z.boolean(),
+  overridden: z.boolean().optional(),
+  builtinText: z.string().optional(),
+});
+
+const manageInstructionsInputSchema = z.object({
+  action: z.enum(["list", "save", "reset"]),
+  items: z.array(instructionRuleInputSchema).max(200).optional(),
+}).strict();
+
+const manageInstructionsOutputSchema = z.object({
+  traceId: z.string(),
+  items: z.array(instructionRuleOutputSchema),
+  activeInstructions: z.array(z.string()),
+});
+
+const l4RuleTriggerSchema = z.enum(l4RuleTriggerValues);
+
+const upsertL4RuleInputSchema = z.object({
+  id: z.string().trim().min(1).max(80).optional(),
+  title: z.string().trim().min(1).max(160),
+  trigger: l4RuleTriggerSchema,
+  runTypes: identifierListSchema.default([]),
+  workflows: identifierListSchema.default([]),
+  hint: z.string().trim().min(1).max(2_000),
+  recommendedEntryIds: identifierListSchema.default([]),
+  enabled: z.boolean().default(true),
+});
+
+const customL4RuleOutputSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  trigger: l4RuleTriggerSchema,
+  runTypes: z.array(z.string()),
+  workflows: z.array(z.string()),
+  hint: z.string(),
+  recommendedEntryIds: z.array(z.string()),
+  enabled: z.boolean(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+
+const manageL4RulesInputSchema = z.object({
+  action: z.enum(["list", "upsert", "delete"]),
+  rule: upsertL4RuleInputSchema.optional(),
+  ruleId: z.string().trim().min(1).max(80).optional(),
+}).strict();
+
+const manageL4RulesOutputSchema = z.object({
+  traceId: z.string(),
+  rules: z.array(customL4RuleOutputSchema),
 });
 
 function visibleCategory(category: GuidanceCategoryRecord): GuidanceCategoryRecord {
@@ -171,6 +311,7 @@ export function registerGuidanceTools(
         const result = await service.query(caller, {
           category: input.category,
           ...(input.entryId === undefined ? {} : { entryId: input.entryId }),
+          ...(input.topicId === undefined ? {} : { topicId: input.topicId }),
           ...(input.taskType === undefined ? {} : { taskType: input.taskType }),
           ...(input.stage === undefined ? {} : { stage: input.stage }),
           ...(input.artifactType === undefined ? {} : { artifactType: input.artifactType }),
@@ -264,6 +405,156 @@ export function registerGuidanceTools(
         const output = { entry: visibleEntry(entry) };
         await safelyWriteTrace(() => trace.success(output));
         return toolResult(output, trace.traceId);
+      } catch (error) {
+        const normalized = normalizeResearchError(error);
+        await safelyWriteTrace(() => trace.failure(normalized));
+        return toolError(normalized, trace.traceId);
+      }
+    },
+  );
+
+  server.registerTool(
+    "research_reset_guidance_entry",
+    {
+      title: "恢复内置经验默认版本",
+      description: "管理台专用：将已被用户覆写的内置经验条目恢复为出厂默认元数据与正文。",
+      inputSchema: resetEntryInputSchema,
+      outputSchema: z.object({ traceId: z.string(), entry: entrySchema }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    async input => {
+      const trace = new TraceRecorder(traceSink, "research_reset_guidance_entry", caller, input);
+      try {
+        const entry = await service.resetBuiltinEntry(caller, input.entryId, trace);
+        const output = { entry: visibleEntry(entry) };
+        await safelyWriteTrace(() => trace.success(output));
+        return toolResult(output, trace.traceId);
+      } catch (error) {
+        const normalized = normalizeResearchError(error);
+        await safelyWriteTrace(() => trace.failure(normalized));
+        return toolError(normalized, trace.traceId);
+      }
+    },
+  );
+
+  server.registerTool(
+    "research_get_guidance_flow",
+    {
+      title: "查询经验实时流经图",
+      description: "管理台专用：基于近期经验查询记录聚合各调用方与每条经验的正文实读/目录扫过统计及事件流。",
+      inputSchema: getFlowInputSchema,
+      outputSchema: flowOutputSchema,
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async input => {
+      const trace = new TraceRecorder(traceSink, "research_get_guidance_flow", caller, input);
+      try {
+        const result = await service.getGuidanceFlow(caller, {
+          limit: input.limit,
+          ...(input.sinceIso == null ? {} : { sinceIso: input.sinceIso }),
+          ...(input.sinceHours == null ? {} : { sinceHours: input.sinceHours }),
+          ...(input.callerId == null ? {} : { callerId: input.callerId }),
+          ...(input.topicId == null ? {} : { topicId: input.topicId }),
+        }, trace);
+        await safelyWriteTrace(() => trace.success(result));
+        return toolResult(result, trace.traceId);
+      } catch (error) {
+        const normalized = normalizeResearchError(error);
+        await safelyWriteTrace(() => trace.failure(normalized));
+        return toolError(normalized, trace.traceId);
+      }
+    },
+  );
+
+  server.registerTool(
+    "research_manage_guidance_instructions",
+    {
+      title: "管理 L3 行为红线",
+      description: "管理台专用：查看、保存或恢复出厂默认的 bootstrap L3 行为红线指令（instructions）。",
+      inputSchema: manageInstructionsInputSchema,
+      outputSchema: manageInstructionsOutputSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    async input => {
+      const trace = new TraceRecorder(traceSink, "research_manage_guidance_instructions", caller, input);
+      try {
+        const result = await service.manageInstructions(caller, {
+          action: input.action,
+          ...(input.items === undefined
+            ? {}
+            : {
+                items: input.items.map(item => ({
+                  ...(item.id === undefined ? {} : { id: item.id }),
+                  text: item.text,
+                  ...(item.builtin === undefined ? {} : { builtin: item.builtin }),
+                  enabled: item.enabled,
+                  ...(item.overridden === undefined ? {} : { overridden: item.overridden }),
+                  ...(item.builtinText === undefined ? {} : { builtinText: item.builtinText }),
+                })),
+              }),
+        }, trace);
+        await safelyWriteTrace(() => trace.success(result));
+        return toolResult(result, trace.traceId);
+      } catch (error) {
+        const normalized = normalizeResearchError(error);
+        await safelyWriteTrace(() => trace.failure(normalized));
+        return toolError(normalized, trace.traceId);
+      }
+    },
+  );
+
+  server.registerTool(
+    "research_manage_l4_rules",
+    {
+      title: "管理自定义 L4 动作提示规则",
+      description: "管理台专用：查看、创建/更新或删除用户自定义 L4 动作触发提示规则（create_run / resume_run / apply_patch / run_scaffold）。",
+      inputSchema: manageL4RulesInputSchema,
+      outputSchema: manageL4RulesOutputSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    async input => {
+      const trace = new TraceRecorder(traceSink, "research_manage_l4_rules", caller, input);
+      try {
+        const result = await service.manageL4Rules(caller, {
+          action: input.action,
+          ...(input.rule === undefined
+            ? {}
+            : {
+                rule: {
+                  ...(input.rule.id === undefined ? {} : { id: input.rule.id }),
+                  title: input.rule.title,
+                  trigger: input.rule.trigger,
+                  runTypes: input.rule.runTypes,
+                  workflows: input.rule.workflows,
+                  hint: input.rule.hint,
+                  recommendedEntryIds: input.rule.recommendedEntryIds,
+                  enabled: input.rule.enabled,
+                },
+              }),
+          ...(input.ruleId === undefined ? {} : { ruleId: input.ruleId }),
+        }, trace);
+        await safelyWriteTrace(() => trace.success(result));
+        return toolResult(result, trace.traceId);
       } catch (error) {
         const normalized = normalizeResearchError(error);
         await safelyWriteTrace(() => trace.failure(normalized));

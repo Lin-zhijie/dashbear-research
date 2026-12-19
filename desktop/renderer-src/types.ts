@@ -25,7 +25,7 @@ export const globalViewTitles = {
   mcp: "AI 客户端接入",
   agents: "AI 工具管理",
   plugins: "插件管理",
-  guidance: "科研经验库",
+  guidance: "AI 指导中心",
   tools: "命令与接口",
   diagnostics: "诊断与日志",
   appearance: "外观与通用",
@@ -218,16 +218,23 @@ export interface DashBearBridge {
   /** 写入插件发现路径：桌面侧立即重扫，内核 MCP 工具面需重启内核后生效。 */
   setPluginPaths: (paths: string[]) => Promise<{ state: ManagerState; plugins: PluginDescriptor[] }>;
   listPluginGuidance: () => Promise<PluginGuidanceSnapshot[]>;
+  savePluginGuidanceEntry: (request: PluginGuidanceSaveRequest) => Promise<PluginGuidanceMutationResult>;
+  resetPluginGuidanceEntry: (request: PluginGuidanceResetRequest) => Promise<PluginGuidanceMutationResult>;
   pluginInvoke: (request: { pluginId: string; topicId: string; action: string; payload?: unknown }) => Promise<any>;
   pluginFsRead: (request: { pluginId: string; topicId: string; relativePath: string }) => Promise<{ exists: boolean; content: string }>;
   pluginFsWrite: (request: { pluginId: string; topicId: string; relativePath: string; content: string }) => Promise<{ saved: boolean; bytes: number }>;
   pluginFsOpen: (request: { pluginId: string; topicId: string; relativePath?: string }) => Promise<{ ok: boolean }>;
   openPluginStandalone: (request: { pluginId: string; workspaceRoot?: string }) => Promise<{ ok: boolean; uiUrl: string; endpoint: string; started: boolean }>;
   openExternalUrl: (url: string) => Promise<{ ok: boolean }>;
-  listGuidance: (options?: any) => Promise<any>;
+  listGuidance: (options?: any) => Promise<GuidanceAdminPayload>;
   getGuidanceRaw: (input: Record<string, unknown>) => Promise<any>;
-  saveGuidanceCategory: (category: any) => Promise<any>;
-  saveGuidanceEntry: (entry: any) => Promise<any>;
+  saveGuidanceCategory: (category: GuidanceSaveCategoryInput) => Promise<any>;
+  saveGuidanceEntry: (entry: GuidanceSaveEntryInput) => Promise<any>;
+  resetGuidanceEntry: (entryId: string) => Promise<{ entry?: GuidanceEntryView; [key: string]: unknown }>;
+  getGuidanceFlow: (options?: GuidanceFlowQueryOptions) => Promise<GuidanceFlowResponse>;
+  manageGuidanceInstructions: (request: GuidanceInstructionsRequest) => Promise<GuidanceInstructionsResponse>;
+  manageL4Rules: (request: GuidanceL4RulesRequest) => Promise<GuidanceL4RulesResponse>;
+  importGuidanceMarkdown: () => Promise<GuidanceImportMarkdownResult>;
   listInteractions: (limit?: number) => Promise<any>;
   chooseRoot: (title?: string) => Promise<string | undefined>;
   addPlugin: () => Promise<{ state: ManagerState; plugins: PluginDescriptor[]; installed: string[] } | undefined>;
@@ -260,3 +267,264 @@ export type InstallProgress = {
   stage: "prepare" | "winget" | "download" | "install" | "verify";
   percent?: number;
 };
+
+export type GuidanceStatus = "active" | "disabled" | "archived";
+
+export interface GuidanceEntryView {
+  id: string;
+  categoryId: string;
+  categorySlug?: string;
+  categoryTitle?: string;
+  categoryStatus?: GuidanceStatus;
+  builtin?: boolean;
+  overridden?: boolean;
+  builtinContent?: string;
+  builtinUpdateAvailable?: boolean;
+  slug: string;
+  title: string;
+  summary: string;
+  contentPath?: string;
+  content?: string;
+  taskTypes: string[];
+  stages: string[];
+  artifactTypes: string[];
+  triggers: string[];
+  prerequisites: string[];
+  acceptanceChecks: string[];
+  status: GuidanceStatus;
+  version: number;
+  source: string;
+  createdBy?: string;
+  createdByKind?: string;
+  updatedBy?: string;
+  updatedByKind?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface GuidanceCategoryView {
+  id: string;
+  slug: string;
+  title: string;
+  description: string;
+  useWhen: string;
+  taskTypes: string[];
+  status: GuidanceStatus;
+  priority: number;
+  version: number;
+  createdBy?: string;
+  createdByKind?: string;
+  updatedBy?: string;
+  updatedByKind?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  entries?: GuidanceEntryView[];
+}
+
+export interface GuidanceAdminPayload {
+  traceId?: string;
+  registryVersion?: number;
+  mode?: "bootstrap" | "category" | "entry" | "admin";
+  philosophy?: string;
+  philosophyEntryId?: string;
+  entry?: GuidanceEntryView;
+  entryIndex?: GuidanceEntryView[];
+  instructions?: string[];
+  categories?: GuidanceCategoryView[];
+}
+
+export interface GuidanceSaveCategoryInput {
+  categoryId?: string;
+  expectedVersion?: number;
+  slug: string;
+  title: string;
+  description: string;
+  useWhen: string;
+  taskTypes?: string[];
+  status?: GuidanceStatus;
+  priority?: number;
+}
+
+export interface GuidanceSaveEntryInput {
+  entryId?: string;
+  expectedVersion?: number;
+  categoryId: string;
+  slug: string;
+  title: string;
+  summary: string;
+  content: string;
+  taskTypes?: string[];
+  stages?: string[];
+  artifactTypes?: string[];
+  triggers?: string[];
+  prerequisites?: string[];
+  acceptanceChecks?: string[];
+  status?: GuidanceStatus;
+  source?: string;
+}
+
+export interface GuidanceImportMarkdownResult {
+  canceled: boolean;
+  fileName?: string;
+  content?: string;
+}
+
+export interface GuidanceFlowQueryOptions {
+  limit?: number;
+  sinceHours?: number;
+  sinceIso?: string;
+  callerId?: string;
+  topicId?: string;
+}
+
+export interface GuidanceFlowTopic {
+  topicId: string;
+  title: string;
+  queryCount: number;
+  lastSeenAt: string;
+}
+
+export interface GuidanceFlowSummary {
+  totalQueries: number;
+  bootstrapCalls: number;
+  contentReads: number;
+  uniqueEntriesRead: number;
+  totalActiveEntries: number;
+  coverageRatio: number;
+}
+
+export interface GuidanceFlowCaller {
+  callerId: string;
+  callerKind: string;
+  queryCount: number;
+  lastSeenAt: string;
+}
+
+export interface GuidanceFlowNodeStat {
+  entryId: string;
+  title: string;
+  categoryId: string;
+  contentReadCount: number;
+  indexSeenCount: number;
+  lastHitAt?: string | null;
+  lastReadAt?: string | null;
+  callers: string[];
+  overridden?: boolean;
+}
+
+export interface GuidanceFlowReturnedEntry {
+  id: string;
+  title: string;
+  categoryId: string;
+  overridden?: boolean;
+}
+
+export interface GuidanceFlowEvent {
+  id: string;
+  at: string;
+  callerId: string;
+  callerKind: string;
+  topicId?: string | null;
+  mode: string;
+  category: string;
+  entryId?: string;
+  taskType?: string;
+  artifactType?: string;
+  query?: string;
+  returnedEntryIds: string[];
+  returnedEntries: GuidanceFlowReturnedEntry[];
+}
+
+export interface GuidanceFlowResponse {
+  generatedAt: string;
+  summary: GuidanceFlowSummary;
+  callers: GuidanceFlowCaller[];
+  topics?: GuidanceFlowTopic[];
+  nodeStats: Record<string, GuidanceFlowNodeStat>;
+  events: GuidanceFlowEvent[];
+}
+
+export interface GuidanceInstructionRule {
+  id: string;
+  text: string;
+  builtin: boolean;
+  enabled: boolean;
+  overridden?: boolean;
+  builtinText?: string;
+}
+
+export interface GuidanceInstructionsRequest {
+  action: "list" | "save" | "reset";
+  items?: GuidanceInstructionRule[];
+}
+
+export interface GuidanceInstructionsResponse {
+  items: GuidanceInstructionRule[];
+  activeInstructions: string[];
+}
+
+export type L4RuleTrigger = "create_run" | "resume_run" | "apply_patch" | "run_scaffold";
+
+export interface CustomL4Rule {
+  id: string;
+  title: string;
+  trigger: L4RuleTrigger;
+  runTypes: string[];
+  workflows: string[];
+  hint: string;
+  recommendedEntryIds: string[];
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CustomL4RuleInput {
+  id?: string;
+  title: string;
+  trigger: L4RuleTrigger;
+  runTypes?: string[];
+  workflows?: string[];
+  hint: string;
+  recommendedEntryIds?: string[];
+  enabled?: boolean;
+}
+
+export interface GuidanceL4RulesRequest {
+  action: "list" | "upsert" | "delete";
+  rule?: CustomL4RuleInput;
+  ruleId?: string;
+}
+
+export interface GuidanceL4RulesResponse {
+  rules: CustomL4Rule[];
+}
+
+export interface PluginGuidanceSavePayload {
+  entryId?: string;
+  categoryId?: string;
+  title: string;
+  summary?: string;
+  content: string;
+  triggers?: string[];
+  taskTypes?: string[];
+  status?: GuidanceStatus;
+  isBootstrapPhilosophy?: boolean;
+}
+
+export interface PluginGuidanceSaveRequest {
+  pluginId: string;
+  payload: PluginGuidanceSavePayload;
+}
+
+export interface PluginGuidanceResetRequest {
+  pluginId: string;
+  payload: {
+    entryId?: string;
+    isBootstrapPhilosophy?: boolean;
+  };
+}
+
+export interface PluginGuidanceMutationResult {
+  result?: unknown;
+  snapshots?: PluginGuidanceSnapshot[] | null;
+}

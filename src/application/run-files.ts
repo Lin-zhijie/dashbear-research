@@ -6,6 +6,7 @@ import type { TopicRecord } from "../domain/types.js";
 import { visibleRun } from "../domain/run.js";
 import { writeJsonAtomic } from "../infrastructure/filesystem.js";
 import { ensureDirectoryWithReadme } from "../infrastructure/directory-readme.js";
+import type { CustomL4Hint } from "./workflow-guidance.js";
 
 export interface RunDirectoryConvention {
   name: "docs" | "inputs" | "evidence" | "artifacts" | "patches" | "releases" | "tmp";
@@ -159,6 +160,7 @@ export async function createRunScaffold(input: {
   workspaceMode: "none" | "direct" | "isolated";
   acceptance: string[];
   nonGoals: string[];
+  customHints?: readonly CustomL4Hint[];
 }): Promise<void> {
   await ensureDirectoryWithReadme(path.join(input.topic.workspaceRoot, "runs"), {
     title: "Run 任务记录",
@@ -181,56 +183,27 @@ export async function createRunScaffold(input: {
     acceptance: input.acceptance,
     workspaceMode: input.workspaceMode,
   });
+  const customHintLines = input.customHints !== undefined && input.customHints.length > 0
+    ? [
+      ">",
+      "> **用户自定义汇报提醒**：",
+      ...input.customHints.map(item => `> - **${item.title}**：${item.hint}`),
+    ]
+    : [];
   await fs.writeFile(path.join(input.run.directoryPath, "README.md"), [
     `# ${input.run.title}`,
     "",
     "<!-- dashbear-readme:pending -->",
     "",
-    "> 本报告按第四层引导写作：**开局**（动手前）写背景、朴素需求与规划；**收口**（做完并验证后）写结果中的落地事实与汇报，然后删除上面的 pending 标记。已有 Run 上的后续轮次只写一次：破坏性改动直接改写原段落，追加性质的内容在章节末尾追加本轮小节。",
-    "",
-    "## 背景与前因",
-    "",
-    "> 说明为什么发起本任务：触发问题、前置背景或用户诉求（可链接前置 Run 或相关文档）。",
-    "",
-    "## 朴素需求",
-    "",
-    "> 用户原话式的诉求要点与边界，不提前翻译成技术方案。开局即写。",
-    "",
-    "## 目标",
-    "",
-    input.run.goal,
-    "",
-    "## 范围",
-    "",
-    `- 类型：\`${input.run.runType}\``,
-    `- 课题：\`${input.topic.id}\``,
-    "- 验收标准与非目标契约见 [contract.json](contract.json)",
-    "",
-    "## 规划",
-    "",
-    "> 动手前的计划：打算怎么做、有哪些路线与备选、验收方式与已知边界。开局即写；执行中如有重大调整，在「方案与推进」补写原因。",
-    "",
-    "## 方案与推进",
-    "",
-    "> 按前因后果与时间线叙述：考虑过哪些路线、做了什么关键取舍、遇到并排除了什么障碍、当前推进到哪一步。",
-    "",
-    "## 结果",
-    "",
-    "> 收口时写：落地事实（改了哪些文件/接口、生成并应用了哪些 patch）、验证证据（命令与结果）与汇报（结论、与朴素需求的对应、未验证边界与下一步），然后删除 pending 标记。",
-    "",
-    "## 报告索引",
-    "",
-    "> 本任务在 `docs/` 等目录下产出的规划、需求、设计、调研、验收等专题报告，在管理台中点击链接可直接阅读。",
-    "",
-    "| 报告 | 路径 | 说明 |",
-    "|---|---|---|",
-    "",
-    "## 一级资产",
-    "",
-    "| 资产 | 用途 |",
-    "|---|---|",
-    "| [contract.json](contract.json) | 任务目标、验收标准与非目标契约 |",
-    "| [run.json](run.json) | 内核维护的便携 Run 元数据镜像 |",
+    "> **给 AI 的汇报要求（写正式汇报时删掉本段与上面的 pending 标记）**",
+    ">",
+    "> 请把这份文件当成你**从零开始向研究者做的一次书面汇报**。假设研究者没看过聊天记录，直接打开这个 Run——只看这份文件就能清楚明白：",
+    "> 1. **前因后果**：最初为什么做这件事？遇到了什么真实问题或诉求？",
+    "> 2. **在做什么、做到哪了**：选了什么思路/路线、为什么没选别的、遇到了哪些转折或卡点、现在进展到哪一步？",
+    "> 3. **目前的结果与依据**：已经完成了什么、拿到了什么真实改动/数据/验证结果、哪些还没验证或需要拍板？",
+    ">",
+    "> **禁止机械堆砌固定小标题、每个标题下凑一两句填空交差，也禁止堆砌内部术语表格而不讲清全貌。** 请用朴素语言、必要时配直观结构/流程图与具体例子，按本次任务的真实内容自主组织最自然的结构；若涉及新想法或新方案，须先交代前人参考核查结果与真实差异，方向走偏须显式写明。长专题文档可放在 `docs/` 并在正文合适位置自然链接。右侧已有实时文件树，无需在文末机械抄写文件清单。",
+    ...customHintLines,
     "",
   ].join("\n"), "utf8");
 }

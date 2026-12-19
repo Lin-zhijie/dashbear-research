@@ -1,12 +1,165 @@
 /**
- * 第四层：改动分类与正式化路径的即时引导（创建 / 拉起 Run 时返回）。
+ * 第四层：改动分类、Playbook 推荐与正式化路径的即时引导（创建 / 拉起 Run 时返回）。
  *
  * 内核不再维护路径权限分级：没有"哪些路径必须走 patch"的清单，
  * Run 类型、是否建 Run、是否建 worktree 都由 Agent 按改动本身判断。
- * 这里只把判断依据、默认路径（patch 优先）与小改动的省事走法递到手边，
+ * 这里只把判断依据、推荐 Playbook ID、默认路径（patch 优先）与小改动的省事走法递到手边，
  * 纯建议、不构成门禁，也不改变任何工具的可用性。
  */
+export const NARRATIVE_REPORT_GUIDANCE_ID = "gent_usage_narrative_report";
+
+export type L4Trigger = "create_run" | "resume_run" | "apply_patch" | "run_scaffold";
+
+export interface L4RuleMatchContext {
+  trigger: L4Trigger;
+  runType?: string;
+  workflow?: string;
+  categories?: readonly string[];
+}
+
+export interface MatchedL4Rule {
+  id: string;
+  title: string;
+  hint: string;
+  recommendedEntryIds: string[];
+}
+
+export type L4RuleMatcher = (context: L4RuleMatchContext) => MatchedL4Rule[];
+
+export interface CustomL4Hint {
+  id: string;
+  title: string;
+  hint: string;
+}
+
+export interface GuidanceNextRead {
+  tool: "research_get_guidance";
+  arguments: { entryId: string };
+  reason: string;
+}
+
+export const WORKFLOW_PLAYBOOK_MAP: Readonly<Record<string, string>> = {
+  "research-ideation": "gent_wf_research_ideation",
+  "experiment-study": "gent_wf_experiment_study",
+  "architecture-plan": "gent_wf_architecture_plan",
+  "code-change": "gent_wf_code_change",
+  "research-resume": "gent_wf_research_resume",
+};
+
+const GUIDANCE_NEXT_READ_REASONS: Readonly<Record<string, string>> = {
+  gent_wf_research_ideation: "读取科研构思与想法核验 Playbook，动手前先核查前人工作、确认问题价值与实质差异",
+  gent_wf_experiment_study: "读取实验设计与验证 Playbook，动手前先核查前人参考并对齐对照口径与证据留存",
+  gent_wf_architecture_plan: "读取架构设计与方案规划 Playbook，先收敛取舍与边界再实施",
+  gent_wf_code_change: "读取代码修改与 Patch 落地 Playbook，对齐改动范围、测试与 patch 流程",
+  gent_wf_research_resume: "读取任务恢复与接续 Playbook，先核对既有进展与遗留 patch 再动手",
+  gent_usage_narrative_report: "读取自由叙事汇报指南，确保 Run README 面向研究者讲清前因后果与结果依据",
+};
+
+export function mergeRecommendedGuidanceIds(
+  baseIds: readonly string[],
+  matchedRules?: readonly MatchedL4Rule[],
+): string[] {
+  const ids: string[] = [];
+  const push = (rawId: string) => {
+    const id = rawId.trim();
+    if (id.length > 0 && !ids.includes(id)) ids.push(id);
+  };
+  for (const id of baseIds) push(id);
+  if (matchedRules !== undefined) {
+    for (const rule of matchedRules) {
+      for (const id of rule.recommendedEntryIds) push(id);
+    }
+  }
+  return ids;
+}
+
+export function toCustomL4Hints(matchedRules?: readonly MatchedL4Rule[]): CustomL4Hint[] {
+  if (matchedRules === undefined || matchedRules.length === 0) return [];
+  return matchedRules.map(rule => ({
+    id: rule.id,
+    title: rule.title,
+    hint: rule.hint,
+  }));
+}
+
+export function buildGuidanceNextRead(
+  recommendedGuidanceIds: readonly string[],
+  matchedRules?: readonly MatchedL4Rule[],
+): GuidanceNextRead[] {
+  const customReasonByEntryId = new Map<string, string>();
+  if (matchedRules !== undefined) {
+    for (const rule of matchedRules) {
+      for (const rawId of rule.recommendedEntryIds) {
+        const id = rawId.trim();
+        if (id.length > 0 && !customReasonByEntryId.has(id)) {
+          customReasonByEntryId.set(id, `自定义 L4 规则「${rule.title}」推荐阅读`);
+        }
+      }
+    }
+  }
+  const seen = new Set<string>();
+  const calls: GuidanceNextRead[] = [];
+  for (const rawId of recommendedGuidanceIds) {
+    const entryId = rawId.trim();
+    if (entryId.length === 0 || seen.has(entryId)) continue;
+    seen.add(entryId);
+    const reason = GUIDANCE_NEXT_READ_REASONS[entryId]
+      ?? customReasonByEntryId.get(entryId)
+      ?? "当前动作推荐阅读的配套经验条目";
+    calls.push({
+      tool: "research_get_guidance",
+      arguments: { entryId },
+      reason,
+    });
+  }
+  return calls;
+}
+
+export function resolveRecommendedGuidanceIds(input: {
+  runType: string;
+  categories?: readonly string[];
+  workflow?: string;
+  action?: "create" | "get" | "resume";
+}): string[] {
+  const ids: string[] = [];
+  const push = (id: string) => {
+    if (!ids.includes(id)) ids.push(id);
+  };
+
+  const candidates: string[] = [];
+  if (input.workflow !== undefined) {
+    const normalized = input.workflow.trim().toLowerCase();
+    if (normalized.length > 0) candidates.push(normalized);
+  }
+  if (input.categories !== undefined) {
+    for (const category of input.categories) {
+      const normalized = category.trim().toLowerCase();
+      if (normalized.length > 0) candidates.push(normalized);
+    }
+  }
+
+  let matchedWorkflow = false;
+  for (const key of candidates) {
+    const mapped = WORKFLOW_PLAYBOOK_MAP[key];
+    if (mapped !== undefined) {
+      push(mapped);
+      matchedWorkflow = true;
+    }
+  }
+
+  if (input.action === "resume") {
+    push("gent_wf_research_resume");
+  } else if (!matchedWorkflow && input.runType === "change") {
+    push("gent_wf_code_change");
+  }
+
+  push(NARRATIVE_REPORT_GUIDANCE_ID);
+  return ids;
+}
+
 export interface WorkflowGuidance {
+  recommendedGuidanceIds: string[];
+  customHints?: CustomL4Hint[];
   runTypeChoice: {
     hint: string;
     daily: string;
@@ -26,9 +179,24 @@ export interface WorkflowGuidance {
 }
 
 export function buildWorkflowGuidance(
-  run: { id: string; version: number; runType: string },
+  run: { id: string; version: number; runType: string; categories?: readonly string[] },
+  options?: {
+    workflow?: string;
+    action?: "create" | "get" | "resume";
+    matchedRules?: readonly MatchedL4Rule[];
+  },
 ): WorkflowGuidance {
+  const baseIds = resolveRecommendedGuidanceIds({
+    runType: run.runType,
+    ...(run.categories === undefined ? {} : { categories: run.categories }),
+    ...(options?.workflow === undefined ? {} : { workflow: options.workflow }),
+    ...(options?.action === undefined ? {} : { action: options.action }),
+  });
+  const recommendedGuidanceIds = mergeRecommendedGuidanceIds(baseIds, options?.matchedRules);
+  const customHints = toCustomL4Hints(options?.matchedRules);
   return {
+    recommendedGuidanceIds,
+    ...(customHints.length > 0 ? { customHints } : {}),
     runTypeChoice: {
       hint:
         "Run 类型由你判断，内核不按路径给权限或流程：改一句措辞、修一个测试断言、调一个参数、补一段文档这类小改动不要新建 Run——直接复用当天的 daily，把它记成那个 daily 的一个 patch。需要独立目标、验收与长期状态的改动建 change；比较路线、做实验、分析失败建 explore。",
@@ -60,6 +228,6 @@ export function buildWorkflowGuidance(
       },
     },
     dailyReport:
-      "daily 同样要写 README：新增 patch 时在「## 报告索引」补一行（patch 标题 + 一句作用），收口时写清这一天总共改了什么；不要让 daily 变成没有报告的 patch 堆。",
+      "daily 同样要写 README：用简洁自由叙事记清当天每处改动的前因、改了什么与验证结果，收口时形成可读小结；不要让 daily 变成没有说明的 patch 堆。",
   };
 }

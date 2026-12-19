@@ -22,7 +22,7 @@ interface AttachmentsModule {
   END: string;
   defaultPolicyPath(): string;
   topicAgentsPath(workspaceRoot: string): string;
-  getTopicAgentsState(workspaceRoot: string): Promise<TopicAgentsState>;
+  getTopicAgentsState(workspaceRoot: string, options?: { topicId?: string }): Promise<TopicAgentsState>;
   ensureTopicAgentsBlock(
     workspaceRoot: string,
     options?: {
@@ -30,6 +30,7 @@ interface AttachmentsModule {
       plugins?: readonly unknown[];
       pluginsSection?: string;
       pluginToolCount?: number;
+      topicId?: string;
     },
   ): Promise<TopicAgentsResult>;
   removeTopicAgentsBlock(workspaceRoot: string): Promise<TopicAgentsResult>;
@@ -248,5 +249,21 @@ describe("课题级 AGENTS.md 受管区块", () => {
     const plain = await fs.readFile(path.join(root, "AGENTS.md"), "utf8");
     expect(plain).not.toContain("自动提交：");
     expect(plain).not.toContain("当前课题的提交约定");
+  });
+
+  it("传入 topicId 时将主干 bootstrap 调用渲染为带 topicId 的模板，缺省时回退无参调用", async () => {
+    const root = await workspace();
+    const topicId = "top_11111111-2222-4333-8444-555555555555";
+    await attachments.ensureTopicAgentsBlock(root, { topicId });
+    const withTopic = await fs.readFile(path.join(root, "AGENTS.md"), "utf8");
+    expect(withTopic).toContain(`research_get_guidance(category="bootstrap", topicId="${topicId}")`);
+    expect(withTopic).not.toContain("{{BOOTSTRAP_CALL}}");
+    expect((await attachments.getTopicAgentsState(root, { topicId })).inSync).toBe(true);
+
+    await attachments.ensureTopicAgentsBlock(root);
+    const withoutTopic = await fs.readFile(path.join(root, "AGENTS.md"), "utf8");
+    expect(withoutTopic).toContain('research_get_guidance(category="bootstrap")');
+    expect(withoutTopic).not.toContain(topicId);
+    expect(withoutTopic).not.toContain("{{BOOTSTRAP_CALL}}");
   });
 });

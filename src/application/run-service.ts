@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import type { WorkflowGuidance } from "./workflow-guidance.js";
 import type { CallerIdentity, TopicRecord, TopicTrace } from "../domain/types.js";
 import {
   visiblePatch,
@@ -27,7 +26,18 @@ import { RunProgressRepository } from "../storage/run-progress-repository.js";
 import { RunRepository } from "../storage/run-repository.js";
 import { TopicRepository } from "../storage/topic-repository.js";
 import type { AutoArchiveService } from "./auto-archive-service.js";
-import { buildWorkflowGuidance } from "./workflow-guidance.js";
+import {
+  buildGuidanceNextRead,
+  buildWorkflowGuidance,
+  mergeRecommendedGuidanceIds,
+  resolveRecommendedGuidanceIds,
+  toCustomL4Hints,
+  type GuidanceNextRead,
+  type L4RuleMatchContext,
+  type L4RuleMatcher,
+  type MatchedL4Rule,
+  type WorkflowGuidance,
+} from "./workflow-guidance.js";
 import { ReadmeService, type ReadmeRequirement, type ReadmeStatus } from "./readme-service.js";
 import { requireActiveTopic, requireTopic } from "./research-access.js";
 import { requireRun } from "./run-access.js";
@@ -80,6 +90,7 @@ export interface CreateRunCommand {
   title: string;
   goal: string;
   slug?: string;
+  workflow?: string;
   categories: string[];
   tags: string[];
   workspaceMode: "auto" | WorkspaceMode;
@@ -117,7 +128,7 @@ export interface RunBacklog {
 
 /**
  * 第四层任务报告与结构化标注即时引导（纯建议，不构成门禁）。
- * 明确告知 Agent 双层职责：Run 根 README.md 承担面向人的任务报告（前因后果叙事 + 报告索引 + 一级资产），
+ * 明确告知 Agent 双层职责：Run 根 README.md 承担面向研究者的自由叙事主汇报，
  * progress.json 承担面向 AI 与内核治理的结构化标注。
  */
 export type ReportingScenario = "new-run" | "existing-run";
@@ -134,6 +145,12 @@ export interface ReportingGuidance {
   scenario: ReportingScenario;
   /** 本轮预计写报告次数（new-run=2，existing-run=1）。 */
   writeCount: number;
+  /** 1-2 句自由叙事汇报核心要求（summary 模式下也必须保留）。 */
+  narrativeFocus: string;
+  /** 按当前 Run 类别/workflow 与动作推荐阅读的 Playbook / 规范条目 ID。 */
+  recommendedGuidanceIds: string[];
+  /** 可直接照抄的 L2 经验阅读调用模板，按推荐顺序列出。 */
+  nextRead?: GuidanceNextRead[];
   reportPhases: ReportingPhase[];
   /** 已有 Run 上继续改时，什么时候直接改写、什么时候追加。 */
   appendPolicy: string[];
@@ -144,7 +161,6 @@ export interface ReportingGuidance {
   progressVersion: number;
   taskReportResponsibilities: string[];
   structuredAnnotationResponsibilities: string[];
-  recommendedSections: string[];
   hint: string;
   updateProgressTemplate?: {
     tool: "research_update_run_progress";
@@ -287,11 +303,25 @@ export class RunService {
     private readonly suspend?: SuspendService,
     private readonly timeZone = process.env.DASHBEAR_TIMEZONE ?? "Asia/Shanghai",
     private readonly autoArchive?: AutoArchiveService,
+    private readonly l4RuleMatcher?: L4RuleMatcher,
   ) {
     this.topics = new TopicRepository(database.connection);
     this.runs = new RunRepository(database.connection);
     this.progress = new RunProgressRepository(database.connection);
     this.governanceRecords = new RunGovernanceRepository(database.connection);
+  }
+
+  private matchCustomL4Rules(context: L4RuleMatchContext): MatchedL4Rule[] {
+    if (this.l4RuleMatcher === undefined) return [];
+    try {
+      return this.l4RuleMatcher(context);
+    } catch (error) {
+      logKernelEvent("guidance.l4_match_failed", {
+        trigger: context.trigger,
+        reason: error instanceof Error ? error.message : String(error),
+      });
+      return [];
+    }
   }
 
   async create(
@@ -315,10 +345,25 @@ export class RunService {
       }
       const run = JSON.parse(replay.response_json) as RunRecord;
       const current = this.runs.findById(run.id) ?? run;
-      const workflowGuidance = buildWorkflowGuidance(current);
+      const matchedRules = this.matchCustomL4Rules({
+        trigger: "create_run",
+        runType: current.runType,
+        ...(command.workflow === undefined ? {} : { workflow: command.workflow }),
+        categories: current.categories,
+      });
+      const workflowGuidance = buildWorkflowGuidance(current, {
+        ...(command.workflow === undefined ? {} : { workflow: command.workflow }),
+        action: "create",
+        matchedRules,
+      });
       const replayWarnings: string[] = [];
       const readmes = await this.readmes.inspectRun(topic, current);
-      const reportingGuidance = this.buildReportingGuidance(current, readmes, { force: false });
+      const reportingGuidance = this.buildReportingGuidance(current, readmes, {
+        force: false,
+        ...(command.workflow === undefined ? {} : { workflow: command.workflow }),
+        action: "create",
+        matchedRules,
+      });
       logKernelEvent("run.reused", { runId: current.id, reason: "idempotency", by: caller.id });
       return {
         run: current,
@@ -349,10 +394,25 @@ export class RunService {
       const candidates = this.runs.listByDeliveryKey(topic.id, command.deliveryKey);
       const existing = candidates.find(candidate => candidate.goal === command.goal.trim());
       if (existing !== undefined) {
-        const workflowGuidance = buildWorkflowGuidance(existing);
+        const matchedRules = this.matchCustomL4Rules({
+          trigger: "create_run",
+          runType: existing.runType,
+          ...(command.workflow === undefined ? {} : { workflow: command.workflow }),
+          categories: existing.categories,
+        });
+        const workflowGuidance = buildWorkflowGuidance(existing, {
+          ...(command.workflow === undefined ? {} : { workflow: command.workflow }),
+          action: "create",
+          matchedRules,
+        });
         const reuseWarnings: string[] = [];
         const readmes = await this.readmes.inspectRun(topic, existing);
-        const reportingGuidance = this.buildReportingGuidance(existing, readmes, { force: false });
+        const reportingGuidance = this.buildReportingGuidance(existing, readmes, {
+          force: false,
+          ...(command.workflow === undefined ? {} : { workflow: command.workflow }),
+          action: "create",
+          matchedRules,
+        });
         trace.step("reuse_delivery_run", { runId: existing.id, deliveryKey: command.deliveryKey });
         logKernelEvent("run.reused", { runId: existing.id, reason: "deliveryKey", by: caller.id });
         return {
@@ -375,10 +435,25 @@ export class RunService {
       const existing = this.runs.findOpenDaily(topic.id, bucketKey);
       if (existing !== undefined) {
         const reopened = await this.reopenDaily(caller, topic, existing, command, trace, nowIso);
-        const workflowGuidance = buildWorkflowGuidance(reopened);
+        const matchedRules = this.matchCustomL4Rules({
+          trigger: "create_run",
+          runType: reopened.runType,
+          ...(command.workflow === undefined ? {} : { workflow: command.workflow }),
+          categories: reopened.categories,
+        });
+        const workflowGuidance = buildWorkflowGuidance(reopened, {
+          ...(command.workflow === undefined ? {} : { workflow: command.workflow }),
+          action: "create",
+          matchedRules,
+        });
         const reuseWarnings: string[] = [];
         const readmes = await this.readmes.inspectRun(topic, reopened);
-        const reportingGuidance = this.buildReportingGuidance(reopened, readmes, { force: false });
+        const reportingGuidance = this.buildReportingGuidance(reopened, readmes, {
+          force: false,
+          ...(command.workflow === undefined ? {} : { workflow: command.workflow }),
+          action: "create",
+          matchedRules,
+        });
         trace.step("reuse_daily_run", { runId: reopened.id, bucketKey });
         logKernelEvent("run.reused", { runId: reopened.id, reason: "dailyBucket", by: caller.id });
         return {
@@ -408,6 +483,10 @@ export class RunService {
           `${runDate}-${String(sequenceNumber).padStart(2, "0")}-${slug}`,
         );
         directoryPath = assertInside(topic.workspaceRoot, path.join(topic.workspaceRoot, relativeDirectory));
+        const normalizedWorkflow = command.workflow?.trim();
+        const categories = normalizedWorkflow !== undefined && normalizedWorkflow.length > 0
+          ? [...new Set([...command.categories, normalizedWorkflow])]
+          : command.categories;
         const run = this.runs.insert({
           id: `run_${randomUUID()}`,
           topicId: topic.id,
@@ -415,7 +494,7 @@ export class RunService {
           title: command.title.trim(),
           goal: command.goal.trim(),
           slug,
-          categories: command.categories,
+          categories,
           tags: command.tags,
           directoryPath,
           relativeDirectory,
@@ -466,12 +545,20 @@ export class RunService {
       const requestedMode = command.workspaceMode === "auto"
         ? await this.defaultWorkspaceMode(topic)
         : command.workspaceMode;
+      const scaffoldRules = this.matchCustomL4Rules({
+        trigger: "run_scaffold",
+        runType: created.runType,
+        ...(command.workflow === undefined ? {} : { workflow: command.workflow }),
+        categories: created.categories,
+      });
+      const scaffoldHints = toCustomL4Hints(scaffoldRules);
       await createRunScaffold({
         run: created,
         topic,
         workspaceMode: requestedMode,
         acceptance: command.acceptance,
         nonGoals: command.nonGoals,
+        ...(scaffoldHints.length > 0 ? { customHints: scaffoldHints } : {}),
       });
       const initialProgress = this.progress.findByRunId(created.id);
       if (initialProgress !== undefined) {
@@ -526,9 +613,24 @@ export class RunService {
           `活跃池里已有 ${hints.reuseCandidates.length} 个可以接手的 Run；先找匹配的 Run 继续，再决定是否新建。`,
         );
       }
-      const workflowGuidance = buildWorkflowGuidance(created);
+      const matchedRules = this.matchCustomL4Rules({
+        trigger: "create_run",
+        runType: created.runType,
+        ...(command.workflow === undefined ? {} : { workflow: command.workflow }),
+        categories: created.categories,
+      });
+      const workflowGuidance = buildWorkflowGuidance(created, {
+        ...(command.workflow === undefined ? {} : { workflow: command.workflow }),
+        action: "create",
+        matchedRules,
+      });
       const readmes = await this.readmes.inspectRun(topic, created);
-      const reportingGuidance = this.buildReportingGuidance(created, readmes, { force: true });
+      const reportingGuidance = this.buildReportingGuidance(created, readmes, {
+        force: true,
+        ...(command.workflow === undefined ? {} : { workflow: command.workflow }),
+        action: "create",
+        matchedRules,
+      });
       return {
         run: created,
         reused: false,
@@ -579,6 +681,7 @@ export class RunService {
     const reportingGuidance = this.buildReportingGuidance(run, readmes, {
       force: false,
       onlyWhenReadmeIncomplete: true,
+      action: "get",
     });
     return {
       run,
@@ -779,7 +882,7 @@ export class RunService {
             completed: currentProgress.completed,
             inProgress: currentProgress.inProgress.length > 0
               ? currentProgress.inProgress
-              : currentProgress.nextSteps.slice(0, 1),
+              : [],
             nextSteps: currentProgress.nextSteps,
             decisions: currentProgress.decisions,
             evidence: currentProgress.evidence,
@@ -1068,9 +1171,7 @@ export class RunService {
           : [...currentProgress.decisions, `恢复 ${now}：${note}`];
         const inProgress = currentProgress.inProgress.length > 0
           ? currentProgress.inProgress
-          : note === undefined
-            ? currentProgress.nextSteps.slice(0, 1)
-            : [note];
+          : [];
         // 先解除挂起标记再更新：同一事务内失败会整体回滚，不会留下半解除状态。
         const resumedFromSuspend = this.runs.clearSuspended(current.id);
         let updated: RunRecord;
@@ -1185,10 +1286,20 @@ export class RunService {
       });
       const readmes = await this.readmes.inspectRun(topic, result.updated);
       const summary = await this.governance.summarize(result.updated, topic, new Date(), { readmes });
-      const workflowGuidance = buildWorkflowGuidance(result.updated);
+      const matchedRules = this.matchCustomL4Rules({
+        trigger: "resume_run",
+        runType: result.updated.runType,
+        categories: result.updated.categories,
+      });
+      const workflowGuidance = buildWorkflowGuidance(result.updated, {
+        action: "resume",
+        matchedRules,
+      });
       const resumeWarnings: string[] = [];
       const reportingGuidance = this.buildReportingGuidance(result.updated, readmes, {
         force: restoring || result.resumedFromSuspend,
+        action: "resume",
+        matchedRules,
       });
       trace.step("resume_run", {
         runId: result.updated.id,
@@ -1224,13 +1335,19 @@ export class RunService {
   /**
    * 为创建、拉起或按收敛条件读取的 Run 生成任务报告与结构化标注即时引导（纯建议，不构成门禁）。
    * 明确区分两层职责：
-   * - 任务报告（Run 根 README.md）：面向人的叙事主报告，负责前因后果与阅读引导（含报告索引与一级资产）；
-   * - 结构化标注（progress.json）：面向 AI 接续与内核治理的实时状态、阻塞、决策与证据/产物清单。
+   * - 任务报告（Run 根 README.md）：面向研究者的自由叙事主汇报，讲清前因后果、推进路线与结果依据；
+   * - 结构化标注（progress.json）：面向 AI 接续与内核治理的实时状态、决策与证据/产物清单。
    */
   private buildReportingGuidance(
     run: RunRecord,
     readmes: readonly ReadmeRequirement[],
-    options: { force: boolean; onlyWhenReadmeIncomplete?: boolean },
+    options: {
+      force: boolean;
+      onlyWhenReadmeIncomplete?: boolean;
+      workflow?: string;
+      action?: "create" | "get" | "resume";
+      matchedRules?: readonly MatchedL4Rule[];
+    },
   ): ReportingGuidance | undefined {
     if (run.status !== "active") return undefined;
     const rootReadme = readmes.find(item => item.scope === "run");
@@ -1242,49 +1359,58 @@ export class RunService {
     // 开局判定：进展仍是初始版本且报告尚未完成，说明这一轮还停在「动手之前」。
     const kickoff = progressUntouched && readmeIncomplete;
     const scenario: ReportingScenario = kickoff ? "new-run" : "existing-run";
+    const baseRecommendedIds = resolveRecommendedGuidanceIds({
+      runType: run.runType,
+      categories: run.categories,
+      ...(options.workflow === undefined ? {} : { workflow: options.workflow }),
+      ...(options.action === undefined ? {} : { action: options.action }),
+    });
+    const recommendedGuidanceIds = mergeRecommendedGuidanceIds(baseRecommendedIds, options.matchedRules);
+    const nextRead = buildGuidanceNextRead(recommendedGuidanceIds, options.matchedRules);
+    const narrativeFocus =
+      "把 README.md 当成从零开始向研究者做的书面汇报：讲清前因后果、正在做什么与做到哪了、目前的结果与依据，以及未验证项或待拍板问题。按任务真实内容自主组织标题、表格、图示与详略，禁止机械套用固定小标题凑一两句填空，也无需抄写右侧已有的实时文件树。";
     const reportPhases: ReportingPhase[] = kickoff
       ? [
         {
           phase: "开局（动手前）",
-          when: "创建 Run 后、开始检索、改代码或跑实验之前，先写完这一次再动手。",
+          when: "创建 Run 后、开始检索、改代码或跑实验之前，先写清本次任务的出发点与打算。",
           mustCover: [
-            "背景与前因：为什么发起、触发问题与前置背景（可链接前置 Run 或文档）。",
-            "朴素需求：用户原话式诉求要点，不提前翻译成技术方案。",
-            "规划：打算怎么做、路线与备选、验收方式与已知边界；此时是计划，不是既成事实。",
+            "前因后果：最初为什么做这件事、遇到了什么真实问题或用户原话式诉求（可自然链接前置 Run 或文档）。",
+            "推进思路：打算怎么切入、备选路线与已知边界；标题与结构按任务内容自主组织，禁止空标题占位。",
           ],
         },
         {
           phase: "收口（全部做完后）",
-          when: "本轮工作全部做完并验证之后，再写第二次。",
+          when: "本轮工作全部做完并验证之后，更新成完整的自由叙事书面汇报并删掉 pending 标记。",
           mustCover: [
-            "结果·落地：实际改了哪些文件/接口/数据，生成并应用了哪些 patch，执行了哪些关键命令。",
-            "结果·汇报：做到了什么、与朴素需求如何对应、哪些未验证、风险与下一步。",
-            "补齐「## 报告索引」与「## 一级资产」，并移除 <!-- dashbear-readme:pending --> 标记。",
+            "过程与进展：选了什么思路/路线、为什么没选别的、遇到了哪些转折或卡点、现在进展到哪一步。",
+            "结果与依据：已经完成了什么真实改动/数据/验证结果，还有哪些未验证边界或需要拍板。",
+            "长专题文档放 docs/ 并在正文合适位置自然链接，确认正文相对链接均真实存在，然后删掉 <!-- dashbear-readme:pending --> 与脚手架提示块。",
           ],
         },
       ]
       : [
         {
           phase: "本轮收口（只写一次）",
-          when: "本轮修改做完并验证后写一次；不重复写开局的规划。",
+          when: "本轮修改做完并验证后一次性更新主汇报；不重复重写开局背景。",
           mustCover: [
-            "本轮改了什么、为什么改、验证证据与未验证边界。",
-            "按 appendPolicy 决定改写既有段落还是追加本轮小节。",
-            "同步「## 报告索引」与「## 一级资产」，若仍带 pending 标记则移除。",
+            "本轮为什么继续改、做了什么路线取舍、拿到什么真实结果与验证依据、还有哪些未验证边界。",
+            "按 appendPolicy 决定直接改写旧段落还是在合适位置追加本轮记录。",
+            "确认正文所有相对链接真实有效；若仍带 pending 标记或脚手架提示块则一并删掉。",
           ],
         },
       ];
     const appendPolicy = [
       "破坏性修改（推翻既有结论、结论反转、需要与全文口径保持一致、路径/接口/命名变更需全篇统一）→ 直接改写原段落，改完自查全文没有残留旧结论。",
-      "追加性质修改（新增一轮实验、补充证据、新增规划条目、追加验收或后续轮次记录）→ 在对应章节末尾追加带日期或轮次的小节，保留历史叙述，不删除旧内容。",
-      "同一轮只写一次报告：先做完并验证，再一次性落笔；不边做边反复改写或多轮追加。",
+      "追加性质修改（新增一轮实验、补充证据、追加验收或后续轮次记录）→ 在正文合适位置追加带日期或轮次的小节，保留历史叙述，不删除旧内容。",
+      "同一轮只写一次汇报：先做完并验证，再一次性落笔；不边做边反复改写或多轮追加。",
       "判断不清时按追加处理，并在小节标题写明「第 N 轮（日期）」，避免覆盖前人结论。",
     ];
     const reportContentContract = [
-      "必须写：为什么做（背景与触发）、用户朴素需求、规划与取舍（含放弃的路线）、落地事实、验证证据与未验证边界、结论与下一步。",
-      "必须写：`## 报告索引` 列出 docs/ 下规划、需求、设计、调研、验收等子报告及用途；`## 一级资产` 登记本目录直接文件与子目录。",
-      "不要写：逐条命令流水、每轮高频微观改动、可从 git 与 progress.json 还原的过程日志——这些放 evidence/ 与结构化标注。",
-      "覆盖自检：内核必填章节（`## 内容` 或 `## 结果`、`## 一级资产`）必须在，pending 标记在收口时移除。",
+      "写清三件事：前因后果（最初为何做与真实诉求）、在做什么与做到哪了（路线取舍与卡点）、目前的结果与依据（真实改动/数据/验证结果与未验证边界）。",
+      "自主组织结构：按本次任务的真实内容设计最自然的标题、对比表、图示和详略；长专题文档放 docs/ 并在正文自然链接，禁止机械堆砌固定小标题逐个凑一两句填空。",
+      "不要写：机械抄写右侧实时文件树、空洞的套话总结，或逐条命令流水——过程日志放 evidence/ 与 progress.json。",
+      "完成自检（客观事实）：删掉 <!-- dashbear-readme:pending --> 与脚手架提示块、具备有效正文叙述，且文中所有相对路径链接均指向真实存在的文件（不要求固定章节名或「## 一级资产」）。",
     ];
     if (options.onlyWhenReadmeIncomplete === true) {
       if (!readmeIncomplete) return undefined;
@@ -1292,43 +1418,34 @@ export class RunService {
       return undefined;
     }
     const readmePath = path.posix.join(run.relativeDirectory.replaceAll("\\", "/"), "README.md");
-    const recommendedSections = [
-      "背景与前因",
-      "朴素需求",
-      "目标",
-      "范围",
-      "规划",
-      "方案与推进",
-      "结果",
-      "报告索引",
-      "一级资产",
-    ];
     const taskReportResponsibilities = [
-      "作为管理台「文件」页默认展示的任务主报告，用清晰连贯的 Markdown 讲清前因后果与叙事链（触发背景、朴素需求、目标与范围、规划与取舍、落地事实与验证边界、结论与汇报）。按第四层给定的节奏写作：新建 Run 开局先写一次、收口再写一次，共两次；已有 Run 每轮只写一次。",
-      "承担对人阅读引导职责：维护「## 报告索引」列出 docs/ 等目录下的规划、需求、设计、调研、验收等子报告相对链接与用途说明，便于读者在管理台直接点击钻取阅读。",
-      "维护「## 一级资产」登记 Run 根目录直接包含的文件与子目录，并在内容就绪后移除 <!-- dashbear-readme:pending --> 标记；不在此堆砌每轮高频微观流水。",
+      "作为管理台「文件」页默认展示的自由叙事主汇报，面向没看过聊天记录的研究者，用清晰连贯的 Markdown 讲清前因后果、正在做什么与做到哪了、目前的结果与依据。新建 Run 开局与收口各写一次，已有 Run 每轮只写一次。",
+      "承担对人阅读引导职责：长专题分析、调研或设计报告放在 docs/，并在正文对应语境中自然链接，便于读者在管理台直接点击钻取；右侧已有实时文件树，无需在文末机械抄写文件清单。",
+      "内容就绪后删掉 <!-- dashbear-readme:pending --> 与脚手架提示块，并确保正文所有相对链接真实有效；不在此堆砌每轮高频微观流水。",
     ];
     const structuredAnnotationResponsibilities = [
       "作为面向 AI 接续与内核治理的结构化标注，通过 research_update_run_progress 维护一句话摘要、已完成、下一步、卡点（写进摘要或下一步，不维护状态标记）、关键决策、证据/产物路径及验证记录。",
       "结构化标注供 Agent 接续任务、核对证据和协调分工。读者可在「文件」页打开 progress.json 查看进展。",
     ];
     const hint = kickoff
-      ? `第 1 步先写报告再动手：在 ${readmePath} 写清「背景与前因 / 朴素需求 / 规划」，写完再开始检索、改代码或跑实验；全部做完并验证后写第 2 次「结果」（落地事实 + 验证证据 + 汇报）。本轮共写两次，不要边做边反复改写。`
+      ? `第 1 步先写开局说明再动手：在 ${readmePath} 用自由叙事写清前因后果与推进思路（自主组织结构，不套固定模板），写完再开始检索、改代码或跑实验；全部做完并验证后写第 2 次完整结果与依据，并删掉 pending 标记与提示块。本轮共写两次，不要边做边反复改写。`
       : readmeIncomplete
-        ? `本轮只写一次报告：做完并验证后再一次性写入 ${readmePath}（当前状态：${readmeStatus}）。破坏性/需全文一致的改动直接改写原段落并自查旧结论残留；追加性质的改动在对应章节末尾追加带轮次的小节；补齐「## 报告索引」「## 一级资产」并移除 pending 标记。`
-        : `本轮只写一次报告：做完并验证后在 ${readmePath} 按「破坏性→直接改写原段落，追加性质→章节末尾追加本轮小节」落笔，保持「## 报告索引」与「## 一级资产」同步；过程流水写进结构化标注。`;
+        ? `本轮只写一次汇报：做完并验证后再一次性写入 ${readmePath}（当前状态：${readmeStatus}）。按自由叙事讲清本轮改动、结果与依据，破坏性改动直接改写原段落、追加改动在合适位置追加轮次小节；确保相对链接有效并删掉 pending 标记与提示块。`
+        : `本轮只写一次汇报：做完并验证后在 ${readmePath} 按「破坏性→直接改写原段落，追加性质→合适位置追加本轮小节」更新自由叙事汇报，确保相对链接有效；过程流水写进结构化标注。`;
     return {
       readmePath,
       readmeStatus,
       scenario,
       writeCount: reportPhases.length,
+      narrativeFocus,
+      recommendedGuidanceIds,
+      ...(nextRead.length > 0 ? { nextRead } : {}),
       reportPhases,
       appendPolicy,
       reportContentContract,
       progressVersion,
       taskReportResponsibilities,
       structuredAnnotationResponsibilities,
-      recommendedSections,
       hint,
       ...(progressUntouched
         ? {
@@ -1530,8 +1647,12 @@ export class RunService {
       `${new Date().toISOString().replaceAll(":", "-")}-restored-manifest.json`,
     );
     await fs.rename(manifestPath, historyPath);
-    // manifest 退役后目录资产发生变化，Run 自身索引必须跟着如实刷新。
-    await repairAssetIndex(path.join(directoryPath, "README.md")).catch(() => false);
+    // 仅当历史 Run README 包含受管的「## 一级资产」章节时才同步刷新，避免往自由叙事汇报注入额外清单。
+    const readmePath = path.join(directoryPath, "README.md");
+    const existingReadme = await fs.readFile(readmePath, "utf8").catch(() => "");
+    if (existingReadme.replaceAll("\r", "").split("\n").some(line => line.trim() === "## 一级资产")) {
+      await repairAssetIndex(readmePath).catch(() => false);
+    }
     return historyPath;
   }
 

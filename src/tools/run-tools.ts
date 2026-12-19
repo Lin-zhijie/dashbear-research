@@ -98,7 +98,21 @@ const readmeSchema = z.object({
   status: z.enum(["complete", "pending", "missing", "incomplete"]),
 });
 
+const customL4HintSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  hint: z.string(),
+});
+
+const guidanceNextReadSchema = z.object({
+  tool: z.literal("research_get_guidance"),
+  arguments: z.object({ entryId: z.string() }),
+  reason: z.string(),
+});
+
 const workflowGuidanceSchema = z.object({
+  recommendedGuidanceIds: z.array(z.string()),
+  customHints: z.array(customL4HintSchema).optional(),
   runTypeChoice: z.object({ hint: z.string(), daily: z.string() }),
   patchFirst: z.object({ hint: z.string(), exceptions: z.array(z.string()) }),
   lightPatch: z.object({
@@ -117,6 +131,9 @@ const reportingGuidanceSchema = z.object({
   progressVersion: z.number().int().positive(),
   scenario: z.enum(["new-run", "existing-run"]),
   writeCount: z.number().int().positive(),
+  narrativeFocus: z.string(),
+  recommendedGuidanceIds: z.array(z.string()),
+  nextRead: z.array(guidanceNextReadSchema).optional(),
   reportPhases: z.array(z.object({
     phase: z.string(),
     when: z.string(),
@@ -126,7 +143,6 @@ const reportingGuidanceSchema = z.object({
   reportContentContract: z.array(z.string()),
   taskReportResponsibilities: z.array(z.string()),
   structuredAnnotationResponsibilities: z.array(z.string()),
-  recommendedSections: z.array(z.string()),
   hint: z.string(),
   updateProgressTemplate: z.object({
     tool: z.literal("research_update_run_progress"),
@@ -144,6 +160,8 @@ const createInputSchema = z.object({
   title: z.string().trim().min(1).max(160),
   goal: z.string().trim().min(1).max(4_000),
   slug: z.string().trim().min(1).max(80).optional(),
+  workflow: z.string().trim().min(1).max(80).optional()
+    .describe("可选任务流程类型（如 experiment-study / architecture-plan / code-change / research-resume / daily-maintenance 或自定义 slug）；传入后自动记入 categories 并匹配对应 Playbook 推荐"),
   categories: z.array(z.string().trim().min(1).max(80)).max(20).default([]),
   tags: z.array(z.string().trim().min(1).max(80)).max(50).default([]),
   workspaceMode: z.enum(["auto", "none", "direct", "isolated"]).default("auto")
@@ -216,13 +234,23 @@ export interface RunToolDependencies {
   caller: CallerIdentity;
   service: RunService;
   traceSink: TraceSink;
+  /** 可选：记录调用方当前活跃课题 ID，供 AI 学习轨迹按课题自动归因。 */
+  onCallerTopic?: (callerId: string, topicId: string) => void;
 }
 
 export function registerRunTools(
   server: CoreRegistry,
   dependencies: RunToolDependencies,
 ): void {
-  const { caller, service, traceSink } = dependencies;
+  const { caller, service, traceSink, onCallerTopic } = dependencies;
+  const recordCallerTopic = (topicId: string | undefined) => {
+    if (onCallerTopic === undefined || topicId === undefined || topicId.trim().length === 0) return;
+    try {
+      onCallerTopic(caller.id, topicId);
+    } catch {
+      // 课题归属记录异常不阻塞 Run 工具主路径。
+    }
+  };
 
   server.registerTool(
     "research_create_run",
@@ -277,6 +305,7 @@ export function registerRunTools(
           title: input.title,
           goal: input.goal,
           ...(input.slug === undefined ? {} : { slug: input.slug }),
+          ...(input.workflow === undefined ? {} : { workflow: input.workflow }),
           categories: input.categories,
           tags: input.tags,
           workspaceMode: input.workspaceMode,
@@ -287,6 +316,7 @@ export function registerRunTools(
           nonGoals: input.nonGoals,
           ...(input.forceReason === undefined ? {} : { forceReason: input.forceReason }),
         }, trace);
+        recordCallerTopic(result.run.topicId);
         const output = {
           run: visibleRun(result.run),
           reused: result.reused,
@@ -334,6 +364,7 @@ export function registerRunTools(
       const trace = new TraceRecorder(traceSink, "research_get_run", caller, input);
       try {
         const detail = await service.get(caller, input.runId, trace, input.checkDrift);
+        recordCallerTopic(detail.run.topicId);
         const output = service.visibleDetail(detail);
         await safelyWriteTrace(() => trace.success(output));
         return toolResult(output, trace.traceId);
@@ -381,6 +412,7 @@ export function registerRunTools(
           ...(input.note === undefined ? {} : { note: input.note }),
           claim: input.claim,
         }, trace);
+        recordCallerTopic(result.run.topicId);
         const output = {
           run: visibleRun(result.run),
           progress: result.progress,
@@ -441,6 +473,7 @@ export function registerRunTools(
           ...(input.favorite === undefined ? {} : { favorite: input.favorite }),
           includeArchived: input.includeArchived,
         }, trace);
+        recordCallerTopic(input.topicId);
         const output = {
           items: result.items,
           ...(result.nextCursor === undefined ? {} : { nextCursor: result.nextCursor }),

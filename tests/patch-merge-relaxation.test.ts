@@ -3,6 +3,9 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { structuredContent, startTestKernel, type TestKernel } from "./helpers.js";
 import { git } from "../src/infrastructure/git.js";
+import type { CallToolResult } from "@modelcontextprotocol/server";
+import { registerPatchTools } from "../src/tools/patch-tools.js";
+import type { CoreRegistry } from "../src/protocol/core-registry.js";
 
 let kernel: TestKernel | undefined;
 
@@ -177,5 +180,59 @@ describe("patch 应用放宽", { timeout: 60000 }, () => {
     expect(validated.patch.validation.targetConflicts).toContain("src/a.txt");
     expect(validated.patch.validation.targetApplicable).toBe(false);
     expect((validated.patch.validation.targetUnmergeable ?? []).length).toBeGreaterThan(0);
+  });
+
+  it("apply_patch 成功时将匹配的自定义 L4 规则注入 applyGuidance.customHints", async () => {
+    const { k, created, prepared } = await setup();
+    await fs.writeFile(
+      path.join(prepared.workspacePath, "src/a.txt"),
+      ["ALPHA-custom-l4", "beta", "gamma", "delta", "epsilon", ""].join("\n"),
+      "utf8",
+    );
+    const createdPatch = structuredContent<{ patch: { id: string } }>(
+      await createPatch(k, created.run.id, prepared.runVersion),
+    );
+
+    const handlers = new Map<string, (args: any) => Promise<CallToolResult>>();
+    const registry: CoreRegistry = {
+      registerTool(name, _def, handler) {
+        handlers.set(name, handler as (args: any) => Promise<CallToolResult>);
+      },
+    };
+    registerPatchTools(registry, {
+      caller: caller(k),
+      service: k.patchService,
+      traceSink: k.traceSink,
+      governance: k.runGovernanceService,
+      resolveRunContext: runId => {
+        const run = k.runService.getRunsRepository().findById(runId);
+        return run === undefined ? undefined : { runType: run.runType, categories: run.categories };
+      },
+      l4RuleMatcher: ctx => ctx.trigger === "apply_patch" && ctx.runType === "change"
+        ? [{
+          id: "l4_apply_smoke",
+          title: "补丁落地后冒烟",
+          hint: "立即运行受影响模块的单测并记录结果",
+          recommendedEntryIds: [],
+        }]
+        : [],
+    });
+
+    const applied = await handlers.get("research_apply_patch")!({
+      runId: created.run.id,
+      patchId: createdPatch.patch.id,
+    });
+    expect(applied.isError).not.toBe(true);
+    const out = applied.structuredContent as {
+      applyGuidance: { state: string; customHints?: Array<{ id: string; title: string; hint: string }> };
+    };
+    expect(out.applyGuidance.state).toBe("applied");
+    expect(out.applyGuidance.customHints).toEqual([
+      {
+        id: "l4_apply_smoke",
+        title: "补丁落地后冒烟",
+        hint: "立即运行受影响模块的单测并记录结果",
+      },
+    ]);
   });
 });

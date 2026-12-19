@@ -223,8 +223,35 @@ describe("run reuse and reversible archive", { timeout: 60000 }, () => {
     expect(resumed.reopened).toBe(false);
     expect(resumed.restoredFromArchive).toBe(false);
     expect(resumed.progress.completed).toEqual(["完成第一阶段"]);
+    // 修复旧 bug：resume 不再把 note 或 nextSteps[0] 塞进 inProgress
+    expect(resumed.progress.inProgress).toEqual([]);
     expect(resumed.progress.decisions.some(decision => decision.includes("接着做第二阶段"))).toBe(true);
     expect(resumed.allowedActions).toContain("research_resume_run");
+
+    // 当 progress.inProgress 已有真实进行中事项时，resume 与 archive->reopen 都原样保留
+    const nextProgress = structuredContent<{ progress: { version: number } }>(await kernel.client.invoke({
+      name: "research_get_run_progress",
+      arguments: { runId: created.run.id },
+    }));
+    await kernel.client.invoke({
+      name: "research_update_run_progress",
+      arguments: {
+        runId: created.run.id,
+        expectedVersion: nextProgress.progress.version,
+        summary: "正在执行第二阶段",
+        completed: ["完成第一阶段"],
+        inProgress: ["实现核心模块"],
+        nextSteps: ["补充第三阶段"],
+        decisions: ["先完成第一阶段"],
+        evidence: [],
+        artifacts: [],
+      },
+    });
+    const resumedWithActiveWork = structuredContent<ResumeOutput>(await kernel.client.invoke({
+      name: "research_resume_run",
+      arguments: { runId: created.run.id, note: "再次接手" },
+    }));
+    expect(resumedWithActiveWork.progress.inProgress).toEqual(["实现核心模块"]);
   });
 
   it("resume 拉起已归档 Run：目录移回工作区、manifest 退役、索引重建", async () => {
@@ -303,12 +330,30 @@ describe("run reuse and reversible archive", { timeout: 60000 }, () => {
     expect(stale.warnings.join("\n")).toContain("expectedVersion");
   });
 
-  it("update_run 重新打开已归档 Run 时同样把目录移回工作区", async () => {
+  it("update_run 重新打开已归档 Run 时同样把目录移回工作区，且不把旧 nextSteps 塞进 inProgress", async () => {
     kernel = await startTestKernel();
     execFileSync("git", ["init"], { cwd: kernel.workspaceA, windowsHide: true });
     const topic = await createTopic(kernel);
     const created = await createRun(kernel, topic.id, "update-reopen");
-    await completeReadmes(created.readmes);
+    await fs.writeFile(
+      path.join(created.run.directoryPath, "README.md"),
+      "# 自由叙事测试\n\n本次任务验证从归档恢复时不注入多余的一级资产表，并保留空的 inProgress 状态。\n",
+      "utf8",
+    );
+    await kernel.client.invoke({
+      name: "research_update_run_progress",
+      arguments: {
+        runId: created.run.id,
+        expectedVersion: 1,
+        summary: "准备归档，尚有后续规划",
+        completed: ["首轮完成"],
+        inProgress: [],
+        nextSteps: ["以后可能扩展的功能"],
+        decisions: [],
+        evidence: [],
+        artifacts: [],
+      },
+    });
     const archived = await archiveRun(kernel, created.run.id);
     const baseName = path.basename(archived.archivePath);
 
@@ -321,6 +366,11 @@ describe("run reuse and reversible archive", { timeout: 60000 }, () => {
       },
     }));
     expect(reopened.receipt.status).toBe("active");
+    const progressAfterReopen = structuredContent<{ progress: { inProgress: string[]; nextSteps: string[] } }>(
+      await kernel.client.invoke({ name: "research_get_run_progress", arguments: { runId: created.run.id } }),
+    );
+    expect(progressAfterReopen.progress.inProgress).toEqual([]);
+    expect(progressAfterReopen.progress.nextSteps).toEqual(["以后可能扩展的功能"]);
     // 回执不含目录与归档类别，用 research_get_run 复核。
     const reopenedDetail = structuredContent<{ run: RunView }>(
       await kernel.client.invoke({ name: "research_get_run", arguments: { runId: created.run.id } }),

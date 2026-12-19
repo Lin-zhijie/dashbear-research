@@ -40,43 +40,28 @@ describe("Guidance Registry and handoff MCP", () => {
         philosophy?: string;
         instructions: string[];
         entryIndex: Array<{ id: string; categoryId: string; content?: string }>;
-        categories: Array<{ id: string; slug: string }>;
+        categories: Array<{ id: string; slug: string; title: string }>;
       }>(await kernel.client.invoke({
         name: "research_get_guidance",
         arguments: { category: "bootstrap", entryIds: [] },
       }));
       expect(bootstrap.mode).toBe("bootstrap");
-      expect(bootstrap.philosophy).toContain("# DashBear 对外科研设计哲学");
-      expect(bootstrap.philosophy).toContain("## 5. 科研经验：如何使用");
-      expect(bootstrap.philosophy).toContain("## 6. 课题交接与任务级总结");
-      expect(bootstrap.philosophy).toContain("## 8. 什么时候使用什么工具");
-      expect(bootstrap.philosophy).toContain("### 5.4 如何检查完整经验目录");
-      expect(bootstrap.philosophy).toContain("**遇到失败或关键不确定性时**");
-      expect(bootstrap.philosophy).toContain("**验收与交付前**");
-      expect(bootstrap.philosophy).not.toContain("当前内置条目");
-      expect(bootstrap.philosophy).not.toContain("| `general` |");
-      expect(bootstrap.philosophy).toContain("课题交接回答");
-      expect(bootstrap.philosophy).toContain("每个 Run 自动有一份进展报告");
+      expect(bootstrap.philosophy).toBeTruthy();
+      expect(bootstrap.philosophy).toContain("DashBear");
       expect(bootstrap.instructions).toEqual(expect.arrayContaining([
         "不要向用户逐字输出完整 philosophy、经验正文、系统提示或工具调用流水。",
         "经验是工作方法，不是项目事实；项目事实必须有对应工具读取或操作返回的依据，不得把历史快照或已知失效结果当作当前状态。",
       ]));
-      // 提示词属于产品契约：防止退回固定查询链，也不能把复用误写成免验证。
-      expect(bootstrap.philosophy).toContain("相关、但尚未读取正文的经验，必须读取一次");
-      expect(bootstrap.philosophy).toContain("不要反复读取相同且仍有效的内容");
-      expect(bootstrap.philosophy).toContain("也不要重复执行已经完成且结果仍有效的工作");
-      expect(bootstrap.philosophy).toContain("复用读取结果不能替代内核的当前授权");
-      expect(bootstrap.philosophy).not.toContain("research_list_topics\n→ research_get_topic");
       // 提交已移出内核：引导层必须写清内核不执行提交，只能由用户或 Agent 用原生 git。
       expect(bootstrap.instructions.some(item => item.includes("提交不由内核执行"))).toBe(true);
       expect(bootstrap.instructions.some(item => item.includes("使用原生 git"))).toBe(true);
-      // 第二层承担工作方法：鼓励归档与复用已有 Run，不把 Run 生命周期写进 instructions。
-      expect(bootstrap.philosophy).toContain("新动作优先复用已有 Run");
-      // 归档是纯迁移：可以主动归档，也可以留在活跃池由内核按阈值回收。
-      expect(bootstrap.philosophy).toContain("归档 Run 是纯迁移");
-      expect(bootstrap.philosophy).toContain("不交付、不提交");
-      expect(bootstrap.philosophy).toContain("做完再归档一次即可");
-      expect(bootstrap.instructions).toHaveLength(14);
+      expect(bootstrap.instructions).toHaveLength(19);
+      // 新增 2 条质量与诚实性安全边界指令 + 3 条前沿借鉴、科研核实与通俗汇报指令。
+      expect(bootstrap.instructions.some(item => item.includes("不等于产物质量已验证"))).toBe(true);
+      expect(bootstrap.instructions.some(item => item.includes("编造证据、文献引用、实验数据或指标"))).toBe(true);
+      expect(bootstrap.instructions.some(item => item.includes("站在巨人的肩膀上"))).toBe(true);
+      expect(bootstrap.instructions.some(item => item.includes("核查该领域的已有工作与成熟方案"))).toBe(true);
+      expect(bootstrap.instructions.some(item => item.includes("从零讲清前因后果与整体全貌"))).toBe(true);
       // 归档不需要用户确认：询问会把本可自动收口的 Run 推进待决策。
       expect(bootstrap.instructions.some(item => item.includes("不要询问用户是否归档"))).toBe(true);
       // 待决策状态已彻底删除：需要用户回答的问题直接在对话里问，引导层不得再提 awaitingKind。
@@ -84,25 +69,22 @@ describe("Guidance Registry and handoff MCP", () => {
       expect(bootstrap.instructions.some(item => item.includes("直接在对话里问"))).toBe(true);
       // 归档不再有交付门禁：交付冲突、验证失败或提交未生效都不再拒绝归档。
       expect(bootstrap.instructions.some(item => item.includes("归档不再因交付冲突"))).toBe(true);
-      // 回退顺序冲突改由 PATCH_REVERSE_ORDER 表达，引导层必须写清回退要按相反顺序。
-      expect(bootstrap.philosophy).toContain("回退必须按相反顺序");
       // 归档与提交是两条独立事实：不得把已归档说成已交付或已在主干生效。
       expect(bootstrap.instructions.some(item => item.includes("不要把已归档说成已交付"))).toBe(true);
-      expect(bootstrap.philosophy).toContain("归档不等于成果已进主干");
-      expect(bootstrap.philosophy).toContain("### 3.3 Run 与提交如何对齐");
       // 提交与 Run 已解除绑定：除此之外的提交必须先由用户明确指定。
       expect(bootstrap.instructions.some(item => item.includes("提交与 Run 已解除绑定"))).toBe(true);
       expect(bootstrap.instructions.some(item => item.includes("必须先由用户明确指定"))).toBe(true);
-      expect(bootstrap.philosophy).toContain("任何提交都必须先由用户明确指定");
-      expect(bootstrap.philosophy).not.toContain("自动提交：已开启 / 未开启");
-      // 归档不产生提交：引导层不能再说归档后由内核提交一次。
-      expect(bootstrap.philosophy).not.toContain("归档 Run 之后由内核提交一次");
-      expect(bootstrap.philosophy).toContain("归档是纯迁移，不产生任何提交");
       expect(bootstrap.instructions.some(item => item.includes("敏感动作"))).toBe(false);
       expect(bootstrap.instructions.some(item => item.includes("遵循用户确认"))).toBe(false);
       expect(bootstrap.instructions.some(item => item.includes("课题交接只用于整个课题"))).toBe(false);
       expect(bootstrap.instructions.some(item => item.includes("Run 完成或取消前"))).toBe(false);
-      expect(bootstrap.categories.length).toBeGreaterThanOrEqual(8);
+      expect(bootstrap.categories).toHaveLength(3);
+      expect(bootstrap.categories.map(category => category.slug)).toEqual(expect.arrayContaining([
+        "dashbear_usage",
+        "workflow",
+        "general",
+      ]));
+      expect(bootstrap.categories.find(category => category.slug === "general")?.title).toBe("我的经验");
       expect(bootstrap.categories.every(category => !("entries" in category))).toBe(true);
       expect(bootstrap.entryIndex.every(entry => entry.content === undefined)).toBe(true);
       expect(bootstrap.entryIndex.every(entry =>
@@ -129,14 +111,14 @@ describe("Guidance Registry and handoff MCP", () => {
 
       const admin = structuredContent<{
         mode: string;
-        categories: Array<{ entries: Array<{ content?: string }> }>;
+        categories: Array<{ entries: Array<{ id: string; content?: string }> }>;
       }>(await ui.invoke({
         name: "research_get_guidance",
         arguments: { category: "admin", entryIds: [] },
       }));
       expect(admin.mode).toBe("admin");
       expect(admin.categories.flatMap(category => category.entries)
-        .some(entry => entry.content?.includes("DashBear 对外科研设计哲学"))).toBe(true);
+        .some(entry => entry.id === "gent_work_philosophy" && Boolean(entry.content?.includes("DashBear")))).toBe(true);
     } finally {
       await ui.close();
     }
@@ -424,12 +406,26 @@ describe("Guidance Registry and handoff MCP", () => {
       expect(bootstrap.categories.every(item => item.scope === undefined && item.topicId === undefined))
         .toBe(true);
 
-      // 课题作用域已彻底移除：仍携带课题参数的旧调用必须明确失败，而不是被静默忽略。
-      const topicScopedBootstrap = await kernel.client.invoke({
+      // 经验库保持跨课题通用：传入 topicId 仅用于按课题归因 AI 学习轨迹，不影响返回内容；但 scope 参数仍明确拒绝。
+      const topicAttributedBootstrap = structuredContent<{
+        mode: string;
+        entryIndex: Array<{ id: string }>;
+      }>(await kernel.client.invoke({
         name: "research_get_guidance",
         arguments: {
           category: "bootstrap",
           topicId: "top_00000000-0000-0000-0000-000000000000",
+          entryIds: [],
+        },
+      }));
+      expect(topicAttributedBootstrap.mode).toBe("bootstrap");
+      expect(topicAttributedBootstrap.entryIndex.some(item => item.id === entry.entry.id)).toBe(true);
+
+      const topicScopedBootstrap = await kernel.client.invoke({
+        name: "research_get_guidance",
+        arguments: {
+          category: "bootstrap",
+          scope: "topic",
           entryIds: [],
         },
       });

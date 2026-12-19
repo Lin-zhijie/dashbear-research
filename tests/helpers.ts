@@ -8,6 +8,7 @@ import { Client as McpClient, StreamableHTTPClientTransport } from "@modelcontex
 import { ArchiveService } from "../src/application/archive-service.js";
 import { AutoArchiveService } from "../src/application/auto-archive-service.js";
 import { GuidanceService } from "../src/application/guidance-service.js";
+import type { L4RuleMatcher } from "../src/application/workflow-guidance.js";
 import { createPluginPathsHotplug } from "../src/application/plugin-hotplug.js";
 import { PluginHost } from "../src/application/plugin-host.js";
 import { PatchService } from "../src/application/patch-service.js";
@@ -81,6 +82,8 @@ export async function startTestKernel(options: {
   pluginPaths?: readonly string[];
   /** 内核配置文件路径：给出时启用与生产一致的插件路径热拔插（每个 MCP 请求前重读 plugins.paths）。 */
   pluginConfigPath?: string;
+  /** 可选：测试注入的自定义 L4 规则匹配器；缺省转发至 guidanceService.matchL4Rules。 */
+  l4RuleMatcher?: L4RuleMatcher;
 } = {}): Promise<TestKernel> {
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "dashbear-kernel-test-"));
   const workspaceA = path.join(tempRoot, "workspace-a");
@@ -132,6 +135,9 @@ export async function startTestKernel(options: {
     runGovernanceService,
   );
   const autoArchiveService = new AutoArchiveService(database, archiveService);
+  const guidanceService = new GuidanceService(database);
+  await guidanceService.initialize();
+  const l4RuleMatcher: L4RuleMatcher = options.l4RuleMatcher ?? guidanceService.matchL4Rules.bind(guidanceService);
   const runService = new RunService(
     database,
     workspaceService,
@@ -139,9 +145,8 @@ export async function startTestKernel(options: {
     suspendService,
     process.env.DASHBEAR_TIMEZONE ?? "Asia/Shanghai",
     autoArchiveService,
+    l4RuleMatcher,
   );
-  const guidanceService = new GuidanceService(database);
-  await guidanceService.initialize();
   const pluginHost = await PluginHost.discover({
     database,
     traceSink,
