@@ -10,9 +10,9 @@ async function file(root, candidate) {
   return target;
 }
 
-function runInstaller(cwd, entry) {
+function runInstaller(cwd, entry, args) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.env.DASHBEAR_NODE_EXE || "node", [entry], {
+    const child = spawn(process.env.DASHBEAR_NODE_EXE || "node", [entry, ...args], {
       // Build-time input only. Never persist an absolute host path in the plugin.
       env: { ...process.env, DASHBEAR_HOST_PACKAGES: path.resolve(__dirname, "../../packages") },
       cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
@@ -26,8 +26,8 @@ function runInstaller(cwd, entry) {
   });
 }
 
-// Only the native Add dialog calls this. Discovery, refresh and kernel startup stay read-only.
-async function installSelectedPlugins(selected, configured = []) {
+// Called only by explicit local addition or a selected, verified distribution package.
+async function installSelectedPlugins(selected, configured = [], installerArgs = []) {
   const root = await realpath(selected);
   const scan = () => discoverPlugins({ pluginPaths: [root] });
   const found = scan();
@@ -50,7 +50,7 @@ async function installSelectedPlugins(selected, configured = []) {
   const installed = [];
   for (const { dir, script, id } of plan) {
     try {
-      if (script) await runInstaller(dir, script);
+      if (script) await runInstaller(dir, script, installerArgs);
       const built = scan().plugins.find(p => p.manifest.id === id);
       if (!built) throw Error("安装后插件清单已改变，请重新选择目录。");
       await file(dir, built.entryPath);

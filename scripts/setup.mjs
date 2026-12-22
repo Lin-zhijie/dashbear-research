@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { installOfficial, selectPlugins } from "./official-plugins.mjs";
 import { installArgs, prepareRuntime } from "../shared/install-dependencies.cjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -43,6 +44,8 @@ async function setup() {
   try { npm("--version"); }
   catch { throw Error("无法运行 npm。请检查 Node.js 安装和 PATH，Windows 可运行 npm.cmd -v 验证。"); }
 
+  const plugins = await selectPlugins(process.argv.slice(2));
+
   // npm ci removes node_modules. Never discard an existing installation on retry.
   const existing = existsSync("node_modules");
   report(existing ? "检查并补齐项目依赖" : "安装项目依赖");
@@ -73,6 +76,15 @@ async function setup() {
       path.join(root, "scripts/install-desktop-shortcut.ps1"), "-SkipBuild"]);
   }
   if (!process.env.PATH?.split(path.delimiter).includes(bin)) console.log("Add this directory to your user PATH:", bin);
+  for (const plugin of plugins) {
+    report("安装 " + plugin.displayName);
+    try {
+      await installOfficial(plugin);
+    } catch (error) {
+      console.error("主程序已安装。可单独重试 node scripts/install-plugin.mjs " + plugin.id);
+      throw error;
+    }
+  }
   console.log(win ? "安装完成，可运行 run.cmd。" : "Ready. Start with: npm run desktop");
 }
 

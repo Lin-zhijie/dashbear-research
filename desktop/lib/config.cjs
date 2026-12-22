@@ -174,6 +174,18 @@ async function getUserUiRuntimeCredentials() {
   };
 }
 
+// Installation may take a while. Merge into a fresh snapshot and commit both keys together.
+async function updatePluginRegistration(merge) {
+  const raw = await readConfig();
+  if (raw.plugins != null && (typeof raw.plugins !== "object" || Array.isArray(raw.plugins))) {
+    throw Error("plugins 配置无效，已保留原配置。");
+  }
+  const next = merge(raw.plugins ?? {}, publicSummary(raw).plugins);
+  if (next === raw.plugins) return;
+  raw.plugins = next;
+  await writeConfig(raw);
+}
+
 async function updateEnabledPlugins(enabledIds) {
   if (!Array.isArray(enabledIds)) {
     throw new Error("enabledPlugins 必须是字符串数组");
@@ -222,6 +234,7 @@ module.exports = {
   getRuntimeCredentials,
   getUserUiRuntimeCredentials,
   runtimeSettings,
+  updatePluginRegistration,
   updateEnabledPlugins,
   updatePluginPaths,
 };

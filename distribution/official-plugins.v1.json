@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "plugins": [
+    {
+      "id": "literature",
+      "displayName": "文献台",
+      "version": "0.2.0",
+      "manifestSchema": 1,
+      "source": "release/plugins/dashbear-plugin-literature-0.2.0.tar.gz",
+      "sha256": "ee69eb4facf608d097a506147ec11fffe263205383fd2f703f87df169fb90935",
+      "cliInstaller": "./scripts/install-cli.mjs"
+    }
+  ]
+}

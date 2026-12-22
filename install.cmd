@@ -9,11 +9,11 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-node scripts\setup.mjs %*
+node scripts\setup.mjs --select-plugins %*
 set "result=%errorlevel%"
 popd
 if not "%result%"=="0" (
-  echo Setup failed. Check the first error above, then retry install.cmd.
+  echo Setup did not finish. Check the first error above before retrying.
   echo Wait for installation to finish before opening run.cmd.
   pause
   exit /b %result%
