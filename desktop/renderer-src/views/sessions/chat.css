@@ -1,0 +1,1453 @@
+/* 延用主工作区的中性色、语义色和层级，所有尺寸相对实际可用的画布。 */
+.bc {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 13px;
+  position: relative;
+}
+.bc button,
+.bc input,
+.bc textarea {
+  font: inherit;
+  color: inherit;
+}
+.bc button,
+.bc summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  background: none;
+  border: 0;
+  border-radius: 7px;
+  padding: 6px 8px;
+  cursor: pointer;
+  min-width: 0;
+  white-space: nowrap;
+}
+.bc button:not(:disabled):hover,
+.bc summary:hover {
+  background: var(--pill-hover);
+  color: var(--fg);
+}
+.bc button:disabled {
+  opacity: 0.53;
+  cursor: default;
+}
+.bc-tools button:not(.bc-send):disabled {
+  opacity: 0.82;
+}
+
+.bc svg,
+.bc button img {
+  flex: none;
+}
+.bc b,
+.bc strong {
+  font-weight: 550;
+}
+.bc .bc-plus {
+  font: 21px/1 system-ui;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+}
+.bc button:focus-visible,
+.bc summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.bc-head,
+.bc-line,
+.bc-tools,
+.bc-foot,
+.bc-state,
+.bc-search,
+.bc-running,
+.bc-choices,
+.bc-tray,
+.bc-row-top,
+.bc-error,
+.bc-codebar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.bc-head {
+  padding: 0 16px;
+  height: 49px;
+  flex: none;
+  border-bottom: 1px solid var(--line-2);
+  color: var(--muted);
+}
+.bc-head strong {
+  font-size: 14px;
+  color: var(--fg);
+  font-weight: 600;
+  line-height: 20px;
+}
+.bc-head button { flex: none; }
+.bc-head .bc-settings { padding: 6px; }
+.bc-head .bc-spacer { flex: 1; }
+.wb-pop button.bc-legacy { display: flex; align-items: center; gap: 8px; }
+/* 与课题导航共用滚动区域，长标题和来源各占一行。 */
+.bc-home strong { font-weight: inherit; }
+.bc-home .db-nav-icon img { box-shadow: 0 0 0 1px var(--line); }
+.bc-nav, .db-sidebar .wb-nav {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.bc-nav { color: var(--muted); font-size: 13px; }
+.bc-nav-head, .bc-fold, .bc-tree summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.bc-fold, .bc-tree summary, .bc-empty, .bc-row {
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  padding: 6px 9px;
+}
+.bc-fold, .bc-tree summary {
+  flex: 1;
+  font-size: 12px;
+  font-weight: 500;
+  height: 32px;
+}
+.bc-tree details[open] summary svg { transform: rotate(90deg); }
+.bc-nav .db-icon-btn { width: 26px; height: 26px; flex: none; }
+.bc-nav .bc-add, .bc-first .db-nav-icon { font: 17px/1 system-ui; }
+.bc-nav button:focus-visible, .bc-tree summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.bc-nav :is(button, summary):hover { background-color: var(--pill-hover); color: var(--fg); }
+.bc-entry { position: relative; margin: 2px 0; }
+.bc-row {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 1px;
+  min-height: 34px;
+  color: var(--fg);
+  line-height: 22px;
+}
+.bc-row[aria-current="true"], .bc-row[aria-current="true"]:hover { background: var(--sel); }
+.bc-row b { font-weight: 450; }
+.bc-row[aria-current="true"] b { font-weight: 580; }
+.bc-head strong,
+.bc-row b,
+.bc-foot > span,
+.bc-tools span,
+.bc-popup span,
+.bc-popup small,
+.bc-chip > span,
+.bc-file-open > span,
+.bc-activity summary span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.bc-chat-icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--muted);
+}
+.bc-row time, .bc-row em {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--muted);
+  font-style: normal;
+  white-space: nowrap;
+}
+.bc-row em[data-state="needs_you"] { color: var(--amber); }
+.bc-nav .bc-more {
+  position: absolute;
+  right: 5px;
+  top: 4px;
+  opacity: 0;
+}
+.bc-entry:is(:hover, :focus-within) .bc-more, .bc-nav .bc-more[aria-expanded="true"] { opacity: 1; }
+.bc-entry:has(.bc-more):is(:hover, :focus-within, :has([aria-expanded="true"])) :is(time, em) { visibility: hidden; }
+@media (hover: none) {
+  .bc-entry:has(.bc-more) .bc-row { padding-right: 32px; }
+  .bc-nav .bc-more { opacity: 1; }
+}
+@container sidebar (width < 260px) {
+  .bc-row-top { gap: 4px; }
+  .bc-nav-head { gap: 1px; }
+  .bc-fold { padding-inline: 4px; }
+  .bc-nav .db-nav-badge { padding: 1px 3px; }
+  .bc-row:has(+ .bc-more) time { display: none; }
+  .bc-entry:has(.bc-more):is(:hover,:focus-within,:has([aria-expanded="true"])) .bc-row { padding-right: 32px; }
+}
+.bc-entry input,
+.bc-request textarea {
+  width: 100%;
+  padding: 8px;
+  background: var(--card);
+  border-radius: 7px;
+  border: 1px solid var(--accent);
+}
+.bc-state,
+.bc-dot,
+.bc-running {
+  font-size: 12px;
+  color: var(--muted);
+}
+.bc-state {
+  margin-left: 6px;
+  gap: 6px;
+  white-space: nowrap;
+}
+.bc-dot {
+  width: 7px;
+  height: 7px;
+  margin: 0 1px;
+  border-radius: 50%;
+  background: var(--faint);
+  flex: none;
+}
+.bc-dot[data-state="needs_you"] {
+  background: var(--amber);
+}
+.bc-dot[data-state="replying"] {
+  background: var(--green);
+  animation: bc-pulse 1.7s ease-in-out infinite;
+}
+@keyframes bc-pulse {
+  50% {
+    box-shadow: 0 0 0 4px var(--green-soft);
+    opacity: 0.72;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bc-dot[data-state="replying"] {
+    animation: none;
+  }
+}
+.bc-main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  container: conversation/size;
+  --width: min(760px, calc(100% - 64px));
+}
+.bc-center,
+.bc-welcome {
+  margin: auto;
+  text-align: center;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.bc-welcome h2 {
+  font-weight: 560;
+  color: var(--fg);
+  font-size: 18px;
+  margin: 12px 0 7px;
+}
+.bc-welcome p {
+  margin: 0;
+}
+/* 先分配阅读空间，再由输入区消化队列、附件和多行草稿。 */
+.bc-stream {
+  position: relative;
+  flex: 1 0 min(184px, 41cqh);
+  min-height: 0;
+}
+.bc-scroller {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.bc-feed,
+.bc-compose,
+.bc-running {
+  width: var(--width);
+  margin: 0 auto;
+}
+.bc-feed {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 24px 0 20px;
+  font-size: 14px;
+  line-height: 1.68;
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+.bc-user {
+  align-self: flex-end;
+  max-width: min(80%, 560px);
+  white-space: pre-wrap;
+  padding: 10px 14px;
+  line-height: 22px;
+  border-radius: var(--r-lg);
+  background: var(--pill);
+  margin-left: auto;
+  width: fit-content;
+}
+.bc-md > * {
+  margin: 0 0 8px;
+}
+.bc-md > :last-child {
+  margin-bottom: 0;
+}
+.bc-md :is(h1, h2, h3) {
+  font-size: 1.13em;
+}
+.bc-md code {
+  font:
+    0.92em/1.6 Consolas,
+    monospace;
+  background: var(--pill);
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+.bc-md strong code {
+  font-weight: bold;
+}
+.bc-md pre,
+.bc-md table {
+  display: block;
+  overflow: auto;
+  max-width: 100%;
+  border-collapse: collapse;
+}
+.bc-md pre {
+  padding: 12px 14px;
+  background: var(--card-2);
+  border: 1px solid var(--line-2);
+  border-radius: 0 0 9px 9px;
+}
+.bc-md pre code {
+  background: none;
+  padding: 0;
+}
+.bc-md img {
+  max-width: 100%;
+}
+.bc-md :is(td, th) {
+  text-align: left;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+}
+.bc-codebar {
+  background: var(--pill);
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--muted);
+  padding: 1px 6px 1px 14px;
+  border-radius: 9px 9px 0 0;
+  margin: 0;
+}
+.bc-activity,
+.bc-notice {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.bc-activity + .bc-activity {
+  margin-top: -8px;
+}
+.bc-activity summary {
+  padding: 4px 6px;
+  max-width: 100%;
+  gap: 7px;
+}
+.bc-activity small {
+  font-size: 12px;
+  margin-left: 6px;
+}
+.bc-activity small[data-state="completed"] {
+  color: var(--green);
+}
+.bc details[open] > summary > svg:first-child {
+  transform: rotate(90deg);
+}
+.bc-activity > div {
+  white-space: pre-wrap;
+  padding: 7px 14px;
+  margin-left: 12px;
+  border-left: 2px solid var(--line);
+}
+.bc .bc-bottom {
+  /* 独占一行，长文和审批按钮始终可以滚到可操作区域。 */
+  align-self: center;
+  flex: none;
+  margin: 3px auto;
+  background: var(--pill);
+  border-radius: var(--r-lg);
+  font-size: 12px;
+  padding: 7px 14px;
+}
+.bc-running {
+  padding: 2px 5px 7px;
+}
+.bc-running button,
+.bc-foot small,
+.bc-line span {
+  margin-left: auto;
+}
+.bc-request {
+  align-self: stretch;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--shadow-sm);
+  font-size: 13px;
+}
+.bc-line span {
+  font-size: 12px;
+  color: var(--muted);
+}
+.bc-request[data-state="pending"] .bc-line span {
+  color: var(--amber);
+  background: var(--amber-soft);
+  border-radius: 5px;
+  padding: 1px 7px;
+}
+.bc-request p {
+  margin: 6px 0;
+  color: var(--fg-2);
+}
+.bc-request fieldset {
+  margin: 6px 0;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+}
+.bc-request label {
+  display: block;
+}
+.bc-choices {
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+.bc-choices button,
+.bc-running button {
+  border: 1px solid var(--line);
+  padding: 4px 12px;
+  font-size: 12px;
+  white-space: normal;
+}
+.bc .bc-send {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+.bc .bc-send:not(:disabled):hover {
+  background: var(--accent-hover);
+  color: var(--accent-fg);
+}
+.bc .bc-send:disabled {
+  opacity: 0.35;
+}
+.bc [role="alert"],
+.bc-activity small[data-state="failed"] {
+  color: var(--red);
+}
+.bc-error {
+  padding: 8px 16px;
+  background: var(--red-soft);
+  overflow: auto;
+  max-height: 96px;
+  overflow-wrap: anywhere;
+  justify-content: space-between;
+  user-select: text;
+}
+/* 弹层锚定整张输入卡，底栏的长模型名让位给上下文和发送按钮。 */
+/* 弹层定位在外框，既不被内部滚动裁切，也不压住审批操作。 */
+.bc-composer-area {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 64px;
+}
+.bc-compose {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  flex: 0 1 auto;
+  padding-bottom: 8px;
+}
+.bc-box {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--r-xl);
+  box-shadow: var(--shadow-sm);
+  padding: 9px 12px;
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
+}
+.bc-box:focus-within,
+.bc-box[data-drag="true"] {
+  border-color: color-mix(in srgb, var(--accent) 52%, var(--line));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.bc-box[data-drag="true"] {
+  background: var(--accent-soft);
+}
+.bc-box > textarea {
+  display: block;
+  width: 100%;
+  min-height: 40px;
+  resize: none;
+  padding: 1px 5px;
+  background: none;
+  outline: none;
+  border: 0;
+  font-size: 14px;
+  line-height: 1.55;
+}
+.bc-tools {
+  margin-top: 8px;
+  gap: 2px;
+  color: var(--ctl-fg);
+  font-size: 12px;
+}
+.bc-tools button {
+  flex-shrink: 1;
+  padding: 6px;
+  gap: 4px;
+}
+.bc-tools .bc-model {
+  max-width: 48%;
+  gap: 6px;
+}
+.bc-tools .bc-model[aria-expanded="true"] {
+  background: var(--pill-hover);
+}
+.bc-model small {
+  flex: none;
+  font-size: inherit;
+  color: var(--muted);
+}
+.bc-tools .bc-send,
+.bc-tools .bc-plus,
+.bc-tools .bc-ring {
+  flex: none;
+}
+.bc .bc-send {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  margin-left: 4px;
+}
+.bc-ring {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.bc-ring[data-high="true"],
+.bc-foot button {
+  color: var(--amber);
+}
+.bc-foot {
+  padding: 8px 6px 3px;
+  font-size: 11.5px;
+  gap: 5px;
+  color: var(--muted);
+}
+.bc-foot small {
+  font: inherit;
+  white-space: nowrap;
+}
+.bc-popup {
+  position: absolute;
+  z-index: 20;
+  border: 1px solid var(--line);
+  bottom: calc(100% + 7px);
+  left: 0;
+  max-height: min(38vh, 332px);
+  width: min(100%, 376px);
+  background: var(--card);
+  border-radius: 13px;
+  box-shadow: var(--shadow);
+  padding: 6px;
+  overflow: auto;
+}
+.bc-popup[data-menu="context"] {
+  left: auto;
+  right: 0;
+  width: max-content;
+  max-width: 100%;
+}
+.bc-popup p {
+  padding: 6px 12px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.bc-popup button {
+  width: 100%;
+  justify-content: flex-start;
+  padding: 8px 10px;
+}
+.bc-popup button[aria-selected="true"] {
+  background: var(--accent-soft);
+}
+.bc-popup small {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
+  max-width: 63%;
+}
+.bc-popup[data-menu="model"] {
+  display: flex;
+  flex-direction: column;
+  width: min(410px, calc(100% - 40px));
+  max-height: min(312px, calc(100cqh - 100% - 68px));
+  padding: 0;
+  overflow: hidden;
+  border-radius: 12px;
+}
+.bc-search {
+  flex: none;
+  height: 38px;
+  padding: 0 7px 0 12px;
+  color: var(--muted);
+  border-bottom: 1px solid var(--line-2);
+}
+.bc-search input {
+  background: none;
+  outline: none;
+  border: 0;
+  flex: 1;
+  min-width: 0;
+  color: var(--fg);
+}
+.bc-search button,
+.bc-agents button {
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  min-height: 0;
+  padding: 0;
+  flex: none;
+}
+.bc-picker-body {
+  display: flex;
+  flex: 1 1 216px;
+  height: 216px;
+  min-height: 0;
+}
+.bc-agents {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 5px 6px;
+  border-right: 1px solid var(--line-2);
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.bc-agents button[aria-pressed="true"] {
+  background: var(--sel);
+}
+.bc-agents button:disabled {
+  opacity: .38;
+}
+.bc-agents img { width: 18px; height: 18px; }
+.bc-model-list {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 4px;
+  scroll-padding: 4px;
+}
+.bc-model-list button[role="option"] {
+  min-height: 34px;
+  padding: 6px 10px;
+  justify-content: flex-start;
+  gap: 9px;
+  background: transparent;
+}
+.bc-model-list button[role="option"][data-cursor="true"],
+.bc-model-list button[role="option"]:hover {
+  background: var(--sel);
+}
+.bc-model-list:hover button[role="option"][data-cursor="true"]:not(:hover) {
+  background: transparent;
+}
+.bc-model-list button span { flex: 1; text-align: left; }
+.bc-model-list small { max-width: 44%; }
+.bc-model-list button svg { color: var(--ctl-fg); }
+.bc-model-list p {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.bc-effort {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 18px;
+  padding: 0 14px;
+  height: 42px;
+  font-size: 12px;
+  border-top: 1px solid var(--line-2);
+}
+.bc-effort strong {
+  min-width: 2em;
+  text-align: right;
+}
+.bc-stops {
+  position: relative;
+  flex: 1;
+  height: 14px;
+  margin: 0 8px;
+}
+.bc-stops::before, .bc-stops::after {
+  content: "";
+  position: absolute;
+  inset: 0 -8px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--fg) 17%, var(--card));
+}
+.bc-stops::after {
+  right: calc(100% - var(--progress) - 8px);
+  background: var(--fg);
+}
+.bc-stops i {
+  position: absolute;
+  top: 5px;
+  width: 4px;
+  height: 4px;
+  margin-left: -2px;
+  background: #909090;
+  border-radius: 50%;
+  z-index: 1;
+}
+.bc-stops input {
+  appearance: none;
+  position: absolute;
+  margin: 0;
+  width: calc(100% + 21px);
+  height: 28px;
+  top: -7px;
+  left: -10.5px;
+  background: transparent;
+  cursor: pointer;
+  z-index: 2;
+}
+.bc-stops input::-webkit-slider-thumb {
+  appearance: none;
+  width: 21px;
+  height: 21px;
+  background: var(--card);
+  border: 1px solid var(--muted);
+  box-shadow: 0 1px 3px #0002;
+  border-radius: 50%;
+}
+.bc-tray {
+  overflow: auto;
+  padding: 0 4px 9px;
+}
+.bc-chip {
+  display: inline-flex;
+  flex: none;
+  max-width: 196px;
+  gap: 6px;
+  align-items: center;
+  padding: 3px 7px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  font-size: 12px;
+  background: var(--card);
+  margin-right: 4px;
+  vertical-align: middle;
+}
+.bc-chip button {
+  padding: 0;
+  flex: none;
+}
+.bc-chip button img {
+  width: 28px;
+  height: 28px;
+  object-fit: cover;
+  border-radius: 5px;
+}
+/* 缩略图和弹窗分开约束，避免预览沿用附件按钮的固定尺寸。 */
+.bc .bc-chip .bc-file-open {
+  width: auto;
+  min-width: 0;
+  flex: 1;
+}
+.bc-zoom {
+  padding: 12px;
+  background: var(--card);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  max-width: 90vw;
+  max-height: 90vh;
+  white-space: normal;
+}
+.bc-zoom header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.bc-zoom b {
+  flex: 1;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.bc .bc-zoom .bc-save-copy {
+  width: auto;
+  color: var(--accent);
+  white-space: nowrap;
+}
+.bc-zoom pre {
+  max-width: 76vw;
+  max-height: 65vh;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+.bc-zoom img {
+  cursor: zoom-out;
+  margin: auto;
+}
+.bc-zoom::backdrop {
+  background: #0009;
+}
+.bc-zoom img {
+  display: block;
+  max-width: 80vw;
+  max-height: 68vh;
+}
+@container (max-width:639px) {
+  .bc-foot small {
+    display: none;
+  }
+  .bc-head {
+    padding: 0 9px;
+  }
+  .bc-feed,
+  .bc-compose,
+  .bc-running {
+    width: calc(100% - 40px);
+  }
+  .bc-tools button {
+    padding: 4px;
+  }
+}
+@container (max-width:639px) {
+  .bc-tools .bc-model {
+    max-width: 44%;
+  }
+  .bc-head .bc-state {
+    display: none;
+  }
+  .bc-tools {
+    font-size: 11px;
+  }
+}
+
+.bc-filter,
+.bc-find input {
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-md);
+  background: var(--bg);
+  padding: 7px 10px;
+  min-width: 0;
+}
+.bc-nav input { color: var(--fg); }
+.bc-nav input.bc-filter {
+  width: 100%;
+  font-size: 12px;
+  margin: 4px 0;
+}
+.bc-find,
+.bc-quote,
+.bc-delivery,
+.bc-actions,
+.bc-confirm > div {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.bc-find {
+  justify-content: flex-end;
+  padding: 6px 16px;
+}
+.bc .bc-source {
+  display: block;
+  max-width: 100%;
+  flex: none;
+  padding: 8px 16px;
+  color: var(--blue);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.bc-message {
+  position: relative;
+  min-width: 0;
+  scroll-margin: 20px;
+}
+.bc-message:not(:first-child)[data-user="true"] {
+  margin-top: 16px;
+}
+.bc-actions {
+  gap: 2px;
+  height: 28px;
+  margin-top: 4px;
+  opacity: 0;
+  transition: opacity 120ms;
+  user-select: none;
+}
+.bc-actions button,
+.bc-quote button,
+.bc-chip button {
+  padding: 0;
+  width: 28px;
+  height: 28px;
+  flex: none;
+}
+.bc-actions time {
+  font-variant-numeric: tabular-nums;
+  margin-inline: 6px;
+}
+.bc-message[data-user="true"] .bc-actions {
+  justify-content: flex-end;
+}
+.bc-message:is(:hover, :focus-within, [data-visible="true"]) .bc-actions {
+  opacity: 1;
+}
+.bc-feedback {
+  color: var(--fg-2);
+  font-size: 12px;
+  padding: 2px 4px;
+}
+.bc-message[data-user="true"] .bc-feedback {
+  right: 0;
+}
+.bc-menu,
+.bc-confirm {
+  background: var(--card);
+  border: 1px solid var(--line);
+  padding: 6px;
+  color: var(--fg);
+  box-shadow: var(--shadow);
+  border-radius: var(--r-lg);
+}
+.bc-menu {
+  position: fixed;
+  z-index: 35;
+  display: grid;
+  width: 192px;
+  max-height: calc(100vh - 20px);
+  overflow: auto;
+  outline: none;
+}
+.bc-menu button {
+  justify-content: flex-start;
+  font-size: 13px;
+}
+.bc-confirm {
+  width: min(432px, 90vw);
+  padding: 20px;
+  font: 14px/1.65 var(--font-sans);
+}
+.bc-confirm p {
+  font-size: 13px;
+  color: var(--fg-2);
+  overflow-wrap: anywhere;
+}
+.bc-confirm > div {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.bc-confirm button:last-child {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+.bc-confirm::backdrop {
+  background: color-mix(in srgb, var(--fg) 22%, transparent);
+}
+.bc-quote,
+.bc-user blockquote {
+  border-left: 2px solid var(--accent);
+  padding: 3px 8px;
+  margin: 0 0 8px;
+  color: var(--muted);
+  background: var(--card-2);
+  font-size: 12px;
+  max-height: 96px;
+  overflow: auto;
+}
+.bc-quote b {
+  max-width: 36%;
+  flex: none;
+}
+.bc-quote span,
+.bc-quote b,
+.bc-delivery span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bc-quote button {
+  margin-left: auto;
+}
+.bc-delivery button {
+  flex: none;
+}
+.bc .bc-welcome button {
+  font-size: 12px;
+  padding: 7px 12px;
+  border: 1px solid var(--line-2);
+  margin: 16px 4px 0;
+  border-radius: var(--r-md);
+}
+.bc-welcome {
+  max-width: 400px;
+}
+.bc-tools select {
+  border: 0;
+  background: var(--card);
+  color: var(--ctl-fg);
+  font: inherit;
+  max-width: 24%;
+  padding: 4px;
+}
+.bc-popup[data-menu="slash"] {
+  width: min(440px, 100%);
+}
+.bc-popup button {
+  min-height: 36px;
+}
+.bc-popup,
+.bc-menu {
+  animation: bc-enter 160ms var(--ease);
+}
+@keyframes bc-enter {
+  from {
+    opacity: 0;
+    transform: translateY(2px);
+  }
+}
+.bc * {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+.bc button {
+  transition:
+    background-color 140ms,
+    color 140ms;
+}
+@container conversation (width < 720px) {
+  .bc-feed,
+  .bc-compose,
+  .bc-running {
+    width: calc(100% - 40px);
+  }
+}
+@container conversation (width < 520px) {
+  .bc-tools {
+    flex-wrap: wrap;
+  }
+  .bc-tools .bc-model {
+    max-width: 42%;
+  }
+  .bc-tools select {
+    max-width: 78px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bc * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+@media (hover: none) {
+  .bc-actions,
+  .bc-nav .bc-more {
+    opacity: 1;
+  }
+}
+
+.bc-config {
+  display: grid;
+  gap: 16px;
+}
+.bc-config label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.bc-config input,
+.bc-config select {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  padding: 8px;
+  color: var(--fg);
+  width: 100%;
+  min-width: 0;
+}
+.bc-config > div {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.bc-queue {
+  max-height: 90px;
+  overflow: auto;
+}
+.bc-queue > div {
+  display: flex;
+  align-items: center;
+  font-size: 12px;
+  color: var(--muted);
+  gap: 4px;
+}
+.bc-queue span {
+  margin-right: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bc-queue button {
+  flex: none;
+}
+
+.bc-activity pre {
+  overflow: auto;
+  font: 12px/1.6 var(--font-mono);
+  color: var(--fg-2);
+}
+.bc-tray small {
+  font-size: 11px;
+  color: var(--muted);
+  max-width: 128px;
+  flex: none;
+  line-height: 16px;
+}
+.bc-compose {
+  padding-top: 8px;
+  padding-bottom: 12px;
+}
+.bc-feed {
+  line-height: 24px;
+}
+.bc-box > textarea {
+  line-height: 22px;
+}
+.bc-popup {
+  left: max(20px, calc((100% - 760px) / 2));
+  max-height: min(332px, 38vh, calc(100cqh - 100% - 68px));
+  width: min(calc(100% - 40px), 376px);
+}
+@container conversation (height < 560px) {
+  .bc-compose {
+    padding: 5px 0;
+  }
+  .bc-box {
+    padding: 5px 8px;
+  }
+  .bc-box > textarea {
+    max-height: 64px;
+  }
+  .bc-tools {
+    margin-top: 3px;
+  }
+  .bc-running {
+    padding: 0 3px 3px;
+    flex: none;
+  }
+}
+@container conversation (width < 520px) and (height < 500px) {
+  .bc-box > textarea {
+    max-height: 46px;
+  }
+  .bc-tray {
+    padding-bottom: 2px;
+  }
+  .bc-tools {
+    flex-wrap: nowrap;
+    gap: 1px;
+  }
+  .bc-tools button {
+    padding: 3px;
+    gap: 2px;
+    min-width: 0;
+  }
+  .bc-tools select {
+    max-width: 68px;
+  }
+}
+@container conversation (width < 420px) {
+  .bc-running {
+    font-size: 12px;
+    gap: 4px;
+  }
+  .bc .bc-bottom {
+    padding: 5px;
+  }
+}
+.bc-config {
+  grid-template-columns: minmax(0, 1fr);
+}
+.bc-main:has(.bc-popup) .bc-bottom {
+  visibility: hidden;
+}
+.bc select:focus-visible {
+  outline: 2px solid var(--accent);
+}
+
+/* 队列与输入卡共享工作台的高度预算。操作固定，正文省略后可展开核对。 */
+.bc-outbox {
+  max-height: min(180px, 28cqh);
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-md);
+  background: var(--card-2);
+  padding: 3px 6px;
+  margin: 0 0 5px;
+}
+.bc-outbox > div {
+  min-height: 28px;
+}
+.bc-outbox .bc-waiting {
+  cursor: grab;
+  border-top: 1px solid var(--line-2);
+}
+.bc-queue-issue {
+  margin: 0 0 4px;
+  padding: 3px 6px;
+  border-radius: var(--r-sm);
+  color: var(--amber);
+  background: var(--amber-soft);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.bc-outbox .bc-waiting span {
+  color: var(--fg);
+}
+.bc-outbox button {
+  padding: 4px 6px;
+}
+.bc .bc-outbox .bc-enqueue {
+  background: var(--sel);
+  color: var(--fg);
+  font-weight: 600;
+}
+.bc-steered {
+  color: var(--muted);
+  font-size: 12px;
+}
+.bc-config textarea {
+  display: block;
+  width: 100%;
+  resize: vertical;
+  background: var(--bg);
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+}
+.bc-tools .bc-aside {
+  flex: none;
+  white-space: nowrap;
+}
+@container conversation (width < 470px) {
+  .bc-outbox button {
+    padding: 3px 4px;
+  }
+  .bc-outbox > div {
+    flex-wrap: wrap;
+  }
+  .bc-outbox span {
+    min-width: 42px;
+    flex: 1;
+  }
+  .bc-tools:has(.bc-aside) {
+    flex-wrap: wrap;
+  }
+}
+
+.bc-running .bc-go-request {
+  margin-left: 0;
+  min-width: 0;
+  padding: 4px 6px;
+  border-color: transparent;
+  color: var(--amber);
+}
+.bc-go-request b { flex: none; white-space: nowrap; }
+.bc-go-request span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bc-running > button:not(.bc-go-request) { flex: none; }
+.bc-request .bc-line:focus { outline: 2px solid var(--accent); outline-offset: 3px; }
+
+/* 低窗口先压缩留白，长列表在队列内部滚动，保留阅读区和工具条。 */
+@container conversation (height < 500px) {
+  .bc-compose:has(.bc-outbox) .bc-box > textarea {
+    min-height: 24px;
+    max-height: 44px;
+  }
+  .bc-outbox { max-height: 88px; }
+  .bc-outbox > div { min-height: 24px; }
+  .bc-outbox button { padding-block: 2px; }
+}
+
+/* 服务额度与上下文分栏。窄窗保留可聚焦的状态入口，长目标在弹层内折行。 */
+.bc-foot .bc-service-toggle, .bc .bc-agent-link {
+  color: var(--accent);
+  font-size: 12px;
+  flex: none;
+}
+.bc-resume-note { color: var(--muted); font-size: 12px; margin: 6px 0; }
+.bc-service { border-top: 1px solid var(--line); max-width: 330px; padding: 6px 0; }
+.bc-service button { font-size: 12px; }
+.bc-service button[aria-pressed=true] { background: var(--sel); }
+.bc-service time { color: var(--muted); }
+.bc-service .bc-limited { color: var(--amber); }
+@container conversation (width < 460px) {
+  .bc-foot small { display: none; }
+}
+
+.bc .bc-note-batch summary {
+  color: var(--accent);
+  display: list-item;
+  list-style: revert;
+  width: fit-content;
+}
+.bc-note-batch {
+  white-space: normal;
+}
+/* 批注留在消息和输入框内，长摘录在编辑器展开。 */
+.bc-notes {
+  max-height: min(20vh, 160px);
+  overflow: auto;
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--line);
+}
+.bc-note-row,
+.bc-note-editor footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.bc-note-row .bc-chip {
+  max-width: 36%;
+}
+.bc .bc-note-edit {
+  display: grid;
+  flex: 1;
+  justify-content: stretch;
+  text-align: left;
+  gap: 2px;
+}
+.bc-note-edit span,
+.bc-note-edit b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bc-note-edit span,
+.bc-notes small,
+.bc-note-sent small {
+  font-size: 12px;
+  color: var(--muted);
+}
+.bc-note-sent {
+  border-left: 2px solid var(--accent);
+  padding: 2px 8px;
+  margin-bottom: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.bc-note-sent small {
+  display: block;
+  max-height: 8em;
+  overflow: auto;
+}
+.bc .bc-note-sent > button,
+.bc-note-editor footer button {
+  color: var(--accent);
+}
+.bc-note-editor {
+  width: min(520px, 86vw);
+  padding: 16px;
+  overflow: auto;
+}
+.bc-note-editor textarea,
+.bc-note-editor blockquote {
+  display: block;
+  margin: 10px 0;
+  width: 100%;
+  max-height: 18vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 9px;
+}
+.bc-note-editor textarea {
+  min-height: 68px;
+  resize: vertical;
+}
+.bc-note-editor canvas {
+  max-height: 42vh;
+  max-width: 100%;
+  cursor: crosshair;
+  touch-action:none;
+}
+.bc-note-editor canvas:not([hidden]) {
+  display: block;
+  margin: auto;
+}
+
+/* 任务历史在原聊天上方只读打开。窄窗内分层换行，长文本不会撑大页面。 */
+.bc-children {
+ width:min(610px,92vw);
+ max-height:86vh;
+ padding:16px;
+}
+.bc-children[open]{display:flex;flex-direction:column;gap:8px}
+.bc-child-main{overflow:auto;min-height:0;overflow-wrap:anywhere}
+.bc-child-main select{max-width:74%;padding:6px;border:1px solid var(--line);border-radius:7px;background:var(--card);color:var(--fg)}
+.bc-child-main h3{font-size:14px;margin:14px 0 6px}
+.bc-children footer,.bc-children small{color:var(--muted);font-size:12px}
+.bc-child-main nav{display:flex;align-items:center;flex-wrap:wrap;margin:6px 0}
+.bc-child-main button:not(:disabled){color:var(--accent)}
+.bc-child-main .bc-child-row{width:100%;display:flex;text-align:left;justify-content:space-between;white-space:normal;gap:10px;padding-block:10px}
+.bc-child-row span{min-width:0;color:var(--fg)}
+.bc-child-row small{display:block}
+.bc-child-row>small{white-space:nowrap}
+.bc-child-log{overflow:auto;max-height:40vh;border-top:1px solid var(--line);overscroll-behavior:contain}
+.bc-child-log>div{padding:8px 4px;border-bottom:1px solid var(--line)}
+.bc-child-log p{margin:4px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+
+.bc-proposal {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+}
+.bc-proposal .bc-notice { margin: 0; }
+.bc-proposal button { background: var(--accent-soft); }

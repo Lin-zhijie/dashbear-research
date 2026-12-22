@@ -1,18 +1,9 @@
 import annotationFormat from "../../lib/annotation-format.json" with { type: "json" };
 import type { DocumentSelection } from "@dashbear/document-kit";
-import type { Page } from "../views/session-pages.js";
 
 export type Note = Omit<DocumentSelection,"x"|"y"> & {
   id: string; comment: string; source: string; included: boolean;
 };
-export const identity = (page: Pick<Page, "id"|"label">) => JSON.stringify([page.id, page.label]);
-export const canLead = (p: Page) => !p.archived && ["codex","claude"].includes(p.kind);
-
-export function resolveLeader(pages: Page[], preferred: string | null) {
-  const eligible = pages.filter(canLead);
-  return eligible.find(p => identity(p) === preferred) ?? eligible[0];
-}
-
 export function sourceOf(note: Note) {
   const page = note.page ? "第 " + note.page + (note.endPage ? "–" + note.endPage : "") + " 页" : "";
   return [note.path || note.source, page, note.heading, note.line ? "第 " + note.line + " 行" : ""].filter(Boolean).join(" · ");

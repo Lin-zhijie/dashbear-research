@@ -1,0 +1,432 @@
+// 一个会话至多拥有一条活连接。请求回调只留在相应连接中，磁盘只保存展示信息。
+const { randomUUID } = require("node:crypto");
+const { timeout } = require("./transport.cjs");
+function clean(text, limit = 2000) {
+  return String(text || "")
+    .replace(/(Bearer\s+|(?:api[_-]?key|token|password)\s*[:=]\s*)[^\s,]+/gi, "$1***")
+    .slice(0, limit);
+}
+function validParent(value) {
+  return typeof value === "string" && value.length > 0 && value.length <= 256 && clean(value) === value
+    ? value
+    : undefined;
+}
+function conflict(old, value) {
+  return value != null && (!validParent(value) || (!!old && old !== value));
+}
+class Live {
+  constructor(host, s, connection = s) {
+    this.host = host;
+    this.s = s;
+    this.j = host.j;
+    this.requests = new Map();
+    this.items = new Map();
+    s.generation++;
+    this.connection = connection;
+    this.adapter = host.factory(
+      connection,
+      host.dir,
+      (event) => this.event(event),
+      (request) => this.ask(request),
+    );
+  }
+  start(text, files, delegated = false) {
+    this.items.clear();
+    this.delegated = delegated;
+    this.blocked = false;
+    delete this.s.canSteer;
+    this.lastAnswer = null;
+    delete this.s.checkpoint;
+    this.last = null;
+    const s = this.s,
+      turn = s.turnId;
+    const suffix = files
+      .filter((f) => !f.image)
+      .map((f) => "\n本机附件 " + JSON.stringify(f.name) + " " + f.path)
+      .join("");
+    // 从这里到外部调用之间仍有不可消除的中断窗口。回执只说明进入调用区间。
+    const result = this.j.delivery(s, "stored", "dispatching");
+    this.adapter.send(text + suffix, files).then(
+      () => {
+        if (this.closed || turn !== s.turnId) return;
+        this.finish();
+      },
+      (error) => this.fail(error),
+    );
+    return result;
+  }
+  active() {
+    return !this.closed && this.s.status !== "idle";
+  }
+  finish() {
+    this.flush();
+    if (this.requests.size) require("./outbox.cjs").hold(this.s, "请求过期，请确认后继续");
+    this.expire();
+    // 主轮结束不能证明子代理成功，历史只标明未收到终态。
+    for (const m of this.items.values()) {
+      if (m.agent?.status === "running")
+        this.j.message(this.s, { agent: { ...m.agent, status: "unknown" } }, m);
+    }
+    const s = this.s;
+    this.j.transaction(() => {
+      if (this.delegated && ![...this.items.values()].some((m) => m.agent))
+        this.j.message(s, {
+          type: "notice",
+          text: "本轮未收到客户端的子 Agent 执行记录，无法确认是否实际委派。",
+        });
+      delete s.canSteer;
+      if (s.steerOp) {
+        require("./outbox.cjs").hold(s, "插话结果未知，请先核对");
+        this.j.delivery(s, "dispatching", "unknown", "steerOp");
+      }
+      s.status = "idle";
+      s.unread++;
+      // 仅成功结束的轮次带原生检查点。
+      if (s.nativeId) delete s.seed;
+      if (this.lastAnswer) this.j.message(s, { settled: true, checkpoint: s.checkpoint }, this.lastAnswer);
+      this.j.delivery(s, "dispatching", "completed");
+    });
+    // 空闲释放 CLI，下次凭原生 ID 恢复。无身份时不声称已保存远端上下文。
+    this.host.advance(s);
+    this.timer = setTimeout(() => this.close(), 15 * 60 * 1000);
+    this.timer.unref?.();
+  }
+  fail(error) {
+    if (this.closed) return;
+    this.flush();
+    this.j.message(this.s, { type: "error", text: clean(error?.message) || "连接失败，请核对后再发送" });
+    const cause = require("./service.cjs").reason(error, this.s.provider);
+    void this.close(this.blocked && cause === "disconnect" ? "quota" : cause);
+  }
+  ask({ id, ...body }) {
+    if (!this.active()) return Promise.reject(Error("请求已过期"));
+    this.flush();
+    this.last = null;
+    // 只使用当前轮直接收到的执行者 ID。请求可早于活动摘要，先建立同轮锚点。
+    let agentMessage;
+    if (body.agentID) {
+      if (typeof body.agentID !== "string" || body.agentID.length > 256)
+        return Promise.reject(Error("无效执行者标识"));
+      const key = "agent:" + body.agentID;
+      if (!this.items.has(key)) this.event({ type: "agent", id: body.agentID, status: "running" });
+      agentMessage = this.items.get(key);
+      if (agentMessage?.agent?.stopping || ["completed", "failed"].includes(agentMessage?.agent?.status))
+        return Promise.reject(Error("子任务已结束"));
+    }
+    if ([...this.requests.values()].some((entry) => id != null && entry.id === id))
+      return Promise.reject(Error("重复请求"));
+    const request = {
+      ...body,
+      agentMessageId: agentMessage?.id,
+      agentName: agentMessage?.agent.name,
+      title: clean(body.title),
+      requestId: randomUUID(),
+      state: "pending",
+    };
+    const message = this.j.message(this.s, { type: "request", text: request.title, request });
+    if (agentMessage) {
+      const agent = { ...agentMessage.agent, requestId: request.requestId };
+      this.items.set("agent:" + agent.id, this.j.message(this.s, { agent }, agentMessage));
+    }
+    this.s.status = "needs_you";
+    this.s.pendingCount = this.requests.size + 1;
+    this.j.update(this.s);
+    return new Promise((resolve, reject) =>
+      this.requests.set(request.requestId, { id, resolve, reject, message }),
+    );
+  }
+  async stopAgent(input) {
+    const key = "agent:" + input.agentID;
+    const message = this.items.get(key);
+    const a = message?.agent;
+    if (
+      !this.active() ||
+      this.s.turnId !== input.turnId ||
+      !a?.canStop ||
+      !this.adapter.stopAgent ||
+      a.status !== "running" ||
+      a.stopping ||
+      a.taskId !== input.taskId ||
+      a.runId !== input.runId
+    )
+      throw Error("子任务已结束或身份不匹配");
+    // 仅撤销该执行者的未决请求；停止回执不是结束事件，继续等原生终态。
+    this.items.set(key, this.j.message(this.s, { agent: { ...a, stopping: true } }, message));
+    const result = this.adapter.stopAgent(input);
+    this.event({ type: "agentEnded", agentID: a.id });
+    return result;
+  }
+  answer(input) {
+    const entry = this.requests.get(input.requestId);
+    if (!this.active() || !entry) throw Error("该请求已失效，请刷新当前会话");
+    const req = entry.message.request;
+    if (req.questions) {
+      if (!input.answers || Object.keys(input.answers).some((id) => !req.questions.some((q) => q.id === id)))
+        throw Error("请核对问题答案");
+      for (const q of req.questions) {
+        const values = input.answers?.[q.id];
+        if (
+          !Array.isArray(values) ||
+          !values.length ||
+          (!q.multiple && values.length > 1) ||
+          new Set(values).size !== values.length ||
+          values.some(
+            (v) =>
+              typeof v !== "string" ||
+              !v.trim() ||
+              v.length > 8000 ||
+              (q.options.length && !q.options.includes(v)),
+          )
+        )
+          throw Error("请核对问题答案");
+      }
+    } else if (!req.options.some((o) => o.id === input.optionId)) throw Error("选项已失效");
+    this.settle(entry, input);
+  }
+  settle(entry, input) {
+    const { message, resolve, reject } = entry;
+    const decision = message.request.options?.find((o) => o.id === input?.optionId)?.label;
+    const request = { ...message.request, decision, state: input ? "answered" : "expired" };
+    this.requests.delete(request.requestId);
+    this.s.pendingCount = this.requests.size;
+    this.j.message(this.s, { request }, message);
+    if (input) resolve(input);
+    else reject(Error("请求已失效"));
+    if (!this.requests.size) {
+      this.s.status = "replying";
+    }
+    this.j.update(this.s);
+  }
+  expire() {
+    for (const entry of this.requests.values()) this.settle(entry);
+  }
+  flush() {
+    clearTimeout(this.flushTimer);
+    this.flushTimer = null;
+    if (!this.pending) return;
+    const { key, text } = this.pending;
+    this.pending = null;
+    this.lastAnswer = this.j.message(
+      this.s,
+      { type: "assistant", text, settled: false },
+      this.items.get(key),
+    );
+    this.items.set(key, this.lastAnswer);
+  }
+  event(e) {
+    if (this.closed) return;
+    const s = this.s;
+    if (e.type === "disconnect") return this.fail(e.error);
+    if (e.type === "limit" && e.limit && !s.profileId) {
+      this.blocked = e.limit.blocked;
+      s.serviceLimit = e.limit;
+      this.j.update(s);
+      return;
+    }
+    if (e.type === "goal") {
+      if (!e.goal) delete s.goal;
+      else if (
+        typeof e.goal.objective === "string" &&
+        typeof e.goal.status === "string" &&
+        Number.isFinite(e.goal.updatedAt)
+      ) {
+        s.goal = {
+          objective: clean(e.goal.objective),
+          status: clean(e.goal.status),
+          updatedAt: e.goal.updatedAt,
+        };
+      } else return;
+      this.j.update(s);
+      return;
+    }
+    if (!this.active() && e.type !== "native") return;
+    if (e.type === "agentEnded") {
+      // 同一个任务重新运行时，旧记录保留原审批链接，新实例另起一条。
+      if (e.replaced) {
+        const key = "agent:" + e.agentID;
+        const old = this.items.get(key);
+        if (old?.agent?.status === "running")
+          this.j.message(s, { agent: { ...old.agent, status: "unknown", canStop: false } }, old);
+        this.items.delete(key);
+      }
+      for (const entry of this.requests.values())
+        if (entry.message.request.agentID === e.agentID) this.settle(entry);
+      return;
+    }
+    if (e.type === "steerable" || (!s.canSteer && e.type === "text" && this.adapter.canSteer?.())) {
+      s.canSteer = true;
+      this.j.update(s);
+      if (e.type === "steerable") return;
+    }
+    if (e.type === "checkpoint") {
+      s.checkpoint = e.id;
+      return;
+    }
+    if (e.type === "native") {
+      if (
+        s.parentSessionId &&
+        e.id === this.j.session({ topicId: s.topicId, sessionId: s.parentSessionId }).nativeId
+      )
+        throw Error("子会话不能复用父会话");
+      s.nativeFork = e.fork;
+      s.nativeId = e.id;
+      this.j.update(s);
+      return;
+    }
+    if (e.type === "usage") {
+      if (Number.isFinite(e.used) && e.used >= 0) {
+        const limit = Number.isFinite(e.limit) && e.limit > 0 ? e.limit : null;
+        s.usage = { used: e.used, limit, ratio: limit ? e.used / limit : null, estimated: !!e.estimated };
+        this.j.update(s);
+      }
+      return;
+    }
+    if (e.type === "text") {
+      if (!e.delta && !e.final) return;
+      const key = "text:" + (e.key || this.last || randomUUID());
+      if (!e.key && !this.last) this.last = key.slice(5);
+      if (this.pending?.key !== key) this.flush();
+      this.pending = {
+        key,
+        text: e.final ?? (this.pending?.text ?? this.items.get(key)?.text ?? "") + e.delta,
+      };
+      if (!this.flushTimer) this.flushTimer = setTimeout(() => this.flush(), 60);
+      return;
+    }
+    this.flush();
+    this.last = null;
+    if (e.type === "media") {
+      require("./playback.cjs").recordMedia(this.j, s, e);
+    } else if (e.type === "agent" && typeof e.id === "string" && e.id && e.id.length <= 256) {
+      // items 在每轮开始时清空，交错的工具、正文和子代理不共用键。
+      const key = "agent:" + e.id,
+        old = this.items.get(key),
+        previous = old?.agent;
+      const entries = [...(previous?.entries || [])],
+        full = clean(e.detail, Infinity),
+        detail = full.slice(0, 2000);
+      if (detail && e.chunk && previous?.chunk && entries.at(-1)?.length + detail.length <= 2000)
+        entries[entries.length - 1] = clean(entries.at(-1) + detail);
+      else if (detail && (e.chunk || detail !== entries.at(-1))) entries.push(detail);
+      const status = [
+        "failed",
+        "errored",
+        "stopped",
+        "notFound",
+        "cancelled",
+        "interrupted",
+        "aborted",
+      ].includes(e.status)
+        ? "failed"
+        : e.status === "completed"
+          ? "completed"
+          : ["failed", "completed"].includes(previous?.status)
+            ? previous.status
+            : ["running", "pendingInit", "in_progress", "created", "working"].includes(e.status)
+              ? "running"
+              : e.status
+                ? "unknown"
+                : previous?.status || "running";
+      const agent = {
+        id: e.id,
+        requestId: previous?.requestId,
+        taskId: e.taskId ?? previous?.taskId,
+        runId: e.runId ?? previous?.runId,
+        canStop: e.canStop ?? previous?.canStop,
+        stopping: e.runId && e.runId !== previous?.runId ? false : previous?.stopping,
+        // 原始关系只接受有界、未改写的标识。冲突保留为未确认，不以迟到帧覆盖。
+        recorded: true,
+        parentTaskId: previous?.parentTaskId || validParent(e.parentTaskId),
+        parent: previous?.parent || validParent(e.parent),
+        direct: previous?.direct || e.direct || undefined,
+        parentConflict:
+          previous?.parentConflict ||
+          !!((previous?.direct && e.parent) || (previous?.parent && e.direct)) ||
+          conflict(previous?.parentTaskId, e.parentTaskId) ||
+          conflict(previous?.parent, e.parent) ||
+          undefined,
+        chunk: !!e.chunk,
+        name: clean(e.name || previous?.name || "子代理"),
+        status,
+        entries: entries.slice(-40),
+        omitted: (previous?.omitted || 0) + Math.max(0, entries.length - 40),
+      };
+      const text = [agent.name, agent.id, ...agent.entries].join("\n");
+      this.items.set(
+        key,
+        this.j.message(s, { type: "agent", text, agent }, old, { text: full, chunk: !!e.chunk }),
+      );
+    } else if (e.type === "withdraw") {
+      for (const entry of this.requests.values())
+        if (
+          entry.id === e.id &&
+          (e.agentID === undefined || (entry.message.request.agentID ?? null) === e.agentID)
+        )
+          this.settle(entry);
+    } else if (e.type === "tool") {
+      const key = "tool:" + e.id,
+        old = this.items.get(key);
+      const tool = {
+        name: clean(e.name || old?.tool.name || "工具"),
+        status: ["completed", "failed"].includes(e.status) ? e.status : "running",
+        detail: clean(e.detail) || old?.tool.detail,
+        diff: clean(e.diff) || old?.tool.diff,
+        // 只报告本机见到启动和终态两帧的耗时，历史单帧不猜测。
+        ...(old?.tool.status === "running" && ["completed", "failed"].includes(e.status)
+          ? { durationMs: Math.max(0, Date.now() - old.createdAt) }
+          : {}),
+      };
+      this.items.set(key, this.j.message(s, { type: "tool", text: tool.name, tool }, old));
+    } else if (e.type === "thinking" && !this.items.has("thinking")) {
+      // 只保留活动信号，不持久化私有思考内容。
+      this.items.set("thinking", this.j.message(s, { type: "thinking", text: "推理活动" }));
+    } else if (e.type === "notice") {
+      if (/压缩/.test(e.text)) {
+        s.usage = null;
+        this.j.update(s);
+      }
+      this.j.message(s, { type: "notice", text: clean(e.text) });
+    }
+  }
+  close(recovery = "disconnect") {
+    if (this.closed) return this.closing;
+    this.closed = true;
+    clearTimeout(this.timer);
+    this.flush();
+    this.expire();
+    const s = this.s;
+    if (s.status !== "idle") {
+      require("./outbox.cjs").hold(s, "本轮中断，确认后继续");
+      this.j.expire(s);
+      if (!this.j.interrupt(s))
+        this.j.message(s, {
+          type: "notice",
+          recovery,
+          text:
+            {
+              stopped: "本轮已停止。已执行的操作不会撤销。",
+              output: "本轮已达输出或请求上限，请缩小范围后继续。",
+              billing: "原服务报告计费异常，请先在原客户端核对。未切换账户或线路。",
+              quota: "服务用量受限。请核对可用额度后再继续。",
+              context: "上下文已满。请先压缩上下文，或从已完成的回复分支。",
+              auth: "当前登录或权限不可用。请先在原客户端核对授权。",
+            }[recovery] || "连接已结束，请核对上一轮结果，未自动重发。",
+        });
+      s.status = "idle";
+      s.unread++;
+      this.j.update(s);
+    }
+    this.closing = (async () => {
+      if (this.adapter.active)
+        await timeout(
+          Promise.resolve().then(() => this.adapter.cancel()),
+          1500,
+        ).catch(() => {});
+      await this.adapter.close();
+    })().finally(() => {
+      if (this.host.live.get(s.sessionId) === this) this.host.live.delete(s.sessionId);
+    });
+    return this.closing;
+  }
+}
+module.exports = { Live, clean };

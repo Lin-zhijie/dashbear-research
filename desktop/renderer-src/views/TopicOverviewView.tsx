@@ -375,7 +375,7 @@ export const TopicOverviewView: React.FC<Props> = ({
             loading={agents.loading}
             saving={agents.saving}
             managedBlock={agents.data?.managedBlock}
-            managedNote={`保存用户区块时，内核会自动将此区块完整同步至 ${agents.data?.targetPath ?? "AGENTS.md"} 顶部。`}
+            managedNote={`${agents.data?.managedBlockInstalled ? "磁盘实读 · 保存时原位更新" : "尚未注入 · 保存时创建"}，仅编辑下方课题约定。`}
             emptyHint="在此编写本课题专属约定、代码风格、实验边界等..."
             onChange={agents.setDraft}
             onReload={() => void agents.reload(true)}

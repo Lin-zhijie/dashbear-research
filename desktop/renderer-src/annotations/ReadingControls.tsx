@@ -6,46 +6,6 @@ export interface Anchor {
 }
 const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(n, hi));
 
-export function usePanelSize(ref: React.RefObject<HTMLElement | null>, topic: string) {
-  const key = "dashbear.leader.size." + topic;
-  const [size, setSize] = useState(() => {
-    try {
-      const data = JSON.parse(localStorage.getItem(key) || "null");
-      if (Number.isFinite(data?.width) && Number.isFinite(data.height))
-        return { width: Number(data.width), height: Number(data.height) };
-    } catch { /* Auto size when the preference is unavailable. */ }
-    return undefined;
-  });
-  const drag = useRef<{ x: number; y: number; w: number; h: number } | null>(null);
-  const persist = () => {
-    if (!drag.current || !ref.current) return;
-    drag.current = null;
-    const {width, height} = ref.current.getBoundingClientRect();
-    setSize({width, height});
-    try { localStorage.setItem(key, JSON.stringify({width,height})); } catch { /* In memory only. */ }
-  };
-  const handles = ["w","n","nw"].map(edge => <div key={edge} data-edge={edge} className="ld-resize"
-    title="拖动调整大小，双击恢复默认" onDoubleClick={() => {
-      setSize(undefined);
-      try { localStorage.removeItem(key); } catch { /* In memory only. */ }
-    }}
-    onPointerDown={e => {
-      if (e.button !== 0 || !ref.current) return;
-      e.preventDefault();
-      e.currentTarget.setPointerCapture(e.pointerId);
-      const {width, height} = ref.current.getBoundingClientRect();
-      drag.current = { x:e.clientX, y:e.clientY, w:width, h:height };
-    }}
-    onPointerMove={e => {
-      const start = drag.current;
-      if (!start || !ref.current || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
-      if (edge.includes("w")) ref.current.style.width = clamp(start.w+start.x-e.clientX, 340, innerWidth-32) + "px";
-      if (edge.includes("n")) ref.current.style.height = clamp(start.h+start.y-e.clientY, 310, innerHeight-72) + "px";
-    }}
-    onLostPointerCapture={persist} onPointerUp={persist}/>);
-  return { style:size, handles };
-}
-
 export function AnnotationBox({note, anchor, number, change, save, cancel}: {
   note: Note; anchor: Anchor | undefined; number: number;
   change: (note: Note) => void; save: () => void; cancel: () => void;

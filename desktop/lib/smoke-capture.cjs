@@ -26,7 +26,7 @@ const MINI_PDF = (() => {
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 // Isolated smoke profile only. No prompt from this test reaches a real session.
-function mockLeader(topic, ipc) {
+function mockTerminal(topic, ipc) {
   if (!process.env.DASHBEAR_SMOKE_WORKSPACE) throw Error("Requires the isolated desktop smoke workspace");
   const sessions = ["codex","claude"].map(kind => ({ kind, id: "fixture-" + kind, label: "test-" + kind, nativeTitle: kind === "codex" ? "梳理近期研究方向" : "核对报告与实验设置", status:"idle" }));
   const calls = [];
@@ -123,7 +123,8 @@ function mockLeader(topic, ipc) {
     }
     if (op === "list") {
       if (calls.beforeCreate) calls.extraLists = count + 1 - calls.beforeCreate;
-      const visible=sessions.slice(0, ++count);
+      const visible=sessions.slice();
+      count++;
       return count>2 && count%2===0 ? visible.reverse() : visible;
     }
     if (calls.echo && op === "view") {
@@ -177,7 +178,7 @@ function mockLeader(topic, ipc) {
   return calls;
 }
 
-async function checkLeader(action) {
+async function checkReading(action) {
   const sleep = () => new Promise(r => setTimeout(r, 40));
   const wait = async selector => {
     for (let n = 0; n < 90; n++) {
@@ -185,7 +186,7 @@ async function checkLeader(action) {
       if (el) return el;
       await sleep();
     }
-    throw Error("Leader smoke missing " + selector + " " + document.body.innerText.slice(-230));
+    throw Error("Reading smoke missing " + selector + " " + document.body.innerText.slice(-230));
   };
   if (action === "creating") {
     (await wait('.wb-chat[title="接续验证"]')).click();
@@ -235,10 +236,9 @@ async function checkLeader(action) {
     el.dispatchEvent(new PointerEvent("pointerup", {bubbles:true, button:0}));
     if (action === "report") return;
     (await wait(".ld-picker button:last-child:enabled")).click();
-    // The provisional batch is replaced when the chat mounts.
-    await wait(".ld-panel .wb-composer");
-    (await wait(".ld-count")).click();
-    await wait(".ld-note + .ld-note");
+    await wait('[data-nav-module=sessions][aria-current=true][data-pending-annotations="2"]');
+    (await wait('.ld-batch .ld-count[aria-expanded=false]')).click();
+    await wait(".ld-batch .ld-note + .ld-note");
     return;
   }
   if (action === "save") {
@@ -256,40 +256,16 @@ async function checkLeader(action) {
     input.dispatchEvent(new Event("input",{bubbles:true}));
     await sleep();
     input.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}));
-    const badge = await wait(".ld-ball span");
-    const ball = badge.closest("button");
-    const mark = ball.querySelector("img");
-    if (ball.offsetWidth < 44 || !mark || mark.offsetWidth > 32 || mark.offsetWidth !== mark.offsetHeight ||
-        !ball.ariaLabel.includes("打开 Bear") || !ball.ariaLabel.includes(badge.textContent + " 条待发批注"))
-      throw Error("Bear button size, label or pending count incorrect");
+    await wait('[data-nav-module=sessions][data-pending-annotations="1"]');
     return;
   }
-  if (action === "switch") {
-    (await wait(".ld-header .db-btn")).click();
-    await wait(".ld-flag[aria-pressed=true]");
+  const openTerminal = async () => {
+    (await wait('[aria-label="更多会话操作"]')).click();
+    (await wait(".bc-legacy")).click();
     await wait(".wb-composer");
-    if (document.querySelector(".ld-ball,.ld-panel") || document.querySelectorAll(".ld-flag").length !== 1) return false;
-    (await wait("[data-nav-module=sessions]")).click();
-    (await wait('.ld-flag[aria-pressed=false][title="标记为 Bear"]:enabled')).click();
-    await sleep();
-    if (document.querySelectorAll(".ld-flag[aria-pressed=true]").length !== 1 ||
-        !document.querySelector('.ld-flag[aria-pressed=true][title="已标记为 Bear"]')) return false;
-    (await wait("[data-nav-module=files]")).click();
-    (await wait(".ld-ball")).click();
-    (await wait(".ld-count")).click();
-    await wait(".ld-note + .ld-note");
-    await wait(".wb-send:enabled");
-    (await wait(".ld-panel .wb-model-picker:enabled")).click();
-    const picker = await wait(".wb-model-menu[data-leader-menu]");
-    await wait(".wb-model-menu hr");
-    const rect = picker.getBoundingClientRect();
-    if (rect.left<0 || rect.top<0 || rect.right>innerWidth || rect.bottom>innerHeight) return false;
-    picker.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape", bubbles:true}));
-    await sleep();
-    if (!document.querySelector(".ld-panel") || document.querySelector(".wb-model-menu")) return false;
-    return document.querySelectorAll(".wb-composer").length === 1 && !document.querySelector(".ld-panel .xterm");
-  }
-  const quote = async (selector, quick = false) => {
+    if (document.querySelector(".ld-batch,.ld-ball,.ld-panel,.ld-flag")) throw Error("Unexpected terminal annotation controls");
+  };
+  const quote = async (selector, total) => {
     const el = await wait(selector);
     const range = document.createRange();
     range.selectNodeContents(el);
@@ -297,9 +273,9 @@ async function checkLeader(action) {
     selection.removeAllRanges();
     selection.addRange(range);
     el.dispatchEvent(new PointerEvent("pointerup", {bubbles:true,button:0}));
-    (await wait(quick ? ".ld-picker button:last-child:enabled" : ".ld-picker button:enabled")).click();
-    if (!quick) (await wait(".ld-editor [type=submit]")).click();
-    await sleep();
+    (await wait(".ld-picker button:enabled")).click();
+    (await wait(".ld-editor [type=submit]")).click();
+    await wait('[data-nav-module=sessions][data-pending-annotations="' + total + '"]');
   };
   const openFile = async name => {
     (await wait(".wb-file-button")).click();
@@ -307,21 +283,23 @@ async function checkLeader(action) {
     (await wait('.wb-files [data-topic-file="课题资料/' + name + '"]')).click();
   };
   const choose = async n => {
-    document.querySelectorAll(".wb-page-row .wb-chat")[n-1].click();
     const title = n === 1 ? "梳理近期研究方向" : "核对报告与实验设置";
+    (await wait('.wb-page-row .wb-chat[title="' + title + '"]')).click();
     await wait('[data-reply-source^="' + title + '"] [data-annotation-reply]');
   };
   if (action === "side") {
-    await quote(".ld-panel [data-annotation-reply]", true);
-    (await wait(".ld-header .db-btn")).click();
-    await wait(".wb-toolbar .wb-file-button");
+    (await wait("[data-nav-module=sessions]")).click();
+    await wait("[data-nav-module=sessions][aria-current=true]");
+    await openTerminal();
+    await choose(2);
+    await quote(".wb-history [data-annotation-reply]", 3);
     await choose(1);
-    await quote(".wb-history [data-annotation-reply]");
+    await quote(".wb-history [data-annotation-reply]", 4);
     const start = performance.now();
     await openFile("说明.md");
     await wait(".wb-files .db-prose h1");
     const firstMs = performance.now() - start;
-    await quote(".wb-files .db-prose h1");
+    await quote(".wb-files .db-prose h1", 5);
     if (document.querySelector(".wb-files [data-file-save],.ld-ball,.ld-panel")) throw Error("Unexpected editor or overlay");
     const reader = await wait(".wb-files .db-reader-main");
     reader.scrollTop = 144;
@@ -332,7 +310,7 @@ async function checkLeader(action) {
     (await wait('.wb-files button[title="下一页"]:enabled')).click();
     await wait('.wb-files .db-pdf-tools input[value="2"]');
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    await quote('.wb-files [data-pdf-page="2"] .textLayer span', true);
+    await quote('.wb-files [data-pdf-page="2"] .textLayer span', 6);
     const switched = performance.now();
     await choose(1);
     const restored = await wait(".wb-files .db-reader-main");
@@ -342,22 +320,23 @@ async function checkLeader(action) {
     await sleep();
     return { firstMs, switchMs, independent };
   }
-  if (action === "floatFiles") {
+  if (action === "reviewFiles") {
     await choose(2);
     await wait('.wb-files [data-pdf-page="2"] .textLayer span');
-    if (document.querySelector(".wb-files .db-pdf-tools input")?.value !== "2") return false;
-    (await wait("[data-nav-module=files]")).click();
-    (await wait(".ld-ball")).click();
-    await wait(".ld-panel .wb-composer");
-    if (document.querySelector(".ld-panel .wb-files,.ld-panel .wb-file-button")) return false;
-    document.body.dispatchEvent(new PointerEvent("pointerdown", {bubbles:true}));
-    (await wait(".ld-ball")).click();
-    (await wait(".ld-count")).click();
-    await wait(".ld-note:nth-child(6)");
-    return !document.querySelector(".ld-panel .xterm") && document.querySelectorAll(".wb-composer").length === 1;
+    if (document.querySelector(".wb-files .db-pdf-tools input")?.value !== "2") throw Error("会话未恢复 PDF 页码");
+    (await wait("[data-return-bot]")).click();
+    (await wait('.ld-batch .ld-count[aria-expanded=false]')).click();
+    await wait(".ld-batch .ld-note:nth-child(6)");
+    const batch = document.querySelector(".ld-batch");
+    const sources = [...batch.querySelectorAll(".ld-reference")].map(el => el.title);
+    const quotes = ["梳理近期研究方向 · AI 回复", "核对报告与实验设置 · AI 回复",
+      "课题资料/说明.md", "课题资料/样例.pdf · 第 2 页"].every(label => sources.some(s => s.includes(label)));
+    const documents = batch.innerText.includes("请比较两处论据。") && sources.some(s => s.includes("modular-kernels.md"))
+      && sources.some(s => s.includes("示例.pdf · 第 1 页")) && batch.innerText.includes("DashBear Desktop Smoke");
+    return { quotes, documents, count: sources.length };
   }
   if (action === "origin") {
-    (await wait(".ld-note .ld-reference")).click();
+    (await wait(".ld-batch .ld-note .ld-reference")).click();
     for (let n=0; n<100; n++) {
       if (getSelection()?.toString().includes("模块化科研内核领域简报") &&
           document.querySelector('[data-testid=topic-file-preview][data-document-path$="modular-kernels.md"]')) return true;
@@ -366,11 +345,6 @@ async function checkLeader(action) {
     return false;
   }
   if (action === "activity") {
-    const pill = await wait(".ld-sent summary");
-    if (!pill.textContent.includes("6 条批注") || document.querySelector(".wb-message.user").innerText.includes("## 批注")) return false;
-    pill.click();
-    await wait(".ld-sent .ld-note:nth-child(6)");
-    pill.click();
     (await wait(".wb-activity > button[aria-expanded=false]")).click();
     (await wait(".wb-action-toggle[aria-expanded=false]")).click();
     (await wait(".wb-actions .wb-action:nth-child(2) summary")).click();
@@ -380,7 +354,6 @@ async function checkLeader(action) {
     return document.querySelectorAll(".wb-action[open]").length === 2;
   }
   if (action === "workspace") {
-    (await wait(".ld-header .db-btn")).click();
     await wait(".wb-toolbar .wb-file-button");
     document.querySelector(".wb-file-button[aria-expanded=true]")?.click();
     await wait(".wb-activity > button[aria-expanded=false]");
@@ -413,11 +386,10 @@ async function checkLeader(action) {
   }
   if (action === "backToFiles") {
     (await wait("[data-nav-module=files]")).click();
-    await wait(".ld-ball");
+    await wait("[data-nav-module=files].is-active");
     return;
   }
   if (action === "limit") {
-    (await wait(".ld-ball")).click();
     await wait(".wb-rate-options button:nth-child(3)");
     await new Promise(r => setTimeout(r,200));
     return document.querySelector(".wb-rate-options").textContent.includes("gpt-6-luna");
@@ -528,9 +500,8 @@ async function checkLeader(action) {
     return !document.querySelector(".wb-nav .wb-archived,.wb-nav [data-archived=true]") &&
       document.querySelector(".wb-archive-entry button")?.textContent.includes("梳理近期研究方向");
   }
-  if (action === "claudeDetails" || action === "claudePanel") {
-    if (action === "claudeDetails") (await wait('.wb-chat[title="核对报告与实验设置"]')).click();
-    else (await wait(".ld-ball")).click();
+  if (action === "claudeDetails") {
+    (await wait('.wb-chat[title="核对报告与实验设置"]')).click();
     await wait('.wb-model-picker[title="切换模型 · MiniMax-M4"]');
     await wait(".wb-message.user");
     (await wait('.wb-activity > button[aria-expanded=false]')).click();
@@ -613,22 +584,24 @@ async function checkLeader(action) {
     await wait(".wb-rate-options button:nth-child(3)");
     return !document.querySelector(".wb-console");
   }
-  if (action === "dismiss") {
-    (await wait('.ld-header [aria-label="收起 Bear"]')).click();
-    await wait(".ld-ball");
-    return;
+  if (action === "submit") {
+    await openTerminal();
+    (await wait('.wb-chat[title="核对报告与实验设置"]')).click();
+    await wait('.wb-title strong[title="核对报告与实验设置"]');
+    document.querySelector(".wb-file-button[aria-expanded=true]")?.click();
+    const compose = await wait(".wb-composer textarea");
+    const text = "核对报告中的实验设置。";
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(compose, text);
+    compose.dispatchEvent(new Event("input",{bubbles:true}));
+    (await wait(".wb-send:enabled")).click();
+    await wait(".wb-layout [role=alert]");
+    if (compose.value !== text) throw Error("发送失败后丢失终端草稿");
+    (await wait(".wb-send:enabled")).click();
+    await wait(".wb-activity");
+    await wait('[data-nav-module=sessions][data-pending-annotations="6"]');
+    return text;
   }
-  const compose = await wait(".ld-panel .wb-composer textarea");
-  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(compose,"请把这几处批注放在一起，核对报告中的实验设置。");
-  compose.dispatchEvent(new Event("input",{bubbles:true}));
-  await sleep();
-  (await wait(".ld-panel .wb-send:enabled")).click();
-  await wait(".ld-panel [role=alert]");
-  await wait(".ld-note + .ld-note");
-  (await wait(".ld-panel .wb-send:enabled")).click();
-  await sleep();
-  await wait(".ld-sent");
-  return !document.querySelector(".ld-count");
+  throw Error("Unknown reading check: " + action);
 }
 
 async function capture(mainWindow, basePng, suffix = "") {
@@ -646,8 +619,8 @@ async function capture(mainWindow, basePng, suffix = "") {
     })()`);
     await fs.writeFile(target.replace(".png","-sidebar.png"),page.crop(rect).toPNG());
   }
-  if (picker || ["-inline-comment","-activity","-rate-menu","-annotation-pill","-claude-panel"].includes(suffix)) {
-    const selector = picker ? ".wb-session-picker" : suffix === "-inline-comment" ? ".ld-editor" : ".ld-panel";
+  if (picker || ["-inline-comment","-workspace-steps","-rate-menu"].includes(suffix)) {
+    const selector = picker ? ".wb-session-picker" : suffix === "-inline-comment" ? ".ld-editor" : ".wb-history";
     const rect = await mainWindow.webContents.executeJavaScript(`(() => {
       const r = document.querySelector("${selector}").getBoundingClientRect();
       const x = Math.max(0, Math.floor(r.x)-14), y = Math.max(0, Math.floor(r.y)-14);
@@ -862,7 +835,24 @@ async function dispatchIframeSideButton(mainWindow, pluginId, button) {
   return true;
 }
 
+async function openSmokeTopic(mainWindow, topicId) {
+  await mainWindow.webContents.executeJavaScript(`(async () => {
+    [...document.querySelectorAll('.db-topbar button')].find(b => b.textContent?.includes('刷新'))?.click();
+    const id = ${JSON.stringify(topicId)};
+    for (let i = 0; i < 120; i++) {
+      const button = document.querySelector('[data-open-topic="' + id + '"], [data-topic-tab="' + id + '"] .db-tab-main');
+      if (button) {
+        button.click();
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    throw Error("桌面测试课题未出现 " + id);
+  })()`);
+}
+
 async function runDesktopSmoke({
+  trayMenu,
   mainWindow,
   smokeScreenshot,
   configSummary,
@@ -887,6 +877,45 @@ async function runDesktopSmoke({
     const credentials = await getRuntimeCredentials();
     const rootA = process.env.DASHBEAR_SMOKE_WORKSPACE;
     if (!rootA) throw Error("缺少桌面测试工作区");
+    if (process.env.DASHBEAR_DESKTOP_SMOKE_RESTART === "1") {
+      const { readJson, writeJson } = require("./kernel-runtime.cjs");
+      if (configSummary.configPath !== path.resolve(rootA, "../config.json")) throw Error("需要隔离配置");
+      const file = path.join(rootA, "before-restart.json");
+      const before = await readJson(file);
+      const labels = trayMenu.items.map(item => item.label);
+      const restart = trayMenu.items.find(item => item.label === "重启 DashBear");
+      if (!restart || labels.includes("重启内核")) throw Error("托盘重启入口不符合预期");
+      const { pid, state, endpoint } = snapshot().kernel;
+      if (!pid || state !== "running") throw Error("测试内核未就绪");
+      const current = { desktop: process.pid, kernel: pid, endpoint, labels };
+      if (!before) {
+        await writeJson(file, current);
+        // 调用实际菜单项。第二次点击不得再排入一个重启请求。
+        restart.click();
+        restart.click();
+      } else {
+        await writeJson(smokeScreenshot + ".json", { before, after: current });
+      }
+      return;
+    }
+    const chatOnly = process.env.DASHBEAR_DESKTOP_SMOKE_CHAT_ONLY === "1";
+    const registerTopicA = () => callTool(credentials.endpoint, credentials.token, "research_create_topic", {
+      title: chatOnly ? "会话验收课题" : "管理台验收课题 A",
+      goal: chatOnly ? "验证主会话、子会话和传统终端导航" : "验证 MiniMax 风格侧栏、纯白画布、多课题保活与文献台集成",
+      workspaceRoot: rootA,
+      preferences: {},
+      idempotencyKey: `smoke-topic-a-${Date.now()}`,
+    });
+    if (chatOnly) {
+      const topicA = await registerTopicA();
+      await openSmokeTopic(mainWindow, topicA.topic.id);
+      const calls = mockTerminal(topicA.topic.id, mainWindow.webContents.ipc);
+      const botAudit = await require("./chat-smoke.cjs").captureBot(mainWindow, smokeScreenshot);
+      mainWindow.webContents.ipc.removeHandler("desk:request");
+      if (calls.length) throw Error("跨页批注投递到了传统终端");
+      await fs.writeFile(`${smokeScreenshot}.json`, JSON.stringify({ botAudit, consoleErrors }, null, 2) + "\n");
+      return;
+    }
     const rootB = path.join(path.dirname(rootA), "workspace-topic-b");
     await fs.mkdir(rootB, { recursive: true });
 
@@ -956,14 +985,7 @@ async function runDesktopSmoke({
       await fs.appendFile(path.join(reports, "modular-kernels.md"), "\n![文档图片](./示意%20图.png)\n\n图片后正文。\n");
     }
 
-    // 创建课题 A 与课题 B
-    const topicA = await callTool(credentials.endpoint, credentials.token, "research_create_topic", {
-      title: "管理台验收课题 A",
-      goal: "验证 MiniMax 风格侧栏、纯白画布、多课题保活与文献台集成",
-      workspaceRoot: rootA,
-      preferences: {},
-      idempotencyKey: `smoke-topic-a-${Date.now()}`,
-    });
+    const topicA = await registerTopicA();
     // 走真实的 preload → 主进程 → MCP，单测渲染层校验无法发现 IPC 仍要求目标必填。
     const registerB = key => mainWindow.webContents.executeJavaScript(
       `window.dashbear.createTopic(${JSON.stringify({
@@ -991,7 +1013,7 @@ async function runDesktopSmoke({
       "# 设计笔记\n\n## 隔离方案\n\n任务文件树与文档大纲清晰隔离。\n",
       "utf8",
     );
-    await fs.appendFile(path.join(runA.run.directoryPath, "README.md"), "\n\n[设计笔记](docs/design-notes.md)\n\n" + "阅读位置测试段落。\n\n".repeat(100));
+    await fs.appendFile(path.join(runA.run.directoryPath, "README.md"), "\n\n[设计笔记](docs/design-notes.md)\n\n" + Array.from({ length: 12 }, (_, i) => "## 阅读位置 " + (i + 1) + "\n\n" + "阅读位置测试段落。\n\n".repeat(10)).join(""));
     await fs.appendFile(path.join(runA.run.directoryPath, "docs/design-notes.md"), "\n\n[预览 PDF](示例.pdf)\n\n" + "长报告正文。\n\n".repeat(100));
     await fs.writeFile(path.join(runA.run.directoryPath, "docs/示例.pdf"), MINI_PDF);
     await fs.writeFile(path.join(runA.run.directoryPath, "other.md"), "# 其他文件");
@@ -1038,17 +1060,8 @@ async function runDesktopSmoke({
     });
 
     // 刷新前端并从「全部课题」页面打开课题 A（页签化后顶部不再展开全部课题）
-    await mainWindow.webContents.executeJavaScript(`(() => {
-      const btn = [...document.querySelectorAll('.db-topbar button')].find(b => b.textContent?.includes('刷新'));
-      btn?.click();
-    })()`);
-    await sleep(800);
-    await mainWindow.webContents.executeJavaScript(`(async () => {
-      const openBtn = document.querySelector('[data-open-topic="${topicA.topic.id}"]');
-      if (openBtn) openBtn.click();
-      else document.querySelector('[data-topic-tab="${topicA.topic.id}"] .db-tab-main')?.click();
-      await new Promise(r => setTimeout(r, 600));
-    })()`);
+    await openSmokeTopic(mainWindow, topicA.topic.id);
+    await sleep(600);
 
     const startsOnOverview = await mainWindow.webContents.executeJavaScript('Boolean(document.querySelector("[data-testid=view-overview]")) && !document.querySelector("[data-testid=view-tasks]")');
     await mainWindow.webContents.executeJavaScript('document.querySelector("[data-nav-module=tasks]").click()');
@@ -1402,9 +1415,9 @@ async function runDesktopSmoke({
       await until(()=>!document.querySelector('.db-feedback'));
     })()`);
 
+    const botAudit = await require("./chat-smoke.cjs").captureBot(mainWindow, smokeScreenshot);
     const workspaceAudit = await mainWindow.webContents.executeJavaScript(`(async () => {
       const start = performance.now();
-      document.querySelector('[data-nav-module="sessions"]').click();
       const wait = async selector => {
         for (let i=0; i<100; i++) {
           const node=document.querySelector(selector);
@@ -1436,10 +1449,11 @@ async function runDesktopSmoke({
         || document.querySelector('.wb-manager .wb-agents [data-tool="herdr"]')
         || !document.querySelector('.wb-manager .wb-agents [data-tool="codex"]')
         || !document.querySelector('.wb-manager .wb-agents [data-tool="claude"]')) throw Error("Herdr 与 Agent 没有分区");
-      for(let i=0;i<400&&check.disabled;i++) await new Promise(r=>setTimeout(r,50));
+      // 冷启动时 WinGet 允许等待 60 秒，避免 L1 检查尚未开始就提前失败。
+      for(let i=0;i<1400&&check.disabled;i++) await new Promise(r=>setTimeout(r,50));
       if(check.disabled||check.textContent!=="检查更新")throw Error("自动检查更新未结束");
       for(const b of document.querySelectorAll('.wb-manager .wb-update-button')){
-        if(b.disabled?!["检查失败","已是最新版本"].includes(b.textContent):!b.textContent.startsWith("更新至 "))throw Error("版本状态和更新按钮不匹配");
+        if(b.disabled ? b.textContent !== "已是最新版本" : !(b.textContent.startsWith("更新至 ") || (b.textContent === "重新检查" && b.title)))throw Error("版本状态和更新按钮不匹配");
       }
       const picks=document.querySelectorAll('.wb-manager .wb-pick');
       if(picks.length!==2) throw Error('未找到两个 CLI 的模型下拉框');
@@ -1474,13 +1488,20 @@ async function runDesktopSmoke({
     workspaceAudit.switchMs = await mainWindow.webContents.executeJavaScript(`(async () => {
       const samples = [];
       const wait = ms => new Promise(r=>setTimeout(r,ms));
+      const find = async selector => {
+        for(let n=0;n<100;n++) {
+          const element = document.querySelector(selector);
+          if(element) return element;
+          await wait(10);
+        }
+        throw Error('会话切换后未找到 ' + selector);
+      };
       for (let i=0;i<5;i++) {
         document.querySelector('[data-nav-module="overview"]').click();
         await wait(60);
         const t = performance.now();
-        document.querySelector('[data-nav-module="sessions"]').click();
-        for(let n=0;n<100&&!document.querySelector('.wb-layout');n++) await wait(10);
-        if(!document.querySelector('.wb-layout'))throw Error('会话切换后未显示');
+        (await find('[data-terminal-nav]')).click();
+        await find('.wb-layout');
         samples.push(Math.round(performance.now()-t));
       }
       for(let n=0;n<150&&document.querySelector('.wb-page[aria-busy="true"]');n++) await wait(40);
@@ -1522,11 +1543,17 @@ async function runDesktopSmoke({
     filesUi.agentsScroll = await checkSplitScroll(mainWindow, "[data-testid=topic-agents-editor]", "[data-testid=topic-agents-preview]");
     await capture(mainWindow, smokeScreenshot, "-overview-docs");
 
-    const agentsManagedCheck = await mainWindow.webContents.executeJavaScript(`(() => {
+    const agentsManagedCheck = await mainWindow.webContents.executeJavaScript(`(async () => {
+      const toggle = document.querySelector('[data-testid="topic-agents-managed-card"] .db-managed-toggle');
+      const quietDisclosure = toggle?.getAttribute("aria-expanded") === "false";
+      if (quietDisclosure) toggle.click();
+      await new Promise(r => setTimeout(r, 100));
+      document.querySelector('[data-testid="topic-agents-managed-card"] .db-seg button:last-child')?.click();
+      await new Promise(r => setTimeout(r, 100));
       const txt = document.querySelector('[data-testid="topic-agents-managed-preview"]')?.textContent ?? '';
+      toggle?.click();
       return {
-        quietDisclosure: [...document.querySelectorAll('.db-managed-summary')].some(node =>
-          getComputedStyle(node).listStyleType === "none" && Number(getComputedStyle(node).fontWeight) <= 500),
+        quietDisclosure,
         hasCoreMarker: txt.includes('DASHBEAR:AGENTS:BEGIN'),
         hasPluginBlock: ${pluginBootstrapToolName === "" ? "false" : "txt.includes(" + JSON.stringify(pluginBootstrapToolName) + ")"},
       };
@@ -1652,14 +1679,14 @@ async function runDesktopSmoke({
       })()`);
       await capture(mainWindow, smokeScreenshot, "-plugin-document");
       const runCheck = (action, target = mainWindow.webContents) =>
-        target.executeJavaScript("(" + checkLeader.toString() + ")(" + JSON.stringify(action) + ")");
-      const calls = mockLeader(topicA.topic.id, mainWindow.webContents.ipc);
+        target.executeJavaScript("(" + checkReading.toString() + ")(" + JSON.stringify(action) + ")");
+      const calls = mockTerminal(topicA.topic.id, mainWindow.webContents.ipc);
       await runCheck("report", frame);
       await runCheck("save");
       await capture(mainWindow, smokeScreenshot, "-inline-comment");
       await runCheck("enter");
       await sleep(250);
-      await capture(mainWindow, smokeScreenshot, "-bear-ball");
+      await capture(mainWindow, smokeScreenshot, "-pending-annotation");
       await frame.executeJavaScript("document.querySelector('.db-prose a[data-rel-href]')?.click()");
       pluginUi.document.fileOpened = await mainWindow.webContents.executeJavaScript(`(async () => {
         for (let i = 0; i < 100; i++) {
@@ -1670,29 +1697,19 @@ async function runDesktopSmoke({
         return false;
       })()`);
       await runCheck("pdf");
-      pluginUi.oneChat = await runCheck("switch");
-      await capture(mainWindow, smokeScreenshot, "-leader");
+      await capture(mainWindow, smokeScreenshot, "-bot-sources");
       pluginUi.source = await runCheck("origin");
       pluginUi.side = await runCheck("side");
       await capture(mainWindow, smokeScreenshot, "-session-files");
-      pluginUi.floatFiles = await runCheck("floatFiles");
-      const wc = mainWindow.webContents;
-      const measure = () => wc.executeJavaScript("(() => { const r = document.querySelector('.ld-panel').getBoundingClientRect(); return [Math.round(r.left),Math.round(r.top),r.width,r.height]; })()");
-      const [x,y,w,h] = await measure();
-      wc.sendInputEvent({type:"mouseDown",button:"left",clickCount:1,x:x+7,y:y+7});
-      wc.sendInputEvent({type:"mouseMove",modifiers:["leftButtonDown"],x:x-55,y:y-36});
-      wc.sendInputEvent({type:"mouseUp",button:"left",clickCount:1,x:x-55,y:y-36});
-      await sleep(120);
-      const resized = await measure();
-      pluginUi.resize = resized[2] > w+25 && resized[3] > h+20;
-      const cleared = await runCheck("submit");
-      await capture(mainWindow, smokeScreenshot, "-annotation-pill");
-      pluginUi.activity = await runCheck("activity");
-      await capture(mainWindow, smokeScreenshot, "-activity");
+      pluginUi.batch = await runCheck("reviewFiles");
+      await capture(mainWindow, smokeScreenshot, "-bot-batch");
+      const text = await runCheck("submit");
+      pluginUi.terminalRetry = calls.length === 2 && calls.every(d => d.text === text && d.label === "test-claude");
       pluginUi.workspace = await runCheck("workspace");
       await capture(mainWindow, smokeScreenshot, "-workspace");
-      await runCheck("activity");
+      pluginUi.activity = await runCheck("activity");
       await capture(mainWindow, smokeScreenshot, "-workspace-steps");
+      const wc = mainWindow.webContents;
       const wasMaximized = mainWindow.isMaximized();
       const normal = mainWindow.getNormalBounds();
       const toggleTheme = () => wc.executeJavaScript('document.querySelector("[data-testid=topbar-theme-toggle]").click()');
@@ -1706,13 +1723,16 @@ async function runDesktopSmoke({
         const side = document.querySelector('.db-sidebar');
         const history = document.querySelector('.wb-history');
         const nav = side.querySelector('.db-topic-nav');
-        const topicNav = nav && [...nav.querySelectorAll('button')].map(b => b.dataset.navModule).join() === 'overview,tasks,files,git'
+        const entries = [...nav.querySelectorAll(':scope > button[data-nav-module]')];
+        const topicNav = entries.map(b => b.dataset.navModule).join() === 'overview,tasks,files,git,sessions'
           && !side.querySelector('.db-nav-context') && ![...side.querySelectorAll('.db-nav-group-label')].some(l => l.textContent === '课题')
-          && nav.scrollWidth <= nav.clientWidth && nav.textContent.trim() === "概览任务文件Git";
-        const flag = document.querySelector('.wb-page-row.is-selected .ld-flag');
+          && entries.slice(0, 4).map(b => b.textContent.trim()).join("") === "概览任务文件Git"
+          && entries[4].matches('.bc-home[data-return-bot][data-pending-annotations="6"]')
+          && nav.scrollWidth <= nav.clientWidth;
+        const label = document.querySelector('.wb-page-row.is-selected .wb-chat');
         const button = document.querySelector('.wb-page-row.is-selected .wb-more');
         return { width:innerWidth, height:innerHeight, sidebar:side.offsetWidth,
-          topicNav, fits: !!topicNav && history.scrollWidth <= history.clientWidth && flag.getBoundingClientRect().right <=
+          topicNav, fits: !!topicNav && history.scrollWidth <= history.clientWidth && label.getBoundingClientRect().right <=
             button.getBoundingClientRect().left && button.getBoundingClientRect().right <= side.getBoundingClientRect().right };
       })()`);
       await capture(mainWindow, smokeScreenshot, "-workspace-dark");
@@ -1721,11 +1741,9 @@ async function runDesktopSmoke({
       mainWindow.setBounds(normal);
       if (wasMaximized) mainWindow.maximize();
       await sleep(400);
-      await runCheck("backToFiles");
       calls.limit = true;
       pluginUi.rate = await runCheck("limit");
       await capture(mainWindow, smokeScreenshot, "-rate-menu");
-      await runCheck("dismiss");
       calls.limit = "guided";
       pluginUi.guidedRate = await runCheck("guidedRate");
       await capture(mainWindow, smokeScreenshot, "-guided-rate");
@@ -1769,10 +1787,6 @@ async function runDesktopSmoke({
       calls.claudeDetails = true;
       pluginUi.claudeDetails = await runCheck("claudeDetails");
       await capture(mainWindow, smokeScreenshot, "-claude-details");
-      await runCheck("backToFiles");
-      pluginUi.claudePanel = await runCheck("claudePanel");
-      await capture(mainWindow, smokeScreenshot, "-claude-panel");
-      await runCheck("dismiss");
       calls.claudeDetails = false;
       pluginUi.creation = await runCheck("creating");
       await sleep(350); // Let the compositor paint the new pane before taking the screenshot.
@@ -1782,13 +1796,7 @@ async function runDesktopSmoke({
       calls.finishCreate = undefined;
       pluginUi.created = left && await runCheck("created") && calls.creations === 2 && !calls.earlyRead && !calls.extraLists;
       await runCheck("backToFiles");
-      const sent = calls[1];
       mainWindow.webContents.ipc.removeHandler("desk:request");
-      pluginUi.quotes = sent?.text.includes("梳理近期研究方向 · AI 回复") && sent.text.includes("核对报告与实验设置 · AI 回复")
-        && sent.text.includes("课题资料/说明.md") && sent.text.includes("课题资料/样例.pdf · 第 2 页");
-      pluginUi.batch = cleared && calls.length === 2 && sent.text === calls[0].text && sent.label === "test-claude"
-        && sent.text.includes("请比较两处论据。") && sent.text.includes("modular-kernels.md")
-        && sent.text.includes("示例.pdf · 第 1 页") && sent.text.includes("DashBear Desktop Smoke");
       await mainWindow.webContents.executeJavaScript(
         "document.querySelector(" + JSON.stringify(pluginNavSelector) + ")?.click()");
     }
@@ -1802,7 +1810,7 @@ async function runDesktopSmoke({
     })()`);
     const topicBActive = await mainWindow.webContents.executeJavaScript(`(() => ({
       slotsMounted: document.querySelectorAll('[data-topic-slot]').length,
-      isolated: !document.querySelector(".ld-ball,.ld-panel,.ld-flag"),
+      isolated: !!document.querySelector("[data-nav-module=sessions]") && !document.querySelector("[data-pending-annotations],.ld-batch"),
       visibleTopic: document.querySelector('[data-topic-visible="true"]')?.dataset.topicSlot ?? null,
     }))()`);
 
@@ -1816,7 +1824,7 @@ async function runDesktopSmoke({
       const slotA = document.querySelector('[data-topic-slot="${topicA.topic.id}"]');
       const editor = slotA?.querySelector('[data-testid="topic-agents-editor"]');
       return {
-        leaderRestored: document.querySelector(".ld-flag[aria-pressed=true]")?.ariaLabel.includes("核对报告与实验设置"),
+        batchRestored: !!document.querySelector('[data-nav-module=sessions][data-pending-annotations="6"]'),
         preservedDraft: (editor?.value ?? '').includes('课题 A 跨切换保活草稿'),
         slotsMounted: document.querySelectorAll('[data-topic-slot]').length,
       };
@@ -1827,7 +1835,7 @@ async function runDesktopSmoke({
       slotA?.querySelector('[data-testid="topic-agents-save-btn"]')?.click();
     })()`);
     await sleep(600);
-    if (process.env.DASHBEAR_SMOKE_DOCUMENT_KIT) pluginUi.isolated = !!topicBActive.isolated && !!keepAliveCheck.leaderRestored;
+    if (process.env.DASHBEAR_SMOKE_DOCUMENT_KIT) pluginUi.isolated = !!topicBActive.isolated && !!keepAliveCheck.batchRestored;
     const savedAgentsFile = await fs.readFile(path.join(rootA, "AGENTS.md"), "utf8").catch(() => "");
 
     // 4c. 概览页 README.md：编辑并保存后真实落盘（首读要走内核 MCP，先轮询到已加载再编辑）
@@ -1872,22 +1880,131 @@ async function runDesktopSmoke({
       await sleep(200);
     }
 
-    // 7. 验证「科研经验库」层次化分类树与完整正文加载
+    // 7. 验证「AI 指导中心」L1 精确原文、定位与规范正文加载
     await mainWindow.webContents.executeJavaScript(`document.querySelector('[data-nav-global="guidance"]')?.click()`);
     await sleep(600);
+    // 只拦截本测试窗口的一次检查，验证错误进入抽屉而非被渲染为零课题。
+    mainWindow.webContents.ipc.handleOnce("manager:l1-inspect", () => { throw Error("L1 测试读取失败"); });
+    const l1Error = await mainWindow.webContents.executeJavaScript(`(async () => {
+      const wait = ms => new Promise(r => setTimeout(r, ms));
+      document.querySelector('[data-testid="guidance-tab-overview"]')?.click();
+      await wait(150);
+      document.querySelector('[data-testid="guidance-overview-pane"] .db-v-source-card')?.click();
+      for (let i = 0; i < 40 && !document.querySelector('.db-l1 [role=alert]'); i++) await wait(100);
+      const error = document.querySelector('.db-l1 [role=alert]')?.textContent.includes("L1 测试读取失败");
+      document.querySelector('[data-testid=l1-refresh]')?.click();
+      for (let i = 0; i < 50 && !document.querySelector('[data-testid=l1-sync-tab]')?.textContent.includes("已最新"); i++) await wait(100);
+      return error;
+    })()`);
+    // 使用真实页面的坐标和命中测试，单看 DOM 存在无法发现窗口标题栏遮挡和末行裁切。
+    const l1Geometry = [];
+    const restoreMaximized = mainWindow.isMaximized();
+    const previousBounds = mainWindow.getNormalBounds();
+    for (const compact of [false, true]) {
+      if (compact) {
+        if (restoreMaximized) { mainWindow.unmaximize(); await sleep(300); }
+        mainWindow.setSize(960, 620);
+      }
+      await sleep(250);
+      for (const wide of [false, true]) {
+        const geometry = await mainWindow.webContents.executeJavaScript(`(async () => {
+          const get = s => document.querySelector(s);
+          const wait = ms => new Promise(r => setTimeout(r, ms));
+          const rect = s => get(s).getBoundingClientRect();
+          const hit = s => {
+            const b = rect(s);
+            return get(s).contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2));
+          };
+          if (${wide}) get('[data-testid=l1-wide]').click();
+          await wait(150);
+          const shell = rect('[data-testid=top-topic-bar]');
+          const nav = rect('.db-g-topbar');
+          const pane = rect('[data-testid=guidance-overview-pane]');
+          const drawer = rect('.db-l1');
+          const safe = drawer.top >= shell.bottom && drawer.top + 0.01 >= Math.max(nav.bottom, pane.top)
+            && drawer.bottom <= Math.min(innerHeight, pane.bottom) + 1
+            && drawer.right <= innerWidth && drawer.left >= pane.left
+            && get('.db-l1').classList.contains('is-wide') === ${wide}
+            && (!${wide} || rect('.db-l1-source nav').right <= rect('.db-l1-source pre').left);
+          const buttons = ['l1-wide','l1-refresh','l1-close'].every(id => {
+            const selector = '[data-testid=' + id + ']';
+            return !get(selector).disabled && rect(selector).top >= drawer.top && hit(selector);
+          });
+          const pre = get('[data-testid=l1-expected]');
+          const delta = () => rect('.db-l1-block.is-selected').top - pre.getBoundingClientRect().top;
+          const initial = delta();
+          pre.scrollTop = pre.scrollHeight;
+          get('[data-segment=kernel]').click();
+          await wait(650);
+          const offset = delta();
+          const css = getComputedStyle(get('.db-l1-block.is-selected'));
+          // 非整数 DPI 下 Chromium 会将边框吸附到物理像素。
+          const stripe = parseFloat(css.borderLeftWidth);
+          const source = initial >= 0 && initial <= 18 && offset >= 0 && offset <= 18
+            && css.display === 'block' && Math.abs(stripe - 3) < 1 / devicePixelRatio
+            && pre.clientHeight > 80 && pre.scrollWidth <= pre.clientWidth && !get('.db-l1-list');
+          const textHeight = pre.clientHeight;
+          get('[data-testid=l1-sync-tab]').click();
+          await wait(120);
+          const list = get('.db-l1-list');
+          list.scrollTop = list.scrollHeight;
+          const end = rect('.db-l1-list [data-status]:last-child');
+          const box = list.getBoundingClientRect();
+          const complete = !get('.db-l1-source') && end.bottom <= box.bottom + 1 && end.top >= box.top - 1
+            && box.bottom <= drawer.bottom && list.scrollWidth <= list.clientWidth
+            && hit('.db-l1-list [data-status]:last-child button');
+          get('[data-testid=l1-source-tab]').click();
+          await wait(100);
+          return { width:innerWidth, height:innerHeight, wide:${wide}, titleBottom:shell.bottom,
+            navBottom:nav.bottom, top:drawer.top, bottom:drawer.bottom, drawerWidth:drawer.width,
+            initial, offset, stripe, textHeight, lastBottom:end.bottom, listBottom:box.bottom, safe, buttons, source, complete };
+        })()`);
+        l1Geometry.push(geometry);
+        await sleep(500);
+        await capture(mainWindow, smokeScreenshot, "-l1-" + (compact ? "compact" : "regular") + (wide ? "-wide" : ""));
+      }
+      await mainWindow.webContents.executeJavaScript("document.querySelector('[data-testid=l1-wide]').click()");
+    }
+    mainWindow.setBounds(previousBounds);
+    if (restoreMaximized) mainWindow.maximize();
+    await sleep(200);
     const coreGuidanceAudit = await mainWindow.webContents.executeJavaScript(`(async () => {
-      const tree = document.querySelector('[data-testid="core-guidance-tree"]');
-      const entries = [...(tree?.querySelectorAll('.db-guide-entry-row') ?? [])];
+      const wait = ms => new Promise(r => setTimeout(r, ms));
+      const inspector = document.querySelector('[data-testid=l1-inspector]');
+      const expected = inspector.querySelector('[data-testid=l1-expected]');
+      const template = await window.dashbear.previewL1();
+      const l1Matches = expected.textContent === template.document.renderedText &&
+        expected.querySelector('.db-l1-block.is-selected')?.textContent === template.document.segments.find(s => s.id === "kernel")?.content;
+      inspector.querySelector('[data-testid=l1-sync-tab]').click();
+      await wait(100);
+      inspector.querySelector('.db-l1-list button')?.click();
+      for (let i = 0; i < 40 && !inspector.querySelector(".db-l1-block.is-selected")?.textContent.includes("topicId="); i++) await wait(100);
+      const l1Topic = !!inspector.querySelector(".db-l1-block.is-selected")?.textContent.includes("topicId=");
+      inspector.querySelector('[data-testid=l1-close]').click();
+      await wait(100);
+      const l1Closed = !document.querySelector(".db-l1");
+      document.querySelector('[data-testid="guidance-tab-usage"]')?.click();
+      await wait(200);
+      const tree = document.querySelector('[data-testid="guidance-usage-view"]');
+      const entries = [...(tree?.querySelectorAll('.db-g-card-item') ?? [])];
       if (entries[1]) entries[1].click();
       await new Promise(r => setTimeout(r, 450));
       const prose = document.querySelector('[data-testid="core-guidance-prose"]')?.textContent ?? '';
       return {
-        entryCount: entries.length,
+        l1Matches, l1Topic, l1Closed, entryCount: entries.length,
         bodyLength: prose.length,
         hasNoPluginTools: ${JSON.stringify(pluginToolNames)}.every(name => !prose.includes(name)),
       };
     })()`);
-    await mainWindow.webContents.executeJavaScript(`document.querySelector('[data-guidance-tab="plugins"]')?.click()`);
+    if (pluginId) await mainWindow.webContents.executeJavaScript(`(async () => {
+      const target = ${JSON.stringify("guidance-root-" + pluginId)};
+      const root = Array.from(document.querySelectorAll('[data-plugin-root="true"]')).find(el => el.dataset.testid === target);
+      if (!root) throw Error("未找到插件指导根节点");
+      root.click();
+      for (let i = 0; i < 60 && !document.querySelector('[data-testid="plugin-architecture-overview"]'); i++)
+        await new Promise(r => setTimeout(r, 100));
+      document.querySelector('[data-testid="guidance-tab-usage"]')?.click();
+    })()`);
     await sleep(450);
     await capture(mainWindow, smokeScreenshot, "-guidance-plugins");
     const pluginGuidanceText = await mainWindow.webContents.executeJavaScript(
@@ -2158,6 +2275,7 @@ async function runDesktopSmoke({
         consoleErrors,
         desktopIconLoaded: !appIcon(32).isEmpty(),
         designAudit,
+        botAudit,
         workspaceAudit,
         tabsAudit,
         handoffUi,
@@ -2198,7 +2316,7 @@ async function runDesktopSmoke({
         tasksUi,
         filesUi,
         guidanceAudit: {
-          ...coreGuidanceAudit,
+          ...coreGuidanceAudit, l1Geometry, l1Error,
           pluginHasGuidance:
             pluginLabels.length === 0
               ? false

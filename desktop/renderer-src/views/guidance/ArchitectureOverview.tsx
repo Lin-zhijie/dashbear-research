@@ -1,5 +1,5 @@
+import { L1Inspector } from "./L1Inspector.js";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { PluginGuidanceSnapshot } from "@dashbear/plugin-sdk";
 import { renderMarkdown } from "@dashbear/document-kit";
 import type {
   CustomL4Rule,
@@ -52,7 +52,6 @@ interface ArchitectureOverviewProps {
   coreData: GuidanceAdminPayload | null;
   coreCategories: GuidanceCategoryView[];
   coreEntries: GuidanceEntryView[];
-  pluginSnapshots: PluginGuidanceSnapshot[];
   instructions: GuidanceInstructionRule[];
   instructionsLoading?: boolean;
   instructionsError?: string;
@@ -72,8 +71,6 @@ interface ArchitectureOverviewProps {
   onUpsertL4Rule?: (rule: CustomL4RuleInput) => Promise<void>;
   onDeleteL4Rule?: (ruleId: string) => Promise<void>;
   onJumpToEntry: (entryId: string, openEditor?: boolean) => void;
-  onJumpToPlugin?: (pluginId: string) => void;
-  onSwitchRoot?: (rootId: string) => void;
   onPromoteToL3?: (entry: Pick<GuidanceEntryView, "id" | "title" | "summary">) => void;
   onBindToL4?: (entry: Pick<GuidanceEntryView, "id" | "title" | "summary">) => void;
 }
@@ -90,7 +87,6 @@ export const ArchitectureOverview: React.FC<ArchitectureOverviewProps> = ({
   coreData,
   coreCategories,
   coreEntries,
-  pluginSnapshots,
   instructions,
   instructionsLoading = false,
   instructionsError,
@@ -106,8 +102,6 @@ export const ArchitectureOverview: React.FC<ArchitectureOverviewProps> = ({
   onUpsertL4Rule,
   onDeleteL4Rule,
   onJumpToEntry,
-  onJumpToPlugin,
-  onSwitchRoot,
   onPromoteToL3,
   onBindToL4,
 }) => {
@@ -193,9 +187,6 @@ export const ArchitectureOverview: React.FC<ArchitectureOverviewProps> = ({
       mode === "overview" ? "arch" : bootstrapCalls > 0 ? "read" : "idle";
 
     return [
-      ...(mode === "overview"
-        ? [{ id: "root-l1", from: "root-core", to: "l1-agents", state: "arch" as const }]
-        : []),
       { id: "l1-usage", from: "l1-agents", to: "branch-usage", state: stateUsage },
       { id: "l1-workflow", from: "l1-agents", to: "branch-workflow", state: stateWorkflow },
       { id: "l1-personal", from: "l1-agents", to: "branch-personal", state: statePersonal },
@@ -237,7 +228,7 @@ export const ArchitectureOverview: React.FC<ArchitectureOverviewProps> = ({
 
   useLayoutEffect(() => {
     recomputePaths();
-  }, [recomputePaths, coreEntries.length, pluginSnapshots.length, l4Rules.length, instructions.length, selection]);
+  }, [recomputePaths, coreEntries.length, l4Rules.length, instructions.length, selection]);
 
   useEffect(() => {
     const stage = stageRef.current;
@@ -347,7 +338,7 @@ export const ArchitectureOverview: React.FC<ArchitectureOverviewProps> = ({
   const enabledL4Count = l4Rules.filter(r => r.enabled).length;
 
   return (
-    <div className={`db-v-layout ${mode === "overview" && selection ? "has-drawer" : ""}`}>
+    <div className={`db-v-layout ${selection && (mode === "overview" || selection.kind === "l1-agents") ? "has-drawer" : ""}`}>
       <div className="db-v-canvas">
         {/* Legend Bar */}
         <div className="db-v-legend-bar">
@@ -422,42 +413,6 @@ export const ArchitectureOverview: React.FC<ArchitectureOverviewProps> = ({
             ))}
           </svg>
 
-          {/* Multi-Root Selector Layer BEFORE L1 (Overview Mode) */}
-          {mode === "overview" && (
-            <section className="db-v-layer db-v-root-layer">
-              <div className="db-v-layer-tag">
-                ROOT · 独立指导根节点（默认主干，每挂载一个插件自动新增同级 Root，点击切换完整四层树）
-              </div>
-              <div className="db-v-root-row">
-                <button
-                  type="button"
-                  ref={registerNode("root-core")}
-                  className="db-v-root-card is-active-root"
-                  data-testid="graph-root-core"
-                  onClick={() => onSwitchRoot?.("core")}
-                >
-                  <span className="db-v-root-badge">主干 Root</span>
-                  <strong>DashBear 主干</strong>
-                  <span className="db-v-root-meta">{activeEntries.length} 条启用指导</span>
-                </button>
-                {pluginSnapshots.map(snap => (
-                  <button
-                    key={snap.pluginId}
-                    type="button"
-                    ref={registerNode(`root-${snap.pluginId}`)}
-                    className="db-v-root-card"
-                    data-testid={`graph-root-${snap.pluginId}`}
-                    onClick={() => (onSwitchRoot ? onSwitchRoot(snap.pluginId) : onJumpToPlugin?.(snap.pluginId))}
-                  >
-                    <span className="db-v-root-badge is-plugin">插件 Root</span>
-                    <strong>{snap.pluginTitle}</strong>
-                    <span className="db-v-root-meta">{snap.entries.length} 条独立四层指导</span>
-                  </button>
-                ))}
-              </div>
-            </section>
-          )}
-
           {/* L1: Entry Discovery */}
           <section className="db-v-layer">
             <div className="db-v-layer-tag">L1 · 主干入口发现（AGENTS.md）</div>
@@ -479,7 +434,7 @@ export const ArchitectureOverview: React.FC<ArchitectureOverviewProps> = ({
                   </span>
                 </div>
                 <div className="db-v-source-desc">
-                  AI 进入课题首轮先读 <code>research_get_guidance(category="bootstrap", topicId=...)</code>；各已挂载插件拥有独立 Root 四层树（点击上方插件 Root 切换管理）。
+                  课题 Bot 开始实质工作时读取 <code>research_get_guidance(category="bootstrap", topicId=...)</code>。点击核对共享文件，实际投递请查看根节点记录。
                 </div>
               </button>
             </div>
@@ -700,19 +655,17 @@ export const ArchitectureOverview: React.FC<ArchitectureOverviewProps> = ({
       </div>
 
       {/* Right Detail / Inline Edit Drawer in Overview Mode */}
-      {mode === "overview" && selection && (
+      {selection?.kind === "l1-agents" ? <L1Inspector onClose={() => setSelection(null)} /> : mode === "overview" && selection && (
         <aside className="db-v-drawer" data-testid="overview-detail-drawer">
           <div className="db-v-drawer-head">
             <div className="db-v-drawer-title-col">
               <span className="db-v-drawer-layer">
-                {selection.kind === "l1-agents" && "L1 · 主干入口发现"}
                 {selection.kind === "entry" && `L2 · ${selection.entry.categoryTitle || selection.entry.categoryId}`}
                 {selection.kind === "l3-guardrails" && "L3 · 行为红线（可直接编辑）"}
                 {(selection.kind === "l4-trigger" || selection.kind === "l4-custom" || selection.kind === "l4-create") &&
                   "L4 · 动作即时提示（可直接 DIY）"}
               </span>
               <h3>
-                {selection.kind === "l1-agents" && "AGENTS.md 主干开局入口"}
                 {selection.kind === "entry" && selection.entry.title}
                 {selection.kind === "l3-guardrails" && "行为红线管理"}
                 {selection.kind === "l4-trigger" && L4_TRIGGERS.find(t => t.id === selection.triggerId)?.title}
@@ -726,37 +679,6 @@ export const ArchitectureOverview: React.FC<ArchitectureOverviewProps> = ({
           </div>
 
           <div className="db-v-drawer-body">
-            {selection.kind === "l1-agents" && (
-              <div className="db-v-drawer-section">
-                <p>
-                  每个课题工作区根目录的 <code>AGENTS.md</code> 受管区块由内核自动维护，告诉 Claude Code / Codex / Cursor 等客户端在首轮对话先调用主干 Bootstrap（自动附带课题 ID 实现轨迹隔离），并列出已挂载插件的独立入口。
-                </p>
-                <div className="db-v-drawer-kv">
-                  <span>主干行动总纲</span>
-                  <strong>{philosophyEntry?.title ?? "work-philosophy"}（{philosophySize ?? "—"}）</strong>
-                </div>
-                <div className="db-v-drawer-kv">
-                  <span>已挂载插件</span>
-                  <strong>
-                    {pluginSnapshots.length > 0
-                      ? pluginSnapshots.map(s => s.pluginTitle).join("、")
-                      : "暂无启用插件"}
-                  </strong>
-                </div>
-                {philosophyEntry && (
-                  <div className="db-v-drawer-actions">
-                    <button
-                      type="button"
-                      className="db-btn db-btn-primary"
-                      onClick={() => onJumpToEntry(philosophyEntry.id, true)}
-                    >
-                      编辑核心行动总纲
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-
             {selection.kind === "entry" && (
               <>
                 <div className="db-v-drawer-badges">

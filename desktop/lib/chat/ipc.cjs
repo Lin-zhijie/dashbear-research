@@ -1,0 +1,183 @@
+// 主窗口按课题请求会话，路径只能来自科研内核。独立进程通过高级序列化接收二进制附件。
+const path = require("node:path"),
+  fs = require("node:fs/promises");
+const { fork } = require("node:child_process");
+const operations = new Set(
+    "listRoles saveRole readSouls saveSoul previewRole listGuidance openOutput prepareRun setSessionRuns refreshSessionRuns listProviders listBotSessions searchSessions configureBot createSession selectSession renameSession archiveSession restoreSession getSnapshot readHistory listChildTasks readChildHistory findMessages getBranchOffer branchSession markRead getReceipt dismissDelivery saveDraft queueMessage steerMessage sendMessage stopTurn respond getOptions stopAgent serviceStatus setOption getContextUsage uploadAttachment readAttachment removeAttachment".split(
+    " ",
+  ),
+);
+async function chatScope(lookup, id) {
+  if (typeof id !== "string" || !id.trim()) throw Error("请核对课题登记");
+  const topic = await lookup(id);
+  const root = topic.workspaceRoot;
+  const mark = JSON.parse(await fs.readFile(path.join(root, ".dashbear", "topic-auth.json"), "utf8"));
+  if (
+    topic.id !== id ||
+    topic.status !== "active" ||
+    mark.protocol !== "dashbear-topic-auth/v1" ||
+    mark.topicId !== id ||
+    mark.workspaceRoot !== root ||
+    mark.status !== "active" ||
+    mark.managedBy !== "dashbear-research-kernel" ||
+    !mark.nonce ||
+    typeof mark.nonce !== "string" ||
+    typeof mark.issuedAt !== "string"
+  )
+    throw Error("课题登记已变化，请重新核对");
+  return { cwd: root, topicTitle: topic.title };
+}
+async function scopeRoot(lookup, id) {
+  return (await chatScope(lookup, id)).cwd;
+}
+function registerChat({ app, ipcMain, shell }, window, lookup, { sources = async () => [], runTool } = {}) {
+  let child,
+    next = 0,
+    closing = false;
+  const pending = new Map();
+  function start() {
+    const worker = fork(path.join(__dirname, "worker.cjs"), [path.join(app.getPath("userData"), "workbench")], {
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+      serialization: "advanced",
+      windowsHide: true,
+      stdio: ["ignore", "ignore", "ignore", "ipc"],
+    });
+    function gone() {
+      if (child !== worker) return;
+      child = null;
+      for (const { reject } of pending.values()) reject(Error("聊天宿主退出，操作结果未知，请刷新后核对"));
+      pending.clear();
+      const wc = window()?.webContents;
+      if (wc && !wc.isDestroyed()) wc.send("chat:offline");
+    }
+    worker.once("exit", gone);
+    worker.once("error", gone);
+    worker.on("message", async ({ id, value, error, frame, lookupRun }) => {
+      if (worker !== child) return;
+      if (lookupRun) {
+        // 内核凭据留在主进程。目录只从当前课题内的登记记录取得。
+        const { topicId, runId } = lookupRun;
+        let record;
+        try {
+          const { run } = await runTool("research_get_run", { runId });
+          if (run?.id === runId && run.topicId === topicId)
+            record = { id: run.id, title: run.title, topicId, status: run.status, directoryPath: run.directoryPath };
+        } catch {
+          // 读取失败的已有关联保留，交由会话标明当前不可用。
+        }
+        if (child === worker && worker.connected) worker.send({ lookupId: id, record }, () => {});
+        return;
+      }
+      if (frame) {
+        const wc = window()?.webContents;
+        if (wc && !wc.isDestroyed()) wc.send("chat:frame", frame);
+        return;
+      }
+      const task = pending.get(id);
+      pending.delete(id);
+      if (task) error ? task.reject(Error(error)) : task.resolve(value);
+    });
+    return worker;
+  }
+  // 插件重载会撤掉旧活连接。序号确保跨 IPC 的慢扫描不能复活已停用的角色。
+  let revision = 0;
+  async function sync(force = false) {
+    const token = revision;
+    const list = await sources();
+    if (token !== revision) return sync();
+    return { sources: list, revision, force };
+  }
+  ipcMain.handle("chat:request", async (event, op, input) => {
+    const valid = () =>
+      !closing &&
+      event.sender === window()?.webContents &&
+      !event.sender.isDestroyed() &&
+      event.senderFrame === event.sender.mainFrame;
+    if (!valid() || !operations.has(op)) throw Error("无效聊天入口");
+    const roleConfig = ["readSouls", "saveSoul", "previewRole"].includes(op);
+    const needsTopic = roleConfig ? input?.topicId !== undefined : [
+      "prepareRun",
+      "setSessionRuns",
+      "refreshSessionRuns",
+      "openOutput",
+      "createSession",
+      "listBotSessions",
+      "listChildTasks",
+      "readChildHistory",
+      "sendMessage",
+      "queueMessage",
+      "steerMessage",
+      "branchSession",
+      "getOptions",
+      "stopAgent",
+      "serviceStatus",
+      "setOption",
+    ].includes(op);
+    const scope = needsTopic ? await chatScope(lookup, typeof input === "string" ? input : input?.topicId) : undefined;
+    if (op === "prepareRun") {
+      const title = typeof input.title === "string" ? input.title.trim() : "";
+      if (!title || title.length > 160 || !/^[\w:-]{1,160}$/.test(input.requestId || ""))
+        throw Error("请核对新任务标题与请求标识");
+      if (!valid()) throw Error("窗口已切换");
+      const result = await runTool("research_create_run", {
+        topicId: input.topicId,
+        runType: "explore",
+        title,
+        goal: title,
+        workspaceMode: "none",
+        idempotencyKey: "workbench-" + input.requestId,
+      });
+      if (!result?.run?.id) throw Error("未能确认任务创建结果，请在任务页核对");
+      return { id: result.run.id, title: result.run.title };
+    }
+    const registry = roleConfig || [
+      "listRoles",
+      "saveRole",
+      "createSession",
+      "sendMessage",
+      "queueMessage",
+      "branchSession",
+      "openOutput",
+    ].includes(op)
+      ? await sync()
+      : undefined;
+    if (!valid()) throw Error("窗口已切换");
+    child ??= start();
+    const result = await new Promise((resolve, reject) => {
+      const id = ++next;
+      pending.set(id, { resolve, reject });
+      child.send({ id, op, input, ...scope, registry }, (error) => {
+        if (error) {
+          pending.delete(id);
+          reject(error);
+        }
+      });
+    });
+    if (op !== "openOutput") return result;
+    if (!valid()) throw Error("窗口已切换");
+    const error = await shell.openPath(result);
+    if (error) throw Error(error);
+  });
+  // 等编辑器同意退出后再终止连接，取消关闭窗口不会中断聊天。
+  const shutdown = () => {
+    closing = true;
+    if (!child) return null;
+    const worker = child;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => worker.kill(), 7500);
+      worker.once("exit", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      if (worker.connected) worker.send({ op: "shutdown" }, () => {});
+    });
+  };
+  shutdown.refreshRoles = async () => {
+    revision++;
+    if (!child?.connected) return;
+    const registry = await sync(true);
+    if (child?.connected) child.send({ op: "refreshRoles", registry });
+  };
+  return shutdown;
+}
+module.exports = { registerChat, scopeRoot };

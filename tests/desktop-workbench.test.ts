@@ -1,6 +1,6 @@
 import { installTools, installing, watchInstallation, type Installation } from "../desktop/renderer-src/views/tool-install.js";
 import { createRequire } from "node:module";
-import { composeMessage, parseAnnotations } from "../desktop/renderer-src/leader/model.js";
+import { composeMessage, parseAnnotations } from "../desktop/renderer-src/annotations/model.js";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";

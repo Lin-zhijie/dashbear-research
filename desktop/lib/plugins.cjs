@@ -224,7 +224,21 @@ async function getPlugin(pluginId, options = {}) {
 
 async function invokePluginAction(pluginId, scope, action, payload, options = {}) {
   const plugin = await getPlugin(pluginId, options);
-  return plugin.handleBridgeAction(scope, action, payload);
+  const expert = options.expert && plugin.getExpertGuidanceSnapshot &&
+    (action === "guidance.saveEntry" || action === "guidance.resetEntry");
+  return plugin.handleBridgeAction(scope, action, expert ? { ...payload, expert: true } : payload);
+}
+
+// 复用实际挂载的实例，只向本机聊天宿主传递静态声明和加载结果。
+async function expertSources(enabledIds,options={}) {
+  const {descriptors} = await ensureScan(options);
+  const enabled = resolveEnabledSet(enabledIds,descriptors.map(d=>d.manifest.id));
+  const plugins = options.metadataOnly ? [] : await loadAllPlugins(options);
+  return descriptors.filter(d=>enabled.has(d.manifest.id)).map(({pluginDir,manifest})=>{
+    const api = plugins.find(p=>p.manifest.id===manifest.id);
+    return {pluginDir,manifest,ready:!!api && api.manifest.version===manifest.version &&
+      typeof api.registerExpertTools==="function" && typeof api.getExpertGuidanceSnapshot==="function"};
+  });
 }
 
 async function getPluginGuidanceSnapshots(enabledIds, options = {}) {
@@ -233,8 +247,9 @@ async function getPluginGuidanceSnapshots(enabledIds, options = {}) {
     enabledIds,
     plugins.map(plugin => plugin.manifest.id),
   );
-  const active = plugins.filter(plugin => enabledSet.has(plugin.manifest.id));
-  return Promise.all(active.map(plugin => plugin.getGuidanceSnapshot("embedded")));
+  const active = plugins.filter(plugin => enabledSet.has(plugin.manifest.id) &&
+    (!options.pluginId || options.pluginId === plugin.manifest.id));
+  return Promise.all(active.map(plugin => plugin.getExpertGuidanceSnapshot?.() ?? plugin.getGuidanceSnapshot("embedded")));
 }
 
 async function resolvePluginAsset(pluginId, workspaceRoot, relativePath, options = {}) {
@@ -407,6 +422,7 @@ async function listCliCommands(root, enabledIds, options) {
 }
 
 module.exports = {
+  expertSources,
   listCliCommands,
   listPlugins,
   getPlugin,

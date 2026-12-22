@@ -1,0 +1,270 @@
+// 阅读窗口与输入区的实时尾页分离。每次定位只读目标两侧，按消息标识恢复屏幕位置。
+import { revealSelection } from "./Notes.js";
+import type { ChatNote } from "../../chat-types.js";
+import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
+import type { ChatFrame, ChatSnapshot, ChatScope, HistoryPage } from "../../chat-types.js";
+
+type Mark = { note?: ChatNote; id: string; top?: number; focusRequest?: boolean };
+type Move = "before" | "after" | "around";
+const chat = window.dashbear.chat;
+type Change = ChatFrame & { type: "appended" | "replacement" };
+
+// 延迟返回的页只能覆盖其水位之前的状态。旧页不直接拼接不相邻的新消息。
+export function applyChange(page: HistoryPage, frame: Change, pinned: boolean): HistoryPage {
+  if (frame.seq <= page.seq) return page;
+  const messages = page.messages.slice();
+  const index = messages.findIndex((m) => m.id === frame.message.id);
+  const next = { ...page, messages, seq: frame.seq };
+  if (index >= 0) messages[index] = frame.message;
+  else if (frame.type === "appended" && !page.later) {
+    if (messages.length >= 240 && !pinned) next.later = true;
+    else {
+      messages.push(frame.message);
+      if (messages.length > 240) {
+        messages.shift();
+        next.earlier = true;
+      }
+    }
+  }
+  return next;
+}
+
+export function useHistory(
+  s: ChatSnapshot,
+  scope: ChatScope,
+  anchor: string | undefined,
+  listener: MutableRefObject<((frame: ChatFrame) => void) | null>,
+  fail: (e: unknown) => void,
+) {
+  const pane = useRef<HTMLDivElement>(null),
+    body = useRef<HTMLDivElement>(null);
+  const follow = useRef(true),
+    pending = useRef<Mark | null>(null);
+  const [away, show] = useState(false);
+  const [page, set] = useState<HistoryPage>(() => ({
+    earlier: !!s.earlier,
+    later: false,
+    messages: s.messages,
+    seq: s.session.seq,
+  }));
+  const [busy, loading] = useState(false);
+  const ticket = useRef(0),
+    changes = useRef<Change[] | null>(null);
+  const key = "chat.position." + scope.topicId + "." + scope.sessionId;
+  const beforeSearch = useRef<Mark | null>(null);
+  const [find, updateFind] = useState<string | null>(null),
+    [position, move] = useState(0);
+  const [matches, found] = useState<string[]>([]);
+  const [looking, wait] = useState(false);
+  function mark(): Mark | null {
+    const y = pane.current!.getBoundingClientRect().top;
+    for (const el of body.current!.querySelectorAll<HTMLElement>("[data-history]")) {
+      const box = el.getBoundingClientRect();
+      if (box.bottom > y) return { id: el.dataset.history!, top: box.top - y };
+    }
+    return null;
+  }
+  function pin(value: boolean) {
+    follow.current = value;
+    show(!value);
+  }
+  function restore(m: Mark) {
+    const el = body.current!.querySelector<HTMLElement>(
+      '[data-history="' + CSS.escape(m.id) + '"], [data-request="' + CSS.escape(m.id) + '"]',
+    );
+    if (!el) return false;
+    const node = pane.current!;
+    if (m.top === undefined) {
+      const details = el.querySelector("details");
+      if (details) details.open = true;
+    }
+    // 显式跳转到请求说明，不能默认聚焦任何批准项。普通路由仍保持末条贴底。
+    if (m.focusRequest && el.dataset.state === "pending")
+      el.querySelector<HTMLElement>(".bc-line")?.focus({ preventScroll: true });
+    const offset = el.getBoundingClientRect().top - node.getBoundingClientRect().top;
+    node.scrollTop += offset - (m.top ?? Math.max(0, (node.clientHeight - el.offsetHeight) / 2));
+    if (m.top === undefined)
+      el.animate([{ background: "var(--accent-soft)" }, { background: "transparent" }], 1200);
+    if (m.note) revealSelection(el, page.messages.find((x) => x.id === m.id)?.text || "", m.note);
+    return true;
+  }
+  function cancel() {
+    ticket.current++;
+    changes.current = null;
+    pending.current = null;
+    loading(false);
+  }
+  function search(value: string | null) {
+    // 改词即废弃旧命中的定位请求。不能等下一次防抖查询完成才取消。
+    cancel();
+    updateFind(value);
+  }
+  async function load(direction: Move, target?: Mark) {
+    cancel();
+    // 与待答导航约定一致，末尾请求贴底，避免缩放后操作按钮离开可视区。
+    const last = page.messages.at(-1)?.request;
+    if (
+      target &&
+      !target.focusRequest &&
+      target.top === undefined &&
+      !page.later &&
+      last?.state === "pending" &&
+      (target.id === last.requestId || target.id === page.messages.at(-1)?.id)
+    ) {
+      bottom();
+      return;
+    }
+    if (target && restore(target)) {
+      pin(
+        !page.later && pane.current!.scrollHeight - pane.current!.scrollTop - pane.current!.clientHeight < 2,
+      );
+      return;
+    }
+    const id = ticket.current;
+    loading(true);
+    changes.current = [];
+    try {
+      const cursor = target?.id || (direction === "before" ? page.messages[0] : page.messages.at(-1))?.id;
+      const result = await chat.readHistory({ ...scope, [direction]: cursor });
+      if (id !== ticket.current) return;
+      // 读取期间也可滚动。合并前再取得可见行，裁掉远离视口的一端。
+      const older = direction === "before";
+      const joined = older ? [...result.messages, ...page.messages] : [...page.messages, ...result.messages];
+      const next = target
+        ? result
+        : {
+            seq: page.seq,
+            messages: older ? joined.slice(0, 240) : joined.slice(-240),
+            earlier: older ? result.earlier : page.earlier || joined.length > 240,
+            later: older ? page.later || joined.length > 240 : result.later,
+          };
+      pending.current = target || mark();
+      pin(false);
+      // 向后翻到尾页时，已在结果中的追加按 ID 去重，旧页的替换仍须重放。
+      const frames = changes.current || [];
+      set(frames.reduce((p, f) => applyChange(p, f, false), next));
+    } catch (e) {
+      if (id === ticket.current) fail(e);
+    } finally {
+      if (id === ticket.current) {
+        changes.current = null;
+        loading(false);
+      }
+    }
+  }
+  function bottom() {
+    cancel();
+    pin(true);
+    set({ earlier: !!s.earlier, later: false, messages: s.messages, seq: s.session.seq });
+    pane.current!.scrollTop = pane.current!.scrollHeight;
+  }
+  function dismissSearch() {
+    search(null);
+    found([]);
+    if (beforeSearch.current) void load("around", beforeSearch.current);
+    else bottom();
+  }
+  useLayoutEffect(() => {
+    listener.current = (frame) => {
+      if (frame.type === "snapshot") {
+        cancel();
+        set({ messages: frame.messages, earlier: !!frame.earlier, later: false, seq: frame.seq });
+      } else if (frame.type === "appended" || frame.type === "replacement") {
+        changes.current?.push(frame);
+        const pinned = follow.current;
+        set((prev) => applyChange(prev, frame, pinned));
+      }
+    };
+    const el = pane.current!;
+    const observer = new ResizeObserver(() => {
+      if (follow.current) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(el);
+    observer.observe(body.current!);
+    const saved = localStorage.getItem(key);
+    if (!anchor && saved) {
+      try {
+        void load("around", JSON.parse(saved));
+      } catch {
+        localStorage.removeItem(key);
+      }
+    } else el.scrollTop = el.scrollHeight;
+    function save() {
+      const pos = !follow.current && mark();
+      if (pos) localStorage.setItem(key, JSON.stringify(pos));
+      else localStorage.removeItem(key);
+    }
+    function open(e: KeyboardEvent) {
+      if (e.ctrlKey && e.key === "f") {
+        e.preventDefault();
+        beforeSearch.current = follow.current ? null : mark();
+        search("");
+        move(0);
+      }
+    }
+    window.addEventListener("pagehide", save);
+    document.addEventListener("keydown", open);
+    return () => {
+      save();
+      ticket.current++;
+      listener.current = null;
+      observer.disconnect();
+      window.removeEventListener("pagehide", save);
+      document.removeEventListener("keydown", open);
+    };
+  }, []);
+  useLayoutEffect(() => {
+    if (pending.current) {
+      restore(pending.current);
+      pending.current = null;
+    } else if (follow.current) pane.current!.scrollTop = pane.current!.scrollHeight;
+  }, [page]);
+  useEffect(() => {
+    if (anchor) void load("around", { id: anchor });
+  }, [anchor]);
+  useEffect(() => {
+    found([]);
+    wait(!!find);
+    if (!find) return;
+    let current = true;
+    const timer = setTimeout(() => {
+      void chat
+        .findMessages({ ...scope, query: find })
+        .then((ids) => {
+          if (current) found(ids);
+        })
+        .catch((e) => {
+          if (current) fail(e);
+        })
+        .finally(() => {
+          if (current) wait(false);
+        });
+    }, 180);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [find]);
+  const hit = matches[position];
+  useEffect(() => {
+    if (hit) void load("around", { id: hit });
+  }, [hit]);
+  return {
+    page,
+    pane,
+    body,
+    follow,
+    away,
+    pin,
+    bottom,
+    load,
+    busy,
+    find,
+    search,
+    position,
+    move,
+    matches,
+    looking,
+    dismissSearch,
+  };
+}

@@ -2,6 +2,7 @@
 
 | 资产 | 用途 |
 |---|---|
+| [chat/](chat/README.md) | 本机课题 Bot、原生 CLI 协议、消息记录与 Electron 通道。 |
 | [workbench.cjs](workbench.cjs) | 只向主窗口提供课题会话和本机工具操作，按需连接。 |
 | [herdr.cjs](herdr.cjs) | 每课题使用命名 Herdr 服务，启动、核对和控制窗格。 |
 | [workbench-transcript.cjs](workbench-transcript.cjs) | 按原生 ID 读取近期消息。Codex 缺少 ID 时交叉核对输入索引、会话元数据和可见回答，无法确定则只转译窗格。 |
@@ -23,9 +24,10 @@
 | [mcp-client.cjs](mcp-client.cjs) | 自动协商新版或旧版协议，从运行内核读取工具并执行调用。 |
 | [mcp-readiness.cjs](mcp-readiness.cjs) | 独立旧版 HTTP 报文验证握手、工具发现及 bootstrap 调用，返回失败阶段与超时。 |
 | [interactions.cjs](interactions.cjs) | 读取 MCP wire 与应用调用历史。 |
-| [topic-agents.cjs](topic-agents.cjs) | 读取、创建和更新课题根目录完整 AGENTS.md，带路径校验、哈希冲突检测和旧内容备份。 |
+| [topic-agents.cjs](topic-agents.cjs) | 兼容旧 Node 调用方的共享 AGENTS 模块导出。桌面读写由内核管理端执行。 |
 | [topic-readme.cjs](topic-readme.cjs) | 读取、创建和整份更新课题根目录 README.md，带路径校验与基线哈希冲突检测。 |
 | [process-discovery.cjs](process-discovery.cjs) | 识别并安全接管本项目的现有内核进程。 |
 | [run-documents.cjs](run-documents.cjs) | 按目录边界读取 Run 报告、课题文件与目录，提供预览与按原内容哈希校验的课题文本保存。 |
 | [plugins.cjs](plugins.cjs) | 动态发现 `plugins/*/dashbear-plugin.json`、加载插件入口、解析插件前端资产路径，并按清单通用启动独立小核。 |
+| [chat-smoke.cjs](chat-smoke.cjs) | 课题 Bot 桌面隔离验收的 CLI 夹具、控件操作与双尺寸截图。 |
 | [smoke-capture.cjs](smoke-capture.cjs) | 桌面端烟雾验收：覆盖多课题保活、插件 iframe（方案 A）内 UI、内层 PDF iframe 与历史栈前进后退。 |

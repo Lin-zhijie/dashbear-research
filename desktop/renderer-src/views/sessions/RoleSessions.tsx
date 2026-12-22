@@ -1,0 +1,340 @@
+import React, { useState } from "react";
+import type { ChatBot, ChatSelection, ChatSession, ChatRun } from "../../chat-types.js";
+import { RoleDialog, RoleList, useRead } from "../RoleUI.js";
+import { ModelPicker } from "./ModelPicker.js";
+import { providers, scopeOf } from "./logic.js";
+import { RunPicker } from "./RunPicker.js";
+import { confirmedFiles, sessionRuns, type NewChat, type RunChoice } from "./RoleActions.js";
+
+const chat = window.dashbear.chat;
+function useRunChoice(topicId: string, initial: ChatSession | NewChat) {
+  // 未修改时跟随宿主摘要。开始编辑后保留选择和原始版本，避免迟到的刷新覆盖草稿。
+  const [edit, setEdit] = useState<{ baseline: RunChoice; choice: RunChoice }>();
+  const baseline = edit?.baseline ?? sessionRuns(initial);
+  const choice = edit?.choice ?? baseline;
+  function change(next: RunChoice) {
+    const unchanged =
+      baseline.currentRunId === next.currentRunId &&
+      baseline.runs.length === next.runs.length &&
+      baseline.runs.every((r, i) => next.runs[i]?.id === r.id);
+    setEdit(unchanged ? undefined : { choice: next, baseline });
+  }
+  async function resolve() {
+    let { runs, currentRunId } = choice;
+    const draft = runs.find((r) => r.requestId);
+    if (draft?.requestId) {
+      const run = await chat.prepareRun({ topicId, title: draft.title.trim(), requestId: draft.requestId });
+      runs = runs
+        .map((r) => (r === draft ? { ...run, status: "active" } : r))
+        .filter((item, index, all) => all.findIndex((r) => item.id === r.id) === index);
+      if (currentRunId === draft.id) currentRunId = run.id;
+      // 创建会话或保存关联失败时保留已建立的任务，重试无需再准备。
+      change({ runs, currentRunId });
+    }
+    return { runIds: runs.map((r) => r.id), ...(currentRunId && { currentRunId }) };
+  }
+  return {
+    baseline,
+    choice,
+    change,
+    resolve,
+    dirty: !!edit,
+    incomplete: choice.runs.some((r) => r.requestId && !r.title.trim()),
+  };
+}
+
+function WorkspaceNote({ residentDir }: { residentDir?: string | undefined }) {
+  return (
+    <small>
+      每个会话有自己的目录。
+      {residentDir && (
+        <>
+          专家直接读写课题的 <bdi>{residentDir}/</bdi>，长期资料保留在这里。
+        </>
+      )}
+      修改其他目录时，助手可自行使用 Patch，需隔离验证时可用 Worktree。
+    </small>
+  );
+}
+
+function ModelPreview({
+  session,
+  choose,
+  close,
+}: {
+  session: ChatSession;
+  choose: (selection: Partial<ChatSelection>) => void;
+  close: () => void;
+}) {
+  const options = useRead(
+    () => chat.getOptions({ ...scopeOf(session), provider: session.provider }),
+    session.provider,
+  );
+  return (
+    <div className="bc-popup" data-menu="model">
+      <ModelPicker
+        session={session}
+        {...(options.value && { options: options.value })}
+        failed={!!options.error}
+        refresh={options.reload}
+        focusEffort={false}
+        close={close}
+        configure={async (selection) => {
+          choose(selection);
+          close();
+        }}
+      />
+    </div>
+  );
+}
+
+export function CreateChild({
+  bot,
+  home,
+  input,
+  close,
+  created,
+}: {
+  bot: ChatBot;
+  home: ChatSession;
+  input: NewChat;
+  close: () => void;
+  created: (s: ChatSession) => void;
+}) {
+  const { topicId } = home;
+  const catalog = useRead(() => chat.listRoles({ topicId }), topicId);
+  const roles = catalog.value?.filter((role) => role.id !== "core") || [];
+  const [roleId, select] = useState(input.roleId || "general");
+  const role = roles.find((r) => r.id === roleId);
+  const [assignment, edit] = useState(input.task || "");
+  const [selection, configure] = useState<ChatSelection>(() => ({
+    provider: bot.provider,
+    model: bot.model,
+    profileId: bot.profileId,
+    effort: bot.effort,
+    ...input.selection,
+  }));
+  const [picker, show] = useState(false);
+  const selectionRuns = useRunChoice(topicId, input);
+  const [checked, check] = useState<string[]>([]);
+  const [requestId] = useState(() => input.requestId || crypto.randomUUID());
+  const [busy, lock] = useState(false);
+  const [error, fail] = useState("");
+  const delegation = input.task !== undefined;
+  async function create() {
+    if (!role?.available || busy) return;
+    lock(true);
+    fail("");
+    try {
+      const runs = await selectionRuns.resolve();
+      const result = await chat.createSession({
+        ...selection,
+        topicId,
+        requestId,
+        roleId,
+        ...runs,
+        ...confirmedFiles(input, runs.runIds, checked),
+        ...(delegation ? { assignment: assignment.trim(), parentSessionId: bot.homeChatId } : {}),
+      });
+      created(result);
+    } catch (e) {
+      fail(String(e));
+      lock(false);
+    }
+  }
+  return (
+    <RoleDialog title={delegation ? "确认派工内容" : "新建子会话"} close={close} busy={busy}>
+      {catalog.pending}
+      <fieldset disabled={busy}>
+        <RoleList
+          roles={roles}
+          selected={roleId}
+          choose={(id) => {
+            if (roleId !== id) {
+              check([]);
+              select(id);
+            }
+          }}
+        />
+        {role && <small>{role.description}</small>}
+        {catalog.value && !role && <p role="alert">原身份已不可用，请核对插件或重新选择。</p>}
+        {assignment.length > 64000 && <p role="alert">请将任务精简到 64000 字以内。</p>}
+        {delegation && (
+          <label>
+            给助手的任务
+            <textarea rows={4} maxLength={64000} value={assignment} onChange={(e) => edit(e.target.value)} />
+            <small>以上内容先放入新会话草稿，由你核对后发送。</small>
+          </label>
+        )}
+        <button className="db-btn" aria-expanded={picker} onClick={() => show(!picker)}>
+          {providers[selection.provider]} · {selection.model || "默认模型"} {selection.effort} ·
+          选择助手和模型
+        </button>
+        {picker && (
+          <ModelPreview
+            session={{ ...home, ...selection }}
+            close={() => show(false)}
+            choose={(next) => configure({ ...selection, ...next })}
+          />
+        )}
+        <WorkspaceNote residentDir={role?.workspaceDir} />
+        <RunPicker
+          topicId={topicId}
+          value={selectionRuns.choice}
+          change={(next) => {
+            if (!next.runs.some((r) => r.id === input.runId)) check([]);
+            selectionRuns.change(next);
+          }}
+        />
+        {input.runId &&
+          selectionRuns.choice.runs.some((r) => r.id === input.runId) &&
+          !!input.inputs?.length && (
+            <fieldset className="db-role-materials">
+              <legend>重点材料 · 已选 {checked.length} 项</legend>
+              <small>勾选后引用原任务 {input.runId} 的 artifacts/ 下的文件，助手可直接读取原件。</small>
+              {input.inputs.map((file) => (
+                <label key={file}>
+                  <input
+                    type="checkbox"
+                    checked={checked.includes(file)}
+                    onChange={(e) => {
+                      const add = e.currentTarget.checked;
+                      check((old) => (add ? [...old, file] : old.filter((item) => item !== file)));
+                    }}
+                  />
+                  <bdi>{file}</bdi>
+                </label>
+              ))}
+            </fieldset>
+          )}
+      </fieldset>
+      {error && <p role="alert">{error}</p>}
+      <footer>
+        <button className="db-btn" disabled={busy} onClick={close}>
+          取消
+        </button>
+        <button
+          className="db-btn db-btn-primary"
+          data-testid="create-child-session"
+          disabled={
+            !role?.available ||
+            busy ||
+            selectionRuns.incomplete ||
+            (delegation && (!assignment.trim() || assignment.length > 64000))
+          }
+          onClick={() => void create()}
+        >
+          {delegation ? "打开派工草稿" : "创建会话"}
+        </button>
+      </footer>
+    </RoleDialog>
+  );
+}
+
+export function WorkspaceDialog({
+  session,
+  close,
+  openRun,
+  saved,
+}: {
+  session: ChatSession;
+  close: () => void;
+  openRun: (id: string) => void;
+  saved: (session: ChatSession) => void;
+}) {
+  const scope = scopeOf(session);
+  const refresh = useRead(() => chat.refreshSessionRuns(scope), JSON.stringify(scope));
+  const latest = refresh.value && refresh.value.seq > session.seq ? refresh.value : session;
+  const { baseline, choice, change, resolve, incomplete, dirty } = useRunChoice(session.topicId, latest);
+  const [busy, lock] = useState(false);
+  const [error, fail] = useState("");
+  function dismiss() {
+    if (dirty && !window.confirm("放弃尚未保存的任务关联修改？")) return false;
+    close();
+    return true;
+  }
+  async function operate(action: () => Promise<void>) {
+    if (busy) return;
+    lock(true);
+    fail("");
+    try {
+      await action();
+    } catch (e) {
+      fail(String(e));
+    } finally {
+      lock(false);
+    }
+  }
+  function open(folder: "session" | "resident" | "run", runId?: string) {
+    void operate(() => chat.openOutput({ ...scope, folder, ...(runId && { runId }) }));
+  }
+  function actions(run: ChatRun) {
+    if (run.status !== "active" && run.status !== "archived") return null;
+    return (
+      <>
+        {run.status === "active" && baseline.runs.some((r) => r.id === run.id) && (
+          <button title={run.directoryPath || run.title} onClick={() => open("run", run.id)}>
+            目录 ↗
+          </button>
+        )}
+        <button onClick={() => dismiss() && openRun(run.id)}>任务 ↗</button>
+      </>
+    );
+  }
+  async function save() {
+    const runs = await resolve();
+    const updated = await chat.setSessionRuns({
+      ...scope,
+      ...runs,
+      expectedRunIds: baseline.runs.map((r) => r.id),
+      expectedCurrentRunId: baseline.currentRunId ?? null,
+    });
+    saved(updated);
+    close();
+  }
+  return (
+    <RoleDialog title="会话工作区" close={dismiss} busy={busy}>
+      <fieldset disabled={busy}>
+        <strong>
+          {session.roleName} · {session.title}
+        </strong>
+        <div className="db-role-line">
+          <button className="db-btn" onClick={() => open("session")}>
+            会话目录 ↗
+          </button>
+          {session.residentDir && (
+            <button className="db-btn" title={session.residentDir} onClick={() => open("resident")}>
+              常驻目录 · {session.residentDir}/ ↗
+            </button>
+          )}
+        </div>
+        <WorkspaceNote residentDir={session.residentDir} />
+        {!!session.inputs?.length && (
+          <details>
+            <summary>
+              派工材料 · {session.inputRunId} · {session.inputs.length} 项
+            </summary>
+            <pre>{session.inputs.join("\n")}</pre>
+          </details>
+        )}
+        {refresh.error && refresh.pending}
+        <RunPicker topicId={session.topicId} value={choice} change={change} actions={actions} />
+        {session.status !== "idle" && <small>当前轮次沿用原工作区，修改从下一轮生效。</small>}
+      </fieldset>
+      {error && <p role="alert">{error}</p>}
+      <footer>
+        <button className="db-btn" disabled={busy} onClick={close}>
+          {dirty ? "取消" : "关闭"}
+        </button>
+        <button
+          className="db-btn db-btn-primary"
+          data-testid="save-session-runs"
+          disabled={!dirty || busy || incomplete}
+          onClick={() => void operate(save)}
+        >
+          保存关联
+        </button>
+      </footer>
+    </RoleDialog>
+  );
+}

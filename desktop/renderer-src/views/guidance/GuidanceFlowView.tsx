@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import type { PluginGuidanceSnapshot } from "@dashbear/plugin-sdk";
 import { RefreshIcon } from "../../icons.js";
 import type {
   CustomL4Rule,
@@ -19,11 +18,9 @@ interface GuidanceFlowViewProps {
   coreData: GuidanceAdminPayload | null;
   coreCategories: GuidanceCategoryView[];
   coreEntries: GuidanceEntryView[];
-  pluginSnapshots: PluginGuidanceSnapshot[];
   instructions: GuidanceInstructionRule[];
   l4Rules: CustomL4Rule[];
   onJumpToEntry: (entryId: string, openEditor?: boolean) => void;
-  onJumpToPlugin?: (pluginId: string) => void;
 }
 
 type TimeRangeKey = "1h" | "24h" | "all";
@@ -34,11 +31,9 @@ export const GuidanceFlowView: React.FC<GuidanceFlowViewProps> = ({
   coreData,
   coreCategories,
   coreEntries,
-  pluginSnapshots,
   instructions,
   l4Rules,
   onJumpToEntry,
-  onJumpToPlugin,
 }) => {
   const [topicId, setTopicId] = useState<string>("");
   const [callerId, setCallerId] = useState<string>("");
@@ -348,14 +343,12 @@ export const GuidanceFlowView: React.FC<GuidanceFlowViewProps> = ({
             coreData={coreData}
             coreCategories={coreCategories}
             coreEntries={coreEntries}
-            pluginSnapshots={pluginSnapshots}
             instructions={instructions}
             l4Rules={l4Rules}
             nodeStats={flow?.nodeStats}
             bootstrapCalls={summary.bootstrapCalls}
             highlightedEntryIds={highlightedEntryIds}
             onJumpToEntry={onJumpToEntry}
-            onJumpToPlugin={onJumpToPlugin}
           />
         </div>
 

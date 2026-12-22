@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { PluginGuidanceSnapshot } from "@dashbear/plugin-sdk";
 import type { GuidanceSubRoute } from "../navigation-history.js";
 import type {
   CustomL4Rule,
@@ -36,6 +35,9 @@ import {
   type EntryDraft,
 } from "./guidance/model.js";
 import "./guidance.css";
+import { RoleList, useRead } from "./RoleUI.js";
+import { RoleRoot } from "./guidance/RoleRoot.js";
+import type { ChatRole } from "../chat-types.js";
 
 type TopViewTab = "overview" | "usage" | "playbooks" | "personal" | "trace";
 
@@ -46,7 +48,17 @@ interface Props {
 }
 
 export const GuidanceView: React.FC<Props> = ({ navRequest, onNavChange, onToast }) => {
-  const [activeRoot, setActiveRoot] = useState<string>("core");
+  const [activeRoot, setActiveRoot] = useState(navRequest?.sub?.scopeTab === "plugins"
+    ? navRequest.sub.pluginId || "core"
+    : navRequest?.sub?.scopeTab === "general" ? "general" : "core");
+  const [inspecting, inspect] = useState(false);
+  const roleData = useRead(() => window.dashbear.chat.listRoles({}), "guidance");
+  const roles = roleData.value || [];
+  const activeRole = roles.find(role => role.id === activeRoot);
+  const saveRole = (next: ChatRole) => {
+    roleData.replace(roles.map(role => role.id === next.id ? next : role));
+    onToast("角色手册已保存，下一轮对话生效");
+  };
   const [topTab, setTopTab] = useState<TopViewTab>("overview");
   const lastNavSeqRef = useRef(0);
 
@@ -68,8 +80,13 @@ export const GuidanceView: React.FC<Props> = ({ navRequest, onNavChange, onToast
   const [l4Error, setL4Error] = useState("");
 
   // Plugin guidance state
-  const [pluginSnapshots, setPluginSnapshots] = useState<PluginGuidanceSnapshot[]>([]);
-  const [activePluginId, setActivePluginId] = useState<string>("");
+  const pluginRoot = activeRoot !== "general" && activeRoot !== "core" ? activeRoot : "";
+  const plugin = useRead(async () => {
+    if (!pluginRoot) return [];
+    const snaps = await window.dashbear.listPluginGuidance(pluginRoot);
+    return snaps.filter(s => s.pluginId === pluginRoot);
+  }, pluginRoot);
+  const pluginSnapshots = plugin.value || [];
   const [selectedPluginItem, setSelectedPluginItem] = useState<string>("__bootstrap__");
 
   // Modals & drawers
@@ -127,25 +144,12 @@ export const GuidanceView: React.FC<Props> = ({ navRequest, onNavChange, onToast
     }
   }, []);
 
-  const loadPluginGuidance = useCallback(async () => {
-    try {
-      const snaps = await window.dashbear.listPluginGuidance();
-      const list = Array.isArray(snaps) ? snaps : [];
-      setPluginSnapshots(list);
-      if (list[0]?.pluginId) {
-        setActivePluginId(prev => prev || list[0].pluginId);
-      }
-    } catch (error) {
-      onToast(error instanceof Error ? error.message : String(error), true);
-    }
-  }, [onToast]);
-
   useEffect(() => {
+    if (activeRoot !== "core" || coreData) return;
     void loadCore();
     void loadInstructions();
     void loadL4Rules();
-    void loadPluginGuidance();
-  }, [loadCore, loadInstructions, loadL4Rules, loadPluginGuidance]);
+  }, [activeRoot, coreData, loadCore, loadInstructions, loadL4Rules]);
 
   // Fallback instructions preview from coreData when L3 list hasn't returned yet
   const effectiveInstructions = useMemo<GuidanceInstructionRule[]>(() => {
@@ -199,21 +203,21 @@ export const GuidanceView: React.FC<Props> = ({ navRequest, onNavChange, onToast
     lastNavSeqRef.current = navRequest.seq;
     const sub = navRequest.sub;
     if (!sub) return;
-    if (sub.scopeTab === "plugins") {
-      const targetPlugin = sub.pluginId || activePluginId || pluginSnapshots[0]?.pluginId || "";
+    inspect(false);
+    if (sub.scopeTab === "general") {
+      setActiveRoot("general");
+    } else if (sub.scopeTab === "plugins") {
+      const targetPlugin = sub.pluginId || "";
       if (targetPlugin) {
         setActiveRoot(targetPlugin);
-        setActivePluginId(targetPlugin);
       }
       setTopTab("overview");
-      void loadPluginGuidance();
-    } else if (sub.coreId && sub.coreId !== "__philosophy__") {
+    } else {
       setActiveRoot("core");
-      setSelectedCoreId(sub.coreId);
+      if (sub.coreId && sub.coreId !== "__philosophy__") setSelectedCoreId(sub.coreId);
     }
-    if (sub.pluginId) setActivePluginId(sub.pluginId);
-    if (sub.pluginItem) setSelectedPluginItem(sub.pluginItem);
-  }, [navRequest, loadPluginGuidance, activePluginId, pluginSnapshots]);
+    if (sub.scopeTab === "plugins" && sub.pluginItem) setSelectedPluginItem(sub.pluginItem);
+  }, [navRequest]);
 
   // Fetch full markdown content on demand (with cache)
   const fetchEntryBody = useCallback(
@@ -234,7 +238,7 @@ export const GuidanceView: React.FC<Props> = ({ navRequest, onNavChange, onToast
 
   // Sync currently selected entry body
   useEffect(() => {
-    if (!coreData || !selectedCoreId) return;
+    if (activeRoot !== "core" || !coreData || !selectedCoreId) return;
     const targetId = selectedCoreId === "__philosophy__" ? BUILTIN_PHILOSOPHY_ID : selectedCoreId;
     const meta = coreEntries.find(e => e.id === targetId);
     if (typeof meta?.content === "string" && meta.content.trim().length > 0) {
@@ -271,7 +275,7 @@ export const GuidanceView: React.FC<Props> = ({ navRequest, onNavChange, onToast
         if (alive) setCoreEntryLoading(false);
       });
     return () => { alive = false; };
-  }, [coreData, coreEntries, selectedCoreId, fetchEntryBody]);
+  }, [activeRoot, coreData, coreEntries, selectedCoreId, fetchEntryBody]);
 
   // Mutations
   const handleSaveEntry = async (payload: GuidanceSaveEntryInput): Promise<GuidanceEntryView | null> => {
@@ -369,13 +373,15 @@ export const GuidanceView: React.FC<Props> = ({ navRequest, onNavChange, onToast
     }
   };
 
+  const updatePluginSnapshot = (id: string, snapshots: typeof pluginSnapshots | null | undefined) => {
+    const next = snapshots?.filter(s => s.pluginId === id);
+    if (next?.length) plugin.replace(next);
+    else plugin.reload();
+  };
+
   const handleSavePluginEntry = async (pluginId: string, payload: PluginGuidanceSavePayload) => {
-    const res = await window.dashbear.savePluginGuidanceEntry({ pluginId, payload });
-    if (Array.isArray(res?.snapshots)) {
-      setPluginSnapshots(res.snapshots);
-    } else {
-      await loadPluginGuidance();
-    }
+    const result = await window.dashbear.savePluginGuidanceEntry({ pluginId, payload });
+    updatePluginSnapshot(pluginId, result.snapshots);
     onToast("已保存插件指导覆写（嵌入与独立模式同步生效）");
   };
 
@@ -383,12 +389,8 @@ export const GuidanceView: React.FC<Props> = ({ navRequest, onNavChange, onToast
     pluginId: string,
     payload: { entryId?: string; isBootstrapPhilosophy?: boolean },
   ) => {
-    const res = await window.dashbear.resetPluginGuidanceEntry({ pluginId, payload });
-    if (Array.isArray(res?.snapshots)) {
-      setPluginSnapshots(res.snapshots);
-    } else {
-      await loadPluginGuidance();
-    }
+    const result = await window.dashbear.resetPluginGuidanceEntry({ pluginId, payload });
+    updatePluginSnapshot(pluginId, result.snapshots);
     onToast("已恢复插件出厂默认指导");
   };
 
@@ -488,23 +490,25 @@ export const GuidanceView: React.FC<Props> = ({ navRequest, onNavChange, onToast
     [activeRoot, pluginSnapshots],
   );
 
-  // If a mounted plugin disappears while selected, fall back to core root cleanly
-  useEffect(() => {
-    if (activeRoot !== "core" && pluginSnapshots.length > 0 && !activePluginSnap) {
-      setActiveRoot("core");
-    }
-  }, [activeRoot, pluginSnapshots, activePluginSnap]);
-
   const handleSwitchRoot = (rootId: string) => {
+    if (activeRoot === rootId) {
+      if (rootId !== "general") inspect(true);
+      return;
+    }
+    inspect(false);
+    setTopTab("overview");
+    if (rootId === "general") {
+      setActiveRoot(rootId);
+      onNavChange?.({ scopeTab: "general" }, "push");
+      return;
+    }
     if (rootId === "core") {
       setActiveRoot("core");
       onNavChange?.({ scopeTab: "core", coreId: selectedCoreId }, "push");
       return;
     }
     setActiveRoot(rootId);
-    setActivePluginId(rootId);
     setSelectedPluginItem("__bootstrap__");
-    void loadPluginGuidance();
     onNavChange?.({ scopeTab: "plugins", pluginId: rootId, pluginItem: "__bootstrap__" }, "push");
   };
 
@@ -519,11 +523,6 @@ export const GuidanceView: React.FC<Props> = ({ navRequest, onNavChange, onToast
     if (openEditor) {
       setStartInEditSeq(seq => seq + 1);
     }
-  };
-
-  const handleJumpToPlugin = (pluginId: string) => {
-    handleSwitchRoot(pluginId);
-    setTopTab("overview");
   };
 
   const handleJumpToPluginTab = (tab: "usage" | "playbooks" | "personal", itemId?: string) => {
@@ -579,53 +578,27 @@ export const GuidanceView: React.FC<Props> = ({ navRequest, onNavChange, onToast
           >
             ? 调教指南
           </button>
-          <button
+          {activeRoot === "core" && <button
             type="button"
             className="db-btn db-btn-primary"
             data-testid="guidance-quick-teach-btn"
             onClick={() => openQuickTeach(null)}
           >
             + 教 AI 一条规矩
-          </button>
+          </button>}
         </div>
       </header>
 
-      {/* Multi-Root Selector Strip BEFORE L1 & Tabs: Core + 1 Root per mounted plugin */}
-      <div className="db-g-root-bar" role="tablist" aria-label="指导根节点切换" data-testid="guidance-root-bar">
-        <span className="db-g-root-bar-label">指导树 Root</span>
-        <div className="db-g-root-pills">
-          <button
-            type="button"
-            className={`db-g-root-pill ${activeRoot === "core" ? "is-active" : ""}`}
-            data-testid="guidance-root-core"
-            onClick={() => handleSwitchRoot("core")}
-          >
-            <span className="db-g-root-dot is-core" />
-            <strong>DashBear 主干</strong>
-            <span className="db-g-root-count">{coreEntries.filter(e => e.status === "active").length}</span>
-          </button>
-          {pluginSnapshots.map(snap => (
-            <button
-              key={snap.pluginId}
-              type="button"
-              className={`db-g-root-pill ${activeRoot === snap.pluginId ? "is-active" : ""}`}
-              data-testid={`guidance-root-${snap.pluginId}`}
-              onClick={() => handleSwitchRoot(snap.pluginId)}
-            >
-              <span className="db-g-root-dot is-plugin" />
-              <strong>{snap.pluginTitle}</strong>
-              <span className="db-g-root-tag">插件</span>
-              <span className="db-g-root-count">{snap.entries.length}</span>
-            </button>
-          ))}
-        </div>
-        <span className="db-g-root-hint">
-          {activePluginSnap
-            ? `当前管理「${activePluginSnap.pluginTitle}」独立四层树（与主干彻底分离）`
-            : "主干与每个已挂载插件各自拥有独立的 L1–L4 四层树"}
-        </span>
+      <div className="db-g-root-bar" data-testid="guidance-root-bar">
+        {roleData.pending}
+        <RoleList roles={roles} selected={activeRoot} choose={handleSwitchRoot} configuring />
+        {activeRole && activeRoot !== "general" &&
+          <button className="db-btn" onClick={() => inspect(true)}>角色设置</button>}
       </div>
-
+      {activeRole && inspecting && <RoleRoot key={activeRoot} role={activeRole} saved={saveRole} close={() => inspect(false)} />}
+      {activeRoot === "general" && activeRole && <RoleRoot key={activeRoot} role={activeRole} saved={saveRole} />}
+      {pluginRoot && !activePluginSnap && (plugin.pending || <p>未读取到当前插件的指导树。请检查插件是否已加载。</p>)}
+      {(activeRoot === "core" || activePluginSnap) && <>
       {/* 5 Crystal-Clear Top-Level Tabs scoped cleanly to active Root */}
       <div className="db-toolbar db-g-topbar">
         <div className="db-seg db-g-top-seg" role="tablist" aria-label="AI 指导中心视图">
@@ -687,10 +660,8 @@ export const GuidanceView: React.FC<Props> = ({ navRequest, onNavChange, onToast
         <div className="db-g-full-pane" data-testid="guidance-overview-pane">
           {activePluginSnap ? (
             <PluginArchitectureOverview
+              key={activeRoot}
               snapshot={activePluginSnap}
-              allPlugins={pluginSnapshots}
-              coreEntriesCount={coreEntries.filter(e => e.status === "active").length}
-              onSwitchRoot={handleSwitchRoot}
               onJumpToPluginTab={handleJumpToPluginTab}
             />
           ) : (
@@ -699,7 +670,6 @@ export const GuidanceView: React.FC<Props> = ({ navRequest, onNavChange, onToast
               coreData={coreData}
               coreCategories={coreCategories}
               coreEntries={coreEntries}
-              pluginSnapshots={pluginSnapshots}
               instructions={effectiveInstructions}
               instructionsLoading={instructionsLoading}
               instructionsError={instructionsError}
@@ -712,8 +682,6 @@ export const GuidanceView: React.FC<Props> = ({ navRequest, onNavChange, onToast
               onUpsertL4Rule={handleUpsertL4Rule}
               onDeleteL4Rule={handleDeleteL4Rule}
               onJumpToEntry={handleJumpToEntry}
-              onJumpToPlugin={handleJumpToPlugin}
-              onSwitchRoot={handleSwitchRoot}
               onPromoteToL3={handlePromoteToL3}
               onBindToL4={handleBindToL4}
             />
@@ -726,6 +694,7 @@ export const GuidanceView: React.FC<Props> = ({ navRequest, onNavChange, onToast
         <div className="db-g-full-pane">
           {activePluginSnap ? (
             <PluginStandardsView
+              key={activeRoot}
               snapshot={activePluginSnap}
               selectedItem={selectedPluginItem}
               onSelectItem={setSelectedPluginItem}
@@ -795,12 +764,7 @@ export const GuidanceView: React.FC<Props> = ({ navRequest, onNavChange, onToast
             onResetEntry={handleResetEntry}
             pluginSnapshots={pluginSnapshots}
             activeScope={activePluginSnap ? "plugins" : "core"}
-            onChangeScope={scope => {
-              if (scope === "core") handleSwitchRoot("core");
-              else if (pluginSnapshots[0]) handleSwitchRoot(pluginSnapshots[0].pluginId);
-            }}
-            activePluginId={activePluginSnap?.pluginId ?? activePluginId}
-            onSelectPluginId={pid => handleSwitchRoot(pid)}
+            activePluginId={pluginRoot}
             selectedPluginItem={selectedPluginItem}
             onSelectPluginItem={setSelectedPluginItem}
             onSavePluginEntry={handleSavePluginEntry}
@@ -845,8 +809,7 @@ export const GuidanceView: React.FC<Props> = ({ navRequest, onNavChange, onToast
             onResetEntry={handleResetEntry}
             activeScope={activePluginSnap ? "plugins" : "core"}
             pluginSnapshots={pluginSnapshots}
-            activePluginId={activePluginSnap?.pluginId ?? activePluginId}
-            onSelectPluginId={pid => handleSwitchRoot(pid)}
+            activePluginId={pluginRoot}
             onSavePluginEntry={handleSavePluginEntry}
             onResetPluginEntry={handleResetPluginEntry}
             onPromoteToL3={handlePromoteToL3}
@@ -893,15 +856,15 @@ export const GuidanceView: React.FC<Props> = ({ navRequest, onNavChange, onToast
               coreData={coreData}
               coreCategories={coreCategories}
               coreEntries={coreEntries}
-              pluginSnapshots={pluginSnapshots}
               instructions={effectiveInstructions}
               l4Rules={l4Rules}
               onJumpToEntry={handleJumpToEntry}
-              onJumpToPlugin={handleJumpToPlugin}
             />
           )}
         </div>
       )}
+
+      </>}
 
       {/* Quick-Teach Drawer/Modal ("+ 教 AI 一条规矩") */}
       <QuickTeachModal

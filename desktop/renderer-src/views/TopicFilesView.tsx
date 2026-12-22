@@ -91,7 +91,7 @@ export function TopicFilesView({ side, topic, visible, refreshToken, path, onNav
   useEffect(() => {
     if (!visible || side) return;
     const shortcut = (event: KeyboardEvent) => {
-      if (event.target instanceof Element && event.target.closest(".ld-panel,.ld-editor")) return;
+      if (event.target instanceof Element && event.target.closest(".ld-editor")) return;
       if (closeTarget && event.key === "Escape") { setCloseTarget(undefined); return; }
       if (!tab || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
       const key = event.key.toLowerCase();

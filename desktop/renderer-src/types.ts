@@ -145,6 +145,7 @@ export interface AppUpdateState {
   error: string;
 }
 export interface DashBearBridge {
+  chat: import("./chat-types.js").ChatBridge;
   appUpdate: (action: "status" | "check" | "prepare" | "activate" | "rollback") => Promise<AppUpdateState>;
   onAppUpdate: (callback: (state: AppUpdateState) => void) => () => void;
   listTopicFiles: (request: TopicFileRequest) => Promise<TopicFileEntry[]>;
@@ -217,7 +218,10 @@ export interface DashBearBridge {
   setEnabledPlugins: (enabledIds: string[]) => Promise<{ state: ManagerState; plugins: PluginDescriptor[] }>;
   /** 写入插件发现路径：桌面侧立即重扫，内核 MCP 工具面需重启内核后生效。 */
   setPluginPaths: (paths: string[]) => Promise<{ state: ManagerState; plugins: PluginDescriptor[] }>;
-  listPluginGuidance: () => Promise<PluginGuidanceSnapshot[]>;
+  listPluginGuidance: (pluginId?: string) => Promise<PluginGuidanceSnapshot[]>;
+  previewL1: (topicId?: string) => Promise<L1Preview>;
+  inspectL1: () => Promise<L1Scan>;
+  syncL1: (request: { sourceVersion: string; scope: "outdated" | "single" | "install"; topicId?: string; expectedHash?: string | null }) => Promise<L1Scan>;
   savePluginGuidanceEntry: (request: PluginGuidanceSaveRequest) => Promise<PluginGuidanceMutationResult>;
   resetPluginGuidanceEntry: (request: PluginGuidanceResetRequest) => Promise<PluginGuidanceMutationResult>;
   pluginInvoke: (request: { pluginId: string; topicId: string; action: string; payload?: unknown }) => Promise<any>;
@@ -284,6 +288,7 @@ export interface GuidanceEntryView {
   title: string;
   summary: string;
   contentPath?: string;
+  contentOmitted?: "budget";
   content?: string;
   taskTypes: string[];
   stages: string[];
@@ -324,10 +329,12 @@ export interface GuidanceCategoryView {
 export interface GuidanceAdminPayload {
   traceId?: string;
   registryVersion?: number;
-  mode?: "bootstrap" | "category" | "entry" | "admin";
+  mode?: "bootstrap" | "category" | "entry" | "entries" | "admin";
   philosophy?: string;
   philosophyEntryId?: string;
   entry?: GuidanceEntryView;
+  entries?: GuidanceEntryView[];
+  missingEntryIds?: Array<{ entryId: string; reason: "not_found" | "inactive" | "over_budget" }>;
   entryIndex?: GuidanceEntryView[];
   instructions?: string[];
   categories?: GuidanceCategoryView[];
@@ -528,3 +535,38 @@ export interface PluginGuidanceMutationResult {
   result?: unknown;
   snapshots?: PluginGuidanceSnapshot[] | null;
 }
+
+export type L1Status = "synced" | "outdated" | "missing_block" | "marker_invalid" | "unreadable_or_missing";
+export interface L1Segment {
+  id: string;
+  kind: "kernel" | "plugin" | "intro" | "marker" | "separator";
+  pluginId?: string;
+  title: string;
+  content: string;
+  startOffset: number;
+  endOffset: number;
+  startLine: number;
+  endLine: number;
+}
+export interface L1Preview {
+  sourceVersion: string;
+  policyPath: string;
+  pendingRestart: string[];
+  diagnostics: string[];
+  document: { renderedText: string; segments: L1Segment[] };
+  actual?: string | null;
+  status?: L1Status;
+  reason?: string;
+  hash?: string | null;
+}
+export interface L1Row {
+  topicId: string;
+  title: string;
+  workspaceRoot: string;
+  hash?: string | null;
+  status: L1Status;
+  reason?: string;
+  canCreate?: boolean;
+  outcome?: "changed" | "unchanged" | "skipped" | "failed";
+}
+export interface L1Scan { sourceVersion: string; topics: L1Row[] }

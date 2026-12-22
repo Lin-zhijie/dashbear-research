@@ -49,7 +49,7 @@ import {
   type TasksSubRoute,
   type ToolsSubRoute,
 } from "./navigation-history.js";
-import { revealReference } from "./leader/reveal.js";
+import { revealReference } from "./annotations/reveal.js";
 import { globalViewTitles } from "./types.js";
 import type {
   AccentMode,
@@ -1088,12 +1088,43 @@ export const App: React.FC = () => {
     }));
   }, []);
 
-  const leaderSource = globalView ? globalViewTitles[globalView]
+  const readingSource = globalView ? globalViewTitles[globalView]
     : plugins.find(p => activeSession?.activeModule === "plugin:" + p.manifest.id)?.manifest.displayName
-      ?? ({ overview: "概览", tasks: "任务", files: "文件", git: "Git", sessions: "会话" } as Record<string, string>)[activeSession?.activeModule ?? ""]
+      ?? ({ overview: "概览", tasks: "任务", files: "文件", git: "Git", sessions: "课题 Bot" } as Record<string, string>)[activeSession?.activeModule ?? ""]
       ?? activeTopic?.title ?? "课题";
   const cancelReveal = useRef<(() => void) | undefined>(undefined);
+  // 课题第一次激活时只建立本机主聊天指针。后台失败由打开会话时重新查询和展示。
   useEffect(() => () => cancelReveal.current?.(), [activeTopicId]);
+  // 保留后台课题的待答索引，只在数量变化时刷新主壳，避免将正文与草稿提到 App。
+  const [pendingChats,showPendingChats]=useState<Record<string,Record<string,number>>>({});
+  const [chatJump, routeChat] = useState<{ topicId: string; sessionId: string }>();
+  const syncPending = useCallback((rows: import("./chat-types.js").ChatSession[]) => {
+    showPendingChats((old) => {
+      const topicId = rows[0]?.topicId;
+      if (!topicId) return old;
+      const counts = old[topicId] || {};
+      let next = counts;
+      for (const row of rows) {
+        const count = row.pendingCount || 0;
+        if ((counts[row.sessionId] || 0) === count) continue;
+        if (next === counts) next = { ...counts };
+        if (count) next[row.sessionId] = count;
+        else delete next[row.sessionId];
+      }
+      return next === counts ? old : { ...old, [topicId]: next };
+    });
+  }, []);
+  useEffect(() => window.dashbear.chat.onSessionChanged((row) => syncPending([row])), [syncPending]);
+  useEffect(() => {
+    if (chatJump && (chatJump.topicId !== activeTopicId || globalView || activeSession?.activeModule !== "sessions"))
+      routeChat(undefined);
+  }, [chatJump, activeTopicId, globalView, activeSession?.activeModule]);
+  function answerTopic(topicId: string) {
+    const sessionId = Object.keys(pendingChats[topicId] || {})[0];
+    if (!sessionId) return;
+    selectTopic(topicId, "sessions");
+    routeChat({ topicId, sessionId });
+  }
   const handleSelectModule = (moduleId: TopicModuleId) => {
     if (!activeTopicId) return;
     setGlobalView(null);
@@ -1446,15 +1477,21 @@ export const App: React.FC = () => {
                     </span>
                   </button>
                 ))}
-              </nav>
               {activeTopic ? (
-                <React.Suspense fallback={<button className="db-nav-item" disabled>会话</button>}>
+                <React.Suspense fallback={<button className="db-nav-item" disabled><span className="db-nav-item-left"><BrandMark size={20} />课题 Bot</span></button>}>
                   <Sessions
                     key={activeTopic.id}
                     topic={activeTopic}
                     active={!globalView && activeSession?.activeModule === "sessions"}
                     stage={sessionStage}
-                    source={leaderSource}
+                    sidebarCollapsed={sidebarCollapsed}
+                    chatJump={chatJump?.topicId === activeTopic.id ? chatJump : undefined}
+                    syncPending={syncPending}
+                    source={readingSource}
+                    openRun={runId=>{
+                      updateTopicSession(activeTopic.id,{activeModule:"tasks",focusRunId:runId});
+                      commitHistory(buildTopicLocation(activeTopic.id,"tasks",{tasks:{runId,docPath:"README.md",detailTab:"files"}}),"push");
+                    }}
                     jump={note => {
                       if (!note.path) return;
                       const filePath = note.path;
@@ -1473,9 +1510,10 @@ export const App: React.FC = () => {
                 </React.Suspense>
               ) : (
                 <button className="db-nav-item" disabled data-nav-module="sessions">
-                  <span className="db-nav-item-left"><TerminalIcon size={15} />会话</span>
+                  <span className="db-nav-item-left"><span className="db-nav-icon"><BrandMark size={20} /></span>课题 Bot</span>
                 </button>
               )}
+              </nav>
             </div>
           </div>
         </div>
@@ -1546,6 +1584,14 @@ export const App: React.FC = () => {
               {openTabs.map((t, index) => {
                 const isActiveTab = !globalView && activeTopicId === t.id;
                 const isPinned = pinnedTopicIds.includes(t.id);
+                // 窄窗仅能显示一字时，优先保留同前缀、同尾课题中真正不同的字符。
+                const chars = Array.from(t.title.replace(/\s/g, ""));
+                const peers = openTabs.filter(other => other.id !== t.id)
+                  .map(other => Array.from(other.title.replace(/\s/g, "")));
+                const distinct = peers.length ? chars.findIndex((c, i) => peers.every(other => other[i] !== c)) : -1;
+                const suffix = distinct >= 0 ? chars.slice(distinct, distinct + 3) : chars.slice(-3);
+                const short = peers.length && distinct < 0 ? String(index + 1) : distinct >= 0 ? chars[distinct] : chars.at(-1);
+                const pending = Object.values(pendingChats[t.id] || {}).reduce((n, v) => n + v, 0);
                 return (
                   <div
                     key={t.id}
@@ -1586,13 +1632,25 @@ export const App: React.FC = () => {
                     <button
                       type="button"
                       className="db-tab-main"
+                      aria-label={t.title}
                       onClick={() => activateTopicTab(t.id)}
                       title={`切换到课题：${t.title}`}
                     >
                       <FolderIcon size={14} />
                       <span className="db-tab-label">{t.title}</span>
+                      <span className="db-tab-suffix" aria-hidden="true">
+                        <span>{suffix.join("")}</span><b>{short}</b>
+                      </span>
                       {isPinned && <PinIcon size={11} className="db-tab-pin" />}
                     </button>
+                    {pending > 0 && (
+                      <button type="button" className="db-chat-pending"
+                        title={t.title + " · " + pending + " 待答"}
+                        aria-label={t.title + " · " + pending + " 待答"}
+                        onClick={() => void answerTopic(t.id)}>
+                        {pending}<span> 待答</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="db-tab-close"

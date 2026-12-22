@@ -81,8 +81,8 @@
 .db-footer-actions .db-icon-btn { width: 34px; height: 34px; }
 .db-footer-actions .db-icon-btn svg { width: 17px; height: 17px; }
 .db-nav-item-label[data-description]::after { content: " · " attr(data-description); font-weight: 400; }
-.db-sidebar .wb-nav-head { margin-top: 12px; border-top: 1px solid var(--line); padding-block: 9px 4px; border-radius: 0; }
-.db-sidebar .wb-nav-head .db-nav-item { font-weight: 600; }
+.db-sidebar .wb-nav-head { margin-top: 0; border-top: 0; padding-block: 0; border-radius: 0; }
+.db-sidebar .wb-nav-head .db-nav-item { min-height: 36px; }
 .wb-tool-group + .wb-tool-group { margin-top: 12px; }
 .wb-tool-label {
   display: flex;
@@ -100,10 +100,8 @@
 .db-sidebar .wb-chat small { font-size: 11px; color: var(--muted); flex: none; margin-left: auto; }
 .db-sidebar .wb-chat small[data-state=blocked] { color: var(--amber); }
 .db-sidebar .wb-page-row.is-selected .wb-chat span { font-weight: 500; }
-.db-sidebar .wb-page-row:not(:hover,:focus-within) .ld-flag[aria-pressed=false],
 .db-sidebar .wb-page-row:not(:hover,:focus-within) .wb-more[aria-expanded=false] { opacity: 0; }
 .db-sidebar .wb-nav .db-icon-btn { width: 24px; height: 26px; }
-.db-sidebar .wb-nav .ld-flag[aria-pressed=true] { background: transparent; color: var(--fg); }
 @container sidebar (width < 260px) {
   .db-quick-search kbd { display: none; }
   .db-sidebar-scroll { padding-inline: 6px; }
@@ -170,9 +168,6 @@
 .wb-page .wb-send:enabled:hover { background: var(--accent-hover); }
 .wb-page .wb-send:enabled:active { transform: scale(.94); }
 .wb-page .wb-rate-options button { border-radius: 10px; padding: 10px 12px; }
-.wb-page.ld-panel .wb-history :is(.wb-body,.wb-body.db-prose) { font-size: 14px; }
-.wb-page.ld-panel .wb-composer { padding: 10px 10px 8px 14px; border-radius: 15px; }
-.wb-page.ld-panel .wb-composer textarea { min-height: 38px; font-size: 14px; }
 .db-shell .db-toast {
   top: 54px;
   left: 50%;
@@ -187,9 +182,134 @@
   box-shadow: var(--shadow-sm);
 }
 @media (prefers-reduced-motion: reduce) {
-  .db-shell *, .wb-page *, .ld-editor, .ld-panel { transition-duration: 0s !important; animation-duration: 0s !important; }
+  .db-shell *, .wb-page *, .ld-editor { transition-duration: 0s !important; animation-duration: 0s !important; }
 }
 
 .db-managed-summary { color: var(--fg-2); font-size: 14px; line-height: 1.8; }
 .db-managed-summary small { margin-left: 8px; color: var(--muted); font-size: 12px; }
 .db-managed-summary:hover { color: var(--fg); }
+
+.db-managed-card {
+  margin-bottom: 12px;
+  border: 1px solid var(--db-border);
+  border-radius: 10px;
+  background: var(--db-bg-sidebar);
+  overflow: hidden;
+}
+.db-managed-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  flex-wrap: wrap;
+}
+.db-managed-toggle {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  background: transparent;
+  border: none;
+  padding: 2px 0;
+  cursor: pointer;
+  color: var(--db-ink);
+  text-align: left;
+  font-size: 13px;
+}
+.db-managed-caret {
+  display: inline-block;
+  font-size: 11px;
+  color: var(--db-ink-muted);
+  transition: transform 0.14s ease;
+}
+.db-managed-caret.is-open { transform: rotate(90deg); }
+.db-managed-title { font-weight: 600; color: var(--db-ink); }
+.db-managed-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  border: 1px solid var(--db-border);
+  background: var(--db-bg-surface);
+  color: var(--db-ink-secondary);
+}
+.db-managed-pill.is-mono { font-family: var(--db-font-mono); font-size: 10.5px; color: var(--db-ink-muted); }
+.db-managed-pill.is-plugin {
+  border-color: color-mix(in srgb, var(--db-accent, #556) 32%, var(--db-border));
+  color: var(--db-ink);
+  background: var(--db-bg-elevated);
+}
+.db-managed-size {
+  margin-left: auto;
+  font-family: var(--db-font-mono);
+  font-size: 11px;
+  color: var(--db-ink-muted);
+}
+.db-managed-seg { flex-shrink: 0; }
+.db-managed-body {
+  border-top: 1px solid var(--db-border-subtle);
+  background: var(--db-bg-surface);
+  padding: 12px 16px;
+}
+.db-managed-note {
+  font-size: 12px;
+  color: var(--db-ink-muted);
+  margin-bottom: 10px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--db-bg-sidebar);
+  border: 1px solid var(--db-border-subtle);
+}
+.db-managed-prose {
+  max-height: 360px;
+  overflow-y: auto;
+  font-size: 13px;
+  line-height: 1.65;
+  padding-right: 4px;
+}
+.db-managed-prose h1 { font-size: 16px; margin: 0 0 8px; }
+.db-managed-prose h2 { font-size: 14px; margin: 14px 0 6px; padding-top: 10px; border-top: 1px solid var(--db-border-subtle); }
+.db-managed-prose h3 { font-size: 13px; margin: 10px 0 4px; }
+.db-managed-prose table { font-size: 12px; }
+.db-managed-raw { max-height: 340px; margin: 0; }
+
+.db-chat-pending { color:var(--amber);background:var(--amber-soft);border:0;border-radius:var(--r-sm);padding:2px 5px;white-space:nowrap;font-size:12px;cursor:pointer }
+
+/* 以扣除窗口系统按钮后的可用空间决定密度。先让标题省略，双课题的待答入口不随之滚出视口。 */
+.db-tab-suffix, .db-tab-suffix b { display: none; }
+.db-topbar:has(.db-chat-pending) { container: topicbar / inline-size; }
+@media (max-width: 1100px) {
+  .db-topbar:has(.db-chat-pending) { gap: 4px; padding-left: 6px; }
+}
+@container topicbar (max-width: 720px) {
+  .db-tabstrip .db-tab[data-topic-tab] { flex: 0 1 auto; min-width: 90px; }
+  .db-chat-pending { flex: none; }
+  .db-tabstrip .db-tab-home { padding: 0 6px; }
+  .db-tab-home span { display: none; }
+}
+@container topicbar (max-width: 540px) {
+  .db-topbar-left, .db-topbar-right { gap: 2px; }
+  .db-topbar-right .db-btn { min-width: 24px; padding: 0 4px; gap: 0; }
+  .db-topbar-right .db-btn span { display: none; }
+  .db-nav-history { padding-right: 2px; }
+  .db-nav-history .db-icon-btn { width: 23px; padding: 0; }
+  .db-tab-main { padding: 0 3px; gap: 3px; }
+}
+@container topicbar (max-width: 365px) {
+  .db-tabstrip .db-tab[data-topic-tab] { min-width: 60px; gap: 1px; padding: 0 1px; }
+  .db-tab-main svg, .db-tab-main .db-tab-label { display: none; }
+  .db-tab-main .db-tab-suffix { display: inline; font-size: 12px; overflow: hidden; }
+  .db-chat-pending { min-width: 21px; padding: 2px 4px; }
+  .db-tabstrip .db-tab-home { padding: 0 3px; }
+}
+@container topicbar (max-width: 295px) {
+  .db-tab-main { padding: 0; justify-content: center; flex: 1; }
+  .db-tab-main .db-tab-suffix b { display: inline; font-weight: 600; }
+  .db-chat-pending { padding: 2px; font-weight: 600; }
+  .db-tab-main .db-tab-suffix span, .db-chat-pending span { display: none; }
+}

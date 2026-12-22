@@ -1,3 +1,4 @@
+import { L1Inspector } from "./L1Inspector.js";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { PluginGuidanceEntryFull, PluginGuidanceSnapshot } from "@dashbear/plugin-sdk";
 import { renderMarkdown } from "@dashbear/document-kit";
@@ -20,78 +21,21 @@ interface ComputedPath {
   d: string;
 }
 
-interface PluginL4ActionCard {
-  id: string;
-  title: string;
-  tag: string;
-  subtitle: string;
-  detail: string;
-}
-
-function getPluginL4Actions(snapshot: PluginGuidanceSnapshot): PluginL4ActionCard[] {
-  if (snapshot.pluginId === "literature") {
-    return [
-      {
-        id: "lit-prepare",
-        title: "library prepare",
-        tag: "精读前准备",
-        subtitle: "散放 PDF 自动归位单篇目录，返回权威落盘路径",
-        detail: "开始精读前调用 dashbear-literature library prepare KEY，按返回 directory 读取 paper.pdf、补齐 record.json 并落盘 report-ai.md，禁止向共享分组目录写报告。",
-      },
-      {
-        id: "lit-download",
-        title: "download / add",
-        tag: "下载 ≠ 入库",
-        subtitle: "区分单次文件下载与正式入库登记，防身份误判",
-        detail: "单次 download 只表示获取了文件，不代表已入库；长期资产通过 add / import 正式收录，缺全文时用 add --metadata-only 登记待下载。",
-      },
-      {
-        id: "lit-corpus",
-        title: "corpus / list",
-        tag: "查重复用",
-        subtitle: "动手检索下载前先扫描磁盘真实语料现状",
-        detail: "以工作区 literature/papers/** 为唯一真值，优先复用已有 PDF 与 AI 报告；仅看摘要时只写 record.json.summary，严禁生成占位精读。",
-      },
-      {
-        id: "lit-briefing",
-        title: "briefings / Run",
-        tag: "资产归属分流",
-        subtitle: "领域简报归 literature/briefings，课题取舍回 Run",
-        detail: "跨任务复用的领域综述与路线对比落入 literature/briefings/<slug>.md；单次课题的立项取舍留在当前 Run 主报告并相对链接引用，不复制全文。",
-      },
-    ];
-  }
-  return [
-    {
-      id: "plugin-bootstrap-l4",
-      title: snapshot.bootstrapTool || `${snapshot.pluginId}_get_guidance`,
-      tag: "领域入口",
-      subtitle: "进入该插件工作域时先拉取插件独立指导与约束",
-      detail: "嵌入大 DashBear 与独立小核模式下共用同一套插件四层协议与用户覆写层。",
-    },
-    {
-      id: "plugin-runtime-l4",
-      title: "插件工具回执",
-      tag: "节点提醒",
-      subtitle: "插件业务工具在返回体中附带真实落盘路径与缺口提示",
-      detail: "所有领域资产以工作区文件目录为唯一真值，过程判断归属当前任务。",
-    },
-  ];
-}
+const l4Actions = [{
+  id: "plugin-runtime-l4",
+  title: "工具回执",
+  tag: "按操作触发",
+  subtitle: "查看角色投递记录，核对工具是否返回动作提示。",
+  detail: "工具调用后，以能够关联到本轮的回执为准。配置预览不产生调用记录。",
+}];
 
 interface PluginArchitectureOverviewProps {
   snapshot: PluginGuidanceSnapshot;
-  allPlugins: PluginGuidanceSnapshot[];
-  coreEntriesCount: number;
-  onSwitchRoot: (rootId: string) => void;
   onJumpToPluginTab: (tab: "usage" | "playbooks" | "personal", itemId?: string) => void;
 }
 
 export const PluginArchitectureOverview: React.FC<PluginArchitectureOverviewProps> = ({
   snapshot,
-  allPlugins,
-  coreEntriesCount,
-  onSwitchRoot,
   onJumpToPluginTab,
 }) => {
   const stageRef = useRef<HTMLDivElement>(null);
@@ -99,10 +43,7 @@ export const PluginArchitectureOverview: React.FC<PluginArchitectureOverviewProp
   const [svgSize, setSvgSize] = useState({ width: 0, height: 0 });
   const [paths, setPaths] = useState<ComputedPath[]>([]);
   const [selection, setSelection] = useState<PluginNodeSelection | null>(null);
-
-  useEffect(() => {
-    setSelection(null);
-  }, [snapshot.pluginId]);
+  useEffect(() => setSelection(null), [snapshot.pluginId]);
 
   const registerNode = useCallback((id: string) => (el: HTMLElement | null) => {
     if (el) nodeRefs.current.set(id, el);
@@ -140,17 +81,14 @@ export const PluginArchitectureOverview: React.FC<PluginArchitectureOverviewProp
     return activeEntries.filter(e => !playbookIds.has(e.id) && !personalIds.has(e.id));
   }, [activeEntries, playbookEntries, personalEntries]);
 
-  const l4Actions = useMemo(() => getPluginL4Actions(snapshot), [snapshot]);
   const instructions = useMemo(
     () => (Array.isArray(snapshot.instructions) ? snapshot.instructions : []),
     [snapshot.instructions],
   );
 
-  const activeRootNodeId = `root-${snapshot.pluginId}`;
 
   const edges = useMemo(
     () => [
-      { id: "root-l1", from: activeRootNodeId, to: "p-l1" },
       { id: "l1-domain", from: "p-l1", to: "p-branch-domain" },
       { id: "l1-playbook", from: "p-l1", to: "p-branch-playbook" },
       { id: "l1-personal", from: "p-l1", to: "p-branch-personal" },
@@ -159,7 +97,7 @@ export const PluginArchitectureOverview: React.FC<PluginArchitectureOverviewProp
       { id: "personal-l3", from: "p-branch-personal", to: "p-l3" },
       ...l4Actions.map(a => ({ id: `l3-${a.id}`, from: "p-l3", to: `p-l4-${a.id}` })),
     ],
-    [activeRootNodeId, l4Actions],
+    [],
   );
 
   const recomputePaths = useCallback(() => {
@@ -188,7 +126,7 @@ export const PluginArchitectureOverview: React.FC<PluginArchitectureOverviewProp
 
   useLayoutEffect(() => {
     recomputePaths();
-  }, [recomputePaths, activeEntries.length, allPlugins.length, selection]);
+  }, [recomputePaths, activeEntries.length, selection]);
 
   useEffect(() => {
     const stage = stageRef.current;
@@ -239,7 +177,7 @@ export const PluginArchitectureOverview: React.FC<PluginArchitectureOverviewProp
       <div className="db-v-canvas">
         <div className="db-v-legend-bar">
           <span className="db-v-legend-title">
-            {snapshot.pluginTitle} · 独立四层指导全景（点击上方 Root 可切换主干或其他插件）
+            {snapshot.pluginTitle} · 独立四层指导全景
           </span>
           <div className="db-v-legend-items">
             <span className="db-v-legend-chip">哲学 {formatBytes(snapshot.philosophy || "")}</span>
@@ -261,46 +199,9 @@ export const PluginArchitectureOverview: React.FC<PluginArchitectureOverviewProp
             ))}
           </svg>
 
-          {/* Multi-Root Selector Layer BEFORE L1 */}
-          <section className="db-v-layer db-v-root-layer">
-            <div className="db-v-layer-tag">
-              ROOT · 独立指导根节点（主干与每个插件各拥一棵完整四层树，点击切换）
-            </div>
-            <div className="db-v-root-row">
-              <button
-                type="button"
-                ref={registerNode("root-core")}
-                className="db-v-root-card"
-                data-testid="graph-root-core"
-                onClick={() => onSwitchRoot("core")}
-              >
-                <span className="db-v-root-badge">主干 Root</span>
-                <strong>DashBear 主干</strong>
-                <span className="db-v-root-meta">{coreEntriesCount} 条主干指导</span>
-              </button>
-              {allPlugins.map(plug => {
-                const isCurrent = plug.pluginId === snapshot.pluginId;
-                return (
-                  <button
-                    key={plug.pluginId}
-                    type="button"
-                    ref={registerNode(`root-${plug.pluginId}`)}
-                    className={`db-v-root-card ${isCurrent ? "is-active-root" : ""}`}
-                    data-testid={`graph-root-${plug.pluginId}`}
-                    onClick={() => onSwitchRoot(plug.pluginId)}
-                  >
-                    <span className="db-v-root-badge is-plugin">插件 Root</span>
-                    <strong>{plug.pluginTitle}</strong>
-                    <span className="db-v-root-meta">{plug.entries.length} 条领域指导</span>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-
           {/* Plugin L1 */}
           <section className="db-v-layer">
-            <div className="db-v-layer-tag">L1 · 插件入口发现（AGENTS.md 插件联邦触发段）</div>
+            <div className="db-v-layer-tag">L1 · 专家工作入口与共享文件</div>
             <div className="db-v-layer-center">
               <button
                 type="button"
@@ -310,12 +211,14 @@ export const PluginArchitectureOverview: React.FC<PluginArchitectureOverviewProp
               >
                 <div className="db-v-source-head">
                   <strong>{snapshot.pluginTitle} · 独立启动入口</strong>
-                  <span className="db-g-badge is-plugin">命中领域必读</span>
+                  <div className="db-v-l1-badges">
+                    <span className="db-g-badge is-plugin">本域启动指导</span>
+                  </div>
                 </div>
                 <div className="db-v-source-desc">
-                  AI 涉及本插件领域时，按 <code>AGENTS.md</code> 联邦段先调用{" "}
+                  专家从本域入口读取{" "}
                   <code>{snapshot.bootstrapTool || `${snapshot.pluginId}_get_guidance(category="bootstrap")`}</code>
-                  ，独立小核与嵌入大 DashBear 共用同一份四层指导与本地覆写层。
+                  。点击核对共享 AGENTS.md，实际投递请查看根节点记录。
                 </div>
               </button>
             </div>
@@ -458,7 +361,7 @@ export const PluginArchitectureOverview: React.FC<PluginArchitectureOverviewProp
 
           {/* Plugin L4 */}
           <section className="db-v-layer">
-            <div className="db-v-layer-tag">L4 · 插件动作即时提示（工具与 CLI 回执）</div>
+            <div className="db-v-layer-tag">L4 · 插件动作即时提示</div>
             <div className="db-v-pulse-grid">
               {l4Actions.map(action => (
                 <button
@@ -489,19 +392,17 @@ export const PluginArchitectureOverview: React.FC<PluginArchitectureOverviewProp
       </div>
 
       {/* Right Detail Drawer */}
-      {selection && (
+      {selection?.kind === "l1-plugin" ? <L1Inspector onClose={() => setSelection(null)} /> : selection && (
         <aside className="db-v-drawer" data-testid="plugin-overview-drawer">
           <div className="db-v-drawer-head">
             <div className="db-v-drawer-title-col">
               <span className="db-v-drawer-layer">
-                {selection.kind === "l1-plugin" && "L1 · 插件入口发现"}
                 {selection.kind === "bootstrap" && "L2 · 插件独立 Bootstrap 哲学"}
                 {selection.kind === "entry" && `L2 · ${snapshot.pluginTitle} 指导条目`}
                 {selection.kind === "l3-instructions" && "L3 · 插件行为红线"}
                 {selection.kind === "l4-action" && "L4 · 插件动作即时提示"}
               </span>
               <h3>
-                {selection.kind === "l1-plugin" && `${snapshot.pluginTitle} 入口`}
                 {selection.kind === "bootstrap" && `${snapshot.pluginTitle} · 独立哲学`}
                 {selection.kind === "entry" && selection.entry.title}
                 {selection.kind === "l3-instructions" && "行为红线清单"}
@@ -514,24 +415,6 @@ export const PluginArchitectureOverview: React.FC<PluginArchitectureOverviewProp
           </div>
 
           <div className="db-v-drawer-body">
-            {selection.kind === "l1-plugin" && (
-              <div className="db-v-drawer-section">
-                <p>
-                  每个已挂载插件在课题 <code>AGENTS.md</code> 受管区块中自动渲染独立的触发场景、资产目录与启动命令{" "}
-                  <code>{snapshot.bootstrapTool}</code>，与主干四层彻底解耦。
-                </p>
-                <div className="db-v-drawer-actions">
-                  <button
-                    type="button"
-                    className="db-btn db-btn-primary"
-                    onClick={() => onJumpToPluginTab("usage", "__bootstrap__")}
-                  >
-                    编辑插件 Bootstrap 哲学
-                  </button>
-                </div>
-              </div>
-            )}
-
             {selection.kind === "bootstrap" && (
               <div className="db-v-drawer-section">
                 <div className="db-v-drawer-actions">

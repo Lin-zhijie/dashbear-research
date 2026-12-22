@@ -1,5 +1,5 @@
-import { Batch, CommentIcon, Flag, LeaderOverlay, useLeader, type LeaderState } from "../leader/Leader.js";
-import { canLead, composeMessage, parseAnnotations, identity, type Note } from "../leader/model.js";
+import { ReadingAnnotations, CommentIcon } from "../annotations/Annotations.js";
+import { parseAnnotations, type Note } from "../annotations/model.js";
 import { resolveDocumentPath } from "@dashbear/document-kit";
 import { topicImageUrl } from "./TopicMarkdown.js";
 import { FileButton, SessionFilePane } from "./SessionFiles.js";
@@ -9,6 +9,7 @@ import { moveSessionFiles, pruneSessionFiles, sessionFilesFor } from "./file-edi
 import { globalViewTitles } from "../types.js";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import BotWorkbench from "./sessions/Workbench.js";
 import { ToolIcon } from "./ToolIcon.js";
 import { BrandMark, BookOpenIcon, FileIcon, GridIcon, SearchIcon, ChevronDownIcon, ChevronRightIcon, CopyIcon, SettingsIcon, ShieldFileIcon, TerminalIcon, WrenchIcon } from "../icons.js";
 import { SessionMenu } from "./SessionMenu.js";
@@ -17,6 +18,7 @@ import { AgentAlert } from "./AgentAlert.js";
 import { messageIssue } from "./agent-issue.js";
 import {
   byTool,
+  identity,
   latestOpen,
   visitPage,
   pageIndex,
@@ -596,7 +598,7 @@ function useChatHistory(topic: string, id: string, screen: Screen | undefined,
 }
 
 function Chat({
-  topic, label, annotations, title, resume, opening,
+  topic, label, title, resume, opening,
   id,
   onScreen,
   terminal,
@@ -606,7 +608,6 @@ function Chat({
   label: string;
   resume: (target?: ModelTarget) => void;
   title: string;
-  annotations?: LeaderState;
   opening?: string | undefined;
   id: string;
   onScreen: (screen: Screen) => void;
@@ -617,7 +618,6 @@ function Chat({
     [error, setError] = useState(""),
     [sending, setSending] = useState(false);
   const key = draftKey(topic, id, label);
-  const attached = annotations?.notes.filter(n => n.included) ?? [];
   const [text, setText] = useState(drafts.get(key) || ""),
     [last, setLast] = useState("");
   const [rev, setRev] = useState(0);
@@ -674,7 +674,7 @@ function Chat({
       if (!document.hidden) {
         try {
           const s: Screen = await window.dashbear.desk("view", { topic, id });
-          if (s.label !== label) throw Error("会话已更换，请重新标记 Bear。");
+          if (s.label !== label) throw Error("会话已更换，请刷新传统终端列表后重新打开。");
           if (s.status === "working") delay = 650;
           if (alive) {
             setScreen(s);
@@ -724,14 +724,7 @@ function Chat({
     finally { setPermissionBusy(""); }
   }
   async function send(index?: number, decision?: ToolDecision, confirmed = false) {
-    if (sending || permissionBusy || annotations?.pending || annotations?.editor) return;
-    const batch = index == null && !decision ? attached : [];
-    const payload = composeMessage(text, batch);
-    if (batch.length && payload.length > 12000) {
-      setLast("合并消息共 " + payload.length + " 个字符，超过 CLI 单条 12000 字符限制。请展开批注分批勾选，或缩短选文。");
-      return;
-    }
-    let locked = false;
+    if (sending || permissionBusy) return;
     setSending(true);
     setLast("");
     try {
@@ -742,15 +735,7 @@ function Chat({
         setRev((v) => v + 1);
         return;
       }
-      if (batch.length && annotations) {
-        annotations.shelf.start();
-        locked = true;
-      }
-      await window.dashbear.desk("send", { topic, id, label, text: index == null ? payload : "", index, confirmed, stamp: screen?.stamp });
-      if (locked) {
-        annotations!.shelf.finish(batch);
-        locked = false;
-      }
+      await window.dashbear.desk("send", { topic, id, label, text: index == null ? text : "", index, confirmed, stamp: screen?.stamp });
       const updating = screen?.startup?.kind === "update" && index === 0;
       if (updating) attempted.current = "";
       if (index == null) {
@@ -769,7 +754,7 @@ function Chat({
             startup: undefined,
             rate: undefined,
             dialog: undefined,
-            messages: index == null ? [...s.messages, { role: "user", text: payload }] : s.messages,
+            messages: index == null ? [...s.messages, { role: "user", text }] : s.messages,
           },
       );
       setRev((v) => v + 1);
@@ -777,11 +762,10 @@ function Chat({
     } catch (e) {
       setLast(message(e));
     } finally {
-      if (locked) annotations!.shelf.finish([]);
       setSending(false);
     }
   }
-  const canSend = !!screen?.ready && !screen.blocked && (!!text.trim() || !!attached.length) && !sending && !permissionBusy && !annotations?.pending && !annotations?.editor;
+  const canSend = !!screen?.ready && !screen.blocked && !!text.trim() && !sending && !permissionBusy;
   const canChange = screen?.ready && !screen.blocked && !sending;
   const emptyChat = screen?.ready && !screen.blocked && !prefix?.length && !screen.messages.length;
   const issue = !screen?.blocked && messageIssue(screen?.messages.at(-1));
@@ -884,7 +868,6 @@ function Chat({
         </div>
       </div>
       {last && <p role="alert">{last}</p>}
-      {annotations && <Batch state={annotations} />}
       <div className="wb-composer">
         {showJump && (
           <button className="wb-jump" aria-label="回到最新消息" title="回到最新消息" onClick={jumpToLatest}>
@@ -920,7 +903,7 @@ function Chat({
                   ? "请在上方选择回答"
                   : screen?.blocked
                     ? "请在终端完成当前交互"
-                    : attached.length ? "补充要求（可选）" : "输入消息"
+                    : "输入消息"
           }
           onChange={(e) => {
             setText(e.target.value);
@@ -988,12 +971,12 @@ function Chat({
             choose={index => void send(index)} pending={sending}/> :
             screen && <SessionModels topic={topic} kind={screen.kind} model={screen.model}
             provider={screen.provider} effort={screen.effort}
-            disabled={!canChange || !!permissionBusy || !!annotations?.pending}
+            disabled={!canChange || !!permissionBusy}
             native={() => void nativeModels()} select={target => resume(target)} />}
           <button
             className="wb-send"
             aria-label="发送消息"
-            title={attached.length ? "发送消息及 " + attached.length + " 条批注 (Enter)" : "发送消息 (Enter)"}
+            title="发送消息 (Enter)"
             disabled={!canSend}
             onClick={() => void send()}
           >
@@ -1017,10 +1000,14 @@ function Chat({
   );
 }
 type SessionProps = {
+  chatJump?: { sessionId: string };
+  syncPending: (rows: import("../chat-types.js").ChatSession[]) => void;
+  openRun:(id:string)=>void;
   configure: (agent: string) => void;
   topic: TopicRecord;
   active: boolean;
   stage: HTMLDivElement | null;
+  sidebarCollapsed: boolean;
   source: string;
   jump: (note: Note) => void;
   refreshToken: number;
@@ -1030,22 +1017,23 @@ type SessionProps = {
 
 export default function Sessions({
   topic,
-  active,
-  stage, source, jump,
+  active: moduleActive,
+  stage, sidebarCollapsed, source, jump, openRun, chatJump, syncPending,
   refreshToken,
-  activate,
+  activate: openModule,
   notify,
   configure,
 }: SessionProps) {
+  const [legacy, setLegacy] = useState(false);
+  const [openHomeRequest, requestHome] = useState(0);
+  React.useLayoutEffect(() => { if (chatJump) setLegacy(false); }, [chatJump]);
+  const active = moduleActive && legacy;
+  function activate() { setLegacy(true); openModule(); }
   const storageKey = "dashbear.sessionPages." + topic.id;
   const [rows, setRows] = useState<Page[]>(() => readPages(localStorage.getItem(storageKey)));
   const pages = useRef(rows);
   const [id, setId] = useState(selected.get(topic.id) || "");
   const current = rows.find((p) => p.id === id && !p.archived);
-  const state = useLeader(topic.id, rows, active, active && current ? current.title : source, jump);
-  const {leader, shown} = state;
-  const leaderRef = useRef(leader);
-  leaderRef.current = leader;
   const [tools, setTools] = useState<Tool[]>([]);
   const [manage, setManage] = useState("");
   const missingRuntime = tools.find((t) => t.id === "herdr" && !t.selected);
@@ -1130,17 +1118,16 @@ export default function Sessions({
       notify("无法保存会话名称和归档信息，重启后可能丢失。", true);
     }
   }
-  // Track foreground visits by identity, independently of Herdr ordering,
-  // title refreshes and status polling. Never reorder the routing array.
-  const visiting = loaded ? active ? current : shown ? leader : undefined : undefined;
+  // Title refreshes and status polling do not count as foreground visits.
+  const visiting = loaded && active ? current : undefined;
   useEffect(() => {
     if (!visiting) return;
     const next = visitPage(pages.current, visiting.id, visiting.label);
     if (next !== pages.current) {
-      reveal.current = active;
+      reveal.current = true;
       save(next);
     }
-  }, [topic.id, visiting?.id, visiting?.label, active]);
+  }, [topic.id, visiting?.id, visiting?.label]);
 
   function pick(page?: Page) {
     const next = page?.id ?? "";
@@ -1162,7 +1149,6 @@ export default function Sessions({
       drafts.delete(key);
     }
     moveSessionFiles(topic.id, identity(before), identity(after));
-    if (leaderRef.current && identity(leaderRef.current) === identity(before)) state.choose(after);
   }
   // Repair pre-upgrade failed forks only after the list is interactive.
   // Matching titles alone never prove ancestry. An explicit restore wins.
@@ -1217,15 +1203,15 @@ export default function Sessions({
       if (ticket === seq.current) setLoading(false);
     }
   }
-  // Opening chat validates the cached index; the collapsed bubble never polls.
+  // Opening the terminal validates the cached index.
   useEffect(() => {
     let timer: number | undefined;
-    if (active || shown) void load();
+    if (active) void load();
     else {
       setLoading(false);
       // Refresh cached sidebar names once, off the topic's critical path.
       // A hidden or disconnected CLI must not erase the local index.
-      if (!loaded && pages.current.some(p => !p.archived && !p.localTitle)) {
+      if (legacy && !loaded && pages.current.some(p => !p.archived && !p.localTitle)) {
         const ticket = ++seq.current;
         timer = window.setTimeout(async () => {
           if (ticket !== seq.current || document.hidden) return;
@@ -1246,7 +1232,7 @@ export default function Sessions({
       window.clearTimeout(timer);
       seq.current++;
     };
-  }, [active, shown, refreshToken]);
+  }, [active, refreshToken, legacy]);
 
   useEffect(() => {
     if (!active || manage) return;
@@ -1329,7 +1315,7 @@ export default function Sessions({
     reveal.current = true;
     save(next);
     setLoaded(true);
-    if (!active && !shown) activate();
+    if (!active) activate();
     pick(after);
     if (!result.ready && result.note && !result.note.includes("agent_not_ready")) setMode("terminal");
   }
@@ -1412,10 +1398,6 @@ export default function Sessions({
           {active && !page.archived && ["working","blocked","installing","starting","failed"].includes(page.status) &&
             <small data-state={page.status}>{status[page.status]}</small>}
         </button>
-        {canLead(page) && <button className="db-icon-btn ld-flag"
-          aria-label={page.title + (leader === page ? "，已标记为 Bear" : "，标记为 Bear")} aria-pressed={leader === page}
-          title={leader === page ? "已标记为 Bear" : "标记为 Bear"} disabled={busy || state.pending}
-          onClick={() => state.choose(page)}><Flag filled={leader === page}/></button>}
         <button
           className="db-icon-btn wb-more"
           aria-label={page.title + " 的更多操作"}
@@ -1433,31 +1415,29 @@ export default function Sessions({
   const archiveOpen = menu?.archive && !target;
   return (
     <ActivityTopic.Provider value={topic}>
-      <LeaderOverlay state={state} active={active} topicName={topic.title}
-        status={leader ? status[leader.status] || toolName(leader.kind) : ""}
-        saved={() => { if (leader !== current || mode !== "chat") notify("已保存到本课题的待发批注。"); }}
-        visit={() => { state.show(false); if (leader) pick(leader); if (!active) activate(); }}>
-        {leader && (notice || missingRuntime ? <div className="ld-empty">
-          {notice || "未检测到 Herdr，请进入会话检查运行环境。"}
-          <button className="db-btn" onClick={() => void load()}>重新连接</button>
-        </div> : !loaded ? <div className="ld-empty">正在连接会话…</div> : <Chat opening={opening(leader)} key={identity(leader)} title={leader.title} topic={topic.id} id={leader.id} label={leader.label}
-          resume={target => setResuming({ page: leader, target })} annotations={state} onScreen={updateStatus}
-          terminal={(guided) => { state.show(false); pick(leader); setMode(guided ? "guided" : "terminal"); activate(); }}
-          configure={() => configure(leader.kind)} />)}
-      </LeaderOverlay>
-      <div className="wb wb-nav">
+      <ReadingAnnotations
+        topic={topic.id} active={moduleActive} source={active && current ? current.title : source}
+        jump={jump} openBot={() => requestHome(n => n + 1)} notify={notify}
+      >
+        <BotWorkbench
+          openHomeRequest={openHomeRequest}
+          topic={topic} stage={stage} sidebarCollapsed={sidebarCollapsed} active={moduleActive} legacy={legacy}
+          openRun={openRun} target={chatJump} syncPending={syncPending} notify={notify}
+          activate={() => { setLegacy(false); if (!moduleActive) openModule(); }}
+          terminal={() => setLegacy(true)}
+        />
+      </ReadingAnnotations>
+      {legacy && <div className="wb wb-nav">
         <div className="wb-nav-head">
           <button
             type="button"
             className={"db-nav-item" + (active && !current ? " is-active" : "")}
-            data-nav-module="sessions"
-            onClick={() => (active ? void load() : activate())}
+            data-terminal-nav
+            onClick={() => active ? void load() : openModule()}
           >
             <span className="db-nav-item-left">
-              <span className="db-nav-icon">
-                <TerminalIcon size={15} />
-              </span>
-              会话
+              <span className="db-nav-icon"><TerminalIcon size={15} /></span>
+              <span className="db-nav-item-label">传统终端</span>
             </span>
           </button>
           {archived.length > 0 && (
@@ -1492,7 +1472,7 @@ export default function Sessions({
         {launch && (!active || !current || !opening(current)) &&
           <div className="wb-launch" role="status"><ToolIcon kind={launch.kind} />正在启动 {toolName(launch.kind)}…</div>}
         {groups(rows.filter(p => !p.archived))}
-      </div>
+      </div>}
       {menu && (
         <SessionMenu key={archiveOpen ? "archive" : "actions"} anchor={menu.anchor} close={dismiss}
           variant={archiveOpen ? "archive" : undefined}>
@@ -1651,7 +1631,6 @@ export default function Sessions({
                   resume={target => setResuming({page: current, target})}
                   label={current.label}
                   title={current.title}
-                  annotations={leader === current ? state : undefined}
                   id={id}
                   onScreen={updateStatus}
                   topic={topic.id}

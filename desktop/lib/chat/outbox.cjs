@@ -1,0 +1,214 @@
+// 用户明确授权的待发项属于会话，不依赖页面是否挂载。队首出队必须和用户行在同一事务。
+const { randomUUID, createHash } = require("node:crypto");
+const { emptyDraft } = require("./journal.cjs");
+const { timeout } = require("./transport.cjs");
+const digest = (v) => createHash("sha256").update(JSON.stringify(v)).digest("hex");
+function validate(text, ids) {
+  if (typeof text !== "string" || (!text.trim() && !ids.length) || text.length > 1000000)
+    throw Error("请检查待发内容");
+  if (/^\s*\//.test(text)) throw Error("命令请直接在输入框执行，不能排队或插话");
+}
+function clearMatching(s, item) {
+  const draft = s.draft;
+  if (
+    !draft.clientOperationId &&
+    !draft.notes?.length &&
+    draft.text === item.text &&
+    JSON.stringify(draft.quote) === JSON.stringify(item.quote) &&
+    JSON.stringify(draft.attachmentIds) === JSON.stringify(item.attachmentIds)
+  )
+    s.draft = emptyDraft();
+}
+function hold(s, reason) {
+  if (s.outbox?.items.length) s.outbox.paused = reason;
+}
+function take(s, id) {
+  const box = s.outbox;
+  const index = box.items.findIndex((item) => item.clientOperationId === id);
+  if (index < 0) throw Error("待发项已变化");
+  box.items.splice(index, 1);
+  box.version = randomUUID();
+  if (!box.items.length) delete s.outbox;
+}
+function change(host, s, d, quote) {
+  const j = host.j;
+  const hash = digest([
+    "outbox",
+    d.action,
+    d.id,
+    d.to,
+    d.text,
+    d.attachmentIds,
+    d.quote,
+    d.version,
+    d.turnId,
+  ]);
+  const prior = j.operation(s, d.clientOperationId, hash);
+  if (prior) return prior;
+  const result = j.transaction(() => {
+    const box = (s.outbox ??= { version: 0, items: [], paused: "" });
+    const list = box.items;
+    if (d.version !== box.version) throw Error("队列已变化，请重新核对");
+    const index = list.findIndex((item) => item.clientOperationId === d.id);
+    const item = list[index];
+    if (!item && !["add", "clear", "pause", "resume", "once"].includes(d.action))
+      throw Error("待发项已撤回或投递");
+    if (s.deliveryOp && s.status === "idle") throw Error("请先处理尚未投递的原消息");
+    let id;
+    switch (d.action) {
+      case "add": {
+        if (s.turnId !== d.turnId || s.status === "idle") throw Error("当前轮已结束，请重新确认发送");
+        if (list.length >= 20) throw Error("最多 20 条待发消息");
+        const attachmentIds = d.attachmentIds || [];
+        validate(d.text, attachmentIds);
+        j.attachments(s, attachmentIds);
+        const attachments = attachmentIds.map((fid) => j.file(s, fid, "claim"));
+        id = randomUUID();
+        const next = {
+          text: d.text,
+          attachmentIds,
+          attachments,
+          quote: quote(j, s, d.quote),
+          clientOperationId: id,
+        };
+        list.push(next);
+        clearMatching(s, next);
+        break;
+      }
+      case "move":
+        if (!Number.isInteger(d.to) || d.to < 0 || d.to >= list.length) throw Error("目标位置无效");
+        list.splice(index, 1);
+        list.splice(d.to, 0, item);
+        break;
+      case "edit":
+        validate(d.text, item.attachmentIds);
+        item.text = d.text;
+        break;
+      case "remove":
+        list.splice(index, 1);
+        break;
+      case "clear":
+        list.length = 0;
+        break;
+      case "pause":
+        box.paused = "已暂停";
+        break;
+      case "once":
+      case "resume":
+        if (!list.length) throw Error("没有待发项");
+        if (d.action === "once" && s.status !== "idle") throw Error("请等待当前轮完成");
+        box.paused = "";
+        box.once = d.action === "once";
+        break;
+      default:
+        throw Error("未知队列操作");
+    }
+    box.version = randomUUID();
+    if (!list.length) delete s.outbox;
+    const receipt = { sessionId: s.sessionId, queuedId: id };
+    j.operation(s, d.clientOperationId, hash, receipt);
+    j.update(s);
+    return receipt;
+  });
+  if (["resume", "once"].includes(d.action)) host.advance(s);
+  return result;
+}
+// 只有宿主能调度。重复的完成通知在进入会话锁后再次检查状态。
+async function advance(host, s, bot) {
+  const box = s.outbox;
+  if (!box?.items.length || box.paused || s.status !== "idle" || s.archived || s.deliveryOp) return;
+  const [head] = box.items;
+  const version = box.version;
+  let checking = 0;
+  try {
+    // 原始索引和入队时保存的摘要必须相符。保留附件序号，避免把文件名或路径写进错误。
+    for (const [i, id] of head.attachmentIds.entries()) {
+      checking = i + 1;
+      host.j.file(s, id, "read", head.attachments[i]?.sha256 ?? null);
+    }
+    checking = 0;
+    await host.send(s, head, bot, true);
+  } catch (error) {
+    // 事务可能已取走队首，或准备期间队列已改变。此时由原行的回执或新状态负责。
+    const current = s.outbox;
+    const item = current?.items[0];
+    if (!item || current.version !== version || item.clientOperationId !== head.clientOperationId) return;
+    const issue = error?.attachmentIssue;
+    item.failure = checking
+      ? {
+          attachment: checking,
+          reason: ["missing", "changed", "unverified"].includes(issue) ? issue : "unavailable",
+        }
+      : { reason: "prepare" };
+    current.paused ||= "已暂停";
+    current.version = randomUUID();
+    host.j.update(s);
+  }
+}
+// 与普通轮次分开登记，绝不改写主轮回执。进入调用区间后失败不降级为下一轮。
+async function steer(host, s, d, quote) {
+  const j = host.j,
+    live = host.live.get(s.sessionId);
+  const queued = d.id ? s.outbox?.items.find((x) => x.clientOperationId === d.id) : undefined;
+  const hash = digest(["steer", d.turnId, d.id, d.text, d.quote, d.attachmentIds]);
+  const prev = j.operation(s, d.clientOperationId, hash);
+  if (prev) return prev;
+  if (d.id && (!queued || d.version !== s.outbox.version)) throw Error("队列已变化");
+  if (
+    !live?.active() ||
+    s.status !== "replying" ||
+    s.turnId !== d.turnId ||
+    !s.canSteer ||
+    !live.adapter.canSteer?.() ||
+    s.steerOp
+  )
+    throw Error("当前轮无法插话，未发送");
+  const item = queued || d,
+    ids = item.attachmentIds || [],
+    citation = quote(j, s, item.quote);
+  validate(item.text, ids);
+  const files = j.attachments(s, ids);
+  for (const id of ids) j.file(s, id, "read");
+  const body =
+    (citation ? "引用会话消息：\n> " + citation.text.replaceAll("\n", "\n> ") + "\n\n" : "") +
+    item.text +
+    files
+      .filter((f) => !f.image)
+      .map((f) => "\n本机附件 " + JSON.stringify(f.name) + " " + f.path)
+      .join("");
+  live.flush();
+  live.last = null;
+  j.transaction(() => {
+    if (queued) take(s, d.id);
+    else clearMatching(s, { ...d, attachmentIds: ids, quote: citation });
+    s.steerOp = d.clientOperationId;
+    const row = j.message(s, {
+      type: "user",
+      text: item.text,
+      attachments: ids.map((id) => j.file(s, id, "claim")),
+      quote: citation,
+      steer: true,
+      clientOperationId: d.clientOperationId,
+      delivery: "dispatching",
+    });
+    j.operation(s, d.clientOperationId, hash, {
+      sessionId: s.sessionId,
+      turnId: s.turnId,
+      messageId: row.id,
+      delivery: "dispatching",
+      steer: true,
+    });
+    j.update(s);
+  });
+  try {
+    await timeout(live.adapter.steer(body, files, d.clientOperationId), 8000);
+    if (s.steerOp === d.clientOperationId) return j.delivery(s, "dispatching", "completed", "steerOp");
+  } catch {
+    if (s.steerOp === d.clientOperationId) {
+      hold(s, "插话结果未知，请先核对");
+      return j.delivery(s, "dispatching", "unknown", "steerOp");
+    }
+  }
+  return j.receipt(s, d.clientOperationId);
+}
+module.exports = { change, advance, steer, hold, take };

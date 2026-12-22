@@ -1,0 +1,340 @@
+// 交互参考 Orca AgentLaunchSetupPanel 与 AgentLaunchSetupFooter。来源见 THIRD_PARTY_NOTICES.md。
+import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { ChatBridge, ChatOptions, ChatProvider, ChatSelection, ChatSession } from "../../chat-types.js";
+import { RefreshIcon, SearchIcon } from "../../icons.js";
+import { ToolIcon } from "../ToolIcon.js";
+import { providers, scopeOf } from "./logic.js";
+import { effortLabel, modelChoices, type Catalogs, type ModelChoice } from "./modelChoices.js";
+
+const chat = window.dashbear.chat;
+type Tools = Awaited<ReturnType<ChatBridge["listProviders"]>>;
+const names = Object.keys(providers) as ChatProvider[];
+// 检查可执行文件会启动 --version，复用短期结果。模型与凭据从不跨会话缓存。
+let detection: { expires: number; result: Promise<Tools> } | undefined;
+function detect(refresh: boolean) {
+  if (!detection || refresh || detection.expires < Date.now()) {
+    const result = chat.listProviders();
+    detection = { expires: Date.now() + 30000, result };
+    result.catch(() => {
+      if (detection?.result === result) detection = undefined;
+    });
+  }
+  return detection.result;
+}
+
+type Props = {
+  session: ChatSession;
+  options?: ChatOptions;
+  failed: boolean;
+  refresh: () => void;
+  configure: (selection: Partial<ChatSelection>, group?: string) => Promise<void>;
+  close: () => void;
+  focusEffort: boolean;
+};
+
+export function ModelPicker({ session: s, options, failed, refresh, configure, close, focusEffort }: Props) {
+  const [tools, setTools] = useState<Tools>();
+  const [detectionError, setDetectionError] = useState(false);
+  const [preview, show] = useState(s.provider);
+  const [other, setOther] = useState<Catalogs>({});
+  const [query, search] = useState("");
+  const [highlight, mark] = useState<string>();
+  const [limit, setLimit] = useState(100);
+  const input = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const calls = useRef(new Map<ChatProvider, number>());
+  const scan = useRef(0);
+  const listId = useId();
+  const searching = !!query.trim();
+  const available = useMemo(
+    () => [
+      s.provider,
+      ...(tools || []).filter((t) => t.available && t.provider !== s.provider).map((t) => t.provider),
+    ],
+    [s.provider, tools],
+  );
+  const visible = useMemo(() => (searching ? available : [preview]), [available, preview, searching]);
+  const catalogs = useMemo(() => ({ ...other, [s.provider]: options }), [other, options, s.provider]);
+  const rows = useMemo(
+    () => modelChoices(visible, catalogs, s, query),
+    [visible, catalogs, s.provider, s.profileId, s.model, query],
+  );
+  const selected = rows.findIndex((row) => row.current);
+  const position = highlight ? rows.findIndex((row) => row.key === highlight) : -1;
+  const cursor = position >= 0 ? position : searching ? 0 : Math.max(0, selected);
+  const active = rows[cursor];
+  const current = options?.models.find((m) => m.id === s.model && m.profileId === s.profileId);
+  const loading = visible.some((p) => !catalogs[p] && !(p === s.provider && failed)) || (searching && !tools);
+  const issue = visible.find((p) => catalogs[p]?.error || (p === s.provider && failed));
+
+  function scanTools(force = false) {
+    const n = ++scan.current;
+    setDetectionError(false);
+    void detect(force).then(
+      (result) => {
+        if (scan.current === n) setTools(result);
+      },
+      () => {
+        if (scan.current === n) {
+          setTools([]);
+          setDetectionError(true);
+        }
+      },
+    );
+  }
+  useEffect(() => {
+    scanTools();
+    return () => {
+      ++scan.current;
+      calls.current.clear();
+    };
+  }, []);
+
+  function load(p: ChatProvider, force = false) {
+    if (p === s.provider) {
+      if (force) refresh();
+      return;
+    }
+    const pending = calls.current;
+    if (!force && pending.has(p)) return;
+    const n = (pending.get(p) || 0) + 1;
+    pending.set(p, n);
+    void chat.getOptions({ ...scopeOf(s), provider: p, refresh: force }).then(
+      (result) => {
+        if (pending.get(p) === n && result.provider === p) setOther((prev) => ({ ...prev, [p]: result }));
+      },
+      () => {
+        if (pending.get(p) === n)
+          setOther((prev) => ({
+            ...prev,
+            [p]: { provider: p, models: [], permissions: [], commands: [], error: "读取模型失败" },
+          }));
+      },
+    );
+  }
+  // 只有主动预览和持续搜索才探测其他客户端。一个目录响应慢，不挡住其余结果。
+  useEffect(() => {
+    if (!searching) return load(preview);
+    const timer = setTimeout(() => visible.forEach((p) => load(p)), 180);
+    return () => clearTimeout(timer);
+  }, [visible, query]);
+
+  useLayoutEffect(() => {
+    const area = list.current;
+    if (area && active)
+      area.querySelector<HTMLElement>('[data-cursor="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [cursor, active?.key, query, preview]);
+  function reset(value: string) {
+    search(value);
+    mark(undefined);
+    setLimit(100);
+    if (list.current) list.current.scrollTop = 0;
+  }
+  function pick({ current, provider, model }: ModelChoice) {
+    if (current) return close();
+    void configure(
+      { provider, model: model?.id, profileId: model?.profileId, effort: undefined },
+      [providers[provider], model?.group].filter(Boolean).join(" · "),
+    );
+  }
+  const showEffort =
+    preview === s.provider && !!current?.efforts.some(Boolean) && (!searching || selected >= 0);
+  return (
+    <>
+      <div className="bc-search">
+        <SearchIcon />
+        <input
+          autoFocus
+          type="search"
+          role="combobox"
+          aria-expanded="true"
+          aria-autocomplete="list"
+          aria-controls={listId}
+          aria-activedescendant={active ? listId + "-" + cursor : undefined}
+          ref={input}
+          aria-label="搜索所有模型和智能体"
+          placeholder="搜索所有模型和智能体…"
+          value={query}
+          onChange={(e) => reset(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === "Enter" && active) {
+              e.preventDefault();
+              pick(active);
+            }
+            if ((e.key === "ArrowDown" || e.key === "ArrowUp") && rows.length) {
+              e.preventDefault();
+              const next = (cursor + (e.key === "ArrowDown" ? 1 : -1) + rows.length) % rows.length;
+              mark(rows[next]?.key);
+            }
+          }}
+        />
+        <button
+          aria-label="刷新模型"
+          title="刷新助手和模型"
+          onClick={() => {
+            scanTools(true);
+            visible.forEach((p) => load(p, true));
+            input.current?.focus();
+          }}
+        >
+          <RefreshIcon size={14} />
+        </button>
+      </div>
+      <div className="bc-picker-body">
+        <div className="bc-agents" role="group" aria-label="预览智能体">
+          {names.map((p) => {
+            const tool = tools?.find((t) => t.provider === p);
+            return (
+              <button
+                key={p}
+                aria-label={providers[p]}
+                aria-pressed={preview === p}
+                disabled={!available.includes(p)}
+                title={[
+                  providers[p],
+                  tool ? (tool.available ? tool.version : "未检测到") : tools ? "不可用" : "正在检测",
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+                onClick={() => {
+                  show(p);
+                  reset("");
+                  input.current?.focus();
+                }}
+              >
+                <ToolIcon kind={p} />
+              </button>
+            );
+          })}
+        </div>
+        <div
+          className="bc-model-list"
+          ref={list}
+          role="listbox"
+          aria-label="模型"
+          id={listId}
+          aria-busy={loading}
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            if (el.scrollTop + el.clientHeight > el.scrollHeight - 96 && rows.length > limit)
+              setLimit((n) => Math.min(rows.length, Math.max(n, cursor + 1) + 100));
+          }}
+        >
+          {rows.slice(0, Math.max(limit, cursor + 1)).map((row, i) => {
+            const { provider, model } = row;
+            const detail = [searching ? providers[provider] : "", model?.group].filter(Boolean).join(" · ");
+            return (
+              <button
+                key={row.key}
+                id={listId + "-" + i}
+                role="option"
+                aria-selected={row.current}
+                data-cursor={i === cursor}
+                tabIndex={-1}
+                title={[providers[provider], model?.group, model?.label, model?.id]
+                  .filter(Boolean)
+                  .join(" · ")}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => pick(row)}
+              >
+                <span>{model?.label || "默认模型"}</span>
+                {detail && <small>{detail}</small>}
+                {row.current && (
+                  <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none">
+                    <path
+                      d="m3 8 3.2 3.2L13 4.8"
+                      stroke="currentColor"
+                      strokeWidth="1.45"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                )}
+              </button>
+            );
+          })}
+          {loading && <p role="status">正在读取模型…</p>}
+          {!rows.length && !loading && <p>没有匹配的模型</p>}
+          {issue && (
+            <p role="alert">
+              {providers[issue]} · {catalogs[issue]?.error || "读取模型失败，请刷新"}
+            </p>
+          )}
+          {detectionError && <p role="alert">未能检测其他助手，请刷新重试</p>}
+        </div>
+      </div>
+      {showEffort && current && (
+        <Effort
+          key={s.model}
+          choices={current.efforts}
+          value={s.effort}
+          autoFocus={focusEffort}
+          apply={(effort) => void configure({ effort })}
+        />
+      )}
+      {!showEffort && focusEffort && !loading && (
+        <p>{s.model ? "此模型未声明可选强度" : "请先选择具体模型"}</p>
+      )}
+    </>
+  );
+}
+
+function Effort({
+  choices,
+  value,
+  autoFocus,
+  apply,
+}: {
+  choices: string[];
+  value?: string | undefined;
+  autoFocus: boolean;
+  apply: (effort?: string) => void;
+}) {
+  const levels = ["", ...new Set(choices.filter(Boolean))];
+  const initial = Math.max(0, levels.indexOf(value || ""));
+  const [at, change] = useState(initial);
+  const dragging = useRef(false);
+  const label = effortLabel(levels[at]);
+  const percent = (at * 100) / (levels.length - 1) + "%";
+  function commit(index: number) {
+    if (index !== initial) apply(levels[index] || undefined);
+  }
+  return (
+    <div className="bc-effort">
+      <span>推理强度</span>
+      <div className="bc-stops" style={{ "--progress": percent } as React.CSSProperties}>
+        {levels.map((level, i) => (
+          <i key={level} style={{ left: (i * 100) / (levels.length - 1) + "%" }} />
+        ))}
+        <input
+          type="range"
+          autoFocus={autoFocus}
+          aria-label="推理强度"
+          aria-valuetext={label}
+          min={0}
+          max={levels.length - 1}
+          step={1}
+          value={at}
+          onPointerDown={(e) => {
+            dragging.current = true;
+            if (e.isTrusted) e.currentTarget.setPointerCapture(e.pointerId);
+          }}
+          onPointerUp={(e) => {
+            dragging.current = false;
+            commit(e.currentTarget.valueAsNumber);
+          }}
+          onPointerCancel={() => {
+            dragging.current = false;
+            change(initial);
+          }}
+          onChange={(e) => {
+            change(e.currentTarget.valueAsNumber);
+            if (!dragging.current) commit(e.currentTarget.valueAsNumber);
+          }}
+        />
+      </div>
+      <strong>{label}</strong>
+    </div>
+  );
+}

@@ -32,7 +32,7 @@ interface Props {
 const QUEUES: Array<{ id: string; label: string; hint?: string }> = [
   { id: "active", label: "活跃" },
   { id: "unlanded", label: "未落地" },
-  { id: "suspended", label: "挂起", hint: "长期未推进的活跃任务会被自动标记为挂起，随时可继续推进或归档。" },
+  { id: "suspended", label: "挂起", hint: "长期未推进的未落地任务会自动挂起，随时可继续推进或归档。" },
   { id: "archived", label: "已归档" },
   { id: "unregistered", label: "未登记目录" },
 ];
@@ -211,6 +211,8 @@ export const TasksView: React.FC<Props> = ({
   const [loadingMore, setLoadingMore] = useState(false);
   const [tabLoading, setTabLoading] = useState(false);
   const [revision, setRevision] = useState(0);
+  const [queueRevision, setQueueRevision] = useState(0);
+  const [savingKeepOpen, setSavingKeepOpen] = useState<string | null>(null);
 
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [detail, setDetail] = useState<any>(null);
@@ -375,7 +377,7 @@ export const TasksView: React.FC<Props> = ({
       if (seq === reqSeqRef.current) setLoading(false);
     });
     return () => { ++reqSeqRef.current; };
-  }, [topic.id, key, refreshToken, revision, visible]);
+  }, [topic.id, key, refreshToken, revision, queue === "unregistered" ? 0 : queueRevision, visible]);
 
   const loadMore = async () => {
     if (!cursor || loadingMore) return;
@@ -448,7 +450,7 @@ export const TasksView: React.FC<Props> = ({
 
     let alive = true;
     setTabLoading(true);
-    void requests.current.read(JSON.stringify(["detail", id, listedPatchCount]), () => window.dashbear.getRun(id)).then(d => {
+    void requests.current.read(JSON.stringify(["detail", id, selectedVersion, listedPatchCount]), () => window.dashbear.getRun(id)).then(d => {
       if (!alive) return;
       bundle.detail = d;
       remember(runCacheRef.current, id, bundle, 24);
@@ -674,6 +676,45 @@ export const TasksView: React.FC<Props> = ({
       invalidateAndReload();
     } catch (error) {
       onToast(error instanceof Error ? error.message : String(error), true);
+    }
+  };
+
+  const handleToggleKeepOpen = async () => {
+    if (savingKeepOpen || !detail?.run) return;
+    const { id: runId, version: expectedVersion, keepOpen } = detail.run;
+    const seq = reqSeqRef.current;
+    setSavingKeepOpen(runId);
+    try {
+      const { receipt } = await window.dashbear.updateRun({
+        runId, expectedVersion, patch: { keepOpen: !keepOpen },
+      });
+      if (receipt?.runId !== runId || receipt.keepOpen !== !keepOpen || !Number.isInteger(receipt.version) || receipt.version <= expectedVersion) {
+        throw new Error("内核未确认常驻设置，请检查内核版本并刷新任务。");
+      }
+      // 只更新目标任务，队列归属和排序交给内核重新计算。保留当前页，避免慢回执重置新选择。
+      for (const [cacheKey, list] of queueCacheRef.current) {
+        const index = list.findIndex(run => run.id === runId);
+        if (index < 0 || list[index].version >= receipt.version) continue;
+        const updated = list.slice();
+        if (queue === "suspended") updated.splice(index, 1);
+        else updated[index] = { ...list[index], keepOpen: receipt.keepOpen, version: receipt.version };
+        queueCacheRef.current.set(cacheKey, updated);
+      }
+      if (queue === "suspended" && seq === reqSeqRef.current) {
+        setCheckedIds(previous => {
+          const next = new Set(previous);
+          next.delete(runId);
+          return next;
+        });
+      }
+      runCacheRef.current.delete(runId);
+      onToast(keepOpen ? "已取消常驻，从现在重新计时" : queue === "suspended" ? "已开启常驻并解除挂起" : "已开启常驻");
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : String(error), true);
+    } finally {
+      requests.current.clear();
+      setQueueRevision(value => value + 1);
+      setSavingKeepOpen(null);
     }
   };
 
@@ -1016,6 +1057,7 @@ export const TasksView: React.FC<Props> = ({
                     <span className="db-pill">{run.archiveCategory ?? run.runType}</span>
                   </div>
                   <div className="db-list-row-meta">
+                    {run.keepOpen && <span style={{ flexShrink: 0 }}>常驻</span>}
                     <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                       {run.relativeDirectory}
                     </span>
@@ -1060,6 +1102,21 @@ export const TasksView: React.FC<Props> = ({
                   >
                     {detail.run.favorite ? "★ 已收藏" : "☆ 收藏"}
                   </button>
+                  {!isArchivedRun && typeof detail.run.keepOpen === "boolean" && (
+                    <button
+                      type="button"
+                      className="db-btn db-btn-ghost sm"
+                      data-testid="detail-keep-open-toggle"
+                      aria-pressed={detail.run.keepOpen}
+                      disabled={savingKeepOpen !== null}
+                      title={detail.run.keepOpen
+                        ? "常驻期间仍可手动归档。取消后，自动挂起或归档将从现在重新计时。"
+                        : "开启常驻会解除挂起，此后不再自动挂起或自动归档，仍可手动归档。"}
+                      onClick={() => void handleToggleKeepOpen()}
+                    >
+                      {savingKeepOpen === detail.run.id ? "保存中…" : detail.run.keepOpen ? "✓ 已常驻" : "常驻"}
+                    </button>
+                  )}
                   <div className="db-seg">
                     <button type="button" className={detailTab === "files" ? "is-active" : ""}
                       data-task-detail-tab="files" onClick={() => openRunFile(docPath)}>

@@ -40,9 +40,7 @@ interface PlaybookLibraryViewProps {
   onResetEntry: (entryId: string) => Promise<void>;
   pluginSnapshots: PluginGuidanceSnapshot[];
   activeScope: "core" | "plugins";
-  onChangeScope: (scope: "core" | "plugins") => void;
   activePluginId: string;
-  onSelectPluginId: (id: string) => void;
   selectedPluginItem: string;
   onSelectPluginItem: (id: string) => void;
   onSavePluginEntry: (pluginId: string, payload: PluginGuidanceSavePayload) => Promise<void>;
@@ -69,9 +67,7 @@ export const PlaybookLibraryView: React.FC<PlaybookLibraryViewProps> = ({
   onResetEntry,
   pluginSnapshots,
   activeScope,
-  onChangeScope,
   activePluginId,
-  onSelectPluginId,
   selectedPluginItem,
   onSelectPluginItem,
   onSavePluginEntry,
@@ -341,23 +337,6 @@ export const PlaybookLibraryView: React.FC<PlaybookLibraryViewProps> = ({
         <div className="db-split db-g-workbench">
           <aside className="db-split-left db-g-sidebar db-g-playbook-sidebar">
             <div className="db-g-sidebar-top">
-              {pluginSnapshots.length > 1 && (
-                <select
-                  className="db-select"
-                  style={{ width: "100%" }}
-                  value={activePluginSnap?.pluginId ?? ""}
-                  onChange={e => {
-                    onSelectPluginId(e.target.value);
-                    setPluginNewDraft(null);
-                  }}
-                >
-                  {pluginSnapshots.map(s => (
-                    <option key={s.pluginId} value={s.pluginId}>
-                      {s.pluginTitle}（{s.entries.length} 条）
-                    </option>
-                  ))}
-                </select>
-              )}
 
               {activePluginSnap && (
                 <div className="db-seg db-g-scope-seg">

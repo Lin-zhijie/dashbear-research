@@ -1,0 +1,463 @@
+// 单写 SQLite 保存消息投影和递增序号。崩溃后只从投影重建，不重发任何写操作。
+const { DatabaseSync } = require("node:sqlite");
+const fs = require("node:fs"),
+  path = require("node:path"),
+  { randomUUID } = require("node:crypto");
+const { contentHash } = require("../../../shared/agent-attachments.cjs");
+const assignment = require("./assignment.cjs");
+const emptyDraft = () => ({ text: "", attachmentIds: [] });
+// 队列仅持久化可公开的分类。文件系统错误可能包含本机路径，不能直接展示。
+function attachmentError(issue, message) {
+  return Object.assign(Error(message), { attachmentIssue: issue });
+}
+class Journal {
+  constructor(dir, publish) {
+    this.publish = publish;
+    this.files = path.join(dir, "attachments");
+    fs.mkdirSync(this.files, { recursive: true, mode: 0o700 });
+    const db = (this.db = new DatabaseSync(path.join(dir, "sessions.sqlite")));
+    if (db.prepare("PRAGMA user_version").get().user_version > 1)
+      throw Error("聊天数据库来自较新版本，保留原文件");
+    db.exec(`PRAGMA journal_mode=WAL;
+      CREATE TABLE IF NOT EXISTS bots(topic TEXT PRIMARY KEY,data TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY,topic TEXT NOT NULL,data TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS by_topic ON sessions(topic);
+      CREATE TABLE IF NOT EXISTS messages(session TEXT,id TEXT PRIMARY KEY,data TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS history ON messages(session);
+      CREATE TABLE IF NOT EXISTS operations(session TEXT,op TEXT,hash TEXT,result TEXT,PRIMARY KEY(session,op));
+      CREATE TABLE IF NOT EXISTS files(session TEXT,id TEXT PRIMARY KEY,data TEXT,claimed INTEGER);
+      CREATE TABLE IF NOT EXISTS child_events(seq INTEGER PRIMARY KEY,session TEXT NOT NULL,card TEXT NOT NULL,data TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS by_child ON child_events(session,card,seq);
+      PRAGMA user_version=1;`);
+    db.function("chat_lower", (text) => String(text ?? "").toLowerCase());
+    this.cache = new Map();
+    this.icons = new Map();
+    // 原连接无法证明仍在等待，旧请求一律过期。草稿和已提交消息保留。
+    for (const row of db
+      .prepare(
+        "SELECT data FROM sessions WHERE json_extract(data,'$.status')!='idle' OR json_extract(data,'$.outbox') IS NOT NULL",
+      )
+      .all()) {
+      const s = JSON.parse(row.data);
+      this.cache.set(s.sessionId, s);
+      this.transaction(() => {
+        if (s.outbox) s.outbox.paused = "桌面已重启，确认后继续";
+        if (s.status === "idle") {
+          this.update(s);
+          return;
+        }
+        this.expire(s);
+        const stored = this.interrupt(s);
+        s.status = "idle";
+        s.pendingCount = 0;
+        s.unread++;
+        if (!stored)
+          this.message(s, {
+            type: "notice",
+            recovery: "restart",
+            text: "连接中断，未决请求已失效。请核对原消息，系统未自动重发。",
+          });
+        this.update(s);
+      });
+    }
+  }
+  transaction(fn) {
+    if (this.frames) return fn();
+    this.db.exec("BEGIN IMMEDIATE");
+    // 原子提交后才向窗口发布。回滚时恢复被引用的同一会话对象。
+    this.frames = [];
+    let r;
+    try {
+      r = fn();
+      this.db.exec("COMMIT");
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      this.frames = null;
+      for (const [id, s] of this.cache) {
+        const row = this.db.prepare("SELECT data FROM sessions WHERE id=?").get(id);
+        if (!row) this.cache.delete(id);
+        else {
+          for (const key of Object.keys(s)) delete s[key];
+          Object.assign(s, JSON.parse(row.data));
+        }
+      }
+      throw e;
+    }
+    const frames = this.frames;
+    this.frames = null;
+    for (const frame of frames) this.publish(frame);
+    return r;
+  }
+  session(scope) {
+    const { sessionId, topicId } = scope;
+    let s = this.cache.get(sessionId);
+    if (!s) {
+      const row = this.db.prepare("SELECT data FROM sessions WHERE id=? AND topic=?").get(sessionId, topicId);
+      if (!row) throw Error("会话不属于当前课题");
+      s = JSON.parse(row.data);
+      this.cache.set(sessionId, s);
+    }
+    if (s.topicId !== topicId) throw Error("课题不匹配");
+    return s;
+  }
+  public(s) {
+    const { outbox, steerOp, cwd, draft, usage, turnId, seed, checkpoint, nativeFork, boundRun,
+      libraryPrepared, inputsPrepared, libraryMode, libraryFolder, iconKey, roleSource, ...session } = s;
+    const roleId = s.role === "home" ? "core" : s.roleId || "general";
+    const current = this.roleDirectory?.get(roleId);
+    if (s.role === "subchat") Object.assign(session, assignment.project(s), {
+      residentDir: current?.workspaceDir ?? s.residentDir,
+    });
+    if (current && s.role!=="worker") {
+      session.roleId=roleId;
+      session.roleName=current.name;
+      session.roleIcon=current.icon;
+    } else if (iconKey) {
+      if (!this.icons.has(iconKey)) {
+        if (this.icons.size >= 64) this.icons.delete(this.icons.keys().next().value);
+        this.icons.set(iconKey,this.db.prepare("SELECT uri FROM role_icons WHERE id=?").get(iconKey)?.uri);
+      }
+      session.roleIcon=this.icons.get(iconKey);
+    }
+    // 活跃轮可能已有数百条工具记录，停止生成不能依赖本页仍有首条用户消息。
+    if (s.status !== "idle") session.activeTurnId = turnId;
+    return { ...session, queuedCount: outbox?.items.length || 0 };
+  }
+  save(s) {
+    this.db
+      .prepare("INSERT OR REPLACE INTO sessions VALUES(?,?,?)")
+      .run(s.sessionId, s.topicId, JSON.stringify(s));
+  }
+  bot(topicId, cwd) {
+    const row = this.db.prepare("SELECT data FROM bots WHERE topic=?").get(topicId);
+    if (row) {
+      const bot = JSON.parse(row.data);
+      if (cwd && this.session({ topicId, sessionId: bot.homeChatId }).cwd !== cwd)
+        throw Error("课题目录已变更，请核对原会话");
+      return bot;
+    }
+    if (!cwd) throw Error("请先打开课题聊天");
+    return this.transaction(() => {
+      const home = this.create(topicId, cwd, "主聊天", { provider: "codex" }, "home");
+      const b = {
+        topicId,
+        provider: "codex",
+        title: "课题 Bot",
+        homeChatId: home.sessionId,
+        selectedSessionId: home.sessionId,
+      };
+      this.saveBot(b);
+      return b;
+    });
+  }
+  saveBot(bot) {
+    this.db.prepare("INSERT OR REPLACE INTO bots VALUES(?,?)").run(bot.topicId, JSON.stringify(bot));
+  }
+  create(topicId, cwd, title, selection, role = "subchat") {
+    const s = {
+      topicId,
+      cwd,
+      title,
+      sessionId: randomUUID(),
+      role,
+      ...selection,
+      status: "idle",
+      preview: "",
+      unread: 0,
+      updatedAt: Date.now(),
+      seq: 0,
+      generation: 0,
+      archived: false,
+      draft: emptyDraft(),
+      usage: null,
+    };
+    this.save(s);
+    this.cache.set(s.sessionId, s);
+    return s;
+  }
+  list(topicId, cwd) {
+    const bot = this.bot(topicId, cwd);
+    const sessions = this.db
+      .prepare("SELECT data FROM sessions WHERE topic=?")
+      .all(topicId)
+      .map((row) => this.public(JSON.parse(row.data)))
+      .sort((a, b) => Number(b.role === "home") - Number(a.role === "home") || b.updatedAt - a.updatedAt);
+    return { bot, sessions };
+  }
+  messages(s) {
+    return this.db
+      .prepare("SELECT data FROM messages WHERE session=? ORDER BY rowid")
+      .all(s.sessionId)
+      .map((r) => JSON.parse(r.data));
+  }
+  viewDraft(s) {
+    return s.outbox ? { ...s.draft, outbox: s.outbox } : s.draft;
+  }
+  // 外部游标只用消息 ID。rowid 只在同一次同步读取中使用，避免重开后依赖物理行号。
+  history(s, { before, after, around } = {}) {
+    const id = s.sessionId,
+      cursor = before || after || around;
+    let key = 0;
+    if (cursor) {
+      const row =
+        this.db.prepare("SELECT rowid FROM messages WHERE session=? AND id=?").get(id, cursor) ||
+        (around &&
+          this.db
+            .prepare(
+              "SELECT rowid FROM messages WHERE session=? AND json_extract(data,'$.request.requestId')=?",
+            )
+            .get(id, cursor));
+      if (!row) throw Error("在本会话中找不到目标消息");
+      key = row.rowid;
+    }
+    // history(session) 的隐含第二键是 rowid。每侧只多探一条，返回值不含探测行。
+    const read = (op, order, count) =>
+      this.db
+        .prepare(
+          `SELECT data FROM messages WHERE session=? ${op ? "AND rowid " + op + " ?" : ""} ORDER BY rowid ${order} LIMIT ?`,
+        )
+        .all(id, ...(op ? [key] : []), count + 1);
+    const n = around ? 60 : 120;
+    const left = after ? [] : read(cursor ? "<" : "", "DESC", n);
+    const right = around || after ? read(around ? ">=" : ">", "ASC", n) : [];
+    return {
+      seq: s.seq,
+      earlier: !!after || left.length > n,
+      later: !!before || right.length > n,
+      messages: left
+        .slice(0, n)
+        .reverse()
+        .concat(right.slice(0, n))
+        .map((r) => JSON.parse(r.data)),
+    };
+  }
+  find(s, query) {
+    if (typeof query !== "string" || !query || query.length > 1000) throw Error("请输入 1 至 1000 字符");
+    // 查找只回传标识，避免把全部正文送往渲染进程。
+    return this.db
+      .prepare(
+        `SELECT id FROM messages WHERE session=? AND
+      json_extract(data,'$.type') IN ('user','assistant','agent') AND
+      instr(chat_lower(json_extract(data,'$.text')),?)>0 ORDER BY rowid`,
+      )
+      .all(s.sessionId, query.toLowerCase())
+      .map((row) => row.id);
+  }
+  snapshot(s) {
+    // 仅在重新打开时补齐草稿附件的展示信息，不把二进制数据放入事件流。
+    const files = s.draft.attachmentIds.flatMap((id) => {
+      const row = this.db.prepare("SELECT data FROM files WHERE session=? AND id=?").get(s.sessionId, id);
+      return row ? [JSON.parse(row.data)] : [];
+    });
+    const draft = files.length ? { ...this.viewDraft(s), files } : this.viewDraft(s);
+    return {
+      session: this.public(s),
+      usage: s.usage,
+      draft,
+      ...this.history(s),
+      pendingAnchor: s.pendingCount
+        ? this.db
+            .prepare(
+              "SELECT json_extract(data,'$.request.requestId') AS id FROM messages WHERE session=? AND json_extract(data,'$.request.state')='pending' LIMIT 1",
+            )
+            .get(s.sessionId)?.id
+        : undefined,
+    };
+  }
+  frame(s, data) {
+    const frame = structuredClone({ topicId: s.topicId, sessionId: s.sessionId, seq: s.seq, ...data });
+    if (this.frames) this.frames.push(frame);
+    else this.publish(frame);
+  }
+  update(s) {
+    s.seq++;
+    this.save(s);
+    this.frame(s, { type: "updated", session: this.public(s), usage: s.usage, draft: this.viewDraft(s) });
+  }
+  message(s, fields, previous, childEvent) {
+    const message = previous
+      ? { ...previous, ...fields }
+      : { id: randomUUID(), createdAt: Date.now(), turnId: s.turnId || "", ...fields };
+    this.transaction(() => {
+      this.db
+        .prepare("INSERT INTO messages VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data")
+        .run(s.sessionId, message.id, JSON.stringify(message));
+      // 正文事件与摘要在同一事务落盘。状态改变和请求各自保留时间顺序。
+      if (message.agent || message.request?.agentMessageId)
+        require("./child-history.cjs").append(this, s, message, previous, childEvent);
+      if (fields.text !== undefined && ["assistant", "user", "error", "request"].includes(message.type))
+        s.preview = message.text.slice(-100);
+      s.updatedAt = Date.now();
+      s.seq++;
+      this.save(s);
+    });
+    this.frame(s, { type: previous ? "replacement" : "appended", message });
+    return message;
+  }
+  expire(s) {
+    const open = this.db
+      .prepare(
+        `SELECT data FROM messages WHERE session=? AND
+      (json_extract(data,'$.request.state')='pending' OR json_extract(data,'$.tool.status')='running'
+      OR json_extract(data,'$.agent.status')='running')`,
+      )
+      .all(s.sessionId);
+    for (const { data } of open) {
+      const m = JSON.parse(data);
+      if (m.agent) this.message(s, { agent: { ...m.agent, status: "unknown" } }, m);
+      if (m.request?.state === "pending") this.message(s, { request: { ...m.request, state: "expired" } }, m);
+      if (m.tool?.status === "running") this.message(s, { tool: { ...m.tool, status: "failed" } }, m);
+    }
+  }
+  // 投递状态和可见用户行在同一事务改变。调用前先持久化不可重入边界，
+  // 崩溃时宁可保留“不确定”，也不能把可能已执行的提示词自动发第二次。
+  delivery(s, from, to, key = "deliveryOp") {
+    return this.transaction(() => {
+      const id = s[key];
+      const result = this.receipt(s, id);
+      if (!result || result.turnId !== s.turnId || result.delivery !== from)
+        throw Error("投递状态已变化，请重新读取会话");
+      const row = this.db
+        .prepare("SELECT data FROM messages WHERE session=? AND id=?")
+        .get(s.sessionId, result.messageId);
+      if (!row || JSON.parse(row.data).clientOperationId !== id) throw Error("找不到原消息");
+      result.delivery = to;
+      const changed = this.db
+        .prepare(
+          "UPDATE operations SET result=? WHERE session=? AND op=? AND json_extract(result,'$.delivery')=?",
+        )
+        .run(JSON.stringify(result), s.sessionId, id, from);
+      if (!changed.changes) throw Error("该消息已处理");
+      if (to !== "dispatching") delete s[key];
+      this.message(s, { delivery: to }, JSON.parse(row.data));
+      this.update(s);
+      return result;
+    });
+  }
+  interrupt(s) {
+    delete s.canSteer;
+    if (s.steerOp) this.delivery(s, "dispatching", "unknown", "steerOp");
+    if (!s.deliveryOp) return false;
+    if (this.receipt(s, s.deliveryOp)?.delivery === "stored") return true;
+    this.delivery(s, "dispatching", "unknown");
+    return false;
+  }
+  receipt(s, id) {
+    const row = this.db
+      .prepare("SELECT result FROM operations WHERE session=? AND op=?")
+      .get(s.sessionId, id);
+    return row ? this.decode(row.result) : null;
+  }
+  // 旧版本只有本机回执，无法从它推断 CLI 是否已执行。
+  decode(value) {
+    const result = JSON.parse(value);
+    if (result.turnId && !result.delivery) result.delivery = "unknown";
+    return result;
+  }
+  operation(s, id, hash, result) {
+    if (typeof id !== "string" || !id || id.length > 160) throw Error("消息需提供唯一 clientOperationId");
+    const row = this.db
+      .prepare("SELECT hash,result FROM operations WHERE session=? AND op=?")
+      .get(s.sessionId, id);
+    if (row) {
+      if (hash !== row.hash) throw Error("重复操作标识对应不同消息");
+      return this.decode(row.result);
+    }
+    if (result)
+      this.db
+        .prepare("INSERT INTO operations VALUES(?,?,?,?)")
+        .run(s.sessionId, id, hash, JSON.stringify(result));
+  }
+  upload(s, { name, mime, bytes }) {
+    if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > 16 * 1024 * 1024)
+      throw Error("附件必须在 1 字节至 16 MiB 之间");
+    if (typeof name !== "string" || !name || name.length > 180 || /[\\/\0\r\n]/.test(name))
+      throw Error("无效文件名");
+    if (typeof mime !== "string" || mime.length > 120) throw Error("无效附件类型");
+    // 只在首次收到原始字节时记录摘要。后续认领、复制消息元数据与重开都不能给缓存补签。
+    const file = { id: randomUUID(), name, mime, size: bytes.length, sha256: contentHash(bytes) };
+    const target = path.join(this.files, file.id);
+    fs.writeFileSync(target, bytes, { flag: "wx", mode: 0o600 });
+    try {
+      this.db.prepare("INSERT INTO files VALUES(?,?,?,0)").run(s.sessionId, file.id, JSON.stringify(file));
+    } catch (e) {
+      fs.unlinkSync(target);
+      throw e;
+    }
+    return file;
+  }
+  file(s, id, action, expectedSha256) {
+    const row = this.db.prepare("SELECT * FROM files WHERE session=? AND id=?").get(s.sessionId, id);
+    if (!row) throw attachmentError("missing", "附件不属于当前会话");
+    const file = JSON.parse(row.data),
+      target = path.join(this.files, file.id);
+    if (action === "remove") {
+      if (row.claimed) throw Error("已发送的附件不能移除");
+      fs.rmSync(target, { force: true });
+      this.db.prepare("DELETE FROM files WHERE id=?").run(id);
+      return;
+    }
+    if (action === "read") {
+      // 索引由宿主保存。消息上的摘要只能加严核对，不能顶替缺失的原始记录。
+      if (!/^[a-f0-9]{64}$/.test(file.sha256) || expectedSha256 === null)
+        throw attachmentError("unverified", "附件未验证：缺少原始摘要，无法确认本机副本");
+      if (expectedSha256 !== undefined && expectedSha256 !== file.sha256)
+        throw attachmentError("changed", "附件校验失败：消息与附件记录不一致");
+      // 核对文件身份、长度和读取结果，用已验证的同一份字节响应，不二次按路径打开。
+      let fd, bytes;
+      try {
+        const stat = fs.lstatSync(target);
+        if (
+          file.id !== id ||
+          !/^[0-9a-f-]{36}$/.test(id) ||
+          !stat.isFile() ||
+          stat.nlink !== 1 ||
+          stat.size !== file.size ||
+          stat.size > 16 * 1024 * 1024 ||
+          fs.realpathSync(target) !== path.join(fs.realpathSync(path.dirname(this.files)), "attachments", id)
+        )
+          throw Error();
+        fd = fs.openSync(target, "r");
+        const opened = fs.fstatSync(fd);
+        if (
+          opened.dev !== stat.dev ||
+          opened.ino !== stat.ino ||
+          opened.size !== file.size ||
+          opened.nlink !== 1
+        )
+          throw Error();
+        bytes = fs.readFileSync(fd);
+      } catch (error) {
+        throw attachmentError(
+          error.code === "ENOENT" ? "missing" : "unavailable",
+          "本机附件已丢失、被替换或没有读取权限",
+        );
+      } finally {
+        if (fd !== undefined) fs.closeSync(fd);
+      }
+      if (bytes.length !== file.size || contentHash(bytes) !== file.sha256)
+        throw attachmentError("changed", "附件校验失败：本机副本与原件不一致");
+      return bytes;
+    }
+    if (action === "claim") this.db.prepare("UPDATE files SET claimed=1 WHERE id=?").run(id);
+    return file;
+  }
+  attachments(s, ids, marked = []) {
+    if (!Array.isArray(ids) || ids.length > 8) throw Error("单次最多 8 个附件");
+    let total = 0;
+    return ids.map((id) => {
+      const file = this.file(s, id),
+        target = path.join(this.files, id);
+      if ((total += file.size) > 32 * 1024 * 1024) throw Error("附件合计超过 32 MiB");
+      const image = /^image\/(png|jpeg|gif|webp)$/.test(file.mime);
+      const note = marked.find((f) => f.id === id);
+      const data = note
+        ? this.file(s, id, "read", note.sha256).toString("base64")
+        : image
+          ? fs.readFileSync(target, "base64")
+          : undefined;
+      return { ...file, path: target, image, data };
+    });
+  }
+}
+module.exports = { Journal, emptyDraft };

@@ -5,6 +5,8 @@
 | 资产 | 用途 |
 |---|---|
 | [setup.mjs](setup.mjs) | 首次安装或补齐已有依赖，验证 SQLite 与 Electron，构建内核、界面、命令行和 Windows 快捷入口。 |
+| [install-plugin.mjs](install-plugin.mjs) | 补装用户指定的官方插件，支持指定匹配的本地发行包。 |
+| [official-plugins.mjs](official-plugins.mjs) | 处理安装选择，校验发行包和版本目录，复用工作台的安装与配置逻辑。 |
 | [build-cli.mjs](build-cli.mjs) | 从主干注册定义生成离线帮助，打包命令客户端。 |
 | [pack-cli.mjs](pack-cli.mjs) | 生成 Windows 或 Linux 单文件命令。 |
 | [install-cli.mjs](install-cli.mjs) | 当前用户安装与按哈希核对的卸载。 |
@@ -12,7 +14,8 @@
 | [copy-assets.mjs](copy-assets.mjs) | 把 SQL 迁移复制到编译产物。 |
 | [init-local-config.mjs](init-local-config.mjs) | 在工作区外生成不覆盖现有文件的本机配置和随机 token。 |
 | [smoke-build.mjs](smoke-build.mjs) | 用编译产物启动真实 MCP Server 并验证完整工具集。 |
-| [desktop-smoke.mjs](desktop-smoke.mjs) | 启动 Electron 管理窗口、截图并验证内核自动运行。 |
+| [desktop-smoke.mjs](desktop-smoke.mjs) | 启动 Electron 管理窗口、截图并验证内核自动运行。加 `--chat-only` 用测试消息核验单栏聊天，或加 `--restart-only` 隔离验证托盘重启前后的桌面和内核进程。 |
+| [test-chat-delegation.mjs](test-chat-delegation.mjs) | 运行 `node scripts/test-chat-delegation.mjs`，用本机模拟的模型端点核对真实 Codex CLI 的派工、等待、回报和历史恢复。需 PATH 中有 Codex，已验证 0.179.0。 |
 | [kernel-lifecycle-smoke.mjs](kernel-lifecycle-smoke.mjs) | 独立配置和随机端口验证管理进程退出、重复连接、显式控制、异常恢复和数据保留。 |
 | [run-kernel-background.cjs](run-kernel-background.cjs) | 独立后台监督者、停止标记、子进程异常恢复和持久日志。 |
 | [install-user-kernel-task.ps1](install-user-kernel-task.ps1) | 安装或移除当前用户登录启动任务。 |

@@ -23,18 +23,22 @@ async function transfer(key: string, notes?: Note[]) {
   });
 }
 
-// One live shelf per topic. The CLI may finish after the user has changed tabs.
+// One live shelf per topic. The Bot may accept the request after the user has changed tabs.
 export class Shelf {
   private state = { notes: [] as Note[], ready: false, warning: "", pending: false };
   private listeners = new Set<() => void>();
   constructor(private topic: string) {}
   get = () => this.state;
+  get listenersCount() { return this.listeners.size; }
   subscribe = (fn: () => void) => { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; };
   private patch(change: Partial<typeof this.state>) {
     this.state = { ...this.state, ...change };
     this.listeners.forEach(fn => fn());
   }
+  private loading = false;
   async load() {
+    if (this.loading || this.state.ready) return;
+    this.loading = true;
     try { this.patch({ notes: await transfer(this.topic), ready: true }); }
     catch { this.patch({ ready: true, warning: "无法打开批注库，本次批注仅保存在内存中。" }); }
   }
@@ -47,7 +51,7 @@ export class Shelf {
     this.change(notes.some(n => n.id === note.id) ? notes.map(n => n.id === note.id ? note : n) : [...notes, note]);
   }
   start() {
-    if (this.state.pending) throw Error("正在向本课题的 Bear 提交批注");
+    if (this.state.pending) throw Error("正在向课题 Bot 提交批注");
     this.patch({ pending: true });
   }
   finish(sent: Note[]) {
@@ -58,7 +62,6 @@ export class Shelf {
 }
 
 const shelves = new Map<string, Shelf>();
-const expanded = new Set<string>();
 export function useShelf(topic: string) {
   const shelf = useMemo(() => {
     let item = shelves.get(topic);
@@ -72,11 +75,10 @@ export function useShelf(topic: string) {
     if (!shelf.get().ready) void shelf.load();
     if (shelves.size > 20) {
       for (const [key, item] of shelves) {
-        if (key !== topic && item.get().ready && !item.get().pending && !item.get().warning) shelves.delete(key);
+        if (key !== topic && !item.listenersCount && item.get().ready && !item.get().pending && !item.get().warning) shelves.delete(key);
         if (shelves.size <= 16) break;
       }
     }
   }, [shelf,topic]);
   return { shelf, ...useSyncExternalStore(shelf.subscribe, shelf.get) };
 }
-export const panelMemory = expanded;

@@ -1,0 +1,436 @@
+/** 课题聊天 IPC。主窗口持有订阅，CLI 和原生会话 ID 均由本机宿主管理。 */
+export type ChatProvider = "codex" | "claude" | "agy" | "dsh" | "opencode";
+export interface ChatScope {
+  topicId: string;
+  sessionId: string;
+}
+export interface ChatSelection {
+  provider: ChatProvider;
+  /** 显式传入 undefined 清除覆盖。选择客户端默认模型时同时清除供应商和推理强度。 */
+  model?: string | undefined;
+  effort?: string | undefined;
+  profileId?: string | undefined;
+  permission?: "default" | "readOnly";
+  workMode?: "plan" | "default" | "build";
+}
+export interface ChatBot extends ChatSelection {
+  topicId: string;
+  title: string;
+  homeChatId: string;
+  selectedSessionId: string;
+}
+export type Quote = { messageId: string; text: string };
+export type BranchMode = "native" | "tip" | "public";
+export type BranchOffer = {
+  mode: BranchMode;
+  turn: number;
+  rewind: boolean;
+  anchor: string;
+  truncated: boolean;
+  attachments: number;
+};
+export interface ServiceLimit {
+  blocked: boolean;
+  observedAt: number;
+  windows: { name: string; percent?: number; reset?: number }[];
+}
+export interface ChatRun {
+  id: string;
+  title: string;
+  directoryPath?: string;
+  status: string;
+}
+export type SoulScope = "global" | "topic";
+export type SoulFile = { path: string; text: string; version: string; exists: boolean };
+export type RoleSouls = { global: SoulFile; topic?: SoulFile };
+type RoleScope = { roleId: string; topicId?: string };
+type PreviewRequest = RoleScope & { provider: "codex" | "claude" | "other" };
+export interface InstructionPreview {
+  text: string;
+  sections: { id: string; title: string; text: string }[];
+  warning?: string;
+}
+export interface ChatRole {
+  id: string;
+  name: string;
+  description: string;
+  source: string;
+  version: string;
+  icon?: string;
+  available: boolean;
+  reason?: string;
+  instructions: string;
+  defaultInstructions: string;
+  common: string;
+  fragments?: { title: string; text: string }[];
+  workspaceDir?: string;
+  bootstrapTool?: string;
+  pluginVersion?: string;
+}
+export interface RoleDelivery {
+  id: string;
+  version: string;
+  roleId: string;
+  connection?: number;
+  channel: "developerInstructions" | "systemPrompt" | "acp" | "tool" | "reuse";
+  tool?: {
+    callId: string;
+    tool: string;
+    ok: boolean;
+    bootstrap: boolean;
+    instructions?: boolean;
+    entries: string[];
+    catalog: boolean;
+    hints: boolean;
+  };
+  at: number;
+  turnId?: string;
+  instructions: string;
+  scope: string;
+}
+export interface ChatSession extends ChatScope, ChatSelection {
+  roleId?: string;
+  roleName?: string;
+  roleIcon?: string;
+  runId?: string;
+  assignment?: string;
+  proposalId?: string;
+  inputs?: string[];
+  inputRunId?: string;
+  runIds?: string[];
+  currentRunId?: string;
+  linkedRuns?: ChatRun[];
+  residentDir?: string;
+  serviceLimit?: ServiceLimit;
+  goal?: { objective: string; status: string; updatedAt: number };
+  deliveryOp?: string;
+  canSteer?: boolean;
+  queuedCount?: number;
+  title: string;
+  role: "home" | "subchat" | "worker";
+  pendingCount?: number;
+  activeTurnId?: string;
+  source?: BranchOffer & { title: string; aside?: boolean };
+  parentSessionId?: string;
+  linkedRunId?: string;
+  nativeId?: string;
+  archived: boolean;
+  status: "idle" | "replying" | "needs_you";
+  preview: string;
+  unread: number;
+  updatedAt: number;
+  seq: number;
+  generation: number;
+}
+export interface ChatUsage {
+  used: number;
+  limit: number | null;
+  ratio: number | null;
+  estimated: boolean;
+}
+export interface ChatAttachment {
+  /** 仅首次接收时生成。旧消息可能没有可核对的原始摘要。 */
+  sha256?: string;
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+}
+export interface ChatRequest {
+  agentID?: string;
+  agentMessageId?: string;
+  agentName?: string;
+  nativeAgentID?: string;
+  decision?: string;
+  requestId: string;
+  kind: "approval" | "question";
+  title: string;
+  options: { id: string; label: string }[];
+  questions?: { id: string; text: string; options: string[]; multiple?: boolean }[];
+  state: "pending" | "answered" | "expired";
+}
+export type Delivery = "stored" | "dispatching" | "unknown" | "completed" | "dismissed";
+/** 来源标识在本课题、本会话内解析。图片坐标以左上角为原点，范围 0 到 1。 */
+export type NoteTarget =
+  | { kind: "text"; messageId: string; start: number; text: string }
+  // 没有外部消息标识时，原图必须就在本条普通附件中。
+  | {
+      kind: "image";
+      messageId?: string;
+      source: ChatAttachment;
+      x: number;
+      y: number;
+      box?: { width: number; height: number };
+    };
+export type ChatNote = NoteTarget & { comment: string } & (
+    | { kind: "text" }
+    | { kind: "image"; marked: ChatAttachment }
+  );
+export type ChildTask = {
+  id: string;
+  name: string;
+  agentId: string;
+  turnId: string;
+  createdAt: number;
+  status: string;
+  taskId?: string;
+  runId?: string;
+  parent?: string;
+  parentId?: string;
+  unresolved?: boolean;
+  requestId?: string;
+};
+export type ChildPage = {
+  events: {
+    seq: number;
+    text: string;
+    time?: number;
+    status?: string;
+    request?: string;
+    requestId?: string;
+    continued?: boolean;
+  }[];
+  earlier: boolean;
+  later: boolean;
+  legacy: boolean;
+  omitted: number;
+  status: string;
+  requestId?: string;
+};
+export interface ChatMessage {
+  expertProposal?: { roleId: string; task: string; runId?: string; inputs?: string[] };
+  /** 仅主聊天普通消息携带，保留已确认的课题阅读批注原文。 */
+  reading?: string;
+  recovery?: "billing" | "output" | "stopped" | "quota" | "disconnect" | "auth" | "context" | "restart";
+  notes?: ChatNote[];
+  steer?: boolean;
+  delivery?: Delivery;
+  clientOperationId?: string;
+  id: string;
+  type: "user" | "assistant" | "thinking" | "tool" | "request" | "error" | "notice" | "agent" | "media";
+  text: string;
+  createdAt: number;
+  turnId: string;
+  quote?: Quote;
+  inherited?: boolean;
+  omitted?: boolean;
+  settled?: boolean;
+  boundary?: boolean;
+  attachments?: ChatAttachment[];
+  agent?: {
+    taskId?: string;
+    runId?: string;
+    canStop?: boolean;
+    stopping?: boolean;
+    requestId?: string;
+    id: string;
+    parent?: string;
+    name: string;
+    status: "running" | "completed" | "failed" | "unknown";
+    entries: string[];
+    omitted: number;
+  };
+  request?: ChatRequest;
+  tool?: {
+    name: string;
+    status: "running" | "completed" | "failed";
+    detail?: string;
+    diff?: string;
+    durationMs?: number;
+  };
+}
+export type QueueAction = "add" | "move" | "edit" | "remove" | "pause" | "once" | "resume" | "clear";
+export type QueuedInput = {
+  failure?:
+    | { reason: "prepare" }
+    | { reason: "changed" | "unverified" | "missing" | "unavailable"; attachment: number };
+  clientOperationId: string;
+  text: string;
+  attachments: ChatAttachment[];
+  attachmentIds: string[];
+  quote?: Quote;
+};
+export type Outbox = { items: QueuedInput[]; version: string; paused: string };
+export type QueueInput = ChatScope & {
+  turnId?: string;
+  clientOperationId: string;
+  id?: string;
+  version: string | 0;
+  to?: number;
+  text?: string;
+  quote?: Quote;
+  attachmentIds?: string[];
+};
+export interface ChatDraft {
+  notes?: ChatNote[];
+  outbox?: Outbox;
+  quote?: Quote;
+  clientOperationId?: string;
+  text: string;
+  attachmentIds: string[];
+  files?: ChatAttachment[];
+}
+export interface HistoryPage {
+  seq: number;
+  messages: ChatMessage[];
+  earlier: boolean;
+  later: boolean;
+}
+export interface ChatSnapshot {
+  earlier?: boolean;
+  pendingAnchor?: string;
+  session: ChatSession;
+  messages: ChatMessage[];
+  usage: ChatUsage | null;
+  draft: ChatDraft;
+}
+export type ChatFrame = ChatScope & { seq: number } & (
+    | ({ type: "snapshot" } & ChatSnapshot)
+    | { type: "appended" | "replacement"; message: ChatMessage }
+    | { type: "updated"; session: ChatSession; usage: ChatUsage | null; draft: ChatDraft }
+  );
+export interface ChatModel {
+  id: string;
+  label: string;
+  efforts: string[];
+  profileId?: string;
+  group?: string;
+}
+export interface ChatCommand {
+  name: string;
+  description: string;
+  source: "builtin" | "provider";
+}
+export interface ChatOptions extends ChatSelection {
+  modeStatus?: "known" | "unknown" | "error";
+  workModes?: NonNullable<ChatSelection["workMode"]>[];
+  models: ChatModel[];
+  commands: ChatCommand[];
+  permissions: string[];
+  supportsCompact?: boolean;
+  error?: string;
+}
+export interface ChatSendResult {
+  firstFailed?: boolean;
+  queuedId?: string;
+  delivery?: Delivery;
+  messageId?: string;
+  sessionId: string;
+  turnId?: string;
+  action?: string;
+}
+export interface ChatBridge {
+  listRoles(input: { topicId?: string }): Promise<ChatRole[]>;
+  readSouls(input: RoleScope): Promise<RoleSouls>;
+  saveSoul(input: RoleScope & { scope: SoulScope; expectedVersion: string; text: string }): Promise<RoleSouls>;
+  previewRole(input: PreviewRequest & { detailed: true; sessionId?: string }): Promise<InstructionPreview>;
+  previewRole(input: PreviewRequest): Promise<string>;
+  saveRole(input: { roleId: string; instructions: string | null; expectedVersion: string }): Promise<ChatRole>;
+  listGuidance(input: ChatScope & { turnId?: string }): Promise<RoleDelivery[]>;
+  openOutput(input: ChatScope & {
+    folder: "session" | "resident" | "run" | "input" | "work" | "output";
+    runId?: string;
+  }): Promise<void>;
+  refreshSessionRuns(input: ChatScope): Promise<ChatSession>;
+  setSessionRuns(input: ChatScope & {
+    runIds: string[];
+    currentRunId?: string;
+    expectedRunIds?: string[];
+    expectedCurrentRunId?: string | null;
+  }): Promise<ChatSession>;
+  prepareRun(input: {
+    topicId: string;
+    title: string;
+    requestId: string;
+  }): Promise<{ id: string; title: string }>;
+  listBotSessions(topicId: string): Promise<{ bot: ChatBot; sessions: ChatSession[] }>;
+  searchSessions(input: { topicId: string; query: string }): Promise<string[]>;
+  configureBot(input: { topicId: string; title?: string } & Partial<ChatSelection>): Promise<ChatBot>;
+  createSession(
+    input: {
+      topicId: string;
+      title?: string;
+      linkedRunId?: string;
+      roleId?: string;
+      requestId?: string;
+      assignment?: string;
+      inputs?: string[];
+      inputRunId?: string;
+      runIds?: string[];
+      currentRunId?: string;
+      runId?: string;
+      parentSessionId?: string;
+    } & Partial<ChatSelection>,
+  ): Promise<ChatSession>;
+  selectSession(input: ChatScope): Promise<ChatSession>;
+  renameSession(input: ChatScope & { title: string }): Promise<ChatSession>;
+  archiveSession(input: ChatScope): Promise<ChatSession>;
+  restoreSession(input: ChatScope): Promise<ChatSession>;
+  getBranchOffer(
+    input: ChatScope & { messageId: string },
+  ): Promise<BranchOffer | { mode: "unsupported"; reason: string }>;
+  queueMessage(input: QueueInput & { action: QueueAction }): Promise<ChatSendResult>;
+  steerMessage(input: QueueInput): Promise<ChatSendResult>;
+  branchSession(
+    input: ChatScope & {
+      messageId: string;
+      mode: BranchMode;
+      clientOperationId: string;
+      slash: boolean;
+      aside?: boolean;
+      question?: string;
+      command?: string;
+    },
+  ): Promise<ChatSendResult>;
+  markRead(input: ChatScope & { seq: number }): Promise<void>;
+  dismissDelivery(input: ChatScope & { clientOperationId: string }): Promise<ChatSendResult>;
+  getReceipt(input: ChatScope & { clientOperationId: string }): Promise<ChatSendResult | null>;
+  readHistory(input: ChatScope & { before?: string; after?: string; around?: string }): Promise<HistoryPage>;
+  listChildTasks(input: ChatScope): Promise<ChildTask[]>;
+  readChildHistory(input: ChatScope & { card: string; before?: number; after?: number }): Promise<ChildPage>;
+  findMessages(input: ChatScope & { query: string }): Promise<string[]>;
+  getSnapshot(input: ChatScope): Promise<ChatSnapshot>;
+  subscribe(
+    input: ChatScope,
+    onFrame: (frame: ChatFrame) => void,
+    onError?: (message: string) => void,
+  ): () => void;
+  onSessionChanged(callback: (session: ChatSession) => void): () => void;
+  saveDraft(input: ChatScope & ChatDraft): Promise<void>;
+  sendMessage(
+    input: ChatScope & {
+      confirmedReading?: string;
+      notes?: ChatNote[];
+      quote?: Quote;
+      text: string;
+      attachmentIds?: string[];
+      clientOperationId: string;
+    },
+  ): Promise<ChatSendResult>;
+  stopTurn(input: ChatScope & { turnId: string }): Promise<void>;
+  respond(
+    input: ChatScope & { requestId: string; optionId?: string; answers?: Record<string, string[]> },
+  ): Promise<void>;
+  listProviders(): Promise<{ provider: ChatProvider; available: boolean; version?: string }[]>;
+  stopAgent(
+    input: ChatScope & { turnId: string; agentID: string; taskId: string; runId: string },
+  ): Promise<void>;
+  serviceStatus(
+    input: ChatScope & ({ action: "refresh" } | { action: "pauseGoal"; updatedAt: number }),
+  ): Promise<ServiceLimit | undefined>;
+  /** 只读预览其他助手的默认目录。省略 provider 时读取当前会话的目录。 */
+  getOptions(input: ChatScope & { provider?: ChatProvider; refresh?: boolean }): Promise<ChatOptions>;
+  setOption(
+    input: ChatScope &
+      Partial<ChatSelection> & {
+        confirmRoute?: boolean;
+        clearWorkMode?: NonNullable<ChatSelection["workMode"]>;
+      },
+  ): Promise<ChatSession>;
+  getContextUsage(input: ChatScope): Promise<ChatUsage | null>;
+  uploadAttachment(
+    input: ChatScope & { name: string; mime: string; bytes: Uint8Array },
+  ): Promise<ChatAttachment>;
+  readAttachment(input: ChatScope & { id: string; expectedSha256?: string | null }): Promise<Uint8Array>;
+  removeAttachment(input: ChatScope & { id: string }): Promise<void>;
+}

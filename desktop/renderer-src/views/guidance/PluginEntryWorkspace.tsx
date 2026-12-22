@@ -303,7 +303,7 @@ export const PluginEntryWorkspace: React.FC<PluginEntryWorkspaceProps> = ({
               </strong>
               <span>
                 {isBootstrap
-                  ? `当任务命中「${snapshot.pluginTitle}」领域场景时，AGENTS.md 会要求 AI 首先读取本插件 Bootstrap；本地覆写对嵌入与独立模式同时生效。`
+                  ? `「${snapshot.pluginTitle}」专家在首次专业操作前读取本插件 Bootstrap。本机覆写同时用于嵌入与独立模式。`
                   : `AI 调用 ${snapshot.bootstrapTool} 后可看到本条目的摘要与触发词并按需读取全文；支持在桌面端直接覆写或恢复出厂版。`}
               </span>
             </div>

@@ -25,7 +25,7 @@ export interface GitSubRoute {
 export type PluginState = Record<string, unknown>;
 
 export interface GuidanceSubRoute {
-  scopeTab?: "core" | "plugins";
+  scopeTab?: "core" | "plugins" | "general";
   coreId?: string;
   pluginId?: string;
   pluginItem?: string;

@@ -1,0 +1,305 @@
+/// <reference types="vite/client" />
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { ChatNavigation } from "../desktop/renderer-src/views/sessions/ChatNavigation.js";
+// 工作台的排序、帧水位和展示语义不依赖 Electron 或供应商。
+import { expect, it } from "vitest";
+import { workerTree } from "../desktop/renderer-src/views/sessions/ChildTasks.js";
+import {
+  project,
+  turns,
+  branchName,
+  sortedSessions,
+  displaySession,
+  mergeSessions,
+  filterSubchats,
+  upsert,
+  status,
+  matches,
+  usageInfo,
+  scopeOf,
+} from "../desktop/renderer-src/views/sessions/logic.js";
+import type {
+  ChatMessage,
+  ChatSession,
+  ChatFrame,
+  ChatSnapshot,
+} from "../desktop/renderer-src/chat-types.js";
+const home: ChatSession = {
+  role: "home",
+  sessionId: "home",
+  topicId: "alpha",
+  title: "主聊天",
+  provider: "codex",
+  status: "idle",
+  preview: "",
+  archived: false,
+  seq: 4,
+  generation: 0,
+  updatedAt: 10,
+  unread: 0,
+};
+const session = (id: string, changes: Partial<ChatSession> = {}): ChatSession => ({
+  ...home,
+  role: "subchat",
+  sessionId: id,
+  ...changes,
+});
+const snapshot: ChatSnapshot = {
+  messages: [],
+  session: home,
+  usage: null,
+  draft: { text: "保留", attachmentIds: [] },
+};
+const scope = scopeOf(home);
+const message: ChatMessage = { id: "msg", turnId: "turn", type: "assistant", text: "第一段", createdAt: 1 };
+const added: ChatFrame = { ...scope, seq: 5, type: "appended", message };
+
+it("一级导航仅一枚白熊，主入口和子行独立选中，空列表直接新建，归档可恢复", () => {
+  const noop = () => {};
+  const nav = (rows: ChatSession[], current: string, annotations = 0) =>
+    renderToStaticMarkup(
+      React.createElement(ChatNavigation, {
+        bot: {
+          topicId: home.topicId,
+          title: "课题助手",
+          homeChatId: "home",
+          provider: "codex",
+          selectedSessionId: "sub",
+        },
+        current,
+        rows,
+        legacy: false,
+        annotations,
+        create: noop,
+        home: noop,
+        archive: noop,
+        open: noop,
+        fail: noop,
+      }),
+    );
+  const empty = nav([home], "home");
+  expect(empty.match(/data-nav-module="sessions"/g)).toHaveLength(1);
+  expect(empty).toContain("<img ");
+  expect(empty).toContain("课题助手");
+  expect(empty).toContain('aria-current="true"');
+  expect(empty).toContain("新建子会话");
+  expect(empty).not.toContain("bc-tree");
+  expect(empty).not.toContain("data-pending-annotations");
+  const expert = session("custom", {
+    title: "复核材料", roleId: "custom", roleName: "历史专家", roleIcon: "data:image/png;base64,BBBB",
+  });
+  const history = nav([home, expert], expert.sessionId);
+  expect(history).toContain("历史专家");
+  expect(history).toContain(expert.roleIcon);
+  expect(filterSubchats([expert], "历史专家", new Set())).toEqual([expert]);
+  const counts = nav([home, session("sub")], "sub", 2);
+  expect(counts.match(/data-pending-annotations="2"/g)).toHaveLength(1);
+  expect(counts).toContain("课题助手 · 2 条待发批注");
+  const many = nav([home, ...Array.from({ length: 1000 }, (_, i) => session(String(i)))], "home");
+  expect(many.match(/data-role="subchat"/g)?.length).toBeLessThan(100);
+  expect(many).toContain("显示更早会话");
+  const deep = nav([home, ...Array.from({ length: 1000 }, (_, i) => session(String(i)))], "999");
+  expect(deep.match(/data-role="subchat"/g)?.length).toBeLessThan(100);
+  expect(deep.match(/aria-current="true"/g)).toHaveLength(1);
+  const full = nav(
+    [
+      home,
+      session("sub", { status: "needs_you", title: "回复草稿" }),
+      session("arch", { archived: true }),
+      session("worker", { role: "worker", title: "工作会话" }),
+      session("other", { topicId: "beta", title: "其他课题" }),
+    ],
+    "sub",
+  );
+  expect(full.match(/aria-current="true"/g)).toHaveLength(1);
+  expect(full).toContain('data-role="subchat" aria-current="true"');
+  expect(full).toContain("待处理");
+  expect(full).toContain("恢复");
+  expect(full).not.toMatch(/data-role="home"|bc-rail|工作会话|其他课题/);
+});
+it("主聊天固定，按最近活动排序，待答不插队，归档沉底", () => {
+  const rows = [
+    session("old"),
+    session("arch", { archived: true, updatedAt: 120 }),
+    session("run", { status: "replying", updatedAt: 25 }),
+    session("wait", { status: "needs_you", updatedAt: 50 }),
+    session("new", { updatedAt: 90 }),
+    home,
+  ];
+  expect(sortedSessions(rows, "home").map((x) => x.sessionId)).toEqual([
+    "home",
+    "new",
+    "wait",
+    "run",
+    "old",
+    "arch",
+  ]);
+  expect(rows.map(status)).toEqual(["空闲", "已归档", "生成中", "待处理", "空闲", "空闲"]);
+});
+it("子会话平铺，分支可按来源查找，消息命中包含归档，不混入主会话与工作会话", () => {
+  const parent = session("parent", { title: "测试", updatedAt: 11 });
+  const branch = session("branch", {
+    parentSessionId: "parent",
+    updatedAt: 90,
+    source: {
+      title: "原始结论",
+      mode: "native",
+      turn: 2,
+      rewind: false,
+      anchor: "a",
+      truncated: false,
+      attachments: 0,
+    },
+  });
+  const archive = session("archive", { archived: true });
+  const worker = session("worker", { role: "worker" });
+  const rows = sortedSessions([home, worker, parent, branch, archive], home.sessionId);
+  expect(filterSubchats(rows, "", new Set())).toEqual([branch, parent, archive]);
+  expect(filterSubchats(rows, "原始", new Set(["home", "worker", "archive"]))).toEqual([branch, archive]);
+  expect(filterSubchats(rows, "已归档", new Set())).toEqual([archive]);
+});
+it("慢列表保留已到达的较新摘要和新建会话，旧事件不覆盖返回的新版本", () => {
+  const newer = { ...home, seq: 7, pendingCount: 1 };
+  const fresh = session("fresh");
+  expect(mergeSessions([home], [newer, fresh])).toEqual([newer, fresh]);
+  expect(mergeSessions([newer], [home])).toEqual([newer]);
+});
+it("主聊天与分支来源使用 Bot 的显示名，旧数据和同名子会话保持原样", () => {
+  const bot = {
+    topicId: "alpha",
+    title: "课题助手",
+    homeChatId: "home",
+    selectedSessionId: "home",
+    provider: "codex" as const,
+  };
+  const branch = session("branch", {
+    parentSessionId: "home",
+    source: {
+      title: "主聊天",
+      mode: "native",
+      turn: 2,
+      rewind: false,
+      anchor: "a",
+      truncated: false,
+      attachments: 0,
+    },
+  });
+  expect(displaySession(home, bot).title).toBe("课题助手");
+  expect(displaySession(branch, bot).source?.title).toBe("课题助手");
+  expect(branch.source?.title).toBe("主聊天");
+  expect(displaySession(session("sub"), bot).title).toBe("主聊天");
+  expect(displaySession({ ...home, topicId: "other" }, bot).title).toBe("主聊天");
+});
+it("重命名不改变身份，迟到事件不倒退", () => {
+  const rows = upsert([home], { ...home, title: "改名", seq: 8 });
+  expect(upsert(rows, home)).toBe(rows);
+  expect(rows.map((s) => s.title)).toEqual(["改名"]);
+});
+it("快照后接受连续增量，重复或跨会话帧不覆盖当前消息", () => {
+  const first = project(undefined, { ...scope, ...snapshot, type: "snapshot", seq: 4 });
+  const next = project(first, added);
+  expect(next?.messages).toEqual([message]);
+  expect(project(next, added)).toBe(next);
+  expect(project(next, { ...added, seq: 6, topicId: "beta" })).toBe(next);
+  expect(project(next, { ...added, seq: 6, sessionId: "else" })).toBe(next);
+  expect(project(next, { ...scope, ...snapshot, seq: 4, type: "snapshot" })).toBe(next);
+});
+it("整条替换且保序，序号缺口与未知替换要求重拉", () => {
+  const first = project(snapshot, added);
+  expect(project(first, { ...added, seq: 7 })).toBeUndefined();
+  expect(project(snapshot, { ...added, type: "replacement" })).toBeUndefined();
+  const two = project(first, { ...added, seq: 6, message: { ...message, id: "second", text: "第二段" } });
+  const three = project(two, {
+    ...added,
+    seq: 7,
+    type: "replacement",
+    message: { ...message, text: "第一段完" },
+  });
+  expect(three?.messages.map((x) => x.text)).toEqual(["第一段完", "第二段"]);
+  expect(
+    project(three, {
+      ...scope,
+      ...snapshot,
+      session: { ...home, status: "needs_you", seq: 8 },
+      seq: 8,
+      type: "updated",
+    })?.messages,
+  ).toEqual(three?.messages);
+});
+it("同一审批状态替换只保留失效版本", () => {
+  const request = {
+    title: "是否执行",
+    kind: "approval" as const,
+    requestId: "r1",
+    options: [],
+    state: "pending" as const,
+  };
+  const before = project(snapshot, { ...added, message: { ...message, type: "request", request } });
+  const after = project(before, {
+    ...added,
+    type: "replacement",
+    seq: 6,
+    message: { ...message, type: "request", request: { ...request, state: "expired" } },
+  });
+  expect(after?.messages.map((m) => m.request?.state)).toEqual(["expired"]);
+  expect(after?.draft.text).toBe("保留");
+});
+it("斜杠只在整条输入为命令前缀时触发，支持中英文搜索", () => {
+  expect(matches("/").map((x) => x.name)).toEqual(expect.arrayContaining(["/clear", "/new", "/compact", "/delegate"]));
+  expect(matches("/COM")[0]?.name).toBe("/compact");
+  expect(matches("/强度")[0]?.name).toBe("/effort");
+  for (const text of ["", "请看 /new", "/help ", "/usr/local"]) expect(matches(text)).toEqual([]);
+});
+it("占用不冒充零，估算有标记，溢出时环封顶而真实分子不截断", () => {
+  expect(usageInfo(null).percent).toBe("—");
+  expect(usageInfo({ used: 12, limit: null, ratio: null, estimated: true }).label).toBe(
+    "约 12 / 未知 tokens",
+  );
+  expect(usageInfo({ used: 0, limit: 200, ratio: 0, estimated: false }).percent).toBe("0%");
+  expect(usageInfo({ used: 2300, limit: 2000, ratio: 1.15, estimated: false })).toMatchObject({
+    high: true,
+    ratio: 1,
+    label: "2,300 / 2,000 tokens",
+  });
+});
+
+it("轮末复制合并正文并排除工具，分支命令不与父指针混同", () => {
+  const group = turns([
+    message,
+    { ...message, type: "tool", text: "工具" },
+    { ...message, id: "last", text: "**第二段**" },
+  ]);
+  expect(group.get("turn")).toEqual({ first: "msg", last: "last", text: "第一段\n\n**第二段**" });
+  expect(matches("/fo")[0]?.name).toBe("/fork");
+  expect(session("empty", { parentSessionId: "home" }).source).toBeUndefined();
+  expect(branchName.public).toContain("副本");
+});
+
+it("同名工作会话只认同题父标识，环、断链、其它课题均不形成上级链接", () => {
+  const worker = (id: string, parentSessionId: string) =>
+    session(id, { title: "核对", role: "worker", parentSessionId });
+  const rows = workerTree(
+    [
+      home,
+      session("other", { topicId: "beta" }),
+      worker("a", "home"),
+      worker("b", "a"),
+      worker("c", "d"),
+      worker("d", "c"),
+      worker("e", "other"),
+      worker("f", "missing"),
+    ],
+    "alpha",
+  );
+  expect(rows.map((w) => w.parent?.sessionId)).toEqual([
+    "home",
+    "a",
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+  ]);
+  expect(rows[1]?.root).toBe(home);
+  expect(rows[1]?.depth).toBe(2);
+});

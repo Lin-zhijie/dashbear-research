@@ -73,6 +73,9 @@ function createEmbeddedPlugins() {
   return {
     observe,
     get generation() { return identity === undefined ? 0 : generation; },
+    expertSources: (enabled, options) => identity === undefined || !options?.pluginPaths?.length
+      ? plugins.expertSources(enabled, { ...options, metadataOnly: true })
+      : call("expertSources", [enabled, options]),
     listPlugins: (enabled, options) => identity === undefined || !options?.pluginPaths?.length
       ? plugins.listPlugins(enabled, { ...options, metadataOnly: true })
       : call("listPlugins", [enabled, options]),

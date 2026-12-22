@@ -1,6 +1,43 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
+// 先接收帧再读水位。快照覆盖的旧帧去重，切页时调用返回的清理函数。
+const chat = Object.fromEntries("listRoles saveRole readSouls saveSoul previewRole listGuidance openOutput setSessionRuns refreshSessionRuns prepareRun listProviders listBotSessions searchSessions configureBot createSession selectSession renameSession archiveSession restoreSession getSnapshot readHistory listChildTasks readChildHistory findMessages getBranchOffer branchSession markRead getReceipt dismissDelivery saveDraft queueMessage steerMessage sendMessage stopTurn respond getOptions stopAgent serviceStatus setOption getContextUsage uploadAttachment readAttachment removeAttachment"
+  .split(" ").map(op => [op, input => ipcRenderer.invoke("chat:request", op, input)]));
+chat.subscribe = (scope, receive, onError) => {
+  let active = true, queue = [], seq = -1;
+  const offline = () => { if (active) onError?.("聊天宿主已退出，请重新加载会话"); };
+  function accept(frame) {
+    if (!active || frame.seq <= seq) return;
+    seq = frame.seq;
+    receive(frame);
+  }
+  const listener = (_, frame) => {
+    if (frame.topicId !== scope.topicId || frame.sessionId !== scope.sessionId) return;
+    if (queue) queue.push(frame);
+    else accept(frame);
+  };
+  ipcRenderer.on("chat:frame", listener);
+  ipcRenderer.on("chat:offline", offline);
+  chat.getSnapshot(scope).then(snapshot => {
+    if (!active) return;
+    accept({ ...scope, ...snapshot, seq: snapshot.session.seq, type: "snapshot" });
+    const pending = queue;
+    queue = null;
+    pending.forEach(accept);
+  }).catch(error => { if (active) { queue = null; active = false; onError?.(error.message); } });
+  return () => {
+    active = false;
+    ipcRenderer.removeListener("chat:frame", listener);
+    ipcRenderer.removeListener("chat:offline", offline);
+  };
+};
+chat.onSessionChanged = callback => {
+  const listener = (_, frame) => { if (frame.type === "updated") callback(frame.session); };
+  ipcRenderer.on("chat:frame", listener);
+  return () => ipcRenderer.removeListener("chat:frame", listener);
+};
 contextBridge.exposeInMainWorld("dashbear", {
+  chat,
   desk: (op, data) => ipcRenderer.invoke("desk:request", op, data),
   terminal: (token, data) => ipcRenderer.send("desk:terminal", token, data),
   onInstallProgress(callback) {
@@ -73,7 +110,10 @@ contextBridge.exposeInMainWorld("dashbear", {
   reloadPlugins: () => ipcRenderer.invoke("manager:reload-plugins"),
   setEnabledPlugins: enabledIds => ipcRenderer.invoke("manager:set-enabled-plugins", enabledIds),
   setPluginPaths: paths => ipcRenderer.invoke("manager:set-plugin-paths", paths),
-  listPluginGuidance: () => ipcRenderer.invoke("manager:list-plugin-guidance"),
+  listPluginGuidance: pluginId => ipcRenderer.invoke("manager:list-plugin-guidance", pluginId),
+  previewL1: topicId => ipcRenderer.invoke("manager:l1-preview", topicId),
+  inspectL1: () => ipcRenderer.invoke("manager:l1-inspect"),
+  syncL1: request => ipcRenderer.invoke("manager:l1-sync", request),
   savePluginGuidanceEntry: request =>
     ipcRenderer.invoke("manager:save-plugin-guidance-entry", request),
   resetPluginGuidanceEntry: request =>

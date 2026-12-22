@@ -89,7 +89,8 @@ export const CORE_WORKFLOW_BINDINGS: Readonly<Record<string, WorkflowBindingMeta
 };
 
 export function resolvePlaybookWorkflowMeta(entry: Pick<GuidanceEntryView, "id" | "slug" | "triggers">): WorkflowBindingMeta | null {
-  if (CORE_WORKFLOW_BINDINGS[entry.id]) return CORE_WORKFLOW_BINDINGS[entry.id];
+  const binding = CORE_WORKFLOW_BINDINGS[entry.id];
+  if (binding) return binding;
   const bySlug = Object.values(CORE_WORKFLOW_BINDINGS).find(
     m => m.workflowKey === entry.slug || entry.slug.includes(m.workflowKey),
   );
@@ -211,7 +212,7 @@ export function extractPluginEntryExtended(entry: PluginGuidanceEntryFull): Plug
   const builtinContent = typeof raw.builtinContent === "string" ? raw.builtinContent : undefined;
   const status: GuidanceStatus =
     raw.status === "disabled" || raw.status === "archived" ? raw.status : "active";
-  return { overridden, builtin, builtinContent, status };
+  return { overridden, builtin, ...(builtinContent !== undefined && { builtinContent }), status };
 }
 
 export interface PluginSnapshotExtendedMeta {
@@ -226,7 +227,7 @@ export function extractPluginSnapshotExtended(snap: PluginGuidanceSnapshot): Plu
   const philosophyOverridden = Boolean(raw.philosophyOverridden) || Boolean(customPhilosophy && customPhilosophy.trim().length > 0);
   return {
     overriddenPhilosophy: philosophyOverridden,
-    builtinPhilosophy,
+    ...(builtinPhilosophy !== undefined && { builtinPhilosophy }),
   };
 }
 
@@ -671,8 +672,8 @@ export function computeLineDiff(leftRaw: string, rightRaw: string): DiffResult {
     let removed = 0;
     let changed = 0;
     for (let i = 0; i < maxLen; i += 1) {
-      const l = i < n ? leftLines[i] : null;
-      const r = i < m ? rightLines[i] : null;
+      const l = leftLines[i] ?? null;
+      const r = rightLines[i] ?? null;
       if (l !== null && r !== null && l === r) {
         rows.push({ leftNum: i + 1, leftText: l, rightNum: i + 1, rightText: r, kind: "same" });
       } else if (l !== null && r === null) {
@@ -697,10 +698,10 @@ export function computeLineDiff(leftRaw: string, rightRaw: string): DiffResult {
     const nextOff = (i + 1) * width;
     for (let j = m - 1; j >= 0; j -= 1) {
       if (leftLines[i] === rightLines[j]) {
-        dp[rowOff + j] = dp[nextOff + j + 1] + 1;
+        dp[rowOff + j] = dp[nextOff + j + 1]! + 1;
       } else {
-        const down = dp[nextOff + j];
-        const right = dp[rowOff + j + 1];
+        const down = dp[nextOff + j]!;
+        const right = dp[rowOff + j + 1]!;
         dp[rowOff + j] = down >= right ? down : right;
       }
     }
@@ -711,23 +712,23 @@ export function computeLineDiff(leftRaw: string, rightRaw: string): DiffResult {
   let j = 0;
   while (i < n && j < m) {
     if (leftLines[i] === rightLines[j]) {
-      rawOps.push({ type: "same", text: leftLines[i], num: i + 1 });
+      rawOps.push({ type: "same", text: leftLines[i]!, num: i + 1 });
       i += 1;
       j += 1;
-    } else if (dp[(i + 1) * width + j] >= dp[i * width + (j + 1)]) {
-      rawOps.push({ type: "del", text: leftLines[i], num: i + 1 });
+    } else if (dp[(i + 1) * width + j]! >= dp[i * width + (j + 1)]!) {
+      rawOps.push({ type: "del", text: leftLines[i]!, num: i + 1 });
       i += 1;
     } else {
-      rawOps.push({ type: "add", text: rightLines[j], num: j + 1 });
+      rawOps.push({ type: "add", text: rightLines[j]!, num: j + 1 });
       j += 1;
     }
   }
   while (i < n) {
-    rawOps.push({ type: "del", text: leftLines[i], num: i + 1 });
+    rawOps.push({ type: "del", text: leftLines[i]!, num: i + 1 });
     i += 1;
   }
   while (j < m) {
-    rawOps.push({ type: "add", text: rightLines[j], num: j + 1 });
+    rawOps.push({ type: "add", text: rightLines[j]!, num: j + 1 });
     j += 1;
   }
 
@@ -739,7 +740,7 @@ export function computeLineDiff(leftRaw: string, rightRaw: string): DiffResult {
   let rightCursor = 1;
   let idx = 0;
   while (idx < rawOps.length) {
-    const op = rawOps[idx];
+    const op = rawOps[idx]!;
     if (op.type === "same") {
       rows.push({
         leftNum: op.num,
@@ -754,9 +755,10 @@ export function computeLineDiff(leftRaw: string, rightRaw: string): DiffResult {
     }
     const dels: Array<{ text: string; num: number }> = [];
     const adds: Array<{ text: string; num: number }> = [];
-    while (idx < rawOps.length && rawOps[idx].type !== "same") {
-      if (rawOps[idx].type === "del") dels.push({ text: rawOps[idx].text, num: rawOps[idx].num });
-      else adds.push({ text: rawOps[idx].text, num: rawOps[idx].num });
+    while (idx < rawOps.length) {
+      const change = rawOps[idx]!;
+      if (change.type === "same") break;
+      (change.type === "del" ? dels : adds).push(change);
       idx += 1;
     }
     const pairLen = Math.max(dels.length, adds.length);

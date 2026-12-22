@@ -20,10 +20,6 @@ const { KernelProcess } = require("./lib/kernel-process.cjs");
 const { callTool, listTools, resetClients } = require("./lib/mcp-client.cjs");
 const { readInteractionHistory } = require("./lib/interactions.cjs");
 const {
-  readTopicAgents,
-  writeTopicAgents,
-} = require("./lib/topic-agents.cjs");
-const {
   readTopicReadme,
   writeTopicReadme,
 } = require("./lib/topic-readme.cjs");
@@ -45,6 +41,15 @@ const {
 } = require("./lib/plugins.cjs");
 const embeddedPlugins = require("./lib/embedded-plugins.cjs").createEmbeddedPlugins();
 const { getPluginGuidanceSnapshots, invokePluginAction, listPlugins, reloadPlugins } = embeddedPlugins;
+let refreshChatRoles;
+async function chatSources() {
+  const options = await pluginOptions();
+  return embeddedPlugins.expertSources(configSummary?.plugins?.enabled,options);
+}
+async function chatRunTool(name,input) {
+  const {endpoint,token} = await getUserUiRuntimeCredentials();
+  return callTool(endpoint,token,name,input);
+}
 
 protocol.registerSchemesAsPrivileged([
   { scheme: "dashbear-run-pdf", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
@@ -110,8 +115,8 @@ const connections = createAgentConnections(projectRoot, smokeScreenshot && proce
 let agentStatus = { agents: [] };
 let agentQueue = Promise.resolve();
 let isQuitting = false;
-let updateOnQuit;
-let switchingVersion = false;
+let relaunchOnQuit;
+let relaunching = false;
 const updater = require("./lib/app-update.cjs").createUpdater(projectRoot, state => {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("manager:update-state", state);
 });
@@ -336,6 +341,8 @@ function createWindow() {
     }
   });
   mainWindow.once("ready-to-show", () => {
+    if (smokeScreenshot && (process.env.DASHBEAR_DESKTOP_SMOKE_CHAT_ONLY === "1" ||
+        process.env.DASHBEAR_DESKTOP_SMOKE_RESTART === "1")) return;
     mainWindow.maximize();
     mainWindow.show();
   });
@@ -347,7 +354,7 @@ function createWindow() {
     if (discard === 1) event.preventDefault();
     else {
       isQuitting = false;
-      updateOnQuit = undefined;
+      relaunchOnQuit = undefined;
       showWindow();
     }
   });
@@ -370,11 +377,11 @@ function createWindow() {
 function createTray() {
   tray = new Tray(appIcon(32));
   tray.setToolTip("DashBear 内核：启动中");
-  tray.setContextMenu(Menu.buildFromTemplate([
+  const menu = Menu.buildFromTemplate([
     { label: "显示管理窗口", click: showWindow },
     { label: "启动内核", click: () => void startKernel().catch(showControlError) },
     { label: "停止内核", click: () => void stopKernel().catch(showControlError) },
-    { label: "重启内核", click: () => void restartKernel().catch(showControlError) },
+    { label: "重启 DashBear", click: () => void quitApplication("restart") },
     { type: "separator" },
     {
       label: "退出管理台（内核继续运行）",
@@ -382,8 +389,10 @@ function createTray() {
         void quitApplication();
       },
     },
-  ]));
+  ]);
+  tray.setContextMenu(menu);
   tray.on("double-click", showWindow);
+  return menu;
 }
 
 // Serialize detection and writes so a slower scan cannot undo a switch in the UI.
@@ -448,19 +457,21 @@ async function restartKernel() {
   return result;
 }
 
-async function quitApplication() {
+async function quitApplication(relaunchAction) {
   if (isQuitting) return;
   isQuitting = true;
-  // 管理台没有内核进程所有权；退出、更新界面和托盘销毁均不停止后台服务。
+  // 只记录第一次退出请求。编辑器可取消退出，确认关闭前不触碰内核。
+  relaunchOnQuit = relaunchAction;
   app.quit();
 }
 
 const { runDesktopSmoke } = require("./lib/smoke-capture.cjs");
 
-async function runSmokeCapture() {
+async function runSmokeCapture(trayMenu) {
   if (!smokeScreenshot || smokeRunning) return;
   smokeRunning = true;
   await runDesktopSmoke({
+    trayMenu,
     mainWindow,
     smokeScreenshot,
     configSummary,
@@ -595,6 +606,7 @@ function registerIpc() {
     if ((await getConfigSummary()).runtime.mode === "windows-task") {
       throw Error("当前内核由系统任务管理，需由管理员更新部署镜像。");
     }
+    if (isQuitting) return state;
     const prepare = action === "prepare";
     const version = prepare ? state.available && state.latest : action === "rollback" ? state.previous : state.ready;
     if (!version) throw Error("没有可用版本，请重新检查。");
@@ -607,8 +619,7 @@ function registerIpc() {
     });
     if (choice !== 1) return state;
     if (prepare) return updater.perform(action);
-    updateOnQuit = action;
-    void quitApplication();
+    void quitApplication(action);
     return state;
   });
   ipcMain.handle("manager:set-titlebar-theme", async (_event, request) => applyTitleBarTheme(request));
@@ -697,28 +708,16 @@ function registerIpc() {
       status: "active",
     });
   });
-  async function enabledPluginManifests() {
-    if (!configSummary) configSummary = await getConfigSummary();
-    const list = await listPlugins(configSummary?.plugins?.enabled, await pluginOptions());
-    return list.filter(item => item.enabled).map(item => item.manifest);
+  // 管理端不传路径、模板或插件清单，内核以运行态快照核对课题身份。
+  async function l1(request) {
+    const credentials = await getUserUiRuntimeCredentials();
+    return callTool(credentials.endpoint, credentials.token, "desktop_l1", request);
   }
-  ipcMain.handle("manager:get-topic-agents", async (_event, topicId) => {
-    const topic = await managerTopic(topicId);
-    const plugins = await enabledPluginManifests();
-    return topicDocSummary(topic, await readTopicAgents(topic.workspaceRoot, { plugins }));
-  });
-  ipcMain.handle("manager:save-topic-agents", async (_event, request) => {
-    if (request === null || typeof request !== "object" || Array.isArray(request)) {
-      throw new Error("AGENTS 保存参数无效");
-    }
-    const topic = await managerTopic(request.topicId);
-    const plugins = await enabledPluginManifests();
-    const saved = await writeTopicAgents(topic.workspaceRoot, {
-      userContent: request.userContent,
-      expectedHash: request.expectedHash ?? null,
-    }, { plugins });
-    return topicDocSummary(topic, saved);
-  });
+  ipcMain.handle("manager:get-topic-agents", (_event, topicId) => l1({ action: "read", topicId }));
+  ipcMain.handle("manager:save-topic-agents", (_event, request) => l1({ ...request, action: "save" }));
+  ipcMain.handle("manager:l1-preview", (_event, topicId) => l1({ action: "preview", topicId }));
+  ipcMain.handle("manager:l1-inspect", () => l1({ action: "inspect" }));
+  ipcMain.handle("manager:l1-sync", (_event, request) => l1({ ...request, action: "sync" }));
   ipcMain.handle("manager:get-topic-readme", async (_event, topicId) => {
     const topic = await managerTopic(topicId);
     return topicDocSummary(topic, await readTopicReadme(topic.workspaceRoot));
@@ -1002,12 +1001,14 @@ function registerIpc() {
   ipcMain.handle("manager:reload-plugins", async () => {
     if (!configSummary) configSummary = await getConfigSummary();
     await reloadPlugins(await pluginOptions());
+    await refreshChatRoles?.();
     return listPlugins(configSummary?.plugins?.enabled, await pluginOptions());
   });
   // 路径变化在下一次内核请求生效。
   ipcMain.handle("manager:set-plugin-paths", async (_event, paths) => {
     configSummary = await updatePluginPaths(paths);
     await reloadPlugins(await pluginOptions());
+    await refreshChatRoles?.();
     publishState();
     return {
       state: snapshot(),
@@ -1016,6 +1017,7 @@ function registerIpc() {
   });
   ipcMain.handle("manager:set-enabled-plugins", async (_event, enabledIds) => {
     configSummary = await updateEnabledPlugins(enabledIds);
+    await refreshChatRoles?.();
     await resetClients();
     await kernelProcess.restart(configSummary);
     await inspectAgentLinks();
@@ -1025,9 +1027,9 @@ function registerIpc() {
       plugins: await listPlugins(configSummary?.plugins?.enabled, await pluginOptions()),
     };
   });
-  ipcMain.handle("manager:list-plugin-guidance", async () => {
+  ipcMain.handle("manager:list-plugin-guidance", async (_event, pluginId) => {
     if (!configSummary) configSummary = await getConfigSummary();
-    return getPluginGuidanceSnapshots(configSummary?.plugins?.enabled, await pluginOptions());
+    return getPluginGuidanceSnapshots(configSummary?.plugins?.enabled, await pluginOptions({pluginId}));
   });
   ipcMain.handle("manager:save-plugin-guidance-entry", async (_event, request) => {
     const input = plainObject(request, "插件指导保存参数无效");
@@ -1042,10 +1044,10 @@ function registerIpc() {
     const payload = input.payload && typeof input.payload === "object" && !Array.isArray(input.payload)
       ? input.payload
       : input;
-    const result = await invokePluginAction(pluginId, scope, "guidance.saveEntry", payload, await pluginOptions());
+    const result = await invokePluginAction(pluginId, scope, "guidance.saveEntry", payload, await pluginOptions({expert:true}));
     let snapshots = null;
     try {
-      snapshots = await getPluginGuidanceSnapshots(configSummary?.plugins?.enabled, await pluginOptions());
+      snapshots = await getPluginGuidanceSnapshots(configSummary?.plugins?.enabled, await pluginOptions({pluginId}));
     } catch {
       snapshots = null;
     }
@@ -1064,10 +1066,10 @@ function registerIpc() {
     const payload = input.payload && typeof input.payload === "object" && !Array.isArray(input.payload)
       ? input.payload
       : input;
-    const result = await invokePluginAction(pluginId, scope, "guidance.resetEntry", payload, await pluginOptions());
+    const result = await invokePluginAction(pluginId, scope, "guidance.resetEntry", payload, await pluginOptions({expert:true}));
     let snapshots = null;
     try {
-      snapshots = await getPluginGuidanceSnapshots(configSummary?.plugins?.enabled, await pluginOptions());
+      snapshots = await getPluginGuidanceSnapshots(configSummary?.plugins?.enabled, await pluginOptions({pluginId}));
     } catch {
       snapshots = null;
     }
@@ -1356,6 +1358,7 @@ function registerIpc() {
       const { root, installed } = await installSelectedPlugins(result.filePaths[0], pluginPaths);
       configSummary = await updatePluginPaths([...(configSummary.plugins?.paths ?? []), root]);
       await reloadPlugins(await pluginOptions());
+      await refreshChatRoles?.();
       publishState();
       return {
         state: snapshot(), installed,
@@ -1526,8 +1529,11 @@ if (selectedRoot !== projectRoot) {
     registerPluginUiProtocol();
     registerIpc();
     require("./lib/workbench.cjs").registerWorkbench(require("electron"), () => mainWindow, managerTopic);
+    closeChatHost = require("./lib/chat/ipc.cjs").registerChat({app, ipcMain, shell}, () => mainWindow,
+      managerTopic, { sources:chatSources, runTool:chatRunTool });
+    refreshChatRoles = closeChatHost.refreshRoles;
     createWindow();
-    createTray();
+    const trayMenu = createTray();
     try {
       await startKernel({ automatic: true });
     } catch (error) {
@@ -1535,34 +1541,51 @@ if (selectedRoot !== projectRoot) {
       publishState();
     }
     watchKernelInstance();
-    if (smokeScreenshot) void runSmokeCapture();
+    if (smokeScreenshot) void runSmokeCapture(trayMenu);
   });
   app.on("window-all-closed", () => {
     // The process remains alive in the system tray.
   });
   // 编辑器可以取消退出，等窗口确认关闭后再清理托盘。
+  let closeChatHost, closingChat = false;
   app.on("will-quit", event => {
-    if (switchingVersion) {
+    if (closingChat) { event.preventDefault(); return; }
+    const stopping = closeChatHost?.();
+    closeChatHost = undefined;
+    if (stopping) {
+      event.preventDefault();
+      closingChat = true;
+      void stopping.finally(() => { closingChat = false; app.quit(); });
+      return;
+    }
+    if (relaunching) {
       event.preventDefault();
       return;
     }
-    if (updateOnQuit) {
+    if (relaunchOnQuit) {
       // Electron has accepted all beforeunload handlers. A cancelled close never reaches this point.
       event.preventDefault();
-      switchingVersion = true;
-      const action = updateOnQuit;
-      updateOnQuit = undefined;
+      relaunching = true;
+      const action = relaunchOnQuit;
+      relaunchOnQuit = undefined;
       tray?.destroy();
       tray = undefined;
       void (async () => {
         let root = projectRoot;
         try {
-          root = await updater.activate(action, await getConfigSummary(), kernelProcess);
+          const config = await getConfigSummary();
+          if (action === "restart") {
+            // 托盘重启当前安装。复用内核控制队列，等待握手后再交给新管理台。
+            await kernelProcess.restart(config);
+          } else {
+            root = await updater.activate(action, config, kernelProcess);
+          }
         } catch (error) {
-          dialog.showErrorBox("DashBear 更新未完成", error.message);
+          // 即使内核启动失败，也重开管理台，保留查看日志和重试的入口。
+          dialog.showErrorBox(action === "restart" ? "DashBear 内核重启未完成" : "DashBear 更新未完成", error.message);
         }
         app.relaunch({ execPath: path.join(root, electronPath), args: [root] });
-        switchingVersion = false;
+        relaunching = false;
         app.quit();
       })();
       return;

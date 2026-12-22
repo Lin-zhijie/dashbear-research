@@ -3016,159 +3016,16 @@
 }
 
 
-/* ===== Multi-Root Symmetric Tree Switcher (Core + 1 Root per Mounted Plugin) ===== */
 .db-g-root-bar {
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
+  gap: 12px;
   padding: 8px 16px;
   background: var(--db-bg-sidebar);
   border-bottom: 1px solid var(--db-border-subtle);
 }
-
-.db-g-root-bar-label {
-  font-size: 11px;
-  font-weight: 650;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--db-ink-muted);
-  flex-shrink: 0;
-}
-
-.db-g-root-pills {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.db-g-root-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 11px;
-  border-radius: 7px;
-  border: 1px solid var(--db-border);
-  background: var(--db-bg-surface);
-  color: var(--db-ink);
-  font-size: 12.5px;
-  cursor: pointer;
-  transition: border-color 0.12s ease, background-color 0.12s ease;
-}
-
-.db-g-root-pill:hover {
-  border-color: var(--db-ink-muted);
-  background: var(--db-bg-hover);
-}
-
-.db-g-root-pill.is-active {
-  background: var(--db-ink);
-  color: var(--db-bg-surface);
-  border-color: var(--db-ink);
-}
-
-.db-g-root-pill.is-active strong {
-  color: var(--db-bg-surface);
-}
-
-.db-g-root-pill.is-active .db-g-root-tag,
-.db-g-root-pill.is-active .db-g-root-count {
-  background: rgba(128, 128, 128, 0.28);
-  color: var(--db-bg-surface);
-}
-
-.db-g-root-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--db-ink-muted);
-}
-
-.db-g-root-dot.is-core {
-  background: var(--db-ink);
-}
-
-.db-g-root-pill.is-active .db-g-root-dot {
-  background: var(--db-bg-surface);
-}
-
-.db-g-root-tag {
-  font-size: 10.5px;
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: var(--db-bg-hover);
-  color: var(--db-ink-muted);
-}
-
-.db-g-root-count {
-  font-size: 11px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--db-bg-hover);
-  color: var(--db-ink-muted);
-}
-
-.db-g-root-hint {
-  margin-left: auto;
-  font-size: 12px;
-  color: var(--db-ink-muted);
-}
-
-/* Visual Multi-Root Layer BEFORE L1 inside 4-Layer Graph */
-.db-v-root-layer {
-  margin-bottom: 4px;
-}
-
-.db-v-root-row {
-  display: flex;
-  align-items: stretch;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 12px;
-}
-
-.db-v-root-card {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  min-width: 180px;
-  max-width: 240px;
-  padding: 10px 14px;
-  border-radius: 10px;
-  border: 1px dashed var(--db-border);
-  background: var(--db-bg-elevated);
-  color: var(--db-ink);
-  text-align: left;
-  cursor: pointer;
-  transition: border-color 0.14s ease, box-shadow 0.14s ease;
-}
-
-.db-v-root-card:hover {
-  border-style: solid;
-  border-color: var(--db-ink-muted);
-}
-
-.db-v-root-card.is-active-root {
-  border-style: solid;
-  border-width: 2px;
-  border-color: var(--db-ink);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
-}
-
-.db-v-root-badge {
-  font-size: 10.5px;
-  font-weight: 600;
-  color: var(--db-ink-muted);
-  letter-spacing: 0.03em;
-}
-
-.db-v-root-meta {
-  font-size: 11.5px;
-  color: var(--db-ink-muted);
-}
+.db-g-root-bar > button { flex: none; }
 
 /* Pure 3-Branch Symmetric L2 Grid (for both Core Root & Plugin Root) */
 .db-v-branches-3grid {
@@ -3235,4 +3092,121 @@
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 6px;
+}
+
+/* Plugin L1 AGENTS.md Injection Status */
+.db-v-l1-badges {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* L1 与其它节点使用同一侧栏。宽屏在图谱所在的工作区内替换画布，
+   保留图谱自身的滚动位置和上层标题栏，学习轨迹中也给抽屉让出空间。 */
+.db-v-layout:has(> .db-l1.is-wide) > .db-v-canvas,
+.db-f-body:has(.db-l1) > .db-f-side-panel { display: none; }
+.db-v-layout > .db-l1.is-wide { width: 100%; max-width: none; border-left: 0; }
+.db-l1 {
+  min-width: 0; min-height: 0; max-width: min(100%, 42vw);
+  container-type: inline-size;
+  font-size: 13px; overflow-wrap: anywhere;
+}
+.db-l1 .db-v-drawer-head { align-items: center; flex-wrap: wrap; padding: 10px 12px; }
+.db-l1-actions, .db-l1-bar, .db-l1-tabs {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px; flex: none;
+}
+.db-l1 .db-btn, .db-l1 .db-seg > button { padding-inline: 8px; white-space: nowrap; font-size: 12px; }
+.db-l1 .db-btn { min-height: 28px; }
+.db-l1 .db-seg { flex: none; }
+.db-l1-tabs {
+  padding: 0 12px; background: var(--db-bg-surface);
+  border-bottom: 1px solid var(--db-border); gap: 12px;
+}
+.db-l1-tabs button {
+  padding: 10px 0 8px; color: var(--db-ink-secondary); background: none;
+  cursor: pointer; font: inherit; border: 0; border-bottom: 2px solid transparent;
+}
+.db-l1-tabs button[aria-selected=true] { color: var(--db-ink); border-color: var(--db-accent); font-weight: 600; }
+.db-l1 small { color: var(--db-ink-muted); font-size: 11px; font-weight: 400; }
+.db-l1 .db-v-drawer-body { padding: 10px 12px; gap: 8px; min-width: 0; }
+.db-l1 p { margin: 4px 0; }
+.db-l1-notices { flex: none; max-height: 22%; overflow: auto; }
+.db-l1 [role=alert], .db-l1 [data-status=marker_invalid] > span { color: var(--db-danger, #c04439); }
+.db-l1-bar { justify-content: space-between; }
+.db-l1-bar select {
+  min-width: 0; max-width: 100%; flex: 1 1 148px; padding: 6px; color: inherit;
+  background: var(--db-bg-surface); border: 1px solid var(--db-border); border-radius: 7px;
+}
+.db-l1-meta { flex: none; }
+.db-l1-source, .db-l1-list {
+  flex: 1 1 0; min-height: 0; min-width: 0;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.db-l1-source nav {
+  display: flex; gap: 5px; overflow: auto; flex: none; padding-bottom: 2px;
+}
+.db-l1-source nav button, .db-l1-list button[aria-pressed] {
+  text-align: left; cursor: pointer; border: 1px solid transparent;
+  background: transparent; color: inherit; font: inherit; min-width: 0;
+}
+.db-l1-source nav button {
+  flex: none; border-radius: 20px; font-size: 12px; padding: 5px 9px;
+  background: var(--db-bg-surface); border-color: var(--db-border);
+}
+.db-l1 nav button:hover, .db-l1-list div:hover { background: color-mix(in srgb, currentColor 5%, transparent); }
+.db-l1 nav button[aria-pressed=true], .db-l1-list button[aria-pressed=true] {
+  background: color-mix(in srgb, var(--db-accent) 10%, var(--db-bg-surface));
+  border-color: color-mix(in srgb, var(--db-accent) 48%, var(--db-border));
+}
+.db-l1.is-wide .db-l1-source { flex-direction: row; gap: 14px; }
+.db-l1.is-wide nav { flex-direction: column; width: clamp(126px, 22%, 240px); min-height: 0; }
+.db-l1.is-wide nav button { padding: 10px; border-radius: 8px; font-size: 13px; }
+.db-l1 nav small, .db-l1-list small { display: block; margin-top: 4px; }
+.db-l1-source pre, .db-l1-list {
+  background: var(--db-bg-surface); border: 1px solid var(--db-border);
+  border-radius: 9px; margin: 0; overflow-y: auto; overscroll-behavior: contain;
+}
+.db-l1-source pre {
+  flex: 1 1 0; min-width: 0; min-height: 0;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+  font: 12.5px/1.68 var(--db-font-mono, monospace); padding: 10px;
+}
+.db-l1.is-wide pre { font-size: 13.5px; padding: 14px; }
+.db-l1-source pre::after { content: ""; display: block; height: var(--l1-tail, 0); }
+.db-l1-block, .db-l1-marker, .db-l1-separator { display: block; }
+.db-l1-block {
+  border-left: 3px solid transparent; border-radius: 4px; padding: 9px 10px;
+  scroll-margin-top: 10px;
+}
+.db-l1-block.is-selected {
+  background: color-mix(in srgb, #449cf4 10%, var(--db-bg-surface));
+  border-left-color: var(--db-accent);
+}
+.db-l1-block::before {
+  display: block; content: attr(data-label); margin-bottom: 7px;
+  font: 600 11px/1.55 system-ui, sans-serif; color: var(--db-ink-secondary);
+}
+.db-l1-marker { color: var(--db-ink-muted); font-size: 11px; }
+.db-l1-separator { line-height: 4px; }
+.db-l1 del, .db-l1 ins { text-decoration: none; }
+.db-l1 del { background: #e8505030; }
+.db-l1 ins { background: #0abc7830; }
+.db-l1-list { display: block; padding: 0 10px; }
+.db-l1-list > [data-status] {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto 80px; gap: 6px;
+  align-items: center; padding: 10px 0; border-bottom: 1px solid var(--db-border-subtle);
+}
+.db-l1-list > [data-status]:last-child { border: 0; }
+.db-l1-list button[aria-pressed] { padding: 5px; border-radius: 6px; }
+.db-l1-list > [data-status] > span:last-child { text-align: center; }
+.db-l1-list .db-l1-reason { grid-column: 1 / -1; }
+@container (max-width: 430px) {
+  .db-l1 .db-seg { width: 100%; }
+  .db-l1 .db-seg > button { flex: 1; }
+}
+@container (max-width: 340px) {
+  .db-l1 .db-v-drawer-title-col { display: none; }
+  .db-l1-tabs { gap: 6px; }
+  .db-l1-tabs small { display: block; }
 }

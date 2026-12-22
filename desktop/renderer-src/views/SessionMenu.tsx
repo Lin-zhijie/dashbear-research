@@ -55,7 +55,6 @@ export function SessionMenu({
     <div
       ref={ref}
       className={variant ? "wb wb-pop wb-session-picker wb-" + variant + "-menu" : "wb wb-pop"}
-      data-leader-menu={anchor.closest(".ld-panel") ? "" : undefined}
       onKeyDown={(e) => {
         if (e.nativeEvent.isComposing || (e.target as HTMLInputElement).type === "range" && e.key !== "Escape") return;
         if (e.key === "Escape") {

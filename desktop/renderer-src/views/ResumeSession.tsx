@@ -68,7 +68,7 @@ export function ResumeSession({ topic, page, tools, close, done, target }: {
     }
   }
   return (
-    <dialog ref={dialog} className="wb wb-dialog wb-confirm wb-resume" data-leader-menu=""
+    <dialog ref={dialog} className="wb wb-dialog wb-confirm wb-resume"
       aria-label="恢复会话" onCancel={e => pending ? e.preventDefault() : close()}>
       <form onSubmit={submit}>
         <div>

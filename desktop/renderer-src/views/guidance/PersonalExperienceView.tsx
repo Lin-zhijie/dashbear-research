@@ -43,7 +43,6 @@ interface PersonalExperienceViewProps {
   activeScope?: "core" | "plugins";
   pluginSnapshots: PluginGuidanceSnapshot[];
   activePluginId: string;
-  onSelectPluginId: (id: string) => void;
   onSavePluginEntry: (pluginId: string, payload: PluginGuidanceSavePayload) => Promise<void>;
   onResetPluginEntry: (pluginId: string, payload: { entryId?: string; isBootstrapPhilosophy?: boolean }) => Promise<void>;
   onPromoteToL3: (entry: Pick<GuidanceEntryView, "id" | "title" | "summary">) => void;
@@ -73,7 +72,6 @@ export const PersonalExperienceView: React.FC<PersonalExperienceViewProps> = ({
   activeScope = "core",
   pluginSnapshots,
   activePluginId,
-  onSelectPluginId,
   onSavePluginEntry,
   onResetPluginEntry,
   onPromoteToL3,
@@ -460,24 +458,6 @@ export const PersonalExperienceView: React.FC<PersonalExperienceViewProps> = ({
         <div className="db-split db-g-workbench">
           <aside className="db-split-left db-g-sidebar">
             <div className="db-g-sidebar-top">
-              {pluginSnapshots.length > 1 && (
-                <select
-                  className="db-select"
-                  style={{ width: "100%" }}
-                  value={activePluginSnap?.pluginId ?? ""}
-                  onChange={e => {
-                    onSelectPluginId(e.target.value);
-                    setPluginNewDraft(null);
-                    setSelectedPluginItem("__bootstrap__");
-                  }}
-                >
-                  {pluginSnapshots.map(s => (
-                    <option key={s.pluginId} value={s.pluginId}>
-                      {s.pluginTitle}
-                    </option>
-                  ))}
-                </select>
-              )}
               <div className="db-g-sidebar-head-row">
                 <span className="db-g-sidebar-stat">
                   已自定义/覆写 {pluginCustomOrOverriddenEntries.length} 条

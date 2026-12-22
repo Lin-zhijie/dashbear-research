@@ -1,6 +1,8 @@
 export type Session = { id: string; label: string; kind: string; status: string; nativeTitle?: string | undefined };
 export type Page = Session & { title: string; archived: boolean; localTitle?: boolean; successor?: string; lastUsed?: number };
 
+export const identity = (page: Pick<Session, "id" | "label">) => JSON.stringify([page.id, page.label]);
+
 // Display metadata is separate from Herdr's routing label. No prompt, native
 // transcript, live status or terminal contents are persisted in this index.
 export function readPages(raw: string | null): Page[] {
@@ -51,8 +53,7 @@ function recentFirst(a:Page, b:Page) {
   return (b.lastUsed ?? 0) - (a.lastUsed ?? 0) || a.id.localeCompare(b.id);
 }
 
-// Only a foreground visit counts. A poll, a rename or a delayed list must
-// not turn into a new visit or change the default Leader.
+// Only a foreground visit counts, regardless of polls, renames or delayed lists.
 export function visitPage(pages: Page[], id:string, label:string, now=Date.now()) {
   const page = pages.find(p => p.id===id && p.label===label && !p.archived);
   if (!page) return pages;

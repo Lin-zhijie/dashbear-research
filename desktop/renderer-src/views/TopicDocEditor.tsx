@@ -1,6 +1,29 @@
-import React, { useState } from "react";
-import { DocumentModes, MarkdownEditor, resolveDocumentPath } from "@dashbear/document-kit";
+import React, { useMemo, useState } from "react";
+import { DocumentModes, MarkdownEditor, renderMarkdown, resolveDocumentPath } from "@dashbear/document-kit";
 import { useTopicImages } from "./TopicMarkdown.js";
+
+function parseManagedBlockMeta(raw: string): {
+  cleanMarkdown: string;
+  topicId?: string;
+  plugins: string[];
+  bytes: number;
+} {
+  const cleanMarkdown = raw
+    .replace(/^<!--\s*DASHBEAR:AGENTS:BEGIN[^>]*-->\s*/m, "")
+    .replace(/\s*<!--\s*DASHBEAR:AGENTS:END\s*-->\s*$/m, "")
+    .trim();
+  const topicMatch = cleanMarkdown.match(/topicId="([^"]+)"/);
+  const pluginMatches = Array.from(cleanMarkdown.matchAll(/^###\s+(.+)$/gm))
+    .map(m => m[1]?.trim() ?? "")
+    .filter(Boolean);
+  const bytes = new TextEncoder().encode(raw).length;
+  return {
+    cleanMarkdown,
+    ...(topicMatch?.[1] ? { topicId: topicMatch[1] } : {}),
+    plugins: pluginMatches,
+    bytes,
+  };
+}
 
 interface Props {
   onOpenFile: (path: string) => void;
@@ -49,7 +72,17 @@ export const TopicDocEditor: React.FC<Props> = ({
 }) => {
   // 默认先给预览：打开文档即读到排版后的正文，需要改动再切到编辑或双栏。
   const [mode, setMode] = useState<"split" | "edit" | "preview">("preview");
+  const [managedOpen, setManagedOpen] = useState(false);
+  const [managedView, setManagedView] = useState<"rendered" | "raw">("rendered");
   const loadImage = useTopicImages(topicId, refreshToken);
+  const managedMeta = useMemo(
+    () => (managedBlock ? parseManagedBlockMeta(managedBlock) : null),
+    [managedBlock],
+  );
+  const managedHtml = useMemo(
+    () => (managedMeta ? renderMarkdown(managedMeta.cleanMarkdown) : ""),
+    [managedMeta],
+  );
 
   return (
     <div data-testid={`${testIdPrefix}-pane`}>
@@ -92,22 +125,73 @@ export const TopicDocEditor: React.FC<Props> = ({
         </div>
       ) : null}
 
-      {managedBlock ? (
-        <details className="db-section-card" open={false}>
-          <summary className="db-managed-summary">
-            内核自动维护区块 <small>只读 · 第一层入口与已启用插件</small>
-          </summary>
-          {managedNote ? (
-            <p style={{ fontSize: 12, color: "var(--db-ink-muted)", margin: "8px 0" }}>{managedNote}</p>
+      {managedBlock && managedMeta ? (
+        <div className="db-managed-card" data-testid={`${testIdPrefix}-managed-card`}>
+          <div className="db-managed-head">
+            <button
+              type="button"
+              className="db-managed-toggle"
+              aria-expanded={managedOpen}
+              onClick={() => setManagedOpen(prev => !prev)}
+            >
+              <span className={`db-managed-caret ${managedOpen ? "is-open" : ""}`} aria-hidden="true">▸</span>
+              <span className="db-managed-title">内核自动注入区块</span>
+              <span className="db-managed-pill is-muted">只读 · L1 入口</span>
+              {managedMeta.topicId ? (
+                <span className="db-managed-pill is-mono" title={managedMeta.topicId}>
+                  {managedMeta.topicId.slice(0, 14)}…
+                </span>
+              ) : null}
+              {managedMeta.plugins.map(name => (
+                <span key={name} className="db-managed-pill is-plugin">
+                  插件 · {name}
+                </span>
+              ))}
+              <span className="db-managed-size">
+                {managedMeta.bytes >= 1024
+                  ? `${(managedMeta.bytes / 1024).toFixed(1)} KB`
+                  : `${managedMeta.bytes} B`}
+              </span>
+            </button>
+            {managedOpen ? (
+              <div className="db-seg db-managed-seg" role="tablist">
+                <button
+                  type="button"
+                  className={managedView === "rendered" ? "is-active" : ""}
+                  onClick={() => setManagedView("rendered")}
+                >
+                  渲染视图
+                </button>
+                <button
+                  type="button"
+                  className={managedView === "raw" ? "is-active" : ""}
+                  onClick={() => setManagedView("raw")}
+                >
+                  原始源码
+                </button>
+              </div>
+            ) : null}
+          </div>
+          {managedOpen ? (
+            <div className="db-managed-body">
+              {managedNote ? <div className="db-managed-note">{managedNote}</div> : null}
+              {managedView === "rendered" ? (
+                <div
+                  className="db-prose db-managed-prose"
+                  data-testid={`${testIdPrefix}-managed-preview`}
+                  dangerouslySetInnerHTML={{ __html: managedHtml }}
+                />
+              ) : (
+                <pre
+                  className="db-code-block db-managed-raw"
+                  data-testid={`${testIdPrefix}-managed-preview`}
+                >
+                  {managedBlock}
+                </pre>
+              )}
+            </div>
           ) : null}
-          <pre
-            className="db-code-block"
-            data-testid={`${testIdPrefix}-managed-preview`}
-            style={{ maxHeight: 260 }}
-          >
-            {managedBlock}
-          </pre>
-        </details>
+        </div>
       ) : null}
 
       <div style={{ display: "flex", height: mode === "split" ? 480 : 400 }}>
