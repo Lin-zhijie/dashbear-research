@@ -3,14 +3,15 @@ import { createPortal } from "react-dom";
 import { CloseIcon, SettingsIcon, TerminalIcon } from "../../icons.js";
 import type { ChatSession, ChatBot, ChatSelection } from "../../chat-types.js";
 import type { TopicRecord } from "../../types.js";
-import { status, displaySession, sortedSessions, mergeSessions, upsert, scopeOf } from "./logic.js";
+import { status, displaySession, sortedSessions, mergeSessions, upsert, scopeOf, globalSession } from "./logic.js";
 import { ChatNavigation } from "./ChatNavigation.js";
 import { useReading } from "../../annotations/Annotations.js";
 import { TaskContext } from "./ChildTasks.js";
 import { SessionMenu } from "../SessionMenu.js";
+import { ChatWorkspace } from "../page-chat/MessageContent.js";
 import "./chat.css";
 import { SessionRoleSettings } from "../guidance/RoleRoot.js";
-import { GuidanceRecords, RoleDialog, RoleIcon } from "../RoleUI.js";
+import { RoleIcon } from "../RoleUI.js";
 import { RoleActions, workspaceLabel, type NewChat } from "./RoleActions.js";
 import { CreateChild, WorkspaceDialog } from "./RoleSessions.js";
 
@@ -65,7 +66,6 @@ export default function Workbench({
   const [settings, manage] = useState(false);
   const [creating, begin] = useState<NewChat>();
   const [workspace, manageFiles] = useState("");
-  const [evidence, inspect] = useState<{ sessionId: string; turnId?: string }>();
   const [returned, deliver] = useState<string>();
   const [menu, show] = useState<HTMLButtonElement>();
   const dismiss = useCallback(() => show(undefined), []);
@@ -82,12 +82,13 @@ export default function Workbench({
   useEffect(() => {
     let live = true;
     const dispose = chat.onSessionChanged((s) => {
-      if (live && s.topicId === topicId) setItems((old) => upsert(old, s));
+      if (live && s.topicId === topicId && globalSession(s)) setItems((old) => upsert(old, s));
     });
     void chat
       .listBotSessions(topicId)
-      .then(({ bot, sessions }) => {
+      .then(({ bot, sessions: all }) => {
         if (!live) return;
+        const sessions = all.filter(globalSession);
         setBot(bot);
         setItems((old) => mergeSessions(sessions, old));
         const requestedHome = wantsHome.current;
@@ -120,7 +121,6 @@ export default function Workbench({
       manage(false);
       begin(undefined);
       manageFiles("");
-      inspect(undefined);
       deliver(undefined);
       jump(undefined);
       locate(undefined);
@@ -140,6 +140,13 @@ export default function Workbench({
   );
   const selected = rows.find((s) => s.sessionId === id && !s.archived && s.role !== "worker");
   const title = selected?.title;
+  useEffect(() => {
+    if (visible && selected?.topicId === topicId) {
+      window.dispatchEvent(new CustomEvent("dashbear:chat-active", {
+        detail: { topicId, sessionId: selected.sessionId },
+      }));
+    }
+  }, [visible, topicId, selected?.topicId, selected?.sessionId]);
   const homeSession = rows.find((s) => s.sessionId === bot?.homeChatId);
 
   async function select(sessionId: string, at?: string, pending?: Target) {
@@ -267,14 +274,6 @@ export default function Workbench({
                 saved={(next) => setItems((old) => upsert(old, next))}
               />
             )}
-            {evidence && evidence.sessionId === selected?.sessionId && (
-              <RoleDialog
-                title={evidence.turnId ? "查看本轮指导" : "会话指导记录"}
-                close={() => inspect(undefined)}
-              >
-                <GuidanceRecords scope={scopeOf(selected)} turnId={evidence.turnId} />
-              </RoleDialog>
-            )}
             {settings && bot && selected && (
               <SessionRoleSettings
                 key={selected.sessionId}
@@ -338,7 +337,6 @@ export default function Workbench({
                 </button>
                 {menu && (
                   <SessionMenu anchor={menu} close={dismiss}>
-                    {selected && <button onClick={() => inspect({ sessionId: id })}>查看会话指导</button>}
                     {selected?.role === "home" && (
                       <button onClick={() => start({ task: "" })}>委派专家…</button>
                     )}
@@ -379,7 +377,6 @@ export default function Workbench({
                         if (!item?.archived || window.confirm("派工会话已归档，恢复后查看？"))
                           void select(sessionId);
                       },
-                      inspect: (turnId) => inspect({ sessionId: id, turnId }),
                       create: start,
                       bringBack: (text) => {
                         deliver("来自「" + (selected.roleName || selected.title) + "」的回复\n" + text);
@@ -387,21 +384,23 @@ export default function Workbench({
                       },
                     }}
                   >
-                    <React.Suspense fallback={<div className="bc-center">正在打开会话…</div>}>
-                      <Conversation
-                        key={id}
-                        returned={id === bot.homeChatId ? returned : undefined}
-                        consumed={() => deliver(undefined)}
-                        anchor={anchor}
-                        pendingJump={pendingJump}
-                        id={id}
-                        topic={topic}
-                        bot={bot}
-                        fail={fail}
-                        select={select}
-                        create={create}
-                      />
-                    </React.Suspense>
+                    <ChatWorkspace.Provider value={topic.workspaceRoot}>
+                      <React.Suspense fallback={<div className="bc-center">正在打开会话…</div>}>
+                        <Conversation
+                          key={id}
+                          returned={id === bot.homeChatId ? returned : undefined}
+                          consumed={() => deliver(undefined)}
+                          anchor={anchor}
+                          pendingJump={pendingJump}
+                          id={id}
+                          topic={topic}
+                          bot={bot}
+                          fail={fail}
+                          select={select}
+                          create={create}
+                        />
+                      </React.Suspense>
+                    </ChatWorkspace.Provider>
                   </RoleActions.Provider>
                 </TaskContext.Provider>
               )}

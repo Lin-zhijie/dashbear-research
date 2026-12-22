@@ -4,7 +4,7 @@ import type { ChatNote } from "../../chat-types.js";
 import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
 import type { ChatFrame, ChatSnapshot, ChatScope, HistoryPage } from "../../chat-types.js";
 
-type Mark = { note?: ChatNote; id: string; top?: number; focusRequest?: boolean };
+type Mark = { fold?: "work" | "group" | undefined; note?: ChatNote; id: string; top?: number; focusRequest?: boolean };
 type Move = "before" | "after" | "around";
 const chat = window.dashbear.chat;
 type Change = ChatFrame & { type: "appended" | "replacement" };
@@ -41,6 +41,7 @@ export function useHistory(
   const follow = useRef(true),
     pending = useRef<Mark | null>(null);
   const [away, show] = useState(false);
+  const [reveal, mount] = useState<{ id: string }>();
   const [page, set] = useState<HistoryPage>(() => ({
     earlier: !!s.earlier,
     later: false,
@@ -58,9 +59,13 @@ export function useHistory(
   const [looking, wait] = useState(false);
   function mark(): Mark | null {
     const y = pane.current!.getBoundingClientRect().top;
-    for (const el of body.current!.querySelectorAll<HTMLElement>("[data-history]")) {
+    for (const el of body.current!.querySelectorAll<HTMLElement>("[data-history], [data-fold-anchor]")) {
       const box = el.getBoundingClientRect();
-      if (box.bottom > y) return { id: el.dataset.history!, top: box.top - y };
+      if (box.height && box.bottom > y) return {
+        id: el.dataset.history || el.dataset.foldAnchor!,
+        fold: el.dataset.foldAnchor ? (el.parentElement!.classList.contains("ct-work") ? "work" : "group") : undefined,
+        top: box.top - y,
+      };
     }
     return null;
   }
@@ -69,13 +74,31 @@ export function useHistory(
     show(!value);
   }
   function restore(m: Mark) {
-    const el = body.current!.querySelector<HTMLElement>(
-      '[data-history="' + CSS.escape(m.id) + '"], [data-request="' + CSS.escape(m.id) + '"]',
-    );
-    if (!el) return false;
+    const id = CSS.escape(m.id);
+    const target = (m.fold && body.current!.querySelector<HTMLElement>(
+      '.ct-' + m.fold + ' > [data-fold-anchor="' + id + '"]',
+    )) || body.current!.querySelector<HTMLElement>('[data-history="' + id + '"], [data-request="' + id + '"]');
+    const hidden = target?.closest(".ct-activities[hidden]");
+    if (!target || hidden) {
+      // 重新定位同一条已被手动收起的工具，也要先展开本轮并挂载长组。
+      if (hidden || (reveal?.id !== m.id && page.messages.some(item => item.id === m.id))) {
+        pending.current = m;
+        pin(false);
+        mount({ id: m.id });
+        return true;
+      }
+      return false;
+    }
+    const summary = m.fold && target.closest(m.fold === "work" ? ".ct-work" : ".ct-group")
+      ?.querySelector<HTMLElement>("[data-fold-anchor]");
+    const el = summary || target;
     const node = pane.current!;
+    // 先同步打开所需层级，避免在收起内容的零高度占位上测量。
+    for (let parent = el.parentElement; parent && parent !== node; parent = parent.parentElement) {
+      if (parent instanceof HTMLDetailsElement && parent.firstElementChild !== el) parent.open = true;
+    }
     if (m.top === undefined) {
-      const details = el.querySelector("details");
+      const details = el instanceof HTMLDetailsElement ? el : el.querySelector("details");
       if (details) details.open = true;
     }
     // 显式跳转到请求说明，不能默认聚焦任何批准项。普通路由仍保持末条贴底。
@@ -115,6 +138,7 @@ export function useHistory(
       return;
     }
     if (target && restore(target)) {
+      if (pending.current) return;
       pin(
         !page.later && pane.current!.scrollHeight - pane.current!.scrollTop - pane.current!.clientHeight < 2,
       );
@@ -215,10 +239,11 @@ export function useHistory(
   }, []);
   useLayoutEffect(() => {
     if (pending.current) {
-      restore(pending.current);
+      const mark = pending.current;
       pending.current = null;
+      restore(mark);
     } else if (follow.current) pane.current!.scrollTop = pane.current!.scrollHeight;
-  }, [page]);
+  }, [page, reveal]);
   useEffect(() => {
     if (anchor) void load("around", { id: anchor });
   }, [anchor]);
@@ -251,6 +276,7 @@ export function useHistory(
   }, [hit]);
   return {
     page,
+    reveal,
     pane,
     body,
     follow,

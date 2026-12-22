@@ -185,14 +185,14 @@ export function ToolsView({ plugins, request, onNavigate, kernelState, onToast }
           : tab === "docs" ? <DocReader name={selected.key} openDoc={openDoc} onToast={onToast} />
           : selected === intro ? <>
             <h2>命令行快速开始</h2>
-            <p>在本机终端运行。主干和已启用插件提供各自的命令，目录展示可用说明，安装情况请用对应的 --help 检查。</p>
+            <p>这里展示主干和已启用插件随附的命令。全局安装独立更新，版本号相同也可能缺少命令。首次使用或换版后，请用配套程序的 <code>--help --json</code> 核对。</p>
             <h4>检查安装与连接</h4>
             {snippet("dashbear --version")}{snippet("dashbear doctor --json")}
             <h4>查阅插件命令</h4>
             <p>选择上方插件查看它的命令。搜索框会同时查找其他来源，按 Enter 打开匹配项。</p>
             <button className="tc-action" onClick={() => openDoc("插件CLI.md")}>插件 CLI 目录规范 <ArrowRightIcon /></button>
             <h4>查阅帮助和参数</h4>
-            {snippet("dashbear --help")}{snippet("dashbear schema run archive")}
+            {snippet("dashbear --help --json")}{snippet("dashbear schema run archive --json")}
             <p>用 <code>--input</code> 读取 JSON 文件，<code>--json</code> 保留结构化结果、警告和即时引导，<code>--out</code> 将完整结果写入新文件。</p>
           </> : <>
             <div className="tc-title">

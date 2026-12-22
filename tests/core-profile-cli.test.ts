@@ -5,6 +5,7 @@ import { join, normalize } from "node:path";
 import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
 import { cliOperations, mcpNames } from "../src/protocol/core-commands.js";
+import { commands } from "../src/cli/commands.js";
 import { connectTestClient, startTestKernel, TOKEN_A, TOKEN_UI } from "./helpers.js";
 
 const exec = promisify(execFile);
@@ -41,6 +42,9 @@ describe("single MCP surface and distinct CLI", { timeout: 60000 }, () => {
       }
       const boot = await call("get_guidance", {});
       expect(boot.access).toMatchObject({ endpoint: "/mcp", cli: cliOperations });
+      expect(boot.access.hint).toContain("dashbear --help --json");
+      expect(boot.access.commands).toEqual(expect.arrayContaining(["handoff in","handoff out"]));
+      expect(boot.access.commands).toEqual([...commands.keys()]);
       expect(boot.entryIndex.length).toBeGreaterThan(0);
       const { topic } = await call("create_topic", { workspaceRoot: k.workspaceA, idempotencyKey: "profile-topic" }, k.client);
       const { run, workflowGuidance, reportingGuidance } = await call("create_run", {
@@ -111,12 +115,17 @@ describe("single MCP surface and distinct CLI", { timeout: 60000 }, () => {
       const help = await command(["--help"]);
       const catalog = JSON.parse(await readFile(join(k.tempRoot, "catalog.json"), "utf8"));
       expect(catalog.commands).toHaveLength(13);
+      const agent = JSON.parse(await readFile(join(k.tempRoot, "agent-tools.json"), "utf8"));
+      expect(agent.version).toBe(1);
+      expect(agent.tools.map((t: {name: string}) => t.name).sort()).toEqual([...mcpNames].sort());
+      expect(JSON.stringify(agent)).not.toContain(TOKEN_A);
       for (const cmd of catalog.commands) {
         expect(cmd.title).toBeTruthy();
         expect(help.commands.find((c: { command: string }) => c.command === cmd.command).flags)
           .toEqual(cmd.flags.map((f: { name: string; required: boolean }) => f.name + (f.required ? "*" : "")));
       }
       expect(new Set(help.commands.map((c: {name:string}) => c.name))).toEqual(new Set(Object.keys(cliOperations)));
+      expect([...commands.keys()]).toEqual(help.commands.map((c: {command:string}) => c.command));
       expect((await command(["schema", "topic", "unregister"])).input.required).toContain("confirmTopicId");
       const input = join(k.tempRoot, "含 空格.json");
       await writeFile(input, JSON.stringify({ workspaceRoot: k.workspaceA, title: "中文 & 试验", idempotencyKey: "cli-topic" }));

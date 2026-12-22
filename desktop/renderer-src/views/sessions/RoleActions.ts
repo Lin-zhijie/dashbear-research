@@ -12,7 +12,6 @@ export type NewChat = {
 
 export const RoleActions = createContext<{
   create: (input: NewChat) => void;
-  inspect: (turnId: string) => void;
   bringBack: (text: string) => void;
   home: boolean;
   open: (id: string) => void;

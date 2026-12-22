@@ -59,9 +59,6 @@ beforeEach(async () => {
     (s: any, _dir: string, emit: Function) => {
       connections.push(s);
       return {
-        async prepare() {
-          if (!s.sent) s.onGuidance("developerInstructions");
-        },
         async send() {
           emit({ type: "text", delta: "已完成" });
         },
@@ -86,22 +83,18 @@ it("创建与预览不发送指令，派工草稿按来源去重，两个会话�
   const b = await sub();
   expect(connections).toHaveLength(0);
   expect((await host.call("getSnapshot", a)).draft.text).toBe("核实标题");
-  expect(await host.call("listGuidance", a)).toEqual([]);
-  const first = await send(a);
+  await send(a);
   await send(b);
   expect(connections[0].cwd).not.toEqual(connections[1].cwd);
   expect(connections[0].cwd.startsWith(cwd)).toBe(false);
   expect(instructions(connections[0])).toContain("用户约定 1");
   expect(instructions(connections[0])).not.toContain("main_only");
   expect(instructions(connections[0])).toContain(topicId);
-  expect(instructions(connections[0])).toContain("research_create_patch");
+  expect(instructions(connections[0])).toContain("research_get_guidance");
   expect(instructions(connections[0])).toContain("probe_get_guidance");
   expect(connections[0].guidance.runs).toEqual([]);
-  const event = (await host.call("listGuidance", { ...a, turnId: first.turnId }))[0];
-  expect(event.instructions).not.toContain("用户约定 1");
-  expect(event).toMatchObject({ roleId: "probe", turnId: first.turnId, channel: "developerInstructions" });
-  const next = await send(a);
-  expect((await host.call("listGuidance", { ...a, turnId: next.turnId }))[0].channel).toBe("reuse");
+  await send(a);
+  expect(host.live.get(a.sessionId).connection).toBe(connections[0]);
   expect(connections).toHaveLength(2);
   await host.syncRoles({ sources: [], revision: 1 });
   await expect(send(a)).rejects.toThrow(/停用/);
@@ -118,7 +111,7 @@ it("两个窗口用同一版本保存时拒绝后到的覆盖", async () => {
   expect((await host.call("listRoles")).at(-1).instructions).toBe("甲");
 });
 
-it("角色编辑、还原与有效版本历史分开，拒绝重复覆盖和无效插件资源", async () => {
+it("角色编辑和还原不改变已建立连接的版本，拒绝重复覆盖和无效插件资源", async () => {
   const current = (await host.call("listRoles")).at(-1);
   const s = await sub();
   await send(s);
@@ -127,10 +120,10 @@ it("角色编辑、还原与有效版本历史分开，拒绝重复覆盖和无�
   expect(updated.version).not.toBe(current.version);
   await expect(host.call("saveRole", edit)).rejects.toThrow("更新");
   await host.live.get(s.sessionId).close();
-  const r = await send(s);
-  const history = await host.call("listGuidance", s);
-  expect(history[0]).toMatchObject({ version: updated.version, turnId: r.turnId });
-  expect(history.at(-1).version).toEqual(current.version);
+  await send(s);
+  expect(connections[0].guidance.roleVersion).toBe(current.version);
+  expect(connections[1].guidance.roleVersion).toBe(updated.version);
+  expect(instructions(connections[1])).toContain("新版本");
   expect(
     (await host.call("saveRole", { ...edit, instructions: null, expectedVersion: updated.version }))
       .instructions,
@@ -168,7 +161,7 @@ it("无需任务即可共享真实常驻目录，两个会话私有成果互不�
   await expect(open(general, "resident")).rejects.toThrow();
   await send(general);
   expect(connections[2].guidance.residentRoot).toBeUndefined();
-  expect(instructions(connections[2])).toContain("research_prepare_run_workspace");
+  expect(instructions(connections[2])).toContain("专业工作无需层层请示");
   expect(host.lookupRun).not.toHaveBeenCalled();
 });
 
@@ -224,13 +217,11 @@ it("运行中切换不打断当前轮，下一轮重连后仅投递新的工作�
     finish();
   }
   await vi.waitFor(() => expect(host.j.session(a).status).toBe("idle"));
-  const receipt = await send(a);
+  await send(a);
   expect(connections).toHaveLength(2);
   expect(instructions(connections[1])).not.toContain(run.id);
   expect(instructions(connections[1])).toContain(other.id);
-  const events = await host.call("listGuidance", { ...a, turnId: receipt.turnId });
-  expect(events[0].scope).toContain(other.id);
-  expect(events[0].scope).not.toContain(run.id);
+  expect(connections[1].guidance.currentRunId).toBe(other.id);
 });
 
 it("相同派工卡重复打开已创建的会话，不要求重新解析已归档的原任务", async () => {
@@ -292,7 +283,7 @@ it("派工材料指向来源任务，即使切换默认任务也不复制，解�
   await send(a);
   expect(connections[0].guidance.materials).toEqual([path.join(from, "table.csv")]);
   expect(await fs.readdir(await open(a, "input"))).toEqual([]);
-  expect((await host.call("listGuidance", a))[0].instructions).not.toContain("table.csv");
+  expect(instructions(connections[0])).toContain("table.csv");
   expect((await setLinks(a, [other.id])).inputs).toBeUndefined();
   await send(a);
   expect(connections[1].guidance.materials).toBeUndefined();

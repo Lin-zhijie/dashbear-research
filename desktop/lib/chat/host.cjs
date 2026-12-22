@@ -7,7 +7,8 @@ const { Live, clean } = require("./live.cjs");
 const { providers, listProviders, profiles, timeout } = require("./transport.cjs");
 const { RpcAdapter } = require("./rpc-adapter.cjs");
 const { ClaudeAdapter } = require("./claude.cjs");
-const { checkedNotes, notesPrompt } = require("./notes.cjs");
+const { checkedNotes } = require("./notes.cjs");
+const { composeMessage } = require("./message-format.cjs");
 const outbox = require("./outbox.cjs");
 const { delegationRequest } = require("./bot-context.cjs");
 const { Roles } = require("./roles.cjs");
@@ -85,11 +86,18 @@ class Host {
     this.selectionTickets = new Map();
     this.topicTitles = new Map();
     this.j = new Journal(path.join(dir, "chat"), publish);
+    this.pages = new (require("./page-discussions.cjs").Discussions)(this);
     this.roles = new Roles(this.j);
     this.roleRevision = 0;
   }
   syncRoles(registry) {
     return identity.sync(this,registry);
+  }
+  isConsultation(s) {
+    return this.pages.isConsultation(s);
+  }
+  pageCollaboration(s, request) {
+    return this.pages.collaborate(s, request);
   }
   // 工具目录发现使用独立短连接，禁止为读取菜单恢复、抢占或改写正在运行的会话。
   async options(s, refresh, target = s.provider) {
@@ -214,11 +222,16 @@ class Host {
       return j.list(topicId,cwd);
     }
     const bot = j.bot(topicId, cwd);
+    if (op === "openResident") return require("./residents.cjs").open(this, bot, d);
+    if (op === "pageChat") {
+      await this.roles.ready;
+      return this.pages.call(bot, d);
+    }
     if (op === "searchSessions") {
       const query = label(d.query);
       return j.db
         .prepare(
-          "SELECT DISTINCT messages.session FROM messages JOIN sessions ON messages.session=sessions.id WHERE sessions.topic=? AND instr(lower(json_extract(messages.data,'$.text')),lower(?))>0",
+          "SELECT DISTINCT messages.session FROM messages JOIN sessions ON messages.session=sessions.id WHERE sessions.topic=? AND json_extract(sessions.data,'$.residentPage') IS NULL AND instr(lower(json_extract(messages.data,'$.text')),lower(?))>0",
         )
         .all(topicId, query)
         .map((row) => row.session);
@@ -229,7 +242,7 @@ class Host {
       return bot;
     }
     if (op === "createSession") {
-      const found = identity.existing(j, topicId, d.requestId);
+      const found = identity.existing(j, topicId, d.requestId, d);
       if (found) return found;
       const home = j.session({ topicId, sessionId: bot.homeChatId });
       const binding = await assignment.initial(this, home, d);
@@ -237,7 +250,6 @@ class Host {
       return this.create(bot, d, await this.roles.list(true), binding);
     }
     const s = j.session(d);
-    if (op === "listGuidance") return this.roles.history(s,d.turnId);
     if (op === "openOutput")
       return assignment.open(this.dir, s, d.folder,
         d.folder === "resident" ? await identity.selected(this, s) : undefined, d.runId);
@@ -311,6 +323,7 @@ class Host {
       case "branchSession":
         return require("./branches.cjs").branch(this, s, d, selection);
       case "selectSession":
+        if (s.residentPage) throw Error("请在所属页面打开常驻助手");
         if (this.selectionTickets.get(s.topicId) !== d) return j.public(s);
         bot.selectedSessionId = s.sessionId;
         j.saveBot(bot);
@@ -323,6 +336,7 @@ class Host {
         s.title = label(d.title);
         break;
       case "archiveSession":
+        if (s.residentPage) throw Error("页面助手随课题保留");
         if (s.outbox) throw Error("请先处理待发队列");
         if (s.role === "home" || s.status !== "idle") throw Error("主聊天或运行中会话不可归档");
         await live?.close();
@@ -466,6 +480,7 @@ class Host {
           delete s.seed;
           delete s.goal;
           s.nativeId = undefined;
+          delete s.nativeTools;
           s.usage = null;
           s.preview = "";
           j.message(s, { type: "notice", boundary: true, text: "已清空模型上下文，以上记录仅供查阅" });
@@ -496,8 +511,7 @@ class Host {
     const files = j.attachments(s, [...ids, ...marked.map((f) => f.id)], [...marked, ...localSources]);
     const command = !delegation && /^\s*\//.test(text);
     const connection = live && command ? live.connection : await identity.connection(this, s, live);
-    const reused = connection === live?.connection;
-    if (!reused) {
+    if (connection !== live?.connection) {
       live = new Live(this, s, connection);
       this.live.set(s.sessionId, live);
     }
@@ -533,6 +547,7 @@ class Host {
         if (first && !first.startsWith("/")) s.title = Array.from(clean(first, 160)).slice(0, 36).join("");
       }
       result.turnId = s.turnId = crypto.randomUUID();
+      const pageText = this.pages.recordTurn(s, d.clientOperationId);
       s.deliveryOp = d.clientOperationId;
       result.delivery = "stored";
       const attachments = ids.map((id) => j.file(s, id, "claim"));
@@ -541,6 +556,7 @@ class Host {
         type: "user",
         delivery: result.delivery,
         text,
+        pageText,
         reading,
         attachments,
         quote: citation,
@@ -551,7 +567,9 @@ class Host {
       if (
         !queued &&
         (!s.draft.clientOperationId || s.draft.clientOperationId === d.clientOperationId) &&
-        text === s.draft.text &&
+        // 页面确认委派会给原任务附加材料说明。只清除本次已投递的原始草稿。
+        (text === s.draft.text || (s.proposalId && !s.draft.quote && s.assignment === s.draft.text &&
+          this.pages.turn(s.sessionId, s.turnId)?.kind === "dispatch")) &&
         JSON.stringify(notes) === JSON.stringify(s.draft.notes) &&
         JSON.stringify(ids) === JSON.stringify(s.draft.attachmentIds)
       )
@@ -559,12 +577,6 @@ class Host {
       j.update(s);
     });
     try {
-      if (live.connection.pendingChannel) {
-        live.connection.onGuidance(live.connection.pendingChannel);
-        delete live.connection.pendingChannel;
-      } else if (reused && live.connection.sent) {
-        this.roles.record(s,live.connection.guidance,"reuse",require("./bot-context.cjs").instructions(live.connection,true));
-      }
       live.adapter.labels = s.role==="subchat" ? { 子会话:s.title } : {
         课题: this.topicTitles.get(s.topicId),
         助手: bot.title,
@@ -572,10 +584,7 @@ class Host {
         关联任务: s.linkedRunId,
       };
       return live.start(
-        (s.seed || "") +
-          notesPrompt(notes) +
-          (citation ? "引用会话消息：\n> " + citation.text.replaceAll("\n", "\n> ") + "\n\n" : "") +
-          (reading ? reading + (text.trim() ? "\n\n## 补充要求\n\n" + text.trim() : "") : delegation || text),
+        composeMessage({seed:s.seed,notes,citation,reading,delegation,text}),
         files,
         !!delegation,
       );
@@ -586,6 +595,7 @@ class Host {
   }
   async close() {
     this.closed = true;
+    await this.pages.close();
     await Promise.allSettled([...this.live.values(), ...this.probes].map((x) => x.close()));
     await Promise.allSettled(this.locks.values());
     this.j.db.close();

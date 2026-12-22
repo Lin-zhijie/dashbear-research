@@ -1,10 +1,10 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { agentOperation } from "./agent-operations.js";
 import { commands } from "../cli/commands.js";
 import { guidanceWrites } from "./core-commands.js";
 import { registerOperations, type KernelOperations } from "./kernel-operations.js";
 
-// No MCP transport, tool-name dispatch or discovery here. Only CLI verbs and
-// desktop guidance operations are reachable on this local HTTP surface.
+// Local JSON requests use the same business handlers as external clients.
 export async function handleCommand(req: IncomingMessage, res: ServerResponse, options: KernelOperations) {
   const send = (status: number, body: unknown) => {
     const text = JSON.stringify(body);
@@ -13,6 +13,8 @@ export async function handleCommand(req: IncomingMessage, res: ServerResponse, o
   };
   const reject = (status: number, code: string, message: string) => send(status, { ok: false, error: { code, message } });
   if (req.method !== "POST") return reject(405, "METHOD", "POST required");
+  const internal = req.url === "/desktop/agent";
+  if (internal && options.caller.kind === "user-ui") return reject(403, "PERMISSION_DENIED", "会话需要 Agent 身份");
   const desktop = guidanceWrites.get(req.url!);
   if (desktop && options.caller.kind !== "user-ui") return reject(403, "PERMISSION_DENIED", "仅管理台可调用此操作");
   const chunks: Buffer[] = [];
@@ -26,6 +28,7 @@ export async function handleCommand(req: IncomingMessage, res: ServerResponse, o
   let body;
   try { body = JSON.parse(Buffer.concat(chunks).toString("utf8")); }
   catch { return reject(400, "INVALID_INPUT", "需要 JSON 对象"); }
+  if (internal) return agentOperation(options, body, send, reject);
   const command = body?.command;
   if (!desktop && command === "doctor") return send(200, { ok: true, data: { commands: [...commands.keys()] } });
   const name = desktop ?? commands.get(command);

@@ -1,7 +1,7 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 // 先接收帧再读水位。快照覆盖的旧帧去重，切页时调用返回的清理函数。
-const chat = Object.fromEntries("listRoles saveRole readSouls saveSoul previewRole listGuidance openOutput setSessionRuns refreshSessionRuns prepareRun listProviders listBotSessions searchSessions configureBot createSession selectSession renameSession archiveSession restoreSession getSnapshot readHistory listChildTasks readChildHistory findMessages getBranchOffer branchSession markRead getReceipt dismissDelivery saveDraft queueMessage steerMessage sendMessage stopTurn respond getOptions stopAgent serviceStatus setOption getContextUsage uploadAttachment readAttachment removeAttachment"
+const chat = Object.fromEntries("listRoles saveRole readSouls saveSoul previewRole openOutput setSessionRuns refreshSessionRuns prepareRun listProviders listBotSessions pageChat searchSessions configureBot createSession selectSession renameSession archiveSession restoreSession getSnapshot readHistory listChildTasks readChildHistory findMessages getBranchOffer branchSession markRead getReceipt dismissDelivery saveDraft queueMessage steerMessage sendMessage stopTurn respond getOptions stopAgent serviceStatus setOption getContextUsage uploadAttachment readAttachment removeAttachment"
   .split(" ").map(op => [op, input => ipcRenderer.invoke("chat:request", op, input)]));
 chat.subscribe = (scope, receive, onError) => {
   let active = true, queue = [], seq = -1;
@@ -30,6 +30,14 @@ chat.subscribe = (scope, receive, onError) => {
     ipcRenderer.removeListener("chat:frame", listener);
     ipcRenderer.removeListener("chat:offline", offline);
   };
+};
+chat.onPageActivity = callback => {
+  const listener = (_, frame) => {
+    if (frame.type === "appended" || frame.type === "replacement")
+      callback({ topicId: frame.topicId, sessionId: frame.sessionId });
+  };
+  ipcRenderer.on("chat:frame", listener);
+  return () => ipcRenderer.removeListener("chat:frame", listener);
 };
 chat.onSessionChanged = callback => {
   const listener = (_, frame) => { if (frame.type === "updated") callback(frame.session); };

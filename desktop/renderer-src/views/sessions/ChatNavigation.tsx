@@ -6,15 +6,28 @@ import { SessionMenu } from "../SessionMenu.js";
 import { filterSubchats, scopeOf } from "./logic.js";
 
 const shortDate = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric" });
+const weekday = new Intl.DateTimeFormat("zh-CN", { weekday: "short" });
 const dateTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" });
 const batch = 40;
 
 function age(time: number) {
-  const minutes = Math.floor((Date.now() - time) / 60000);
+  const today = new Date();
+  const minutes = Math.floor((today.getTime() - time) / 60000);
   if (minutes < 1) return "刚刚";
-  if (minutes < 60) return minutes + " 分钟";
-  if (minutes < 1440) return Math.floor(minutes / 60) + " 小时";
+  if (minutes < 60) return minutes + " 分";
+  today.setHours(0, 0, 0, 0);
+  if (time >= today.getTime()) return Math.floor(minutes / 60) + " 小时";
+  if (time >= today.setDate(today.getDate() - 1)) return "昨天";
+  if (time >= today.setDate(today.getDate() - 5)) return weekday.format(time);
   return shortDate.format(time);
+}
+
+function PlusIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+      <path d="M12 3v18M3 12h18" />
+    </svg>
+  );
 }
 
 function badge(s?: ChatSession) {
@@ -88,7 +101,7 @@ function Row({
           >
             <span className="bc-row-top">
               {s.roleIcon ? (
-                <RoleIcon name={s.roleName} icon={s.roleIcon} />
+                <RoleIcon name={s.roleName} icon={s.roleIcon} size={19} />
               ) : origin ? (
                 <span className="bc-chat-icon" aria-label={origin}><GitBranchIcon size={14} /></span>
               ) : (
@@ -99,7 +112,7 @@ function Row({
               )}
               <b>{s.title}</b>
               {s.archived ? (
-                <time>恢复</time>
+                <em>恢复</em>
               ) : notice ? (
                 <em data-state={s.status}>{notice}</em>
               ) : (
@@ -124,7 +137,7 @@ function Row({
                 <button
                   disabled={s.status !== "idle"}
                   onClick={() => {
-                    menu.closest(".bc-nav")?.querySelector<HTMLButtonElement>(".bc-fold")?.focus();
+                    menu.closest(".db-topic-nav")?.querySelector<HTMLButtonElement>(".bc-fold")?.focus();
                     archive(s);
                   }}
                 >
@@ -259,6 +272,7 @@ export function ChatNavigation({ bot, rows, current, legacy, annotations, hidden
   const main = rows.find((s) => s.topicId === bot?.topicId && s.sessionId === bot?.homeChatId);
   const chosen = !!main && current === main.sessionId;
   const children = rows.filter((s) => s.role === "subchat" && s.topicId === bot?.topicId);
+  const hasChildren = !!bot && children.length > 0;
   const notice = badge(main);
   const pending = children.reduce((n, s) => n + (s.pendingCount || 0), 0);
   useEffect(() => {
@@ -270,6 +284,39 @@ export function ChatNavigation({ bot, rows, current, legacy, annotations, hidden
   if (hidden) return null;
   return (
     <>
+      <div className="db-nav-group-head bc-nav-head">
+        {hasChildren ? (
+          <>
+            <button
+              className="bc-fold"
+              aria-expanded={!collapsed}
+              aria-label={collapsed ? "展开子会话" : "收起子会话"}
+              onClick={() => collapse(!collapsed)}
+            >
+              会话 {collapsed ? <ChevronRightIcon size={11} /> : <ChevronDownIcon size={11} />}
+              {collapsed && pending > 0 && <span className="db-nav-badge">{pending}</span>}
+            </button>
+            <button
+              ref={searchButton}
+              className="db-icon-btn"
+              title="搜索会话与归档"
+              aria-label="搜索会话与归档"
+              aria-expanded={search && !collapsed}
+              onClick={() => {
+                collapse(false);
+                toggle(collapsed || !search);
+              }}
+            >
+              {search && !collapsed ? <CloseIcon size={14} /> : <SearchIcon size={14} />}
+            </button>
+            <button className="db-icon-btn" title="新建子会话" aria-label="新建子会话" onClick={create}>
+              <PlusIcon />
+            </button>
+          </>
+        ) : (
+          <span className="db-nav-group-label">会话</span>
+        )}
+      </div>
       <button
         className={"db-nav-item bc-home" + (chosen ? " is-active" : "")}
         data-nav-module="sessions"
@@ -281,7 +328,7 @@ export function ChatNavigation({ bot, rows, current, legacy, annotations, hidden
       >
         <span className="db-nav-item-left">
           <span className="db-nav-icon">
-            <RoleIcon icon={rows.find(s => s.sessionId === bot?.homeChatId)?.roleIcon} size={24} />
+            <RoleIcon icon={main?.roleIcon} size={21} />
           </span>
           <strong className="db-nav-item-label">{bot?.title || "课题 Bot"}</strong>
         </span>
@@ -289,61 +336,25 @@ export function ChatNavigation({ bot, rows, current, legacy, annotations, hidden
       </button>
       {bot && (
         <div className="bc-nav">
-          {!children.length ? (
+          {!hasChildren ? (
             <button className="db-nav-item bc-first" aria-label="新建子会话" onClick={create}>
               <span className="db-nav-item-left">
-                <span className="db-nav-icon">＋</span>新建子会话
+                <span className="db-nav-icon"><PlusIcon /></span>新建子会话
               </span>
             </button>
-          ) : (
-            <>
-              <div className="bc-nav-head">
-                <button
-                  className="bc-fold"
-                  aria-expanded={!collapsed}
-                  aria-label={collapsed ? "展开子会话" : "收起子会话"}
-                  onClick={() => collapse(!collapsed)}
-                >
-                  {collapsed ? <ChevronRightIcon /> : <ChevronDownIcon />} 子会话
-                  {collapsed && pending > 0 && <span className="db-nav-badge">{pending}</span>}
-                </button>
-                <button
-                  ref={searchButton}
-                  className="db-icon-btn"
-                  title="搜索会话与归档"
-                  aria-label="搜索会话与归档"
-                  aria-expanded={search && !collapsed}
-                  onClick={() => {
-                    collapse(false);
-                    toggle(collapsed || !search);
-                  }}
-                >
-                  {search && !collapsed ? <CloseIcon size={14} /> : <SearchIcon size={14} />}
-                </button>
-                <button
-                  className="db-icon-btn bc-add"
-                  title="新建子会话"
-                  aria-label="新建子会话"
-                  onClick={create}
-                >
-                  ＋
-                </button>
-              </div>
-              {!collapsed && (
-                <Results
-                  {...actions}
-                  key={String(search)}
-                  bot={bot}
-                  rows={children}
-                  current={current}
-                  search={search}
-                  closeSearch={() => {
-                    toggle(false);
-                    searchButton.current?.focus();
-                  }}
-                />
-              )}
-            </>
+          ) : !collapsed && (
+            <Results
+              {...actions}
+              key={String(search)}
+              bot={bot}
+              rows={children}
+              current={current}
+              search={search}
+              closeSearch={() => {
+                toggle(false);
+                searchButton.current?.focus();
+              }}
+            />
           )}
         </div>
       )}

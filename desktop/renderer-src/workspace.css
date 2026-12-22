@@ -1,31 +1,38 @@
 /* The global rail stays put as the project and session list scroll. */
-.db-sidebar { border-color: var(--line); container: sidebar / inline-size; }
-.db-sidebar-brand { height: 48px; padding-inline: 10px 12px; }
-.db-brand-left { font-size: 16px; gap: 12px; letter-spacing: -.025em; }
-.db-brand-left img { box-shadow: 0 0 0 1px var(--line); }
-.db-sidebar-panes { display: flex; flex: 1; min-height: 0; }
+.db-sidebar-panes { display: flex; flex: 1; min-height: 0; padding: 1px 0 10px; }
 .db-rail {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  width: 48px;
+  align-items: center;
+  width: var(--rail-width);
   flex: none;
   border-right: 1px solid var(--line);
-  padding: 2px 6px 10px;
+  padding-top: 4px;
   color: var(--muted);
 }
-.db-global-group { display: grid; gap: 6px; }
-.db-global-group + .db-global-group { margin-top: 12px; }
-.db-global-nav .db-nav-item {
+.db-global-group, .db-footer-actions { display: grid; gap: 5px; }
+.db-global-group + .db-global-group { margin-top: 13px; }
+.db-footer-actions { padding-top: 8px; }
+.db-rail .db-nav-item, .db-rail .db-footer-actions .db-icon-btn {
   position: relative;
   justify-content: center;
-  width: 35px;
-  height: 35px;
+  width: 32px;
+  height: 32px;
   padding: 0;
-  border-radius: 10px;
+  border-radius: 9px;
 }
-.db-global-nav .db-nav-icon { color: var(--muted); width: 20px; }
-.db-global-nav .db-dot { position: absolute; right: 4px; top: 4px; box-shadow: 0 0 0 2px var(--sidebar-bg); }
+.db-footer-actions .db-icon-btn svg { width: 17px; height: 17px; }
+.db-footer-actions .db-icon-btn.active { background: var(--sel); color: var(--fg); }
+.db-global-nav .db-nav-item-left { justify-content: center; }
+.db-global-nav .db-nav-icon { width: 18px; height: 18px; }
+.db-global-nav .db-dot {
+  position: absolute;
+  right: 3px;
+  top: 3px;
+  box-shadow: 0 0 0 2px var(--sidebar-bg);
+}
+.db-global-nav .db-dot:not(.is-error) { width: 6px; height: 6px; }
 .db-global-nav .db-nav-item-label {
   position: absolute;
   left: calc(100% + 10px);
@@ -49,38 +56,27 @@
   opacity: 1;
   visibility: visible;
 }
-.db-sidebar-scroll { min-width: 0; padding: 2px 10px 12px; }
 .db-quick-search {
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 35px;
+  gap: 9px;
+  height: 33px;
   width: 100%;
   padding: 0 10px;
   color: var(--muted);
   font-size: 13px;
   border: none;
-  border-radius: 9px;
+  border-radius: 8px;
   background: color-mix(in srgb, var(--fg) 5%, transparent);
-  margin-bottom: 14px;
 }
-.db-quick-search kbd { margin-left: auto; font: 12px var(--font-sans); }
-.db-sidebar :is(.db-quick-search,.db-nav-item,.db-icon-btn):enabled:hover,
+.db-quick-search kbd { margin-left: auto; font: 11.5px var(--font-sans); letter-spacing: .2px; }
+.db-sidebar :is(.db-quick-search,.db-icon-btn):enabled:hover,
 .db-sidebar .wb-page-row:not(.is-selected):hover { background-color: color-mix(in srgb, var(--fg) 7%, transparent); }
-.db-sidebar .db-nav-item.is-active:enabled { background: var(--sel); }
-.db-sidebar-scroll .db-nav-item { height: 36px; font-size: 14px; color: var(--fg); }
-.db-sidebar-scroll .db-nav-icon svg { width: 16px; height: 16px; }
-.db-nav-group-head { gap: 10px; padding-block: 8px 6px; }
-.db-nav-group-label { font-size: 12px; font-weight: 600; flex: none; }
-.db-topic-nav:not(:first-child) {
-  margin-top: 12px;
-  padding-top: 9px;
-  border-top: 1px solid var(--line);
-}
-.db-footer-actions { display: grid; justify-items: center; gap: 6px; padding-top: 12px; }
-.db-footer-actions .db-icon-btn { width: 34px; height: 34px; }
-.db-footer-actions .db-icon-btn svg { width: 17px; height: 17px; }
+.db-sidebar-scroll .db-nav-icon > svg { width: 16px; height: 16px; }
+.db-topic-nav .db-nav-item.is-active .db-nav-icon > svg,
+.db-rail .db-nav-item.is-active svg { stroke-width: 2; }
 .db-nav-item-label[data-description]::after { content: " · " attr(data-description); font-weight: 400; }
+.db-sidebar .wb-nav { margin-top: 19px; }
 .db-sidebar .wb-nav-head { margin-top: 0; border-top: 0; padding-block: 0; border-radius: 0; }
 .db-sidebar .wb-nav-head .db-nav-item { min-height: 36px; }
 .wb-tool-group + .wb-tool-group { margin-top: 12px; }
@@ -105,19 +101,20 @@
 @container sidebar (width < 260px) {
   .db-quick-search kbd { display: none; }
   .db-sidebar-scroll { padding-inline: 6px; }
+  .db-sidebar-scroll .db-nav-item-left { gap: 8px; }
+  .db-nav-group-head { padding-right: 0; }
+  .db-sidebar-scroll .db-nav-badge { padding-inline: 3px; }
   .db-sidebar .wb-chat { padding-inline: 6px 2px; }
   .db-sidebar .wb-chat small { max-width: 3em; }
 }
-@media (max-height: 470px) {
-  .db-sidebar-panes { overflow-y: auto; }
-  .db-sidebar-panes > * { min-height: 400px; }
+@media (max-height: 480px) {
+  .db-sidebar-scroll { padding-top: 0; }
+  .db-nav-group-head, .db-sidebar .wb-nav { margin-top: 9px; }
+  .db-global-group + .db-global-group { margin-top: 6px; }
+  .db-rail { overflow-y: auto; scrollbar-width: none; }
 }
 
 /* Shared chrome, lists, documents and inspectors */
-.db-topbar { border-bottom-color: var(--line); }
-.db-tabstrip .db-tab { height: 32px; font-size: 13px; border-radius: 9px; color: var(--fg-2); }
-.db-tabstrip .db-tab.is-active { background: var(--sel); color: var(--fg); font-weight: 600; border-color: transparent; }
-.db-tabstrip .db-tab-count { font-size: 12px; color: var(--muted); }
 .db-shell .db-icon-btn { border-radius: 7px; }
 .db-shell :is(.db-list-row,.db-topic-card,.db-tree-row,.db-btn,.db-icon-btn,.db-quick-search) {
   transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease;
@@ -138,7 +135,6 @@
 .db-shell :is(.db-reader-main,.db-list-scroll,.wb-history,.db-files-rows) { scrollbar-color: color-mix(in srgb,var(--muted) 35%, transparent) transparent; }
 .db-shell :is(.db-reader-main,.db-list-scroll,.wb-history,.db-files-rows):hover { scrollbar-color: color-mix(in srgb,var(--muted) 58%, transparent) transparent; }
 
-.db-global-nav .db-nav-item-left { justify-content: center; }
 .wb-page .wb-toolbar { gap: 8px; padding-block: 9px; border-bottom: 1px solid var(--line-2); }
 .wb-page .wb-title strong { font-size: 14px; font-weight: 600; }
 .wb-toolbar .wb-tabs { padding: 3px; border-radius: 10px; background: var(--seg-track); }
@@ -282,7 +278,7 @@
 
 /* 以扣除窗口系统按钮后的可用空间决定密度。先让标题省略，双课题的待答入口不随之滚出视口。 */
 .db-tab-suffix, .db-tab-suffix b { display: none; }
-.db-topbar:has(.db-chat-pending) { container: topicbar / inline-size; }
+.db-topbar { container: topicbar / inline-size; }
 @media (max-width: 1100px) {
   .db-topbar:has(.db-chat-pending) { gap: 4px; padding-left: 6px; }
 }

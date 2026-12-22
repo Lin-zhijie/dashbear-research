@@ -2,10 +2,37 @@
 const { connect, launch, timeout, additionalDirectories } = require("./transport.cjs");
 const { roleTools } = require("./role-tools.cjs");
 const { instructions, contextBlocks } = require("./bot-context.cjs");
+const { acpTool, codexTool, argumentsSummary, clean } = require("./tool-activity.cjs");
+const ELICITATION = "mcpServer/elicitation/request";
+const DYNAMIC_CALL = "item/tool/call";
 const { pathToFileURL } = require("node:url");
+const path = require("node:path");
 const commands = { agy: ["acp"], dsh: ["--profile", "acp"], opencode: ["acp"] };
+
+// Codex 相对路径以本连接的 cwd 为准。只保留能明确落在课题内的路径，真实文件和版本另由索引核对。
+function fileChanges(session, changes) {
+  const root = session.role === "home" ? session.cwd : session.guidance?.topicRoot;
+  const outputs = [], preview = [], paths = [];
+  if (!root || !path.isAbsolute(root) || !Array.isArray(changes)) return { hidden: !!changes?.length };
+  for (const change of changes.slice(0, 64)) {
+    const file = change?.path;
+    if (typeof file !== "string" || !file.trim() || file.length > 4096 || /[\0\r\n]/.test(file)) continue;
+    if (!path.isAbsolute(file) && (session.cwd !== root || /^[a-z]:/i.test(file))) continue;
+    const relative = path.relative(root, path.resolve(session.cwd, file));
+    if (!relative || relative.length > 2048 || path.isAbsolute(relative) ||
+        relative === ".." || relative.startsWith(".." + path.sep) || relative.includes(":")) continue;
+    const name = relative.split(path.sep).join("/");
+    paths.push(name);
+    if (typeof change.diff === "string") preview.push(name + "\n" + clean(change.diff, 2001));
+    const kind = change.kind?.type ?? change.kind;
+    // 移动涉及两个对象，没有双端回执时保留未知。
+    if (["add", "update", "delete"].includes(kind) && !change.kind?.move_path && !change.kind?.movePath)
+      outputs.push({ path: name, kind });
+  }
+  return { outputs, paths, diff: preview.join("\n"), hidden: paths.length < changes.length };
+}
 // 表单回答只返回声明的字段。拒绝无法表示的复合对象，避免把问题当成授权。
-async function answerForm(schema, ask, id, title) {
+async function answerForm(schema, ask, id, title, agentID) {
   const fields = Object.entries(schema.properties || {});
   if (
     !fields.length ||
@@ -16,14 +43,16 @@ async function answerForm(schema, ask, id, title) {
     id: key,
     text: f.title || f.description || key,
     multiple: f.type === "array",
-    options: f.type === "boolean" ? ["true", "false"] : (f.enum || f.items?.enum || []).map(String),
+    options: f.type === "boolean" ? ["true", "false"] :
+      (f.enum || f.items?.enum || (f.oneOf || f.items?.anyOf || []).map(o => o.const)).map(String),
   }));
-  const { answers } = await ask({ id, title, kind: "question", questions, options: [] });
+  const { answers } = await ask({ id, agentID, title, kind: "question", questions, options: [] });
   const content = Object.create(null);
   for (const [key, f] of fields) {
     const v = answers[key][0];
     if (f.type === "boolean" && !["true", "false"].includes(v)) return { action: "cancel" };
     if (["integer", "number"].includes(f.type) && !Number.isFinite(Number(v))) return { action: "cancel" };
+    if (f.type === "integer" && !Number.isInteger(Number(v))) return { action: "cancel" };
     content[key] =
       f.type === "array"
         ? answers[key]
@@ -34,6 +63,34 @@ async function answerForm(schema, ask, id, title) {
             : Number(v);
   }
   return { action: "accept", content };
+}
+
+// Codex 把工具审批也封装成表单。只有明确声明的空表单可发出一次性许可。
+async function elicit(adapter, p, id, agentID) {
+  const schema = p.requestedSchema;
+  const fields = schema?.properties;
+  const form = (p.mode === undefined || p.mode === "form") && schema?.type === "object" &&
+    fields && typeof fields === "object" && !Array.isArray(fields);
+  const title = [p.serverName, p.message].filter(Boolean).join(" · ");
+  if (p._meta?.codex_approval_kind === "mcp_tool_call" && form &&
+      !Object.keys(fields).length && !schema.required?.length) {
+    const options = [
+      { id: "decline", label: "拒绝" },
+      { id: "cancel", label: "取消请求" },
+      { id: "accept", label: "仅允许一次" },
+    ].filter(o => o.id !== "accept" || adapter.session.permission !== "readOnly");
+    const { optionId } = await adapter.ask({
+      id, agentID, kind: "approval", options,
+      title: [title, argumentsSummary(p._meta.tool_params)].filter(Boolean).join("\n"),
+    });
+    if (!options.some(o => o.id === optionId)) throw Error("无效的审批选择");
+    return { action: optionId, content: null,
+      _meta: optionId === "cancel" ? { codex_approval_cancellation_reason: "user" } : null };
+  }
+  if (!p._meta?.codex_approval_kind && form && Object.keys(fields).length)
+    return answerForm(schema, adapter.ask, id, title, agentID);
+  adapter.emit({ type: "notice", text: "无法展示此 MCP 请求，已取消，未授予权限。" });
+  return { action: "cancel", content: null };
 }
 const opts = (items = []) => items.flatMap((x) => (x.options ? opts(x.options) : [x]));
 function acpOptions(data) {
@@ -91,7 +148,7 @@ class RpcAdapter {
       spec = await this.resolve(s, this.dir);
     if (s.provider === "opencode")
       Object.assign(spec.env, { OPENCODE_CLIENT: "acp", OPENCODE_ENABLE_QUESTION_TOOL: "false" });
-    this.roleTools = await roleTools(s);
+    this.roleTools = await roleTools(s, { deferTransport: this.codex });
     if (this.closed) {
       this.roleTools?.close?.();
       throw Error("已取消启动");
@@ -116,8 +173,7 @@ class RpcAdapter {
         : commands[s.provider];
     if (s.provider === "dsh" && s.discovery) {
       // 探测会话独立保存，避免写入用户历史。参考 Orca 的 dsh-acp-launch-spec。
-      const fs = require("node:fs"),
-        path = require("node:path");
+      const fs = require("node:fs");
       const base = path.join(this.dir, "chat", "dsh-probe");
       fs.mkdirSync(path.join(base, "sessions"), { recursive: true });
       const patch = path.join(base, "sessions.patch.json");
@@ -138,7 +194,7 @@ class RpcAdapter {
       (err) => this.fail(err),
     );
     if (this.codex) {
-      await this.rpc.call("initialize", {
+      const hello = await this.rpc.call("initialize", {
         clientInfo: { name: "dashbear", title: "DashBear", version: "1.0" },
         capabilities: { experimentalApi: true },
       });
@@ -147,6 +203,12 @@ class RpcAdapter {
         // Codex 对配置做深合并。只传新表不会清空全局或项目级配置，逐项关停后再按线程注入。
         const { config } = await this.rpc.call("config/read", { cwd: s.cwd, includeLayers: false });
         if (!config || config.mcp_servers?.dashbear_role) throw Error("无法确认 Codex 的会话工具配置。");
+        // Dynamic tools are a thread/start property, persisted by app-server.
+        // An existing thread created with stdio cannot be upgraded on resume.
+        const version = hello?.userAgent?.match(/\/(\d+)\.(\d+)\.\d+/);
+        const supported = version && (+version[1] > 0 || +version[2] >= 179);
+        this.nativeTools = !!(supported && (!s.nativeId || s.nativeTools));
+        if (!this.nativeTools) await this.roleTools.compatibility();
         const disabled = Object.keys(config.mcp_servers || {}).map(name => [name, { enabled: false }]);
         this.threadConfig = {
           mcp_servers: { ...Object.fromEntries(disabled), ...this.roleTools.servers },
@@ -198,9 +260,10 @@ class RpcAdapter {
     await this.init();
     const { nativeId, cwd, model } = this.session;
     if (this.codex) {
+      const developerInstructions = instructions({ ...this.session, role: "subchat" });
       const { thread } = await this.rpc.call("thread/fork", {
         threadId: nativeId,
-        developerInstructions: instructions({ ...this.session, role: "subchat" }),
+        developerInstructions,
         ...(this.threadConfig ? { config: this.threadConfig } : {}),
         lastTurnId: checkpoint,
         cwd,
@@ -274,9 +337,13 @@ class RpcAdapter {
     if (!this.rpc) await this.init();
     const s = this.session;
     if (this.codex) {
-      const out = await this.rpc.call(s.nativeId ? "thread/resume" : "thread/start", {
+      const method = s.nativeId ? "thread/resume" : "thread/start";
+      const developerInstructions = instructions(s) || undefined;
+      const dynamicTools = this.nativeTools && !s.nativeId ? await this.roleTools.native() : undefined;
+      const out = await this.rpc.call(method, {
+        ...(dynamicTools ? { dynamicTools } : {}),
         threadId: s.nativeId,
-        developerInstructions: instructions(s) || undefined,
+        developerInstructions,
         ...(this.threadConfig ? { config: this.threadConfig } : {}),
         cwd: s.cwd,
         runtimeWorkspaceRoots: this.runtimeWorkspaceRoots,
@@ -291,10 +358,7 @@ class RpcAdapter {
         else if (this.runtimeWorkspaceRoots.some((dir) => !out.runtimeWorkspaceRoots?.includes(dir)))
           this.workspaceNotice = "Codex 未确认全部工作目录。访问会话目录外的文件时，可能需要另行授权。";
       }
-      if (this.threadConfig) {
-        s.onGuidance?.("developerInstructions");
-        await this.checkCodexTools();
-      }
+      if (this.threadConfig) await this.checkCodexTools();
       if (s.workMode) {
         this.checkMode(await this.codexModes());
         if (!(s.model || out.model)) throw Error("当前服务未确认工作模式所需的模型，未投递");
@@ -355,6 +419,7 @@ class RpcAdapter {
     this.emit({
       type: "native",
       id: this.id,
+      ...(this.nativeTools ? { nativeTools: true } : {}),
       fork: this.codex
         ? "native"
         : this.caps.sessionCapabilities?.fork &&
@@ -369,7 +434,7 @@ class RpcAdapter {
       const page = await this.rpc.call("mcpServerStatus/list", { threadId: this.id, cursor });
       for (const row of page.data) {
         const tools = Object.keys(row.tools || {});
-        if (row.name !== "dashbear_role") {
+        if (this.nativeTools || row.name !== "dashbear_role") {
           if (tools.length) throw Error("Codex 仍有其他 MCP 工具可用，未发送消息。");
           continue;
         }
@@ -377,7 +442,7 @@ class RpcAdapter {
       }
       cursor = page.nextCursor;
     } while (cursor);
-    if (this.mcpServers.length && !ready)
+    if (this.roleTools?.servers && !ready)
       throw Error("Codex 未能加载本次会话工具，请检查内核与插件的运行版本。");
   }
   configure(data) {
@@ -411,10 +476,11 @@ class RpcAdapter {
         ...files.filter((f) => f.image).map((f) => ({ type: "localImage", path: f.path })),
       ];
       const compact = text === "/compact";
+      const method = compact ? "thread/compact/start" : "turn/start";
       this.compact = compact;
       this.rpc
         .call(
-          compact ? "thread/compact/start" : "turn/start",
+          method,
           compact
             ? { threadId: this.id }
             : {
@@ -450,7 +516,6 @@ class RpcAdapter {
     try {
       const request = this.rpc.call("session/prompt", { sessionId: this.id, prompt }, 0);
       if (!previousRole && this.roleSent && this.roleTools) {
-        s.onGuidance?.("acp");
         if (!this.scopeNotice) {
           this.scopeNotice = true;
           const external = s.provider !== "agy" && additionalDirectories(s).length;
@@ -467,6 +532,7 @@ class RpcAdapter {
     }
   }
   fail(error) {
+    this.abortCalls();
     this.active?.reject?.(error);
     if (!this.closed) this.emit({ type: "disconnect", error });
   }
@@ -475,17 +541,27 @@ class RpcAdapter {
     const source = p.threadId ?? p.sessionId;
     const child = this.children.has(source) ? source : undefined;
     if (id != null) {
+      const active = this.active;
+      const elicitation = this.codex && method === ELICITATION;
+      const dynamic = this.codex && method === DYNAMIC_CALL;
       const reject = () => {
-        if (!this.closed)
-          this.rpc.answer(id, null, { code: -32601, message: "Unsupported or expired request" });
+        if (this.closed) return;
+        if (elicitation) return this.rpc.answer(id, { action: "cancel", content: null });
+        if (dynamic) return this.rpc.answer(id, { success: false,
+          contentItems: [{ type: "inputText", text: "调用未确认，工具不可用或请求已失效。请核对后再操作。" }] });
+        this.rpc.answer(id, null, { code: -32601, message: "Unsupported or expired request" });
       };
+      // 同一反向请求只能答一次。重复帧既不创建新卡片，也不抢答正在等待的原请求。
+      if (active?.requests?.has(id)) return;
       if (
-        !this.active ||
+        !active ||
         !this.id ||
+        ((elicitation || dynamic) && (!p.threadId || !p.turnId || (!child && p.turnId !== this.turn))) ||
+        (dynamic && (child || !this.nativeTools || !this.roleTools?.call)) ||
         (this.codex && method === "session/request_permission") ||
         (!this.codex && method.startsWith("item/")) ||
         (child && !this.codex && method !== "session/request_permission") ||
-        (child && this.codex && !method.startsWith("item/")) ||
+        (child && this.codex && !method.startsWith("item/") && !elicitation) ||
         (child && this.codex && (!p.turnId || this.children.get(child) !== p.turnId)) ||
         (source !== this.id && !child && !(method === "elicitation/create" && !p.sessionId && !this.codex))
       )
@@ -497,11 +573,18 @@ class RpcAdapter {
         (toolOwner && (!this.children.has(toolOwner) || (child && child !== toolOwner)))
       )
         return reject();
+      const request = { owner: child || toolOwner || null };
+      if (this.codex) (active.requests ??= new Map()).set(id, request);
+      const expired = () => this.closed || this.active !== active || request.withdrawn;
       this.request(method, p, id, child || toolOwner)
         .then((result) => {
-          if (!this.closed) this.rpc.answer(id, result);
-        })
-        .catch(reject);
+          if (expired()) return;
+          this.rpc.answer(id, result);
+        }, () => {
+          if (expired()) return;
+          if (elicitation) this.emit({ type: "notice", text: "MCP 审批未完成，请求已失效或未能展示。" });
+          reject();
+        }).catch(error => this.fail(error));
       return;
     }
     if (!this.codex) {
@@ -531,7 +614,7 @@ class RpcAdapter {
       if (!u) return;
       if (u.sessionUpdate === "available_commands_update") this.catalog.commands = u.availableCommands || [];
       if (u.sessionUpdate === "config_option_update") this.configure(u);
-      if (!this.active) return; // load 的回放不得重入历史
+      if (!this.active || p._meta?.isReplay || u._meta?.isReplay) return; // load 的回放不得重入历史
       switch (u.sessionUpdate) {
         case "agent_message_chunk":
           if (["image", "resource", "resource_link", "audio"].includes(u.content?.type)) {
@@ -549,14 +632,7 @@ class RpcAdapter {
           return this.emit({ type: "thinking" });
         case "tool_call":
         case "tool_call_update":
-          return this.emit({
-            type: "tool",
-            id: u.toolCallId,
-            name: u.title,
-            status: u.status,
-            detail: u.content?.[0]?.content?.text,
-            diff: u.content?.find((c) => c.type === "diff")?.newText,
-          });
+          return this.emit(acpTool(u));
         case "usage_update":
           return this.emit({ type: "usage", used: u.used, limit: u.size });
         case "compaction_update":
@@ -572,7 +648,7 @@ class RpcAdapter {
       return this.emit({ type: "goal", goal: method === "thread/goal/cleared" ? null : p.goal });
     if (child && this.active) {
       if (method === "serverRequest/resolved")
-        return this.emit({ type: "withdraw", id: p.requestId, agentID: child });
+        return this.withdraw(p.requestId, child);
       if (method === "turn/started" && p.turn?.id && !this.children.get(child))
         this.children.set(child, p.turn.id);
       const childTurn = this.children.get(child);
@@ -598,7 +674,7 @@ class RpcAdapter {
       if (method === "turn/completed") this.emit({ type: "agent", id: child, status: p.turn.status });
       return;
     }
-    if (p.threadId !== this.id || !this.active) return;
+    if (p.threadId !== this.id || !this.active || p._meta?.isReplay) return;
     if (method === "turn/started") {
       if (this.turn && this.turn !== p.turn.id) return;
       this.turn = p.turn.id;
@@ -607,6 +683,15 @@ class RpcAdapter {
     if (this.turn && (p.turnId || p.turn?.id) && (p.turnId || p.turn.id) !== this.turn) return;
     const i = p.item;
     switch (method) {
+      case "item/commandExecution/outputDelta": {
+        // 终帧缺失聚合输出时才使用本轮分片。拼接后统一脱敏，避免逐片写入半个凭据。
+        const chunks = this.active.commandOutput;
+        if (chunks?.has(p.itemId) && typeof p.delta === "string") {
+          const previous = chunks.get(p.itemId);
+          if (previous.length < 4096) chunks.set(p.itemId, previous + p.delta.slice(0, 4096 - previous.length));
+        }
+        return;
+      }
       case "item/agentMessage/delta":
         return this.emit({ type: "text", key: p.itemId, delta: p.delta });
       case "item/reasoning/summaryTextDelta":
@@ -614,7 +699,8 @@ class RpcAdapter {
         return this.emit({ type: "thinking" });
       case "item/started":
       case "item/completed":
-        if (i.type === "agentMessage" && i.text) return this.emit({ type: "text", key: i.id, final: i.text });
+        if (i.type === "agentMessage" && i.text)
+          return this.emit({ type: "text", key: i.id, final: i.text, phase: i.phase });
         if (
           ["collabAgentToolCall", "subAgentActivity"].includes(i.type) &&
           codexChildren(this, i, method === "item/started")
@@ -625,15 +711,25 @@ class RpcAdapter {
           this.lastLabels = undefined;
           return this.emit({ type: "notice", text: "上下文压缩" });
         }
-        if (!["userMessage", "agentMessage", "reasoning", "plan"].includes(i.type))
+        if (!["userMessage", "agentMessage", "reasoning", "plan"].includes(i.type)) {
+          const files = i.type === "fileChange" ? fileChanges(this.session, i.changes) : undefined;
+          let item = i;
+          if (i.type === "commandExecution") {
+            const chunks = (this.active.commandOutput ??= new Map());
+            if (method === "item/started") {
+              if (!chunks.has(i.id)) chunks.set(i.id, "");
+            } else {
+              if (i.aggregatedOutput == null && chunks.get(i.id))
+                item = { ...i, aggregatedOutput: chunks.get(i.id) };
+              chunks.delete(i.id);
+            }
+          }
           this.emit({
-            type: "tool",
-            id: i.id,
-            name: i.type === "imageGeneration" ? "生成图片" : i.tool || i.type,
-            status: i.status || (method === "item/completed" ? "completed" : "running"),
-            detail: i.aggregatedOutput,
-            diff: i.changes?.map?.((c) => [c.path, c.diff].filter(Boolean).join("\n")).join("\n"),
+            ...codexTool(item, method === "item/completed", files),
+            outputs: method === "item/completed" && i.status === "completed" && i.id && !p._meta?.isReplay &&
+              this.turn && p.turnId === this.turn ? files?.outputs : undefined,
           });
+        }
         break;
       case "thread/tokenUsage/updated":
         return this.emit({
@@ -642,7 +738,7 @@ class RpcAdapter {
           limit: p.tokenUsage.modelContextWindow,
         });
       case "serverRequest/resolved":
-        return this.emit({ type: "withdraw", id: p.requestId, agentID: null });
+        return this.withdraw(p.requestId, null);
       case "error":
         if (!p.willRetry)
           this.active.reject(
@@ -652,8 +748,9 @@ class RpcAdapter {
           );
         break;
       case "turn/completed":
+        this.abortCalls();
         if (p.turn.status === "completed") {
-          this.emit({ type: "checkpoint", id: p.turn.id });
+          this.emit({ type: "checkpoint", id: p.turn.id, durationMs: p.turn.durationMs });
           this.active.resolve();
         } else
           this.active.reject(
@@ -672,19 +769,57 @@ class RpcAdapter {
   async steer(text, files, clientUserMessageId) {
     if (!this.canSteer()) throw Error("原轮不可插话");
     const expectedTurnId = this.turn;
+    const input = [
+      { type: "text", text },
+      ...files.filter((f) => f.image).map((f) => ({ type: "localImage", path: f.path })),
+    ];
     const answer = await this.rpc.call("turn/steer", {
       threadId: this.id,
       expectedTurnId,
       clientUserMessageId,
-      input: [
-        { type: "text", text },
-        ...files.filter((f) => f.image).map((f) => ({ type: "localImage", path: f.path })),
-      ],
+      input,
     });
     if (answer?.turnId !== expectedTurnId) throw Error("原轮未确认");
   }
+  abortCalls() {
+    for (const request of this.active?.requests?.values() || []) {
+      request.withdrawn = true;
+      request.controller?.abort();
+    }
+  }
+  withdraw(id, agentID) {
+    const request = this.active.requests?.get(id);
+    if (request && request.owner === agentID) {
+      request.withdrawn = true;
+      request.controller?.abort();
+    }
+    this.emit({ type: "withdraw", id, agentID });
+  }
+  async dynamicCall(p, id) {
+    const active = this.active;
+    if (!p.callId || typeof p.callId !== "string" || !p.tool ||
+        active.callIds?.has(p.callId)) throw Error("缺少工具身份或重复调用");
+    (active.callIds ??= new Set()).add(p.callId);
+    const controller = new AbortController();
+    const request = active.requests.get(id);
+    request.controller = controller;
+    const item = { id: p.callId, type: "dynamicToolCall", tool: p.tool, arguments: p.arguments, namespace: p.namespace };
+    this.emit(codexTool(item, false));
+    try {
+      const result = await this.roleTools.call(p, controller.signal);
+      if (this.active === active && !controller.signal.aborted)
+        this.emit(codexTool({ ...item, ...result }, true));
+      return result;
+    } finally {
+      delete request.controller;
+    }
+  }
   async request(method, p, id, agentID) {
     if (!agentID && p.turnId && this.turn && p.turnId !== this.turn) throw Error("旧请求");
+    if (this.codex && (method === ELICITATION || method === DYNAMIC_CALL)) {
+      if (method === ELICITATION) return elicit(this, p, id, agentID);
+      return this.dynamicCall(p, id);
+    }
     if (method === "item/tool/requestUserInput") {
       const questions = p.questions.map((q) => ({
         id: q.id,
@@ -744,6 +879,7 @@ class RpcAdapter {
     throw Error("不支持的请求");
   }
   async cancel() {
+    this.abortCalls();
     if (!this.id) return;
     if (this.codex && this.turn)
       await timeout(this.rpc.call("turn/interrupt", { threadId: this.id, turnId: this.turn }), 1200);
@@ -751,6 +887,7 @@ class RpcAdapter {
   }
   close() {
     this.closed = true;
+    this.abortCalls();
     this.active?.reject?.(Error("已停止"));
     this.roleTools?.close?.();
     return this.rpc?.close();

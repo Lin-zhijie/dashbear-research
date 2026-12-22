@@ -1,0 +1,117 @@
+/* 同一层级在主聊天与窄栏中使用同样的间距和展开方向。 */
+:is(.bc-feed, .pc-log) :is(.ct-work, .ct-group, .ct-call) {
+  padding: 0;
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  background: none;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.ct-activities[hidden] { display: none; }
+.pc-log :is(.ct-work, .ct-interim) { margin-bottom: 12px; }
+.pc-log .ct-interim article[data-kind=assistant] > .pc-meta { display: none; }
+.bc-feed .ct-interim { margin: 2px 0; }
+.bc-feed .ct-work { font-size: 13px; }
+:is(.bc-feed, .pc-log) .ct-work > button[aria-expanded=true],
+:is(.bc-feed, .pc-log) .ct-group > summary { color: color-mix(in srgb, var(--muted) 82%, var(--card)); }
+.ct-interim .bc-message { color: var(--fg); }
+.ct-work > button > .ct-chevron,
+.ct-group > summary > .ct-chevron { width: 13px; height: 13px; }
+.ct-group:not([open]) > summary > .ct-chevron { opacity: .55; }
+.ct-group > summary:is(:hover, :focus-visible) > .ct-chevron { opacity: 1; }
+@media (hover: none) { .ct-group > summary > .ct-chevron { opacity: 1; } }
+:is(.bc-feed, .pc-log) .ct-work > button {
+  border: 0;
+  background: none;
+  text-align: left;
+  color: inherit;
+  font: inherit;
+  height: auto;
+}
+:is(.bc-feed, .pc-log) .ct-work > button,
+:is(.bc-feed, .pc-log) :is(.ct-work, .ct-group, .ct-call) > summary {
+  display: flex;
+  box-sizing: border-box;
+  align-items: center;
+  justify-content: flex-start;
+  width: fit-content;
+  max-width: 100%;
+  gap: 6px;
+  padding: 3px 0;
+  list-style: none;
+  cursor: pointer;
+  white-space: normal;
+  border-radius: 6px;
+}
+:is(.bc-feed, .pc-log) .ct-work > button { gap: 4px; }
+.ct-work summary::marker { content: ""; }
+.ct-work :is(summary, button):hover { color: var(--fg); background: var(--pill-hover); }
+.ct-work :is(summary, button):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.ct-work :is(summary, button) :is(svg, img) { flex: none; }
+.ct-work > button[aria-expanded=true] > .ct-chevron,
+.ct-work details[open] > summary > .ct-chevron { transform: rotate(90deg); }
+:is(.bc-feed, .pc-log) .ct-work .ct-call > summary { width: 100%; }
+.ct-work .ct-call small { flex: none; }
+.ct-work .ct-steps {
+  min-width: 0;
+  margin: 3px 0 4px 11px;
+  padding-left: 8px;
+  border-left: 1px solid var(--line);
+}
+.ct-work .ct-call > summary > span {
+  min-width: 0;
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ct-work .ct-call small {
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--muted);
+  margin: 0;
+}
+.ct-work [data-state="running"] { color: var(--accent); }
+.ct-work [data-state="unknown"] { color: var(--amber); }
+.ct-work [data-state="failed"], .ct-work .ct-call [data-state="failed"],
+.pc-log article[data-kind=error] .bc-notice { color: var(--red); }
+.ct-work .ct-call > div {
+  background: var(--card-2);
+  border: 1px solid var(--line-2);
+  border-radius: 7px;
+  color: var(--fg-2);
+  margin: 3px 0 6px;
+  padding: 10px 12px;
+  min-width: 0;
+  max-height: 18em;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.ct-work .ct-call pre {
+  margin: 3px 0;
+  color: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 12px/1.6 var(--font-mono);
+}
+.pc-log .ct-work .ct-steps { padding-left: 4px; margin-left: 5px; }
+.pc-log .ct-work .ct-call small { font-size: 11px; }
+
+
+.ct-work .ct-info-name {
+  font: 12px/1.5 var(--font-mono);
+  color: var(--fg);
+  overflow-wrap: anywhere;
+  margin-bottom: 5px;
+}
+.ct-work .ct-info > :is(b, small) {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.6;
+  color: var(--muted);
+  margin-top: 6px;
+}
+.ct-work .ct-info pre { background: transparent; padding: 0; }

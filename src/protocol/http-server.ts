@@ -135,7 +135,7 @@ export async function startKernelServer(options: {
 
   const server = createServer((request, response) => {
     if (!validateHost(request, response) || !validateOrigin(request, response)) return;
-    if (request.url !== "/mcp" && request.url !== "/cli" && !guidanceWrites.has(request.url ?? "")) {
+    if (request.url !== "/mcp" && request.url !== "/cli" && request.url !== "/desktop/agent" && !guidanceWrites.has(request.url ?? "")) {
       jsonError(response, 404, "NOT_FOUND", "Unknown endpoint");
       return;
     }
@@ -158,7 +158,7 @@ export async function startKernelServer(options: {
     (request as AuthenticatedRequest).auth = authInfo;
     const startedAt = Date.now();
     // L1 管理请求可能包含课题专属约定，不将正文复制进传输日志。
-    const privateDocument = request.url === "/desktop/guidance/l1";
+    const privateDocument = request.url === "/desktop/guidance/l1" || request.url === "/desktop/agent";
     const requestChunks: Buffer[] = [];
     let requestBytes = 0;
     request.on("data", chunk => {

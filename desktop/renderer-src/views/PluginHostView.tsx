@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PluginDescriptor, TopicRecord } from "../types.js";
+import { pluginContext, usePageEvents } from "./PageWorkspace.js";
 import {
   buildPluginAssetUrlBase,
   buildPluginEmbedUrl,
@@ -83,6 +84,9 @@ export const PluginHostView: React.FC<Props> = ({
   }, [visible, retained]);
   const alive = retained && (visible || visited);
   const pluginId = plugin.manifest.id;
+  const page = usePageEvents();
+  const report = page?.report;
+  useEffect(() => () => report?.(null), [report, alive]);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const instanceIdRef = useRef<string>("");
   if (instanceIdRef.current === "") {
@@ -238,6 +242,10 @@ export const PluginHostView: React.FC<Props> = ({
 
   const handleBridgeEvent = useCallback(
     (event: string, payload: unknown) => {
+      if (event === "page-context") {
+        report?.(pluginContext(payload));
+        return;
+      }
       if (event === "document-selection") {
         const frame = iframeRef.current;
         if (!visible || !frame) return;
@@ -247,7 +255,7 @@ export const PluginHostView: React.FC<Props> = ({
           ? { ...item, x: rect.left + item.x, y: rect.top + item.y,
               top: rect.top + (Number.isFinite(item.top) ? item.top! : item.y - 24),
               right: rect.left + (Number.isFinite(item.right) ? item.right! : item.x) } : null;
-        window.dispatchEvent(new CustomEvent("dashbear:document-selection", { detail: { topic: topic.id, selection } }));
+        window.dispatchEvent(new CustomEvent("dashbear:document-selection", { detail: { topic: topic.id, pageId:"plugin:"+pluginId, selection } }));
         return;
       }
       if (event === "nav-push") {
@@ -278,7 +286,7 @@ export const PluginHostView: React.FC<Props> = ({
         }
       }
     },
-    [onPluginNavigate, onPluginStateSnapshot, onHistoryTrigger, onShortcut, topic.id, visible],
+    [onPluginNavigate, onPluginStateSnapshot, onHistoryTrigger, onShortcut, topic.id, visible, pluginId, report],
   );
 
   useEffect(() => {
@@ -330,8 +338,14 @@ export const PluginHostView: React.FC<Props> = ({
 
   useEffect(() => {
     if (!alive || !ready) return;
-    postToPlugin({ type: "event", event: "refresh", payload: { refreshToken } });
-  }, [alive, ready, refreshToken, postToPlugin]);
+    postToPlugin({ type: "event", event: "refresh", payload: { refreshToken: refreshToken + (page?.result ?? 0) } });
+  }, [alive, ready, refreshToken, postToPlugin, page?.result]);
+  const opened = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (!alive || !ready || !visible || !page?.link || opened.current === page.link.seq) return;
+    opened.current = page.link.seq;
+    postToPlugin({type:"event",event:"open-object",payload:{path:page.link.path}});
+  }, [alive, ready, visible, page?.link, postToPlugin]);
 
   // 宿主历史栈回放：把现场同步回插件（插件自己发起的导航不重复回放）。
   useEffect(() => {

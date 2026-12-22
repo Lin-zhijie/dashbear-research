@@ -12,7 +12,8 @@ import {
   FolderIcon,
   GitBranchIcon,
   GridIcon,
-  LibraryIcon,
+  ModuleIcon,
+  BotIcon,
   ListChecksIcon,
   MoonIcon,
   OverviewIcon,
@@ -84,6 +85,7 @@ import { TopicOverviewView } from "./views/TopicOverviewView.js";
 import { TasksView } from "./views/TasksView.js";
 import { GitHistoryView } from "./views/GitHistoryView.js";
 import { PluginHostView } from "./views/PluginHostView.js";
+import { PageWorkspace } from "./views/PageWorkspace.js";
 import { GuidanceView } from "./views/GuidanceView.js";
 import { SettingsView } from "./views/SettingsView.js";
 
@@ -147,7 +149,16 @@ function defaultSession(topicId: string): TopicWorkspaceSession {
   };
 }
 
+interface PageVisit {
+  topicId: string;
+  module: TopicModuleId;
+  sessionId?: string;
+  link?: { path: string; seq: number };
+}
+
 interface TopicSlotProps {
+  visit?: PageVisit;
+  openSession: (sessionId: string) => void;
   sessionStageRef: React.RefCallback<HTMLDivElement>;
   topic: TopicRecord;
   session: TopicWorkspaceSession;
@@ -196,6 +207,7 @@ interface TopicSlotProps {
 }
 
 const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
+  visit, openSession,
   sessionStageRef,
   topic,
   session,
@@ -272,6 +284,11 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
   );
 
   const active = session.activeModule;
+  const page = (module: TopicModuleId) => ({
+    topic, openSession, pageId: module, visible: visible && active === module,
+    origin: visit?.module === module ? visit.sessionId : undefined,
+    link: visit?.module === module ? visit.link : undefined,
+  });
   // 驻留页签保留各自的刷新版本，隐藏模块不跟着当前页发请求。
   const moduleTokens = useRef(new Map<TopicModuleId, number>());
   useLayoutEffect(() => {
@@ -320,6 +337,7 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
 
       {mountedModules.has("tasks") && (
         <div className={`db-topic-slot ${active === "tasks" ? "" : "is-hidden"}`}>
+          <PageWorkspace {...page("tasks")} title="任务列表">
           <TasksView
             topic={topic}
             visible={visible && active === "tasks"}
@@ -332,6 +350,7 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
             onFocusConsumed={() => onUpdateSession({ focusRunId: null })}
             onToast={onToast}
           />
+          </PageWorkspace>
         </div>
       )}
 
@@ -340,6 +359,7 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
       )}
       {mountedModules.has("files") && (
         <div className={`db-topic-slot ${active === "files" ? "" : "is-hidden"}`}>
+          <PageWorkspace {...page("files")} title="课题文件">
           <TopicFilesView
             topic={topic}
             visible={visible && active === "files"}
@@ -351,6 +371,7 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
             }}
             onToast={onToast}
           />
+          </PageWorkspace>
         </div>
       )}
 
@@ -373,6 +394,9 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
           const frameKey = topic.id + "::" + p.manifest.id;
           return (
             <div key={p.manifest.id} className={`db-topic-slot ${active === modId ? "" : "is-hidden"}`}>
+              <PageWorkspace {...page(modId)} title={p.manifest.displayName}
+                label={"问" + (p.manifest.expert?.name || p.manifest.displayName)}
+                enabled={!!pluginGeneration && !!p.manifest.expert && !p.loadError}>
               {!pluginGeneration ? <div className="db-empty" data-testid="plugin-paused">
                 内核未就绪，嵌入插件已暂停。内核启动后自动恢复。
               </div> : <PluginHostView key={pluginGeneration + ":" + pluginsRevision}
@@ -398,6 +422,7 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
                 onOpenRun={handleOpenRun}
                 onToast={onToast}
               />}
+              </PageWorkspace>
             </div>
           );
         })}
@@ -499,6 +524,7 @@ export const App: React.FC = () => {
     return Number.isFinite(saved) && saved >= 200 && saved <= 380 ? saved : 288;
   });
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [guidanceSidebar, setGuidanceSidebar] = useState<HTMLDivElement | null>(null);
   const [sessionStage, setSessionStage] = useState<HTMLDivElement | null>(null);
   const [isResizingSide, setIsResizingSide] = useState(false);
   const sideDragging = useRef(false);
@@ -1098,6 +1124,35 @@ export const App: React.FC = () => {
   // 保留后台课题的待答索引，只在数量变化时刷新主壳，避免将正文与草稿提到 App。
   const [pendingChats,showPendingChats]=useState<Record<string,Record<string,number>>>({});
   const [chatJump, routeChat] = useState<{ topicId: string; sessionId: string }>();
+  const [visit, setVisit] = useState<PageVisit>();
+  const chatSource = useRef(new Map<string,string>());
+  const linkSeq = useRef(0);
+  useEffect(() => {
+    const remember = (e:Event) => {
+      const { topicId,sessionId } = (e as CustomEvent).detail ?? {};
+      if (topicId && sessionId) chatSource.current.set(topicId,sessionId);
+    };
+    const follow = (e:Event) => {
+      const {topicId, sessionId, path} = (e as CustomEvent).detail ?? {};
+      if (!topicId || topicId !== activeTopicIdRef.current || globalViewRef.current ||
+          typeof path !== "string" || /^(?:[a-z]+:|[/\\])/i.test(path) ||
+          path.split(/[\\/]/).some(part=>!part || part === ".." || part === ".")) return;
+      const filePath = path.replaceAll("\\","/");
+      const target = plugins.find(p=>p.enabled && p.manifest.ui?.mode==="iframe" && !p.loadError &&
+        p.manifest.expert && filePath.startsWith(p.manifest.workspaceDir + "/"));
+      const module:TopicModuleId = target ? `plugin:${target.manifest.id}` : "files";
+      if (target) touchPluginFrame(topicId,target.manifest.id);
+      setVisit({topicId,module,sessionId,link:{path:filePath,seq:++linkSeq.current}});
+      updateTopicSession(topicId,{activeModule:module,...(!target ? {filePath}: {})});
+      recordTopicLocation(topicId,module,target ? undefined : {filePath});
+    };
+    window.addEventListener("dashbear:chat-active",remember);
+    window.addEventListener("dashbear:chat-file",follow);
+    return ()=>{
+      window.removeEventListener("dashbear:chat-active",remember);
+      window.removeEventListener("dashbear:chat-file",follow);
+    };
+  },[plugins,recordTopicLocation,touchPluginFrame,updateTopicSession]);
   const syncPending = useCallback((rows: import("./chat-types.js").ChatSession[]) => {
     showPendingChats((old) => {
       const topicId = rows[0]?.topicId;
@@ -1105,6 +1160,7 @@ export const App: React.FC = () => {
       const counts = old[topicId] || {};
       let next = counts;
       for (const row of rows) {
+        if (row.residentPage) continue;
         const count = row.pendingCount || 0;
         if ((counts[row.sessionId] || 0) === count) continue;
         if (next === counts) next = { ...counts };
@@ -1127,6 +1183,9 @@ export const App: React.FC = () => {
   }
   const handleSelectModule = (moduleId: TopicModuleId) => {
     if (!activeTopicId) return;
+    setVisit(activeSession?.activeModule==="sessions" && !globalView
+      ? {topicId:activeTopicId,module:moduleId,sessionId:chatSource.current.get(activeTopicId)}
+      : undefined);
     setGlobalView(null);
     if (moduleId.startsWith("plugin:")) {
       touchPluginFrame(activeTopicId, moduleId.slice("plugin:".length));
@@ -1343,11 +1402,27 @@ export const App: React.FC = () => {
   const resolvedAccent: string = accent;
 
   const globalTitle = globalView ? globalViewTitles[globalView] : null;
+  const inGuidance = globalView === "guidance";
+  const topicSearch = (
+    <button type="button" className="db-quick-search" data-testid="topic-switcher-trigger"
+      title="搜索切换课题 (Ctrl+K)" aria-keyshortcuts="Control+k"
+      onClick={() => { setSwitcherOpen(true); setSwitcherQuery(""); }}>
+      <SearchIcon size={16} />搜索课题<kbd>Ctrl K</kbd>
+    </button>
+  );
+
+  const pendingBot = (
+    <>
+      <div className="db-nav-group-head"><span className="db-nav-group-label">会话</span></div>
+      <button type="button" className="db-nav-item" disabled data-nav-module="sessions">
+        <span className="db-nav-item-left"><span className="db-nav-icon"><BotIcon /></span>课题 Bot</span>
+      </button>
+    </>
+  );
 
   const [showFeedback, setShowFeedback] = useState(false);
   return (
     <div className="db-shell">
-      {/* ===== Left Pure Fixed Dual-Zone Sidebar (rgb(250,250,250)) ===== */}
       <aside
         className={`db-sidebar ${sidebarCollapsed ? "is-collapsed" : ""} ${isResizingSide ? "is-resizing" : ""}`}
         style={{ width: sidebarWidth }}
@@ -1422,41 +1497,13 @@ export const App: React.FC = () => {
               </button>
             </div>
           </div>
-          <div className="db-sidebar-scroll">
-            <button type="button" className="db-quick-search" data-testid="topic-switcher-trigger"
-              title="搜索切换课题 (Ctrl+K)" aria-keyshortcuts="Control+k"
-              onClick={() => { setSwitcherOpen(true); setSwitcherQuery(""); }}>
-              <SearchIcon size={16} />搜索课题<kbd>Ctrl K</kbd>
-            </button>
+          <div className="db-sidebar-scroll" hidden={inGuidance}>
+            {!inGuidance && topicSearch}
             <div data-testid="sidebar-workspace-nav">
-              {enabledPlugins.length > 0 && (
-                <>
-                  <div className="db-nav-group-head">
-                    <span className="db-nav-group-label">扩展模块</span>
-                  </div>
-                  {enabledPlugins.map(p => {
-                    const modId: TopicModuleId = `plugin:${p.manifest.id}`;
-                    return (
-                      <button
-                        key={p.manifest.id}
-                        type="button"
-                        className={`db-nav-item ${!globalView && activeSession?.activeModule === modId ? "is-active" : ""}`}
-                        data-nav-module={modId}
-                        disabled={!activeTopic}
-                        onClick={() => handleSelectModule(modId)}
-                      >
-                        <span className="db-nav-item-left">
-                          <span className="db-nav-icon"><LibraryIcon size={15} /></span>
-                          <span className="db-nav-item-label">{p.manifest.displayName}</span>
-                        </span>
-                        {p.manifest.standaloneName !== p.manifest.displayName &&
-                          <span className="db-nav-badge">{p.manifest.standaloneName}</span>}
-                      </button>
-                    );
-                  })}
-                </>
-              )}
               <nav className="db-topic-nav" aria-label="课题导航">
+                <div className="db-nav-group-head db-topic-heading">
+                  <span className="db-nav-item-label" title={activeTopic?.title}>{activeTopic?.title ?? "全部课题"}</span>
+                </div>
                 {[
                   { id: "overview" as TopicModuleId, label: "概览", icon: <OverviewIcon size={15} /> },
                   { id: "tasks" as TopicModuleId, label: "任务", icon: <ListChecksIcon size={15} /> },
@@ -1468,6 +1515,7 @@ export const App: React.FC = () => {
                     type="button"
                     className={`db-nav-item ${!globalView && activeSession?.activeModule === item.id ? "is-active" : ""}`}
                     data-nav-module={item.id}
+                    aria-current={!globalView && activeSession?.activeModule === item.id ? "page" : undefined}
                     disabled={!activeTopic}
                     onClick={() => handleSelectModule(item.id)}
                   >
@@ -1477,45 +1525,85 @@ export const App: React.FC = () => {
                     </span>
                   </button>
                 ))}
-              {activeTopic ? (
-                <React.Suspense fallback={<button className="db-nav-item" disabled><span className="db-nav-item-left"><BrandMark size={20} />课题 Bot</span></button>}>
-                  <Sessions
-                    key={activeTopic.id}
-                    topic={activeTopic}
-                    active={!globalView && activeSession?.activeModule === "sessions"}
-                    stage={sessionStage}
-                    sidebarCollapsed={sidebarCollapsed}
-                    chatJump={chatJump?.topicId === activeTopic.id ? chatJump : undefined}
-                    syncPending={syncPending}
-                    source={readingSource}
-                    openRun={runId=>{
-                      updateTopicSession(activeTopic.id,{activeModule:"tasks",focusRunId:runId});
-                      commitHistory(buildTopicLocation(activeTopic.id,"tasks",{tasks:{runId,docPath:"README.md",detailTab:"files"}}),"push");
-                    }}
-                    jump={note => {
-                      if (!note.path) return;
-                      const filePath = note.path;
-                      setGlobalView(null);
-                      updateTopicSession(activeTopic.id, { activeModule: "files", filePath });
-                      commitHistory(buildTopicLocation(activeTopic.id,"files",{filePath}),"push");
-                      cancelReveal.current?.();
-                      cancelReveal.current = revealReference(activeTopic.id, note,
-                        () => showToast("已尝试打开来源，未找到完全匹配的原文。", true));
-                    }}
-                    refreshToken={activeSession?.refreshToken ?? 0}
-                    activate={() => handleSelectModule("sessions")}
-                    configure={agent => { setAgentTarget(agent); openGlobalView("agents"); }}
-                    notify={showToast}
-                  />
-                </React.Suspense>
-              ) : (
-                <button className="db-nav-item" disabled data-nav-module="sessions">
-                  <span className="db-nav-item-left"><span className="db-nav-icon"><BrandMark size={20} /></span>课题 Bot</span>
-                </button>
-              )}
+                {enabledPlugins.length > 0 && (
+                  <div role="group" aria-label="研究工具">
+                    <div className="db-nav-group-head">
+                      <span className="db-nav-group-label">研究工具</span>
+                    </div>
+                    {enabledPlugins.map(p => {
+                      const modId: TopicModuleId = `plugin:${p.manifest.id}`;
+                      return (
+                        <button
+                          key={p.manifest.id}
+                          type="button"
+                          className={`db-nav-item ${!globalView && activeSession?.activeModule === modId ? "is-active" : ""}`}
+                          data-nav-module={modId}
+                          aria-current={!globalView && activeSession?.activeModule === modId ? "page" : undefined}
+                          title={p.manifest.displayName}
+                          disabled={!activeTopic}
+                          onClick={() => handleSelectModule(modId)}
+                        >
+                          <span className="db-nav-item-left">
+                            <span className="db-nav-icon"><ModuleIcon name={p.manifest.uiIcon} /></span>
+                            <span className="db-nav-item-label">{p.manifest.displayName}</span>
+                          </span>
+                          {p.manifest.standaloneName !== p.manifest.displayName &&
+                            <span className="db-nav-badge">{p.manifest.standaloneName}</span>}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+                {activeTopic ? (
+                  <React.Suspense fallback={pendingBot}>
+                    <Sessions
+                      key={activeTopic.id}
+                      topic={activeTopic}
+                      active={!globalView && activeSession?.activeModule === "sessions"}
+                      stage={sessionStage}
+                      sidebarCollapsed={sidebarCollapsed}
+                      chatJump={chatJump?.topicId === activeTopic.id ? chatJump : undefined}
+                      syncPending={syncPending}
+                      source={readingSource}
+                      openRun={runId=>{
+                        setVisit({topicId:activeTopic.id,module:"tasks",sessionId:chatSource.current.get(activeTopic.id)});
+                        updateTopicSession(activeTopic.id,{activeModule:"tasks",focusRunId:runId});
+                        commitHistory(buildTopicLocation(activeTopic.id,"tasks",{tasks:{runId,docPath:"README.md",detailTab:"files"}}),"push");
+                      }}
+                      jump={note => {
+                        if (!note.path) return;
+                        const filePath = note.path;
+                        setVisit({topicId:activeTopic.id,module:"files",sessionId:chatSource.current.get(activeTopic.id)});
+                        setGlobalView(null);
+                        updateTopicSession(activeTopic.id, { activeModule: "files", filePath });
+                        commitHistory(buildTopicLocation(activeTopic.id,"files",{filePath}),"push");
+                        cancelReveal.current?.();
+                        cancelReveal.current = revealReference(activeTopic.id, note,
+                          () => showToast("已尝试打开来源，未找到完全匹配的原文。", true));
+                      }}
+                      refreshToken={activeSession?.refreshToken ?? 0}
+                      activate={() => handleSelectModule("sessions")}
+                      configure={agent => { setAgentTarget(agent); openGlobalView("agents"); }}
+                      notify={showToast}
+                    />
+                  </React.Suspense>
+                ) : pendingBot}
               </nav>
             </div>
           </div>
+          {/* 保持课题和会话挂载，两个目录分别保留自己的滚动位置。 */}
+          {inGuidance && (
+            <div className="db-sidebar-scroll db-guidance-nav" data-testid="guidance-sidebar">
+              {topicSearch}
+              <button type="button" className="db-nav-item db-guidance-return" data-testid="guidance-return"
+                title={activeTopic ? `返回 ${activeTopic.title}` : "返回全部课题"}
+                onClick={() => activeTopic ? activateTopicTab(activeTopic.id) : openAllTopicsPage()}>
+                <ArrowLeftIcon />
+                <span className="db-nav-item-label">返回 {activeTopic?.title ?? "全部课题"}</span>
+              </button>
+              <div ref={setGuidanceSidebar} />
+            </div>
+          )}
         </div>
 
         <div
@@ -1669,7 +1757,8 @@ export const App: React.FC = () => {
               })}
 
               {globalTitle && (
-                <span className="db-pill" style={{ marginLeft: 4 }}>
+                <span className="db-tab is-active db-global-title" aria-current="page">
+                  {inGuidance && <BookOpenIcon size={15} />}
                   {globalTitle}
                 </span>
               )}
@@ -1740,6 +1829,11 @@ export const App: React.FC = () => {
                 <TopicWorkspaceSlot
                   key={tid}
                   sessionStageRef={setSessionStage}
+                  visit={visit?.topicId===tid ? visit : undefined}
+                  openSession={sessionId=>{
+                    handleSelectModule("sessions");
+                    routeChat({topicId:tid,sessionId});
+                  }}
                   topic={topic}
                   session={session}
                   visible={isVisible}
@@ -1779,6 +1873,8 @@ export const App: React.FC = () => {
 
             {globalView === "guidance" && (
               <GuidanceView
+                sidebar={sidebarCollapsed ? null : guidanceSidebar}
+                initialRoute={lastSubRef.current.get("global:guidance")?.guidance}
                 navRequest={
                   navApply && navApply.location.kind === "global" && navApply.location.view === "guidance"
                     ? { seq: navApply.seq, sub: navApply.location.guidance }
@@ -1795,6 +1891,7 @@ export const App: React.FC = () => {
             )}
             {globalView && globalView !== "guidance" && globalView !== "agents" && (
               <SettingsView
+                onOpenGuidance={()=>openGlobalView("guidance")}
                 state={managerState}
                 plugins={plugins}
                 section={globalView}

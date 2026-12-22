@@ -88,7 +88,10 @@ const getOutputSchema = z.object({
   traceId: z.string(),
   registryVersion: z.number().int().positive(),
   mode: z.enum(["bootstrap", "category", "entry", "entries", "admin"]),
-  access: z.object({ endpoint: z.string(), cli: z.record(z.string(), z.string()), help: z.string() }).optional(),
+  access: z.object({
+    endpoint: z.string().optional(), channel: z.literal("internal").optional(),
+    cli: z.record(z.string(), z.string()), commands: z.array(z.string()), help: z.string(), hint: z.string(),
+  }).optional(),
   philosophy: z.string().optional(),
   philosophyEntryId: z.string().optional(),
   entry: entrySchema.optional(),

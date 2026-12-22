@@ -5,6 +5,7 @@ const fs = require("node:fs"),
   { randomUUID } = require("node:crypto");
 const { contentHash } = require("../../../shared/agent-attachments.cjs");
 const assignment = require("./assignment.cjs");
+const { publicTool } = require("./tool-activity.cjs");
 const emptyDraft = () => ({ text: "", attachmentIds: [] });
 // 队列仅持久化可公开的分类。文件系统错误可能包含本机路径，不能直接展示。
 function attachmentError(issue, message) {
@@ -30,6 +31,10 @@ class Journal {
       CREATE INDEX IF NOT EXISTS by_child ON child_events(session,card,seq);
       PRAGMA user_version=1;`);
     db.function("chat_lower", (text) => String(text ?? "").toLowerCase());
+    db.function("chat_tool_text", (data) => {
+      const { name, server, input, error, detail, diff } = publicTool(JSON.parse(data).tool || {});
+      return [name, server, input, error, detail, diff].filter(Boolean).join("\n");
+    });
     this.cache = new Map();
     this.icons = new Map();
     // 原连接无法证明仍在等待，旧请求一律过期。草稿和已提交消息保留。
@@ -101,7 +106,7 @@ class Journal {
     return s;
   }
   public(s) {
-    const { outbox, steerOp, cwd, draft, usage, turnId, seed, checkpoint, nativeFork, boundRun,
+    const { outbox, steerOp, cwd, draft, usage, turnId, seed, checkpoint, nativeFork, nativeTools, boundRun,
       libraryPrepared, inputsPrepared, libraryMode, libraryFolder, iconKey, roleSource, ...session } = s;
     const roleId = s.role === "home" ? "core" : s.roleId || "general";
     const current = this.roleDirectory?.get(roleId);
@@ -193,6 +198,16 @@ class Journal {
   viewDraft(s) {
     return s.outbox ? { ...s.draft, outbox: s.outbox } : s.draft;
   }
+  publicMessage(s, data) {
+    const m = JSON.parse(data);
+    const { id, turnId, createdAt, type } = m;
+    if (type === "thinking") return { id, turnId, createdAt, type, text: "推理活动", inherited: m.inherited };
+    if (type !== "tool") return m;
+    const tool = publicTool(m.tool || {});
+    if (tool.status === "running" && (s.status === "idle" || s.turnId !== turnId))
+      tool.status = "unknown";
+    return { id, turnId, createdAt, type, text: tool.name, tool, inherited: m.inherited };
+  }
   // 外部游标只用消息 ID。rowid 只在同一次同步读取中使用，避免重开后依赖物理行号。
   history(s, { before, after, around } = {}) {
     const id = s.sessionId,
@@ -228,7 +243,7 @@ class Journal {
         .slice(0, n)
         .reverse()
         .concat(right.slice(0, n))
-        .map((r) => JSON.parse(r.data)),
+        .map((r) => this.publicMessage(s, r.data)),
     };
   }
   find(s, query) {
@@ -237,8 +252,9 @@ class Journal {
     return this.db
       .prepare(
         `SELECT id FROM messages WHERE session=? AND
-      json_extract(data,'$.type') IN ('user','assistant','agent') AND
-      instr(chat_lower(json_extract(data,'$.text')),?)>0 ORDER BY rowid`,
+      json_extract(data,'$.type') IN ('user','assistant','agent','tool') AND
+      instr(chat_lower(CASE WHEN json_extract(data,'$.type')='tool'
+        THEN chat_tool_text(data) ELSE json_extract(data,'$.text') END),?)>0 ORDER BY rowid`,
       )
       .all(s.sessionId, query.toLowerCase())
       .map((row) => row.id);
@@ -282,6 +298,7 @@ class Journal {
       this.db
         .prepare("INSERT INTO messages VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data")
         .run(s.sessionId, message.id, JSON.stringify(message));
+      if (!previous) this.pageAppend?.(s,message);
       // 正文事件与摘要在同一事务落盘。状态改变和请求各自保留时间顺序。
       if (message.agent || message.request?.agentMessageId)
         require("./child-history.cjs").append(this, s, message, previous, childEvent);
@@ -306,12 +323,12 @@ class Journal {
       const m = JSON.parse(data);
       if (m.agent) this.message(s, { agent: { ...m.agent, status: "unknown" } }, m);
       if (m.request?.state === "pending") this.message(s, { request: { ...m.request, state: "expired" } }, m);
-      if (m.tool?.status === "running") this.message(s, { tool: { ...m.tool, status: "failed" } }, m);
+      if (m.tool?.status === "running") this.message(s, { tool: { ...m.tool, status: "unknown" } }, m);
     }
   }
   // 投递状态和可见用户行在同一事务改变。调用前先持久化不可重入边界，
   // 崩溃时宁可保留“不确定”，也不能把可能已执行的提示词自动发第二次。
-  delivery(s, from, to, key = "deliveryOp") {
+  delivery(s, from, to, key = "deliveryOp", turnDurationMs) {
     return this.transaction(() => {
       const id = s[key];
       const result = this.receipt(s, id);
@@ -329,7 +346,13 @@ class Journal {
         .run(JSON.stringify(result), s.sessionId, id, from);
       if (!changed.changes) throw Error("该消息已处理");
       if (to !== "dispatching") delete s[key];
-      this.message(s, { delivery: to }, JSON.parse(row.data));
+      // 投递前的重试必须保留完整请求。进入调用区间后，公开历史只显示页面上输入的正文。
+      const previous = JSON.parse(row.data);
+      const { pageText, ...visible } = previous;
+      this.message(s, {
+        ...(pageText !== undefined ? { text: pageText } : {}),
+        delivery: to, ...(Number.isFinite(turnDurationMs) ? { turnDurationMs } : {}),
+      }, visible);
       this.update(s);
       return result;
     });

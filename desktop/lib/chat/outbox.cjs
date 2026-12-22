@@ -72,6 +72,7 @@ function change(host, s, d, quote) {
           clientOperationId: id,
         };
         list.push(next);
+        host.pages?.queued(s, d.clientOperationId, id);
         clearMatching(s, next);
         break;
       }
@@ -82,12 +83,15 @@ function change(host, s, d, quote) {
         break;
       case "edit":
         validate(d.text, item.attachmentIds);
+        host.pages?.detached(s, d.id);
         item.text = d.text;
         break;
       case "remove":
+        host.pages?.detached(s, d.id);
         list.splice(index, 1);
         break;
       case "clear":
+        for (const queued of list) host.pages?.detached(s, queued.clientOperationId);
         list.length = 0;
         break;
       case "pause":
@@ -179,7 +183,10 @@ async function steer(host, s, d, quote) {
   live.flush();
   live.last = null;
   j.transaction(() => {
-    if (queued) take(s, d.id);
+    if (queued) {
+      host.pages?.detached(s, d.id);
+      take(s, d.id);
+    }
     else clearMatching(s, { ...d, attachmentIds: ids, quote: citation });
     s.steerOp = d.clientOperationId;
     const row = j.message(s, {

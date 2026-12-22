@@ -47,6 +47,47 @@ function fixture(s, dir, emit, ask) {
         throw Error("发送模型、助手或推理强度与面板选择不一致");
       emit({ type: "native", id: "fixture-" + s.sessionId });
       emit({ type: "usage", used: 24200, limit: 128000 });
+      if (text.includes("核对文件 · 代号甲")) {
+        const { codexTool } = require("./chat/tool-activity.cjs");
+        emit({ type: "text", key: "first", phase: "commentary", delta: "我先查看当前课题的任务记录。" });
+        const list = { type: "dynamicToolCall", id: "list", tool: "research_list_runs" };
+        emit(codexTool({ ...list, arguments: {
+          topicId: "topic_sample", limit: 5, includeArchived: false, token: "fixture-private",
+        } }, false));
+        emit(codexTool({ ...list, durationMs: 17, success: false, contentItems: [
+          { type: "inputText", text: JSON.stringify({ error: {
+            code: "TOPIC_UNAVAILABLE", message: "无法读取该课题的任务清单，请检查课题是否可用。",
+          } }) },
+        ] }, true));
+        emit({ type: "text", key: "plan", phase: "commentary", delta: "查询没有成功，我会核对工作区和记录文件。" });
+        const commands = ["git status --short", "Get-Content README.md", "Get-Content notes.md",
+          "Get-ChildItem runs", "git log -1", "git diff --stat", "Get-Content samples.csv", "git status"];
+        commands.forEach((command, index) => emit(codexTool({
+          id: command, type: "commandExecution", command, exitCode: index === 2 ? 1 : 0,
+          durationMs: [43,197,423,432,630,462,268,235][index],
+          aggregatedOutput: index === 2 ? "未找到 notes.md" : "已核对",
+        }, true)));
+        emit({ type: "text", key: "finding", phase: "commentary", delta: "没有找到 notes.md，我会再查两批归档记录。" });
+        for (let i = 1; i <= 25; i++) {
+          if (i === 21) emit({ type: "text", key: "progress", delta: "前一批记录已核对，继续检查剩下的五项。" });
+          emit(codexTool({ id: "archive-" + i, type: "webSearch", query: "查找归档 " + i, durationMs: 52 }, true));
+        }
+        emit({ type: "checkpoint", durationMs: 849000 });
+      }
+      if (text.includes("核对任务 · 代号甲") || text.includes("核对这篇文献 · 代号甲")) {
+        emit({ type: "checkpoint", durationMs: 7100 });
+        emit({ type: "text", phase: "commentary", key: "plan", delta: "先查看当前资料。" });
+        const { codexTool } = require("./chat/tool-activity.cjs");
+        emit(codexTool({ id: "guide", type: "dynamicToolCall", tool: s.roleId === "literature" ? "literature_get_guidance" : "research_get_guidance",
+          arguments: { category: "bootstrap" }, success: true, durationMs: 37,
+          contentItems: [{ type: "inputText", text: '{"mode":"bootstrap","entryIndex":[{}]}' }] }, true));
+        for (const command of ["Get-Content report.md", "Get-Command pdftotext"])
+          emit(codexTool({ id: command, type: "commandExecution", command, exitCode: 1, durationMs: 423,
+            aggregatedOutput: "未找到指定的文件或命令" }, true));
+        emit({ type: "text", phase: "commentary", key: "change", delta: "本地读取失败，接下来检索公开资料。" });
+        for (let i = 1; i <= 4; i++)
+          emit(codexTool({ id: "search-" + i, type: "webSearch", query: "检索样本 " + i, durationMs: 512 }, true));
+      }
       if (text.endsWith("独立核对样本数量")) {
         if (s.role !== "home" || !text.includes("原生子 Agent") || this.labels?.助手 !== "课题助手")
           throw Error("主会话身份或委派指令丢失");
@@ -175,26 +216,18 @@ async function gesture(step) {
   }
   if (step === "checkSouls") {
     await click('[aria-label="返回角色设置"]');
-    await click('[data-role-page="preview"]');
-    const preview = (await wait(".db-preview-scroll")).innerText;
-    if (!preview.includes("先说结论，再说明证据。") || !preview.includes("本课题以 GPU 小时为单位。") ||
-        !preview.includes("唯一的课题 Bot")) throw Error("预览缺少角色或偏好");
-    await click('.db-preview-grid [data-source="topicSoul"]');
-    await wait(() => query(".db-preview-scroll").scrollTop > 0);
-    await click(".db-preview-tabs button:last-child");
-    const raw = (await wait(".db-preview-raw")).textContent;
-    if (!raw.includes("## 接手课题") || !raw.includes("## 共同指导") || !raw.endsWith("本课题以 GPU 小时为单位。"))
-      throw Error("原文缺少手册、共同指导或结尾");
-    await click(".db-preview-tabs button:first-child");
-    await wait('.db-preview-grid [data-part="globalSoul"]');
+    await click('[data-role-page="system"]');
+    await wait('[data-part="common"]');
+    if (query('[data-source="topicSoul"], [data-source="globalSoul"]')) throw Error("系统目录混入灵魂");
+    await click('[data-source="delegation"]');
+    await wait('[data-part="delegation"]');
     return true;
   }
   if (step === "checkHandbook") {
-    await click('[aria-label="返回角色设置"]');
-    await click('[data-role-page="manual"]');
-    await wait(".db-profile .db-role-prose h2");
-    if (query(".db-profile .db-role-prose").innerText.includes("本课题以 GPU 小时为单位。"))
-      throw Error("角色手册混入了课题灵魂");
+    await click('[data-source="manual"]');
+    const manual = (await wait('[data-part="manual"] .db-role-prose')).innerText;
+    if (!manual.includes("唯一的课题 Bot") || manual.includes("本课题以 GPU 小时为单位。") ||
+        manual.includes("先说结论，再说明证据。")) throw Error("请核对角色手册与偏好隔离");
     return true;
   }
   if (step === "open" || step === "openWithWorkspaces") {
@@ -214,8 +247,11 @@ async function gesture(step) {
     if (step === "openWithWorkspaces") {
       await click('.bc-head [aria-label="角色设置"]');
       await wait(() => query('[data-role-page="topic"]')?.innerText.includes("未设置"));
-      await click('[data-role-page="preview"]');
-      const content = (await wait(".db-preview-scroll")).innerText;
+      await click('[data-role-page="system"]');
+      await click('[data-source="delegation"]');
+      const content = (await wait('[data-part="delegation"]')).innerText;
+      await click('[data-source="manifest"]');
+      await wait('[data-part="manifest"]');
       if (!query('[data-part="manifest"]')?.innerText.includes("sessionRoot")) throw Error("会话缺少工作区清单");
       if (!content.includes("独立子会话") || content.includes("本课题以 GPU 小时为单位。") ||
           content.includes("先说结论，再说明证据。")) throw Error("子会话串用了课题 Bot 的灵魂");
@@ -691,7 +727,7 @@ async function captureBot(win, base) {
       await run("editSouls");
       await captureSettings("soul");
       await run("checkSouls");
-      await captureSettings("preview");
+      await captureSettings("instructions");
       await run("checkHandbook");
       await captureSettings("manual");
     }

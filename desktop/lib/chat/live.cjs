@@ -1,11 +1,7 @@
 // 一个会话至多拥有一条活连接。请求回调只留在相应连接中，磁盘只保存展示信息。
 const { randomUUID } = require("node:crypto");
 const { timeout } = require("./transport.cjs");
-function clean(text, limit = 2000) {
-  return String(text || "")
-    .replace(/(Bearer\s+|(?:api[_-]?key|token|password)\s*[:=]\s*)[^\s,]+/gi, "$1***")
-    .slice(0, limit);
-}
+const { clean, publicTool, statusOf } = require("./tool-activity.cjs");
 function validParent(value) {
   return typeof value === "string" && value.length > 0 && value.length <= 256 && clean(value) === value
     ? value
@@ -23,6 +19,7 @@ class Live {
     this.items = new Map();
     s.generation++;
     this.connection = connection;
+    // 旧版离线回放可直接提供 Journal 实体，不能给可序列化的实体挂回调。
     this.adapter = host.factory(
       connection,
       host.dir,
@@ -32,6 +29,8 @@ class Live {
   }
   start(text, files, delegated = false) {
     this.items.clear();
+    this.startedAt = Date.now();
+    this.turnDurationMs = undefined;
     this.delegated = delegated;
     this.blocked = false;
     delete this.s.canSteer;
@@ -40,10 +39,7 @@ class Live {
     this.last = null;
     const s = this.s,
       turn = s.turnId;
-    const suffix = files
-      .filter((f) => !f.image)
-      .map((f) => "\n本机附件 " + JSON.stringify(f.name) + " " + f.path)
-      .join("");
+    const suffix = require("./message-format.cjs").fileSuffix(files);
     // 从这里到外部调用之间仍有不可消除的中断窗口。回执只说明进入调用区间。
     const result = this.j.delivery(s, "stored", "dispatching");
     this.adapter.send(text + suffix, files).then(
@@ -62,13 +58,15 @@ class Live {
     this.flush();
     if (this.requests.size) require("./outbox.cjs").hold(this.s, "请求过期，请确认后继续");
     this.expire();
-    // 主轮结束不能证明子代理成功，历史只标明未收到终态。
-    for (const m of this.items.values()) {
-      if (m.agent?.status === "running")
-        this.j.message(this.s, { agent: { ...m.agent, status: "unknown" } }, m);
-    }
     const s = this.s;
     this.j.transaction(() => {
+      // 与轮次收尾一起提交。主轮结束不能证明子代理或工具成功。
+      for (const m of this.items.values()) {
+        if (m.agent?.status === "running")
+          this.j.message(s, { agent: { ...m.agent, status: "unknown" } }, m);
+        if (m.tool?.status === "running")
+          this.j.message(s, { tool: { ...m.tool, status: "unknown" } }, m);
+      }
       if (this.delegated && ![...this.items.values()].some((m) => m.agent))
         this.j.message(s, {
           type: "notice",
@@ -83,8 +81,10 @@ class Live {
       s.unread++;
       // 仅成功结束的轮次带原生检查点。
       if (s.nativeId) delete s.seed;
-      if (this.lastAnswer) this.j.message(s, { settled: true, checkpoint: s.checkpoint }, this.lastAnswer);
-      this.j.delivery(s, "dispatching", "completed");
+      const turnDurationMs = this.turnDurationMs ?? Math.max(0, Date.now() - this.startedAt);
+      if (this.lastAnswer)
+        this.j.message(s, { settled: true, checkpoint: s.checkpoint, turnDurationMs }, this.lastAnswer);
+      this.j.delivery(s, "dispatching", "completed", "deliveryOp", turnDurationMs);
     });
     // 空闲释放 CLI，下次凭原生 ID 恢复。无身份时不声称已保存远端上下文。
     this.host.advance(s);
@@ -204,11 +204,11 @@ class Live {
     clearTimeout(this.flushTimer);
     this.flushTimer = null;
     if (!this.pending) return;
-    const { key, text } = this.pending;
+    const { key, text, phase } = this.pending;
     this.pending = null;
     this.lastAnswer = this.j.message(
       this.s,
-      { type: "assistant", text, settled: false },
+      { type: "assistant", text, settled: false, ...(phase ? { phase } : {}) },
       this.items.get(key),
     );
     this.items.set(key, this.lastAnswer);
@@ -259,7 +259,8 @@ class Live {
       if (e.type === "steerable") return;
     }
     if (e.type === "checkpoint") {
-      s.checkpoint = e.id;
+      if (e.id) s.checkpoint = e.id;
+      if (Number.isFinite(e.durationMs) && e.durationMs >= 0) this.turnDurationMs = e.durationMs;
       return;
     }
     if (e.type === "native") {
@@ -270,6 +271,7 @@ class Live {
         throw Error("子会话不能复用父会话");
       s.nativeFork = e.fork;
       s.nativeId = e.id;
+      if (e.nativeTools !== undefined) s.nativeTools = e.nativeTools;
       this.j.update(s);
       return;
     }
@@ -288,6 +290,7 @@ class Live {
       if (this.pending?.key !== key) this.flush();
       this.pending = {
         key,
+        phase: ["commentary", "partial_answer", "final_answer"].includes(e.phase) ? e.phase : this.pending?.phase,
         text: e.final ?? (this.pending?.text ?? this.items.get(key)?.text ?? "") + e.delta,
       };
       if (!this.flushTimer) this.flushTimer = setTimeout(() => this.flush(), 60);
@@ -364,19 +367,29 @@ class Live {
         )
           this.settle(entry);
     } else if (e.type === "tool") {
+      if (typeof e.id !== "string" || !e.id) return;
       const key = "tool:" + e.id,
         old = this.items.get(key);
-      const tool = {
-        name: clean(e.name || old?.tool.name || "工具"),
-        status: ["completed", "failed"].includes(e.status) ? e.status : "running",
-        detail: clean(e.detail) || old?.tool.detail,
-        diff: clean(e.diff) || old?.tool.diff,
-        // 只报告本机见到启动和终态两帧的耗时，历史单帧不猜测。
-        ...(old?.tool.status === "running" && ["completed", "failed"].includes(e.status)
-          ? { durationMs: Math.max(0, Date.now() - old.createdAt) }
-          : {}),
-      };
+      const status = statusOf(e);
+      // 客户端可能补发开始或重复结束帧。终态不退回执行中，原生耗时优先（含 0）。
+      if (old && old.tool.status !== "running" && status === "running") return;
+      // 原生回调与结束通知可能分开提供结果和耗时。空的补帧不能冲掉已收到的失败回执。
+      const previous = old?.tool;
+      const timingOnly = previous && ["failed", "cancelled", "declined"].includes(previous.status) && !e.detail && !e.diff &&
+        !e.error && e.exitCode == null && (status === "completed" || status === "unknown");
+      const tool = publicTool({ ...previous, ...e, status: timingOnly ? previous.status : status });
+      if (tool.outputState === "empty" && (tool.detail || tool.diff || tool.error)) delete tool.outputState;
+      if (tool.durationMs === undefined && old?.tool.status === "running" && status !== "running")
+        tool.durationMs = Math.max(0, Date.now() - old.createdAt);
+      if (old && JSON.stringify(old.tool) === JSON.stringify(tool)) return;
       this.items.set(key, this.j.message(s, { type: "tool", text: tool.name, tool }, old));
+      if (e.outputs?.length && tool.status === "completed" && old?.tool.status !== "completed") {
+        // 索引失败不能改变工具回执，也不能把迟到事件归给下一轮。
+        const turnId = s.turnId;
+        void Promise.resolve().then(() => {
+          if (!this.host.closed && s.turnId === turnId) return this.host.pages.recordOutputs(s, e.outputs);
+        }).catch(() => console.warn("未能登记本轮文件变更，保留原工具回执。"));
+      }
     } else if (e.type === "thinking" && !this.items.has("thinking")) {
       // 只保留活动信号，不持久化私有思考内容。
       this.items.set("thinking", this.j.message(s, { type: "thinking", text: "推理活动" }));

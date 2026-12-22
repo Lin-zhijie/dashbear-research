@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { ChevronRightIcon, SettingsIcon } from "../icons.js";
 import type { GuidanceSubRoute } from "../navigation-history.js";
 import type {
   CustomL4Rule,
@@ -42,29 +44,34 @@ import type { ChatRole } from "../chat-types.js";
 type TopViewTab = "overview" | "usage" | "playbooks" | "personal" | "trace";
 
 interface Props {
+  sidebar?: HTMLElement | null;
+  initialRoute?: GuidanceSubRoute;
   navRequest?: { seq: number; sub?: GuidanceSubRoute } | null;
   onNavChange?: (sub: GuidanceSubRoute, mode: "push" | "replace") => void;
   onToast: (message: string, isError?: boolean) => void;
 }
 
-export const GuidanceView: React.FC<Props> = ({ navRequest, onNavChange, onToast }) => {
-  const [activeRoot, setActiveRoot] = useState(navRequest?.sub?.scopeTab === "plugins"
-    ? navRequest.sub.pluginId || "core"
-    : navRequest?.sub?.scopeTab === "general" ? "general" : "core");
+export const GuidanceView: React.FC<Props> = ({ sidebar, initialRoute, navRequest, onNavChange, onToast }) => {
+  const initial = navRequest?.sub ?? initialRoute;
+  const [activeRoot, setActiveRoot] = useState(initial?.scopeTab === "plugins"
+    ? initial.pluginId || "core"
+    : initial?.scopeTab === "general" ? "general" : "core");
   const [inspecting, inspect] = useState(false);
   const roleData = useRead(() => window.dashbear.chat.listRoles({}), "guidance");
   const roles = roleData.value || [];
   const activeRole = roles.find(role => role.id === activeRoot);
   const saveRole = (next: ChatRole) => {
     roleData.replace(roles.map(role => role.id === next.id ? next : role));
-    onToast("角色手册已保存，下一轮对话生效");
+    onToast("角色设置已保存，下一轮对话生效");
   };
   const [topTab, setTopTab] = useState<TopViewTab>("overview");
   const lastNavSeqRef = useRef(0);
 
   // Core guidance state
   const [coreData, setCoreData] = useState<GuidanceAdminPayload | null>(null);
-  const [selectedCoreId, setSelectedCoreId] = useState<string>(BUILTIN_PHILOSOPHY_ID);
+  const [selectedCoreId, setSelectedCoreId] = useState(
+    initial?.coreId && initial.coreId !== "__philosophy__" ? initial.coreId : BUILTIN_PHILOSOPHY_ID,
+  );
   const [coreEntryBody, setCoreEntryBody] = useState<string>("");
   const [coreEntryLoading, setCoreEntryLoading] = useState(false);
   const coreBodyCacheRef = useRef<Map<string, string>>(new Map());
@@ -87,7 +94,7 @@ export const GuidanceView: React.FC<Props> = ({ navRequest, onNavChange, onToast
     return snaps.filter(s => s.pluginId === pluginRoot);
   }, pluginRoot);
   const pluginSnapshots = plugin.value || [];
-  const [selectedPluginItem, setSelectedPluginItem] = useState<string>("__bootstrap__");
+  const [selectedPluginItem, setSelectedPluginItem] = useState(initial?.pluginItem ?? "__bootstrap__");
 
   // Modals & drawers
   const [quickTeachOpen, setQuickTeachOpen] = useState(false);
@@ -204,6 +211,7 @@ export const GuidanceView: React.FC<Props> = ({ navRequest, onNavChange, onToast
     const sub = navRequest.sub;
     if (!sub) return;
     inspect(false);
+    if (sub.scopeTab !== "core" || activeRoot !== "core") setTopTab("overview");
     if (sub.scopeTab === "general") {
       setActiveRoot("general");
     } else if (sub.scopeTab === "plugins") {
@@ -211,7 +219,6 @@ export const GuidanceView: React.FC<Props> = ({ navRequest, onNavChange, onToast
       if (targetPlugin) {
         setActiveRoot(targetPlugin);
       }
-      setTopTab("overview");
     } else {
       setActiveRoot("core");
       if (sub.coreId && sub.coreId !== "__philosophy__") setSelectedCoreId(sub.coreId);
@@ -559,25 +566,41 @@ export const GuidanceView: React.FC<Props> = ({ navRequest, onNavChange, onToast
     });
   };
 
+  const rolePicker = (
+    <div className="db-g-root-bar" data-testid="guidance-root-bar">
+      {roleData.pending}
+      <RoleList roles={roles} selected={activeRoot} choose={handleSwitchRoot} configuring directory={!!sidebar} />
+    </div>
+  );
+
+  const tabs: [TopViewTab, string][] = [
+    ["overview", "四层指导全景"],
+    ["usage", activePluginSnap ? "规范与领域指南" : "DashBear 规范"],
+    ["playbooks", "Playbook 剧本"],
+    ["personal", "我的经验"],
+    ["trace", "AI 学习轨迹"],
+  ];
+
   return (
     <div className="db-page-fixed db-guidance-shell" data-testid="view-guidance">
-      {/* Product Header Banner */}
       <header className="db-g-hero-banner">
-        <div className="db-g-hero-identity">
-          <div className="db-g-hero-title-row">
-            <h1>AI 指导中心</h1>
-            <span className="db-g-hero-subtitle">集中配置、定制与追踪你对 AI 的全部调教规则</span>
-          </div>
+        <div className="db-g-hero-title-row">
+          <h1>AI 指导中心</h1>
+          {activeRole && <>
+            <ChevronRightIcon />
+            <strong title={activeRole.name}>{activeRole.name}</strong>
+          </>}
         </div>
         <div className="db-g-hero-actions">
-          <button
-            type="button"
-            className="db-btn"
-            data-testid="guidance-help-btn"
-            onClick={() => setHelpDrawerOpen(true)}
-          >
-            ? 调教指南
+          <button type="button" className="db-btn db-btn-ghost" data-testid="guidance-help-btn"
+            title="使用指南" onClick={() => setHelpDrawerOpen(true)}>
+            <span className="db-g-help-icon" aria-hidden="true">?</span>使用指南
           </button>
+          {activeRole && activeRoot !== "general" && (
+            <button type="button" className="db-btn" onClick={() => inspect(true)}>
+              <SettingsIcon size={15} /> 角色设置
+            </button>
+          )}
           {activeRoot === "core" && <button
             type="button"
             className="db-btn db-btn-primary"
@@ -589,61 +612,22 @@ export const GuidanceView: React.FC<Props> = ({ navRequest, onNavChange, onToast
         </div>
       </header>
 
-      <div className="db-g-root-bar" data-testid="guidance-root-bar">
-        {roleData.pending}
-        <RoleList roles={roles} selected={activeRoot} choose={handleSwitchRoot} configuring />
-        {activeRole && activeRoot !== "general" &&
-          <button className="db-btn" onClick={() => inspect(true)}>角色设置</button>}
-      </div>
+      {/* 两种布局共用一份角色、选中状态和请求。 */}
+      {sidebar ? createPortal(rolePicker, sidebar) : rolePicker}
       {activeRole && inspecting && <RoleRoot key={activeRoot} role={activeRole} saved={saveRole} close={() => inspect(false)} />}
       {activeRoot === "general" && activeRole && <RoleRoot key={activeRoot} role={activeRole} saved={saveRole} />}
       {pluginRoot && !activePluginSnap && (plugin.pending || <p>未读取到当前插件的指导树。请检查插件是否已加载。</p>)}
       {(activeRoot === "core" || activePluginSnap) && <>
-      {/* 5 Crystal-Clear Top-Level Tabs scoped cleanly to active Root */}
       <div className="db-toolbar db-g-topbar">
-        <div className="db-seg db-g-top-seg" role="tablist" aria-label="AI 指导中心视图">
-          <button
-            type="button"
-            className={topTab === "overview" ? "is-active" : ""}
-            data-testid="guidance-tab-overview"
-            onClick={() => setTopTab("overview")}
-          >
-            四层指导全景
-          </button>
-          <button
-            type="button"
-            className={topTab === "usage" ? "is-active" : ""}
-            data-testid="guidance-tab-usage"
-            onClick={() => setTopTab("usage")}
-          >
-            {activePluginSnap ? "规范与领域指南" : "DashBear 规范"}
-          </button>
-          <button
-            type="button"
-            className={topTab === "playbooks" ? "is-active" : ""}
-            data-testid="guidance-tab-playbooks"
-            onClick={() => setTopTab("playbooks")}
-          >
-            Playbook 剧本
-          </button>
-          <button
-            type="button"
-            className={topTab === "personal" ? "is-active" : ""}
-            data-testid="guidance-tab-personal"
-            onClick={() => setTopTab("personal")}
-          >
-            我的经验
-          </button>
-          <button
-            type="button"
-            className={topTab === "trace" ? "is-active" : ""}
-            data-testid="guidance-tab-trace"
-            onClick={() => setTopTab("trace")}
-          >
-            AI 学习轨迹
-          </button>
+        <div className="db-g-top-seg" role="group" aria-label="AI 指导中心视图">
+          {tabs.map(([id, label]) => (
+            <button key={id} type="button" aria-pressed={topTab === id}
+              className={topTab === id ? "is-active" : ""}
+              data-testid={`guidance-tab-${id}`} onClick={() => setTopTab(id)}>
+              {label}
+            </button>
+          ))}
         </div>
-
         <div className="db-toolbar-group">
           <button
             type="button"
@@ -662,11 +646,13 @@ export const GuidanceView: React.FC<Props> = ({ navRequest, onNavChange, onToast
             <PluginArchitectureOverview
               key={activeRoot}
               snapshot={activePluginSnap}
+              pluginVersion={activeRole?.pluginVersion}
               onJumpToPluginTab={handleJumpToPluginTab}
             />
           ) : (
             <ArchitectureOverview
               mode="overview"
+              onAddExperience={() => openQuickTeach({ intent: "personal" })}
               coreData={coreData}
               coreCategories={coreCategories}
               coreEntries={coreEntries}

@@ -14,6 +14,7 @@ import type {
 } from "../types.js";
 
 interface Props {
+  onOpenGuidance?: () => void;
   state: ManagerState | null;
   plugins: PluginDescriptor[];
   section: Exclude<GlobalViewId, "guidance">;
@@ -41,6 +42,7 @@ export const SettingsView: React.FC<Props> = ({
   onPluginsUpdated,
   onStateUpdated,
   onToast,
+  onOpenGuidance,
 }) => {
   const [installError, setInstallError] = useState("");
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -412,6 +414,13 @@ export const SettingsView: React.FC<Props> = ({
           </div>
 
           <AppUpdateCard />
+          {onOpenGuidance && <section className="db-section-card">
+            <div className="db-section-head">
+              <h3>AI 指导</h3>
+              <button className="db-btn" data-testid="open-guidance" onClick={onOpenGuidance}>打开 AI 指导中心</button>
+            </div>
+            <p className="db-page-subtitle">查看各角色的注入内容，编辑页面职责或预览完整指令。</p>
+          </section>}
           <div className="db-section-card">
             <div className="db-section-head"><h3>主题外观</h3></div>
             <div className="db-field">

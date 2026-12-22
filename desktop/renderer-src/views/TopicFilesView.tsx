@@ -6,6 +6,7 @@ import type { TopicFilePreview, TopicRecord } from "../types.js";
 import { basename, dirty, editorsFor, type EditorTab, type FileEditors, type SessionFiles, type Mode } from "./file-editors.js";
 import { TopicFileTree } from "./TopicFileTree.js";
 import "./topic-files.css";
+import { usePageEvents } from "./PageWorkspace.js";
 
 const CodeEditor = lazy(() => import("./CodeEditor.js"));
 
@@ -29,6 +30,11 @@ export function TopicFilesView({ side, topic, visible, refreshToken, path, onNav
   const [showOpen, setShowOpen] = useState(true);
   const [revision, setRevision] = useState(0);
   const tab = group.tabs.find(item => item.path === path);
+  const reportPage = usePageEvents()?.report;
+  const edited = !!tab && dirty(tab);
+  useLayoutEffect(() => {
+    if (!side) reportPage?.(path ? {key:path,title:basename(path),path,revision:tab?.doc?.hash,dirty:edited} : null);
+  }, [reportPage,side,path,edited,tab?.doc?.hash]);
   const tabs = useRef<HTMLDivElement>(null);
   const openList = useRef<HTMLDivElement>(null);
   const firstClick = useRef<HTMLButtonElement | null>(null);

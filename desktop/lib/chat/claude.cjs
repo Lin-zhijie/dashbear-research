@@ -5,6 +5,7 @@ const { claudeOptions, contextBlocks } = require("./bot-context.cjs");
 const { spawn } = require("node:child_process");
 const { launch, timeout, terminate, additionalDirectories } = require("./transport.cjs");
 const { roleTools } = require("./role-tools.cjs");
+const { claudeTool } = require("./tool-activity.cjs");
 class ClaudeAdapter {
   constructor(session, dir, emit, ask) {
     Object.assign(this, { session, dir, emit, ask });
@@ -14,6 +15,15 @@ class ClaudeAdapter {
     const { forkSession } = await import("@anthropic-ai/claude-agent-sdk");
     return (await forkSession(this.session.nativeId, { dir: this.session.cwd, upToMessageId: checkpoint }))
       .sessionId;
+  }
+  async *inputs() {
+    while (!this.closed) {
+      if (!this.message) await new Promise((resolve) => (this.wake = resolve));
+      if (this.closed) return;
+      const value = this.message;
+      this.message = null;
+      yield value;
+    }
   }
   async init() {
     const s = this.session,
@@ -25,19 +35,9 @@ class ClaudeAdapter {
       throw Error("已取消启动");
     }
     this.roleTools?.configure?.(env);
-    const self = this;
-    async function* input() {
-      while (!self.closed) {
-        if (!self.message) await new Promise((resolve) => (self.wake = resolve));
-        if (self.closed) return;
-        const value = self.message;
-        self.message = null;
-        yield value;
-      }
-    }
     if (s.workMode && !["plan", "default"].includes(s.workMode)) throw Error("Claude 未确认工作模式");
     this.query = query({
-      prompt: input(),
+      prompt: this.inputs(),
       options: {
         cwd: s.cwd,
         additionalDirectories: additionalDirectories(s),
@@ -76,7 +76,6 @@ class ClaudeAdapter {
     });
     if (this.roleTools) {
       const init = await timeout(this.query.initializationResult());
-      s.onGuidance?.("systemPrompt");
       if (!init.mcp_servers_applied)
         throw Error("Claude 未确认会话工具配置，未发送消息。");
       for (let attempt = 0; ; attempt++) {
@@ -123,11 +122,12 @@ class ClaudeAdapter {
           options: [],
         });
         if (signal?.aborted) return deny;
+        const response = Object.fromEntries(questions.map((q) => [q.text, answers[q.id].join(", ")]));
         return {
           behavior: "allow",
           updatedInput: {
             ...input,
-            answers: Object.fromEntries(questions.map((q) => [q.text, answers[q.id].join(", ")])),
+            answers: response,
           },
         };
       }
@@ -290,14 +290,7 @@ class ClaudeAdapter {
           if (claudeBlock(this, c)) return;
           if (c.type === "image" && f.type === "assistant")
             this.emit({ type: "media", mime: c.source?.media_type, data: c.source?.data });
-          if (c.type === "tool_use") this.emit({ type: "tool", id: c.id, name: c.name, status: "running" });
-          if (c.type === "tool_result")
-            this.emit({
-              type: "tool",
-              id: c.tool_use_id,
-              status: c.is_error ? "failed" : "completed",
-              detail: typeof c.content === "string" ? c.content : undefined,
-            });
+          if (c.type === "tool_use" || c.type === "tool_result") this.emit(claudeTool(c));
         });
     }
     if (f.type === "system" && f.subtype === "compact_boundary") {
@@ -323,9 +316,12 @@ class ClaudeAdapter {
         if ([...this.taskRuns.values()].some((run) => run.background && !run.reported)) {
           this.sawText = false;
           this.waitingForReport = true;
+          this.active.continued = true;
           this.watchReport();
           return;
         }
+        if (!this.active.continued && Number.isFinite(f.duration_ms))
+          this.emit({ type: "checkpoint", durationMs: f.duration_ms });
         this.active.resolve();
       }
       clearTimeout(this.resumeTimer);

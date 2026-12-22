@@ -1,35 +1,34 @@
 import React, { useRef, useState } from "react";
 import type { ChatBot, ChatProvider, ChatRole, SoulFile } from "../../chat-types.js";
 import {
-  ActivityIcon, ArrowLeftIcon, BookOpenIcon, ChevronRightIcon, CloseIcon, CpuIcon,
-  FileTextIcon, FolderIcon, ListChecksIcon, OverviewIcon, SettingsIcon,
+  ArrowLeftIcon, ChevronRightIcon, CloseIcon, CpuIcon, FolderIcon, ListChecksIcon, OverviewIcon, SettingsIcon,
 } from "../../icons.js";
-import { RoleDialog, RoleHistory, RoleIcon, useRead } from "../RoleUI.js";
+import { RoleDialog, RoleIcon, useRead } from "../RoleUI.js";
 import { providers } from "../sessions/logic.js";
-import { Handbook, RoleText, SoulEditor } from "./RoleDocuments.js";
-import { RolePreview } from "./RolePreview.js";
+import { SoulEditor } from "./RoleDocuments.js";
+import { RoleSystem } from "./RoleSystem.js";
 import "./role-settings.css";
 
 const titles = {
-  home: "设置", bot: "名称与默认助手", manual: "角色手册", rules: "共同指导与分工",
-  global: "全局灵魂", topic: "课题灵魂", preview: "指令预览", history: "实际投递记录",
+  home: "设置", bot: "名称与默认助手", system: "助手指令", global: "全局灵魂", topic: "课题灵魂",
 };
 type Page = keyof typeof titles;
 type BotConfig = { bot: ChatBot; update: (next: ChatBot) => void };
 type Topic = { id: string; title: string };
 
-export function SessionRoleSettings({ topic, roleId, sessionId, provider, config, close }: {
+export function SessionRoleSettings({ topic, roleId, sessionId, provider, config, close, resident = false }: {
   topic: Topic;
   roleId: string;
-  sessionId: string;
-  provider: ChatProvider;
+  sessionId?: string | undefined;
+  provider?: ChatProvider | undefined;
+  resident?: boolean;
   config?: BotConfig | undefined;
   close: () => void;
 }) {
   const roles = useRead(() => window.dashbear.chat.listRoles({ topicId: topic.id }), topic.id);
   const role = roles.value?.find(r => r.id === roleId);
   if (!role) return <RoleDialog title="角色设置" close={close}>{roles.pending ?? "原角色已停用，请检查插件。"}</RoleDialog>;
-  return <RoleRoot role={role} topic={topic} sessionId={sessionId} config={config} provider={provider} close={close}
+  return <RoleRoot role={role} topic={topic} sessionId={sessionId} config={config} provider={provider} close={close} resident={resident}
     saved={next => roles.replace(roles.value!.map(r => r.id === next.id ? next : r))} />;
 }
 
@@ -42,14 +41,15 @@ function soulLabel(file?: SoulFile) {
   return file.text.trim() ? "已设置" : "未设置";
 }
 
-export function RoleRoot({ role, saved, close, topic, sessionId, config, provider }: {
+export function RoleRoot({ role, saved, close, topic, sessionId, config, provider, resident }: {
   role: ChatRole;
   saved: (next: ChatRole) => void;
   close?: () => void;
   topic?: Topic;
-  sessionId?: string;
+  sessionId?: string | undefined;
+  resident?: boolean;
   config?: BotConfig | undefined;
-  provider?: ChatProvider;
+  provider?: ChatProvider | undefined;
 }) {
   const [page, show] = useState<Page>("home");
   const [chosen, pick] = useState("");
@@ -57,7 +57,7 @@ export function RoleRoot({ role, saved, close, topic, sessionId, config, provide
   const [notice, notify] = useState("");
   const [error, fail] = useState("");
   const changed = useRef(false);
-  const editingTopic = !topic && (page === "topic" || page === "preview");
+  const editingTopic = !topic && (page === "topic" || page === "system");
   const listTopics = editingTopic || !!chosen;
   const topics = useRead(async () => listTopics ? topicOptions() : [], String(listTopics));
   const topicId = topic?.id || chosen;
@@ -68,9 +68,15 @@ export function RoleRoot({ role, saved, close, topic, sessionId, config, provide
     if (!role.available || !needsFile || (page === "topic" && !topicId)) return;
     return window.dashbear.chat.readSouls({ roleId: role.id, ...(fileTopic ? { topicId: fileTopic } : {}) });
   }, JSON.stringify([role.id, page, fileTopic, role.available]));
-  const name = config?.bot.title || role.name;
+  const name = config?.bot.title || (resident && role.residentPage === "tasks" ? "任务助手" : role.name);
   function canLeave() {
     return !busy && (!changed.current || window.confirm("放弃尚未保存的修改？"));
+  }
+  function leaveSection() {
+    if (!canLeave()) return false;
+    changed.current = false;
+    notify("");
+    return true;
   }
   function navigate(next: Page, message = "") {
     changed.current = false;
@@ -100,41 +106,29 @@ export function RoleRoot({ role, saved, close, topic, sessionId, config, provide
     </div>
     {role.reason && <p role="status">{role.reason}</p>}
     {notice && <p role="status">{notice}</p>}
-    {role.defaultInstructions && <>
-      <section>
-        <h3>智能体</h3>
-        <div className="db-profile-group">
-          {config && row("bot", <CpuIcon />, providers[config.bot.provider])}
-          {row("manual", <BookOpenIcon />, role.instructions === role.defaultInstructions ? "角色职责与方法" : "本机自定义")}
-          {row("rules", <ListChecksIcon />, role.workspaceDir ? role.workspaceDir + "/" : undefined)}
-        </div>
-      </section>
-      {role.available && <section>
-        <h3>灵魂 <span>SOUL.md</span></h3>
-        <div className="db-profile-group">
-          {row("global", <OverviewIcon />, soulLabel(files.value?.global))}
-          {row("topic", <FolderIcon />, topicId ? [topicName, soulLabel(files.value?.topic)].filter(Boolean).join(" · ") : "选择课题")}
-        </div>
-        {files.error && files.pending}
-      </section>}
-    </>}
-    <section>
-      <h3>指导与投递</h3>
+    {config && <div className="db-profile-group">{row("bot", <CpuIcon />, providers[config.bot.provider])}</div>}
+    {role.defaultInstructions && <div className="db-profile-group">
+      {row("system", <ListChecksIcon />, sessionId ? "当前会话" : "按发送顺序查看")}
+    </div>}
+    {role.available && <section>
+      <h3>个人偏好 · SOUL.md</h3>
       <div className="db-profile-group">
-        {role.available && row("preview", <FileTextIcon />, sessionId ? "本会话的完整指令" : "各层组合与原文")}
-        {row("history", <ActivityIcon />, "按会话查看")}
+        {row("global", <OverviewIcon />, soulLabel(files.value?.global))}
+        {row("topic", <FolderIcon />, topicId ? [topicName, soulLabel(files.value?.topic)].filter(Boolean).join(" · ") : "选择课题")}
       </div>
-    </section>
+      {files.error && files.pending}
+    </section>}
   </>;
   if (!close && page === "home") return <section className="db-profile db-role-general">{overview}</section>;
 
-  return <dialog className="db-role-dialog db-profile" data-profile-page={page} aria-label={name + " · " + titles[page]}
+  const title = titles[page];
+  return <dialog className="db-role-dialog db-profile" data-profile-page={page} aria-label={name + " · " + title}
     ref={el => { if (el && !el.open) el.showModal(); }}
     onCancel={e => { e.preventDefault(); dismiss(); }}>
     <div className="db-profile-bar">
       {page === "home" ? <SettingsIcon /> :
         <button className="db-profile-icon" aria-label="返回角色设置" disabled={busy} onClick={dismiss}><ArrowLeftIcon /></button>}
-      <span>{name}</span><i>/</i><strong>{titles[page]}</strong>
+      <span>{name}</span><i>/</i><strong>{title}</strong>
       <button className="db-profile-icon" aria-label="关闭角色设置" disabled={busy} onClick={() => {
         if (canLeave()) { navigate("home"); close?.(); }
       }}><CloseIcon /></button>
@@ -161,15 +155,6 @@ export function RoleRoot({ role, saved, close, topic, sessionId, config, provide
         {error && <p role="alert">{error}</p>}
         <footer><button className="db-btn db-btn-primary" disabled={busy}>保存</button></footer>
       </form>}
-      {page === "manual" && <Handbook role={role} saved={saved} {...editing} />}
-      {page === "rules" && <>
-        <h3>共同指导</h3><RoleText text={role.common} />
-        {role.workspaceDir && <p>常驻目录 · {role.workspaceDir}/</p>}
-        {role.bootstrapTool && <p>首次专业操作 · {role.bootstrapTool}</p>}
-        {role.fragments?.map(f => <React.Fragment key={f.title}>
-          <h3>{f.title}</h3><RoleText text={f.text} />
-        </React.Fragment>)}
-      </>}
       {editingTopic && page === "topic" && <>
         {topics.pending}
         <select aria-label="选择课题" value={chosen} disabled={busy} onChange={e => {
@@ -185,16 +170,19 @@ export function RoleRoot({ role, saved, close, topic, sessionId, config, provide
         {file && <SoulEditor key={file.path} file={file} scope={page} role={role} topicId={topicId}
           reload={files.reload} {...editing} />}
       </>}
-      {page === "preview" && <RolePreview role={role} topicId={topicId} sessionId={sessionId} initial={provider}>
-        {topic ? <span className="db-preview-topic" title={topic.title}>{topic.title}</span> : <>
+      {page === "system" && <RoleSystem key={role.id} role={role} topicId={topicId} sessionId={sessionId}
+        initial={provider} resident={resident} saved={saved} leave={leaveSection} {...editing}
+        done={message => { editing.dirty(false); notify(message); }} notice={notice}>
+        {topic ? <strong title={topic.title}>{topic.title}</strong> : <>
           {topics.error && topics.pending}
-          <select aria-label="预览课题" value={chosen} onChange={e => pick(e.target.value)}>
+          <select aria-label="选择课题" value={chosen} disabled={busy} onChange={e => {
+            if (leaveSection()) pick(e.target.value);
+          }}>
             <option value="">全局配置</option>
             {topics.value?.map(t => <option key={t.id} value={t.id}>{t.title} · {t.id.slice(-6)}</option>)}
           </select>
         </>}
-      </RolePreview>}
-      {page === "history" && <RoleHistory roleId={role.id} topicId={topic?.id} />}
+      </RoleSystem>}
     </div>
   </dialog>;
 }

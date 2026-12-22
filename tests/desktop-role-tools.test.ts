@@ -122,18 +122,12 @@ it("同课题两个专家共享常驻目录和主干，私有目录各自独立�
       name: "fourth_get_guidance", arguments: { topicId, workspaceRoot: root, residentRoot: root },
     });
     expect(result.isError).not.toBe(true);
+    expect(result.content).toEqual([{ type: "text", text: JSON.stringify({ philosophy: "专家总纲",
+      entryIndex: [{ id: "listed-only" }], entries: [{ id: "read", content: "secret text" }] }) }]);
   }
   expect(await readFile(join(one!.cwd, "output", "answer.txt"), "utf8")).toBe(resident);
   expect(await readFile(join(two!.cwd, "output", "answer.txt"), "utf8")).toBe(resident);
   expect(await readFile(join(resident, "live.txt"), "utf8")).toBe(root);
-  const history = await call("listGuidance", a);
-  const delivered = history.find((item: any) => item.channel === "developerInstructions");
-  expect(delivered.turnId).toBeTruthy();
-  expect(history.filter((item: any) => item.channel === "tool").every((item: any) =>
-    item.turnId === delivered.turnId && item.connection === delivered.connection)).toBe(true);
-  expect(history).toContainEqual(expect.objectContaining({ channel: "tool", roleId: "fourth",
-    tool: expect.objectContaining({ bootstrap: true, catalog: true, entries: ["read"], ok: true }) }));
-  expect(JSON.stringify(history)).not.toMatch(/listed-only|secret text/);
   await configure([]);
   await expect(one!.client.listTools()).rejects.toThrow();
   await expect(two!.client.callTool({ name: "fourth_get_guidance" })).rejects.toThrow();
@@ -190,15 +184,12 @@ it.each(["general", "fourth"])("%s 可直接完成 Run、进展、工作树和 P
   await expect(readFile(join(work.workspacePath, file))).rejects.toMatchObject({ code: "ENOENT" });
   const ids = { runId, patchId: patch.id };
   expect((await invoke("research_validate_patch", ids)).patch.validation.valid).toBe(true);
-  await invoke("research_apply_patch", ids);
+  const { applyGuidance } = await invoke("research_apply_patch", ids);
+  expect(applyGuidance).toMatchObject({ state: "applied", hint: expect.stringContaining("没有提交") });
   expect(await readFile(join(cwd, file), "utf8")).toMatch(/^sample\r?\n$/);
   await invoke("research_reverse_patch", ids);
   await expect(readFile(join(cwd, file))).rejects.toMatchObject({ code: "ENOENT" });
-  const history = await host.call("listGuidance", scope, cwd);
-  expect(history.some((row: any) => row.tool?.tool === "research_get_guidance")).toBe(false);
-  expect(history).toContainEqual(expect.objectContaining({
-    roleId, tool: expect.objectContaining({ tool: "research_apply_patch", hints: true, ok: true }),
-  }));
+  expect(kernel.traceSink.records.some(r => r.tool === "research_get_guidance")).toBe(false);
   expect((await invoke("research_get_guidance", { category: "bootstrap", topicId })).mode).toBe("bootstrap");
 }, 30_000);
 
@@ -213,7 +204,7 @@ it("Bot 可用主干与委派建议，外部连接仍可使用原插件，建议
   const { client, names, instructions } = sessions.get(bot.homeChatId)!;
   expect(instructions).toContain("第四专家");
   expect(instructions).not.toContain("专家正文");
-  expect(names).toEqual([...external.filter(n => n.startsWith("research_")), "dashbear_propose_expert"]);
+  expect(names).toEqual([...external.filter(n => n.startsWith("research_")), "dashbear_propose_expert", "dashbear_collaborate"]);
   const called = await client.callTool({ name: "research_get_guidance", arguments: { category: "bootstrap" } });
   expect(called.isError).not.toBe(true);
   expect((await client.callTool({ name: "fourth_external", arguments: {} })).isError).toBe(true);
@@ -237,7 +228,7 @@ it("Bot 可用主干与委派建议，外部连接仍可使用原插件，建议
   expect((await host.call("listBotSessions", topicId, root)).sessions).toHaveLength(1);
 });
 
-it("主干失联时清除旧目录，插件仍可独立使用，恢复后重新发现工具", async () => {
+it("主干单次失联不阻断下一次调用，离线时插件仍可独立使用", async () => {
   kernel = await startTestKernel({ pluginPaths: [pluginRoot] });
   await configure();
   const noAgent = () => writeFile(config, JSON.stringify({
@@ -252,17 +243,19 @@ it("主干失联时清除旧目录，插件仍可独立使用，恢复后重新�
   await noAgent();
   expect((await list()).isError).toBe(true);
   await configure();
-  expect((await list()).isError).toBe(true);
+  expect((await list()).isError).not.toBe(true);
   await noAgent();
-  expect((await client.listTools()).tools.map(t => t.name)).toEqual(["fourth_get_guidance"]);
+  expect((await client.listTools()).tools.map(t => t.name)).toContain("fourth_get_guidance");
   expect((await client.callTool({ name: "fourth_get_guidance" })).isError).not.toBe(true);
   const b = await call("createSession", { roleId: "general" });
   await send(b.sessionId);
-  expect(sessions.get(b.sessionId)!.names).toEqual([]);
-  expect((await call("getSnapshot", b)).messages).toContainEqual(
-    expect.objectContaining({ type: "notice", text: expect.stringContaining("主干工具暂不可用") }),
-  );
+  const another = sessions.get(b.sessionId)!.client;
+  const query = () => another.callTool({ name: "research_list_runs", arguments: {} });
+  const offline = await query();
+  expect(offline.isError).toBe(true);
+  expect(offline.content).toMatchObject([{ text: expect.stringContaining("未发送操作") }]);
   await configure();
+  expect((await query()).isError).not.toBe(true);
   expect((await client.listTools()).tools.some(t => t.name === "research_list_runs")).toBe(true);
   expect((await list()).isError).not.toBe(true);
 });

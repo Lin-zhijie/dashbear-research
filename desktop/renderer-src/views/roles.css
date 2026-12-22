@@ -29,17 +29,55 @@
   background: var(--accent-soft);
 }
 .db-role-list > button:disabled { opacity: .65; cursor: default; }
-.db-role-list span { display: grid; gap: 2px; }
-.db-role-list strong, .db-role-list small {
+:is(.db-role-list, .db-role-directory) button > span { display: grid; gap: 2px; }
+:is(.db-role-list, .db-role-directory) strong, :is(.db-role-list, .db-role-directory) small {
   white-space: nowrap;
   max-width: 15em;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.db-role-list strong { font-size: 13px; }
-.db-role-list small, .db-role-dialog small, .db-role-stack small {
+:is(.db-role-list, .db-role-directory) strong { font-size: 13px; }
+:is(.db-role-list, .db-role-directory) small, .db-role-dialog small, .db-role-stack small {
   font-size: 12px;
   color: var(--muted);
+}
+.db-sidebar-scroll[hidden] { display: none; }
+.db-guidance-nav .db-guidance-return {
+  margin-top: 13px;
+  justify-content: flex-start;
+  font-size: 13px;
+  gap: 9px;
+}
+.db-guidance-return svg, .db-role-directory :is(img, svg) { flex: none; }
+.db-role-directory [role="group"] { margin-top: 19px; }
+.db-role-directory .db-nav-group-head { margin-top: 0; }
+.db-role-directory button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 56px;
+  margin-bottom: 2px;
+  padding: 7px 9px;
+  text-align: left;
+  color: var(--fg-2);
+  background: transparent;
+  border: 0;
+  border-radius: 10px;
+  cursor: pointer;
+}
+.db-role-directory button:hover { background: var(--pill-hover); }
+.db-role-directory button[aria-pressed="true"] { background: var(--sel); color: var(--fg); }
+.db-role-directory button > span { min-width: 0; flex: 1; }
+.db-role-directory button strong { font-size: 14px; font-weight: 500; }
+.db-role-directory button[aria-pressed="true"] strong { font-weight: 620; }
+.db-role-directory button small { font-size: 12px; }
+.db-role-directory button[aria-pressed="true"] small { color: var(--ctl-fg); }
+.db-guidance-nav :is([role="alert"],[role="status"]) { display: block; padding: 12px 9px; overflow-wrap: anywhere; }
+@container sidebar (width < 260px) {
+  .db-role-directory button { padding-inline: 6px; gap: 7px; }
+  .db-role-directory button img { width: 26px; height: 26px; }
+  .db-role-directory button > svg { display: none; }
 }
 .db-role-stack,
 .db-role-dialog[open],
@@ -145,10 +183,7 @@
 @container (max-width: 490px) {
   .bc-actions time { display: none; }
 }
-@media (max-width: 700px) {
-  .db-g-root-bar { flex-direction: column; align-items: stretch; gap: 2px; }
-  .db-g-topbar { overflow-x: auto; }
-}
+
 
 .db-role-dialog .db-role-materials {
   gap: 6px;
@@ -164,7 +199,6 @@
   accent-color: var(--accent);
 }
 
-.db-role-injection,
 .db-role-dialog .db-run-picker,
 .db-role-dialog .db-run-search {
   display: grid;
@@ -172,7 +206,7 @@
   min-width: 0;
   grid-template-columns: minmax(0, 1fr);
 }
-.db-role-injection, .db-role-dialog .db-run-picker {
+.db-role-dialog .db-run-picker {
   padding: 12px;
   border-radius: 10px;
   background: var(--bg);

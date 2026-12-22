@@ -135,93 +135,93 @@ dialog.db-profile:not(:has(.db-profile-intro)) { width: min(650px, 94vw); }
 .db-profile .db-role-prose > :first-child { margin-top: 0; }
 .db-profile .db-role-prose > :last-child { margin-bottom: 0; }
 
-/* 预览区每一段都在同一阅读面内，按来源跳转时保留课题和客户端选择。 */
-dialog.db-profile[data-profile-page="preview"][open] {
-  width: min(900px, 95vw);
-  height: min(760px, 88vh);
+/* 唯一的系统指令目录与当前正文各自滚动。 */
+dialog.db-profile[data-profile-page="system"][open] {
+  width: min(880px, 95vw);
+  height: min(690px, 88vh);
 }
-.db-profile[data-profile-page="preview"] .db-profile-body { gap: 12px; }
-.db-preview-config, .db-preview-tools, .db-preview-source {
+.db-profile[data-profile-page="system"] .db-profile-body { gap: 12px; padding-bottom: 0; }
+.db-injection-scope, .db-injection-heading, .db-injection-examples {
   display: flex;
+  gap: 9px;
   align-items: center;
-  gap: 10px;
-  min-width: 0;
+  flex-wrap: wrap;
 }
-.db-profile .db-preview-config select { min-width: 0; width: auto; max-width: 46%; }
-.db-profile .db-preview-config select:first-child, .db-preview-topic { flex: 1; max-width: none; }
-.db-preview-topic { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
-.db-preview-tools { flex-wrap: wrap; }
-.db-preview-tabs { display: flex; border-radius: 8px; padding: 3px; background: var(--row-bg); }
-.db-profile .db-preview-tabs button, .db-profile button.db-preview-copy {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  border: none;
-  background: transparent;
-  border-radius: 6px;
-  color: var(--muted);
-  padding: 5px 10px;
-  font: inherit;
-  cursor: pointer;
+.db-profile .db-injection-scope select { width: auto; min-width: 0; max-width: 42%; }
+.db-profile .db-injection-scope select:first-child, .db-injection-scope strong {
+  flex: 1;
+  max-width: none;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
-.db-profile .db-preview-tabs button[aria-pressed=true] {
-  color: var(--fg);
-  background: var(--card);
-  box-shadow: 0 1px 3px rgb(0 0 0 / 12%);
-}
-.db-profile button.db-preview-copy { margin-inline-start: auto; color: var(--fg); }
-.db-preview-tabs button:hover, .db-profile .db-preview-copy:hover { background: var(--row-bg); }
-.db-profile .db-preview-grid, .db-profile pre.db-preview-raw {
-  flex: 1 1 auto;
-  min-width: 0;
-  min-height: 150px;
-  margin: 0;
+.db-profile .db-injection-grid {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 180px minmax(0,1fr);
+  grid-template-rows: minmax(0,1fr);
   border-top: 1px solid var(--line-2);
 }
-.db-preview-grid { display: grid; grid-template-columns: 175px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
-.db-preview-grid > select { display: none; }
-.db-preview-grid nav, .db-preview-scroll, .db-profile pre.db-preview-raw {
+.db-injection-grid > select { display: none; }
+.db-injection-grid nav, .db-injection-part {
   overflow: auto;
-  overscroll-behavior: contain;
   scrollbar-width: thin;
+  overscroll-behavior: contain;
 }
-.db-preview-grid nav { padding: 14px 12px 0 0; border-right: 1px solid var(--line-2); }
-.db-profile .db-preview-grid nav button {
+.db-injection-grid nav { padding: 17px 12px 15px 0; border-right: 1px solid var(--line-2); }
+.db-injection-grid nav > small { display: block; margin: 0 0 8px 10px; }
+.db-profile .db-injection-grid nav button {
   display: flex;
-  justify-content: flex-start;
-  gap: 9px;
+  gap: 10px;
   align-items: baseline;
   width: 100%;
   padding: 9px 10px;
-  background: none;
-  border: none;
-  color: var(--fg);
+  border: 0;
   border-radius: 7px;
+  color: var(--fg);
+  background: none;
   text-align: start;
   font: inherit;
   cursor: pointer;
 }
-.db-preview-grid nav button span { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-.db-profile .db-preview-grid nav button:hover { background: var(--row-bg); }
-.db-profile .db-preview-grid nav button[aria-current] { background: var(--accent-soft); font-weight: 600; }
-.db-profile .db-preview-scroll { padding: 0 10px 0 20px; }
-.db-preview-scroll > section { padding: 17px 0 22px; }
-.db-preview-scroll > section + section { border-top: 1px solid var(--line); }
-.db-preview-source { justify-content: space-between; margin-bottom: 12px; }
-.db-preview-source strong { font-size: 15px; }
-.db-preview-scroll [data-active="true"] .db-preview-source strong { color: var(--accent); }
-.db-profile .db-preview-raw, .db-profile .db-preview-scroll pre {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  user-select: text;
-  font: 13px/1.8 var(--font-mono, monospace);
+.db-injection-grid nav button span { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.db-profile .db-injection-grid nav button[data-instruction-additions] {
+  margin-top: 16px;
+  position: relative;
+  color: var(--muted);
 }
-.db-profile pre.db-preview-raw { padding: 14px; }
-@media (max-width: 730px) {
-  .db-preview-grid { grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr); gap: 6px; padding-top: 10px; }
-  .db-preview-grid > select { display: block; }
-  .db-preview-grid nav { display: none; }
-  .db-profile .db-preview-scroll { padding: 0 3px; }
+.db-injection-grid nav [data-instruction-additions]::before {
+  content: "";
+  position: absolute;
+  inset: -8px 8px auto;
+  border-top: 1px solid var(--line-2);
+}
+.db-profile .db-injection-grid nav button:hover { background: var(--row-bg); }
+.db-profile .db-injection-grid nav button[aria-current], .db-injection-examples button[aria-pressed=true] {
+  background: var(--accent-soft);
+  color: var(--fg);
+  font-weight: 600;
+}
+.db-profile .db-injection-part {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 10px var(--profile-pad) 22px;
+}
+.db-injection-part > * { flex: none; }
+.db-injection-part pre { margin: 0; overflow-wrap: anywhere; font-size: 13px; }
+.db-injection-part > strong, .db-injection-heading strong { font-size: 16px; }
+.db-injection-heading button { margin-left: auto; }
+.db-injection-note { padding-top: 12px; border-top: 1px solid var(--line-2); }
+@media (max-width: 690px) {
+  .db-profile .db-injection-grid { grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr); padding-top: 12px; }
+  .db-injection-grid > select { display: block; }
+  .db-injection-grid nav { display: none; }
+  .db-profile .db-injection-part { padding-inline: 3px; }
+  .db-profile .db-injection-scope select:first-child, .db-injection-scope strong { flex: 1 0 100%; }
+  .db-profile .db-injection-scope select:not(:first-child) { flex: 1; }
 }
 .db-profile textarea.db-soul-text {
   field-sizing: content;

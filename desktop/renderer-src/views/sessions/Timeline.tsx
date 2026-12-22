@@ -8,14 +8,12 @@ import { useHistory } from "./useHistory.js";
 import React, { useState, useEffect, useLayoutEffect, useRef, memo } from "react";
 import {
   ChevronRightIcon,
-  WrenchIcon,
   FileIcon,
   CloseIcon,
   ActivityIcon,
-  ShieldFileIcon,
 } from "../../icons.js";
-import type { ChatMessage, ChatSnapshot, ChatRequest, ChatScope, ChatAttachment } from "../../chat-types.js";
-import { renderMarkdown } from "../../markdown.js";
+import type { ChatMessage, ChatSnapshot, ChatScope, ChatAttachment } from "../../chat-types.js";
+import { ConversationFeed } from "../conversation/ConversationFeed.js";
 import { MessageActions, type Insert } from "./MessageActions.js";
 import { providers, scopeOf, turns, branchName } from "./logic.js";
 const chat = window.dashbear.chat;
@@ -198,154 +196,14 @@ export function FileChip({
   );
 }
 
-// 代码由 document-kit 转义，语言标签只写 textContent，避免插入原始 HTML。
-const Markdown = memo(function Markdown({ text }: { text: string }) {
-  const root = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const node = root.current!;
-    node.innerHTML = renderMarkdown(text);
-    const fences = text
-      .split(/\r?\n/)
-      .map((x) => x.trim())
-      .filter((x) => /^(`{3,}|~{3,})/.test(x));
-    node.querySelectorAll("pre").forEach((pre, i) => {
-      const bar = document.createElement("div"),
-        copy = document.createElement("button");
-      bar.className = "bc-codebar";
-      bar.textContent = fences[2 * i]?.slice(3).trim().split(/\s/)[0] || "代码";
-      copy.textContent = "复制";
-      copy.onclick = async () => {
-        try {
-          await navigator.clipboard.writeText(pre.textContent || "");
-          copy.textContent = "已复制";
-        } catch {
-          copy.textContent = "复制失败";
-        }
-      };
-      bar.append(copy);
-      pre.before(bar);
-    });
-  }, [text]);
-  return <div className="bc-md" data-note-body="" ref={root} />;
-});
-
-type Answers = Record<string, string[]>;
-function RequestCard({ scope, request: r }: { scope: ChatScope; request: ChatRequest }) {
-  const key = JSON.stringify(["dashbear.question", scope.topicId, scope.sessionId, r.requestId]);
-  const [answers, set] = useState<Answers>(() => {
-    try {
-      return JSON.parse(localStorage.getItem(key) || "{}");
-    } catch {
-      return {};
-    }
-  });
-  const [busy, lock] = useState(false),
-    [error, report] = useState("");
-  const pending = r.state === "pending";
-  useEffect(() => {
-    if (!pending) {
-      localStorage.removeItem(key);
-      set({});
-    }
-  }, [key, r.state]);
-  function change(id: string, value: string[]) {
-    const next = { ...answers, [id]: value };
-    set(next);
-    localStorage.setItem(key, JSON.stringify(next));
-  }
-  async function respond(optionId?: string) {
-    if (!pending || busy) return;
-    lock(true);
-    try {
-      await chat.respond({ ...scope, requestId: r.requestId, ...(r.questions ? { answers } : { optionId }) });
-    } catch (e) {
-      report(String(e));
-      lock(false);
-    }
-  }
-  return (
-    <section className="bc-request" data-state={r.state} data-request={r.requestId}>
-      <div className="bc-line" tabIndex={-1} role="heading" aria-level={3} aria-label={r.title}>
-        <ShieldFileIcon size={16} />
-        <b>{r.kind === "approval" ? "操作确认" : "需要回答"}</b>
-        <span>
-          {r.state === "answered"
-            ? r.decision
-              ? "已选择 · " + r.decision
-              : "已回答"
-            : pending
-              ? "待处理"
-              : "请求已失效 · 未重试"}
-        </span>
-      </div>
-      {r.agentID && (
-        <small>
-          {r.agentName || "子代理"} · {r.agentID}
-          {r.nativeAgentID && r.nativeAgentID !== r.agentID && " · 任务 " + r.nativeAgentID}
-        </small>
-      )}
-      <p>{r.title}</p>
-      {pending &&
-        r.questions?.map((q) => (
-          <fieldset key={q.id} disabled={!pending || busy}>
-            <legend>{q.text}</legend>
-            {q.options.map((v) => (
-              <label key={v}>
-                <input
-                  type={q.multiple ? "checkbox" : "radio"}
-                  name={key + q.id}
-                  checked={!!answers[q.id]?.includes(v)}
-                  onChange={(e) =>
-                    change(
-                      q.id,
-                      !q.multiple
-                        ? [v]
-                        : e.target.checked
-                          ? [...(answers[q.id] || []), v]
-                          : (answers[q.id] || []).filter((x) => x !== v),
-                    )
-                  }
-                />
-                {v}
-              </label>
-            ))}
-            {!q.options.length && (
-              <textarea
-                aria-label={q.text}
-                value={answers[q.id]?.[0] || ""}
-                onChange={(e) => change(q.id, [e.target.value])}
-              />
-            )}
-          </fieldset>
-        ))}
-      {pending && (
-        <div className="bc-choices">
-          {r.questions ? (
-            <button
-              disabled={busy || r.questions.some((q) => !answers[q.id]?.some((a) => a.trim()))}
-              onClick={() => void respond()}
-            >
-              提交回答
-            </button>
-          ) : (
-            r.options.map((o) => (
-              <button disabled={busy} key={o.id} onClick={() => void respond(o.id)}>
-                {o.label}
-              </button>
-            ))
-          )}
-        </div>
-      )}
-      {error && <div role="alert">{error}</div>}
-    </section>
-  );
-}
-const Message = memo(function Message({
+const SessionMessage = memo(function SessionMessage({
+  children,
   m,
   scope,
   insert,
   locate,
 }: {
+  children: React.ReactNode;
   m: ChatMessage;
   scope: ChatScope;
   insert: (v: Insert) => void;
@@ -361,7 +219,6 @@ const Message = memo(function Message({
       }
     />
   );
-  if (m.request) return <RequestCard request={m.request} scope={scope} />;
   if (m.type === "media") return <div>{m.attachments?.map(chip)}</div>;
   if (m.agent) {
     const a = m.agent;
@@ -431,46 +288,11 @@ const Message = memo(function Message({
         )}
         {m.quote && <blockquote>{m.quote.text}</blockquote>}
         {m.omitted && <small>原附件或批注未带入</small>}
-        <span data-note-body="">{m.text}</span>
+        {children}
       </div>
     );
   }
-  if (m.type === "assistant") return <Markdown text={m.text} />;
-  if (m.tool || m.type === "thinking") {
-    const t = m.tool;
-    return (
-      <details className="bc-activity">
-        <summary>
-          <ChevronRightIcon />
-          {t ? <WrenchIcon /> : <ActivityIcon />}
-          <span>{t?.name || "推理活动"}</span>
-          {t && (
-            <small data-state={t.status}>
-              {{ running: "执行中", failed: "× 失败", completed: "✓ 已完成" }[t.status]}{" "}
-              {t.durationMs != null &&
-                (t.durationMs < 1000 ? t.durationMs + " ms" : (t.durationMs / 1000).toFixed(1) + " s")}
-            </small>
-          )}
-        </summary>
-        <div>
-          {t
-            ? t.detail || "工具未提供公开参数或结果摘要。"
-            : "模型报告了推理活动，私有推理内容不保存在会话中。"}
-          {t?.diff && (
-            <pre>
-              变更摘要 · 最多 2000 字符{"\n"}
-              {t.diff}
-            </pre>
-          )}
-        </div>
-      </details>
-    );
-  }
-  return (
-    <div className="bc-notice" role={m.type === "error" ? "alert" : "status"}>
-      {m.text}
-    </div>
-  );
+  return children;
 });
 
 export function Timeline({
@@ -502,6 +324,7 @@ export function Timeline({
   const scope = React.useMemo(() => scopeOf(s.session), [s.session.sessionId]);
   const {
     page,
+    reveal,
     pane,
     body,
     follow,
@@ -601,6 +424,176 @@ export function Timeline({
       window.removeEventListener("focus", seen);
     };
   }, [s.session.seq, away]);
+  function decorate(m: ChatMessage, i: number, content: React.ReactNode) {
+    const body = m.type === "user" || m.type === "media" || m.agent
+      ? <SessionMessage m={m} scope={scope} insert={insert} locate={locateNote}>{content}</SessionMessage>
+      : content;
+    const assigned = m.expertProposal && proposals.get(m.id);
+    const canCheckLimit =
+      !!s.session.serviceLimit || (s.session.provider === "codex" && !s.session.profileId);
+    if (m.type !== "user" && m.type !== "assistant")
+      return (
+        <div key={m.id} data-history={m.id}>
+          {m.type === "notice" && m.expertProposal && !m.inherited && roleActions?.home ? (
+            <div className="bc-proposal">
+              <RoleIcon icon={assigned?.roleIcon || s.session.roleIcon} size={26} />
+              {assigned ? <>
+                <button onClick={() => roleActions.open(assigned.sessionId)}>
+                  打开派工会话 · {assigned.roleName || assigned.title} ↗
+                </button>
+                {assigned.activeTurnId && <button onClick={() => {
+                  if (window.confirm("停止此会话当前轮次？已执行的操作不会撤销。"))
+                    void chat.stopTurn({ ...scopeOf(assigned), turnId: assigned.activeTurnId! }).catch(fail);
+                }}>停止</button>}
+              </> : <>
+                {body}
+                <button onClick={() => roleActions.create({ ...m.expertProposal, requestId: m.id })}>
+                  查看派工建议
+                </button>
+              </>}
+            </div>
+          ) : m.type === "notice" &&
+          !page.later &&
+          i === messages.length - 1 &&
+          (m.recovery || /连接已结束|连接中断/.test(m.text)) ? (
+            <div key={m.id}>
+              {body}
+              <p className="bc-resume-note">
+                {providers[s.session.provider]} · {s.session.title} ·{" "}
+                {s.session.nativeId ? "沿用原会话" : "无原生接续标识，请补充上下文"}
+                {m.recovery === "quota" &&
+                  (canCheckLimit ? " · 在服务状态中核对限额" : " · 请在原客户端查看限额")}
+              </p>
+              {m.recovery === "quota" && canCheckLimit && (
+                <button onClick={() => insert({ service: true })}>核对限额与重置时间</button>
+              )}
+              {m.recovery === "context" &&
+                s.session.nativeId &&
+                ["claude", "codex"].includes(s.session.provider) &&
+                !s.draft.text &&
+                !s.draft.attachmentIds.length &&
+                !s.draft.notes?.length &&
+                !s.draft.quote && (
+                  <button onClick={() => insert({ append: "/compact" })}>填入压缩命令</button>
+                )}
+              <button
+                onClick={() =>
+                  insert({
+                    append:
+                      m.recovery === "output"
+                        ? "请核对上轮进度，只继续下一个未完成的步骤，简短汇报后暂停。"
+                        : m.recovery === "stopped"
+                          ? "先汇报停止前已完成的步骤和待确认事项，等我确认后再执行。"
+                          : m.recovery === "context"
+                            ? "请仅列出已完成的步骤和剩余事项，暂不执行新操作。"
+                            : "请核对上轮已完成的步骤，从中断的位置继续，不要重复执行已完成的操作。",
+                  })
+                }
+              >
+                继续 · 填入草稿
+              </button>
+            </div>
+          ) : (
+            <>
+              {body}
+              {m.agent && (
+                <button
+                  className="bc-agent-link"
+                  onClick={() => taskView.open({ sessionId: scope.sessionId, card: m.id })}
+                >
+                  查看子历史
+                </button>
+              )}
+              {m.agent?.canStop &&
+                m.agent.status === "running" &&
+                m.agent.runId &&
+                m.agent.taskId &&
+                m.turnId === s.session.activeTurnId && (
+                  <button
+                    className="bc-agent-link"
+                    disabled={m.agent.stopping}
+                    onClick={() => {
+                      const a = m.agent!;
+                      if (window.confirm("仅停止子任务「" + a.name + "」？已执行的操作不会撤销。"))
+                        void chat
+                          .stopAgent({
+                            ...scope,
+                            agentID: a.id,
+                            taskId: a.taskId!,
+                            runId: a.runId!,
+                            turnId: m.turnId,
+                          })
+                          .catch(fail);
+                    }}
+                  >
+                    {m.agent.stopping ? "停止已请求，等待终态" : "停止此子任务"}
+                  </button>
+                )}
+              {m.agent?.requestId && (
+                <button
+                  className="bc-agent-link"
+                  onClick={() =>
+                    void load("around", { id: m.agent!.requestId!, focusRequest: true })
+                  }
+                >
+                  查看关联请求
+                </button>
+              )}
+              {m.request?.agentMessageId && (
+                <button
+                  className="bc-agent-link"
+                  onClick={() => void load("around", { id: m.request!.agentMessageId! })}
+                >
+                  查看执行记录
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      );
+    const group = groups.get(m.turnId),
+      user = m.type === "user";
+    const controls =
+      user || (group?.last === m.id && !(turn === m.turnId && s.session.status !== "idle"));
+    const reason =
+      s.session.status !== "idle"
+        ? "请先停止或等待当前轮结束"
+        : i < boundary
+          ? "此消息早于清空边界"
+          : !user && m.settled === false
+            ? "本轮未正常完成"
+            : "";
+    return (
+      <MessageActions
+        key={m.id}
+        m={m}
+        latest={m.id === latest?.id}
+        controls={controls}
+        text={!user && controls && group ? group.text : m.text}
+        first={user ? m.id : group?.first || m.id}
+        reason={m.steer ? "请从开轮消息回退" : reason}
+        insert={insert}
+        branch={branch}
+      >
+        {body}
+        {m.steer && (
+          <small className="bc-steered">
+            轮内插话 ·{" "}
+            {m.delivery === "completed"
+              ? "本轮已接收"
+              : m.delivery === "unknown"
+                ? "未确认"
+                : "确认中"}
+          </small>
+        )}
+        {m.delivery === "unknown" && (
+          <small role="status">投递结果未知，请核对服务记录，未重发</small>
+        )}
+        {m.delivery === "dismissed" && <small>已放弃投递</small>}
+      </MessageActions>
+    );
+  }
+
   return (
     <>
       {taskView.target && (
@@ -655,6 +648,15 @@ export function Timeline({
         <div
           className="bc-scroller"
           ref={pane}
+          onClickCapture={event => {
+            if (!(event.target as Element).closest(".ct-work summary, .ct-work > button")) return;
+            const el = event.currentTarget;
+            pin(false);
+            requestAnimationFrame(() => {
+              if (pane.current === el && !page.later && el.scrollHeight - el.scrollTop - el.clientHeight < 48)
+                pin(true);
+            });
+          }}
           onScroll={(e) => {
             const el = e.currentTarget;
             pin(!page.later && el.scrollHeight - el.scrollTop - el.clientHeight < 48);
@@ -684,173 +686,15 @@ export function Timeline({
                 加载更早消息
               </button>
             )}
-            {messages.map((m, i) => {
-              const body = <Message key={m.id} m={m} scope={scope} insert={insert} locate={locateNote} />;
-              const assigned = m.expertProposal && proposals.get(m.id);
-              const canCheckLimit =
-                !!s.session.serviceLimit || (s.session.provider === "codex" && !s.session.profileId);
-              if (m.type !== "user" && m.type !== "assistant")
-                return (
-                  <div key={m.id} data-history={m.id}>
-                    {m.type === "notice" && m.expertProposal && !m.inherited && roleActions?.home ? (
-                      <div className="bc-proposal">
-                        <RoleIcon icon={assigned?.roleIcon || s.session.roleIcon} size={26} />
-                        {assigned ? <>
-                          <button onClick={() => roleActions.open(assigned.sessionId)}>
-                            打开派工会话 · {assigned.roleName || assigned.title} ↗
-                          </button>
-                          {assigned.activeTurnId && <button onClick={() => {
-                            if (window.confirm("停止此会话当前轮次？已执行的操作不会撤销。"))
-                              void chat.stopTurn({ ...scopeOf(assigned), turnId: assigned.activeTurnId! }).catch(fail);
-                          }}>停止</button>}
-                        </> : <>
-                          {body}
-                          <button onClick={() => roleActions.create({ ...m.expertProposal, requestId: m.id })}>
-                            查看派工建议
-                          </button>
-                        </>}
-                      </div>
-                    ) : m.type === "notice" &&
-                    !page.later &&
-                    i === messages.length - 1 &&
-                    (m.recovery || /连接已结束|连接中断/.test(m.text)) ? (
-                      <div key={m.id}>
-                        {body}
-                        <p className="bc-resume-note">
-                          {providers[s.session.provider]} · {s.session.title} ·{" "}
-                          {s.session.nativeId ? "沿用原会话" : "无原生接续标识，请补充上下文"}
-                          {m.recovery === "quota" &&
-                            (canCheckLimit ? " · 在服务状态中核对限额" : " · 请在原客户端查看限额")}
-                        </p>
-                        {m.recovery === "quota" && canCheckLimit && (
-                          <button onClick={() => insert({ service: true })}>核对限额与重置时间</button>
-                        )}
-                        {m.recovery === "context" &&
-                          s.session.nativeId &&
-                          ["claude", "codex"].includes(s.session.provider) &&
-                          !s.draft.text &&
-                          !s.draft.attachmentIds.length &&
-                          !s.draft.notes?.length &&
-                          !s.draft.quote && (
-                            <button onClick={() => insert({ append: "/compact" })}>填入压缩命令</button>
-                          )}
-                        <button
-                          onClick={() =>
-                            insert({
-                              append:
-                                m.recovery === "output"
-                                  ? "请核对上轮进度，只继续下一个未完成的步骤，简短汇报后暂停。"
-                                  : m.recovery === "stopped"
-                                    ? "先汇报停止前已完成的步骤和待确认事项，等我确认后再执行。"
-                                    : m.recovery === "context"
-                                      ? "请仅列出已完成的步骤和剩余事项，暂不执行新操作。"
-                                      : "请核对上轮已完成的步骤，从中断的位置继续，不要重复执行已完成的操作。",
-                            })
-                          }
-                        >
-                          继续 · 填入草稿
-                        </button>
-                      </div>
-                    ) : (
-                      <>
-                        {body}
-                        {m.agent && (
-                          <button
-                            className="bc-agent-link"
-                            onClick={() => taskView.open({ sessionId: scope.sessionId, card: m.id })}
-                          >
-                            查看子历史
-                          </button>
-                        )}
-                        {m.agent?.canStop &&
-                          m.agent.status === "running" &&
-                          m.agent.runId &&
-                          m.agent.taskId &&
-                          m.turnId === s.session.activeTurnId && (
-                            <button
-                              className="bc-agent-link"
-                              disabled={m.agent.stopping}
-                              onClick={() => {
-                                const a = m.agent!;
-                                if (window.confirm("仅停止子任务「" + a.name + "」？已执行的操作不会撤销。"))
-                                  void chat
-                                    .stopAgent({
-                                      ...scope,
-                                      agentID: a.id,
-                                      taskId: a.taskId!,
-                                      runId: a.runId!,
-                                      turnId: m.turnId,
-                                    })
-                                    .catch(fail);
-                              }}
-                            >
-                              {m.agent.stopping ? "停止已请求，等待终态" : "停止此子任务"}
-                            </button>
-                          )}
-                        {m.agent?.requestId && (
-                          <button
-                            className="bc-agent-link"
-                            onClick={() =>
-                              void load("around", { id: m.agent!.requestId!, focusRequest: true })
-                            }
-                          >
-                            查看关联请求
-                          </button>
-                        )}
-                        {m.request?.agentMessageId && (
-                          <button
-                            className="bc-agent-link"
-                            onClick={() => void load("around", { id: m.request!.agentMessageId! })}
-                          >
-                            查看执行记录
-                          </button>
-                        )}
-                      </>
-                    )}
-                  </div>
-                );
-              const group = groups.get(m.turnId),
-                user = m.type === "user";
-              const controls =
-                user || (group?.last === m.id && !(turn === m.turnId && s.session.status !== "idle"));
-              const reason =
-                s.session.status !== "idle"
-                  ? "请先停止或等待当前轮结束"
-                  : i < boundary
-                    ? "此消息早于清空边界"
-                    : !user && m.settled === false
-                      ? "本轮未正常完成"
-                      : "";
-              return (
-                <MessageActions
-                  key={m.id}
-                  m={m}
-                  latest={m.id === latest?.id}
-                  controls={controls}
-                  text={!user && controls && group ? group.text : m.text}
-                  first={user ? m.id : group?.first || m.id}
-                  reason={m.steer ? "请从开轮消息回退" : reason}
-                  insert={insert}
-                  branch={branch}
-                >
-                  {body}
-                  {m.steer && (
-                    <small className="bc-steered">
-                      轮内插话 ·{" "}
-                      {m.delivery === "completed"
-                        ? "本轮已接收"
-                        : m.delivery === "unknown"
-                          ? "未确认"
-                          : "确认中"}
-                    </small>
-                  )}
-                  {m.delivery === "unknown" && (
-                    <small role="status">投递结果未知，请核对服务记录，未重发</small>
-                  )}
-                  {m.delivery === "dismissed" && <small>已放弃投递</small>}
-                </MessageActions>
-              );
-            })}
+            <ConversationFeed
+              messages={messages}
+              reveal={reveal}
+              earlier={page.earlier}
+              later={page.later}
+              scope={() => scope}
+              active={m => !!m.turnId && m.turnId === s.session.activeTurnId}
+              decorate={decorate}
+            />
             {page.later && (
               <button disabled={busy} onClick={() => void load("after")}>
                 加载较新消息

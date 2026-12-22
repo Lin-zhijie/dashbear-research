@@ -5,7 +5,6 @@ import type { ChatMessage, Quote, ChatScope, BranchOffer, BranchMode } from "../
 import { RoleActions } from "./RoleActions.js";
 import { branchName } from "./logic.js";
 const paths = {
-  查看本轮指导: "M4 4h16v16H4z M8 9h8M8 13h5",
   委派专家: "M3 4l18 8-18 8 4-8z M7 12h14",
   带回主聊天草稿: "M5 9l-3 3 3 3 M2 12h12a5 5 0 0 0 0-10 M10 20h10",
   复制消息: "M8 8h12v13H8z M15 5V3H4v13h1",
@@ -104,15 +103,15 @@ export function MessageActions({
       <>
         {text.trim() && button("复制消息", () => void copy(text))}
         {text.trim() && button("回复", () => reply(menu?.selection || text))}
-        {actionsForRole && !m.inherited && m.turnId && button("查看本轮指导", () => actionsForRole.inspect(m.turnId))}
         {actionsForRole && !user && text.trim() && (actionsForRole.home
           ? button("委派专家", () => actionsForRole.create({ task: menu?.selection || text }))
           : button("带回主聊天草稿", () => actionsForRole.bringBack(menu?.selection || text)))}
         {controls && button(user ? "回退到此处" : "从此处分支", () => branch(m.id), reason)}
         {!user &&
-          button("回到本条顶部", () =>
-            document.getElementById("msg-" + first)?.scrollIntoView({ block: "start" }),
-          )}
+          button("回到本条顶部", () => {
+            const start = document.getElementById("msg-" + first);
+            (start?.closest("[hidden]") ? root.current : start)?.scrollIntoView({ block: "start" });
+          })}
       </>
     );
   }

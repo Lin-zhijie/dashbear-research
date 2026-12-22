@@ -1,0 +1,147 @@
+.page-chat {
+  position: absolute;
+  z-index: 8;
+  right: 12px;
+  bottom: 12px;
+  font-size: 13px;
+  color: var(--fg);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: 0 6px 26px #0002;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 0;
+}
+.page-chat.is-open {
+  width: min(370px, calc(100% - 24px));
+  height: min(620px, calc(100% - 24px));
+}
+.page-chat.is-docked {
+  position: relative;
+  inset: auto;
+  z-index: auto;
+  flex: 0 0 clamp(310px, 34cqw, 440px);
+  height: auto;
+  align-self: stretch;
+  border: 0;
+  border-left: 1px solid var(--line);
+  border-radius: 0;
+  box-shadow: none;
+}
+.page-chat button {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  justify-content: center;
+  padding: 5px 7px;
+  min-width: 0;
+  white-space: nowrap;
+  font: inherit;
+  color: var(--fg-2);
+  background: none;
+  border: 0;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.page-chat button:not(:disabled):hover { background: var(--pill-hover); color: var(--fg); }
+.page-chat button[aria-pressed=true] { background: var(--sel); color: var(--fg); }
+.page-chat button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.page-chat button:disabled { opacity: .55; cursor: default; }
+.page-chat button.pc-launch { padding: 8px 13px 8px 10px; color: var(--fg); font-weight: 550; max-width: 45cqw; }
+.page-chat button.pc-send:not(:disabled) { background: var(--accent); color: var(--accent-fg); }
+.pc-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.pc-head { padding: 9px 10px; border-bottom: 1px solid var(--line-2); }
+.pc-actions { padding: 5px 8px; font-size: 12px; }
+.page-chat button.pc-last {
+  margin: 2px 12px 6px;
+  padding: 9px 12px;
+  justify-content: start;
+  font-weight: 550;
+  color: var(--fg);
+  background: var(--sel);
+}
+.pc-log article { margin-bottom: 15px; }
+.pc-log article:last-child { margin-bottom: 0; }
+.pc-log article[data-kind=user] {
+  width: fit-content;
+  max-width: 92%;
+  margin-left: auto;
+  background: var(--pill);
+  padding: 8px 11px;
+  border-radius: 12px;
+}
+.pc-text { white-space: pre-wrap; }
+.pc-source { margin-block: 6px; color: var(--amber); font-weight: 550; }
+.pc-log article[data-kind=error] { color: var(--red); }
+.pc-log article[data-kind=notice] { font-size: 12px; color: var(--muted); }
+.pc-log details { background: var(--pill); border-radius: 8px; padding: 7px 10px; }
+.pc-log summary { cursor: pointer; }
+.pc-log .bc-line { flex-wrap: wrap; }
+.pc-log .bc-request fieldset { min-width: 0; }
+.pc-log .bc-request button { white-space: normal; }
+.pc-log .bc-md pre, .pc-log .bc-md table { max-width: 100%; overflow: auto; }
+.pc-person { padding: 9px 0; border-bottom: 1px solid var(--line-2); }
+.pc-menu .pc-person button { width: auto; color: var(--fg-2); font-size: 12px; }
+.pc-quote { max-width: 100%; margin-top: 4px; }
+.pc-quote svg { flex: none; }
+.pc-fill { flex: 1; min-width: 0; }
+.pc-clip { text-overflow: ellipsis; overflow: hidden; white-space: nowrap; min-width: 0; }
+.pc-members { padding: 5px 10px; overflow-x: auto; }
+.pc-members button { flex: none; max-width: 80%; }
+.pc-log, .pc-menu {
+  flex: 1;
+  min-height: 0;
+  padding: 12px 16px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+}
+.pc-menu button { width: 100%; justify-content: start; padding: 7px; }
+.pc-meta, .pc-hint, .pc-warning { color: var(--muted); font-size: 12px; }
+.pc-warning { padding: 6px 12px; color: var(--red); overflow: auto; overflow-wrap: anywhere; max-height: 25%; }
+.pc-compose {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 8px 10px;
+  margin: 10px;
+  background: var(--bg);
+  min-height: 0;
+  overflow: auto;
+}
+.pc-compose:focus-within { border-color: var(--accent); }
+.pc-compose textarea {
+  display: block;
+  width: 100%;
+  background: transparent;
+  color: inherit;
+  border: none;
+  outline: none;
+  padding: 7px 0;
+  resize: none;
+  font: inherit;
+  line-height: 1.6;
+  box-sizing: border-box;
+}
+@container page-workspace (max-width: 760px) {
+  .page-chat.is-open {
+    position: absolute;
+    inset: auto 0 0;
+    z-index: 8;
+    width: 100%;
+    height: min(max(68%, 320px), 100%, 490px);
+    border: 1px solid var(--line);
+    border-radius: 14px 14px 0 0;
+    box-shadow: 0 -4px 22px #0002;
+  }
+  .page-chat .pc-pin { display: none; }
+}

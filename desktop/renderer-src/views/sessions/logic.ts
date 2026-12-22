@@ -12,6 +12,10 @@ import type {
 export function scopeOf(s: ChatSession) {
   return { topicId: s.topicId, sessionId: s.sessionId };
 }
+// 页面助手只在其接待页面出现。派出的独立会话仍可在全局导航中找到。
+export function globalSession(s: ChatSession) {
+  return !s.residentPage;
+}
 export const providers: Record<ChatProvider, string> = {
   codex: "Codex",
   claude: "Claude Code",
@@ -49,7 +53,7 @@ export function mergeSessions(initial: ChatSession[], updates: ChatSession[]) {
 export function filterSubchats(rows: ChatSession[], query: string, hits: Set<string>) {
   const key = query.trim().toLowerCase();
   return rows.filter(
-    (s) => s.role === "subchat" && (!key || hits.has(s.sessionId) ||
+    (s) => globalSession(s) && s.role === "subchat" && (!key || hits.has(s.sessionId) ||
       [s.title, s.roleName, s.preview, status(s), s.source?.title].join(" ").toLowerCase().includes(key)),
   );
 }

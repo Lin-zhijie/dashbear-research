@@ -217,10 +217,7 @@ async function open(dir, s, folder, role, runId) {
 }
 
 async function prepare(dir, s, g, { preview = false } = {}) {
-  if (s.role === "home") {
-    g.scope = "主干 · 课题与专家委派";
-    return s.cwd;
-  }
+  if (s.role === "home") return s.cwd;
   const mode = preview ? "preview" : "create";
   const root = await workspace(dir, s, mode);
   if (!preview)
@@ -239,12 +236,6 @@ async function prepare(dir, s, g, { preview = false } = {}) {
   const source = g.runs.find((run) => run.id === binding.inputRunId);
   if (source && s.inputs?.length)
     g.materials = s.inputs.map((file) => path.join(source.directoryPath, "artifacts", ...parts(file)));
-  g.scope = [
-    "会话私有目录",
-    ...(g.workspaceDir ? ["常驻 " + g.workspaceDir + "/ · 直接读写"] : []),
-    ...g.runs.map((r) => (r.id === g.currentRunId ? "当前 " : "关联 ") + r.title + " · " + r.id),
-    ...(g.runs.length ? [] : ["未关联可用任务"]),
-  ].join(" · ");
   return root;
 }
 

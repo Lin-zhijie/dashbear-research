@@ -26,7 +26,7 @@ export const PLUGIN_BRIDGE_METHODS = [
 export type PluginBridgeMethod = (typeof PLUGIN_BRIDGE_METHODS)[number];
 
 /** 宿主 → 插件：可广播的事件清单。 */
-export const HOST_TO_PLUGIN_EVENTS = ["theme", "refresh", "scope", "nav-apply"] as const;
+export const HOST_TO_PLUGIN_EVENTS = ["theme", "refresh", "scope", "nav-apply", "open-object"] as const;
 
 export type HostToPluginEvent = (typeof HOST_TO_PLUGIN_EVENTS)[number];
 
@@ -37,6 +37,7 @@ export const PLUGIN_TO_HOST_EVENTS = [
   "shortcut",
   "state-snapshot",
   "document-selection",
+  "page-context",
 ] as const;
 
 export type PluginToHostEvent = (typeof PLUGIN_TO_HOST_EVENTS)[number];

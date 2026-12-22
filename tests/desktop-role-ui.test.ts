@@ -1,8 +1,8 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
-import type { ChatRole, ChatSession, RoleDelivery } from "../desktop/renderer-src/chat-types.js";
-import { DeliveryRecord, RoleList } from "../desktop/renderer-src/views/RoleUI.js";
+import type { ChatRole, ChatSession } from "../desktop/renderer-src/chat-types.js";
+import { RoleList } from "../desktop/renderer-src/views/RoleUI.js";
 import { RunPicker } from "../desktop/renderer-src/views/sessions/RunPicker.js";
 import {
   chooseRuns,
@@ -12,7 +12,7 @@ import {
 } from "../desktop/renderer-src/views/sessions/RoleActions.js";
 import { RoleRoot } from "../desktop/renderer-src/views/guidance/RoleRoot.js";
 import { Handbook, RoleText, SoulEditor } from "../desktop/renderer-src/views/guidance/RoleDocuments.js";
-import { PreviewContent } from "../desktop/renderer-src/views/guidance/RolePreview.js";
+import { InstructionList, RoleSystem } from "../desktop/renderer-src/views/guidance/RoleSystem.js";
 import { PluginArchitectureOverview } from "../desktop/renderer-src/views/guidance/PluginArchitectureOverview.js";
 
 const custom: ChatRole = {
@@ -28,32 +28,9 @@ const custom: ChatRole = {
   common: "共同约定",
   workspaceDir: "sample",
   bootstrapTool: "sample_bootstrap",
-  fragments: [{ title: "客户端条件", text: "生效条件说明" }],
 };
 const legacy: ChatRole = { ...custom, id: "legacy", available: false, name: "旧版", reason: "暂不支持" };
 delete legacy.icon;
-const event: RoleDelivery = {
-  id: "event",
-  version: "local-1",
-  roleId: "fourth",
-  at: 10,
-  channel: "tool",
-  turnId: "selected",
-  connection: 0,
-  scope: "input/ · work/ · output/",
-  instructions: "",
-  tool: {
-    tool: "example",
-    callId: "id-1",
-    ok: true,
-    catalog: true,
-    entries: [],
-    bootstrap: true,
-    instructions: true,
-    hints: false,
-  },
-};
-
 it("新增插件在指导中心与新建会话中共用图标和名称，旧版只允许查阅配置", () => {
   const list = (configuring: boolean) =>
     renderToStaticMarkup(
@@ -78,25 +55,37 @@ it("新增插件在指导中心与新建会话中共用图标和名称，旧版�
   expect(choices).toContain("child-role-fourth");
 });
 
-it("设置首页只列角色、灵魂与投递入口，长正文和版本号留到详情页", () => {
-  const saved = vi.fn();
-  const html = renderToStaticMarkup(React.createElement(RoleRoot, { role: custom, saved }));
-  expect(html).toContain("本机自定义");
-  expect(html).toContain("角色手册");
-  expect(html).toContain("共同指导");
-  expect(html).toContain("全局灵魂");
-  expect(html).toContain("课题灵魂");
-  expect(html).toContain("指令预览");
-  expect(html).not.toMatch(/用户覆写|<textarea|共同约定|local-2|<details/);
-  expect(html).toContain("实际投递记录");
-  expect(html).not.toContain("已提交");
-  expect(saved).not.toHaveBeenCalled();
+const systemRole = { ...custom, residentPage: "plugin:fourth", defaultPageInstructions: "默认接待", pageInstructions: "修改后接待" };
+const systemProps = { role: systemRole, saved: vi.fn(), busy: false, lock: vi.fn(), dirty: vi.fn(), done: vi.fn(), leave: () => true };
+it("角色设置只提供单一系统入口，两层偏好独立保留", () => {
+  for (const role of [custom, systemRole, { ...custom, id: "core" }]) {
+    const html = renderToStaticMarkup(React.createElement(RoleRoot, { role, saved: vi.fn() }));
+    expect([...html.matchAll(/data-role-page="(\w+)"/g)].map(m => m[1])).toEqual(["system", "global", "topic"]);
+    expect(html).toMatch(/助手指令.*全局灵魂.*课题灵魂/);
+    expect(html).not.toMatch(/实际投递记录|指令预览|共同引导|角色手册|用户覆写|<textarea|已提交/);
+  }
+});
+
+it("系统指令页按入口确定会话身份，支持常驻与独立执行者切换", () => {
+  for (const [resident, sessionId, expected] of [
+    [false, "session", "execution"], [true, "session", "resident"],
+    [undefined, undefined, "resident"], [undefined, "work", "execution"],
+  ] as const) {
+    const html = renderToStaticMarkup(React.createElement(RoleSystem, { ...systemProps, topicId: "t", resident, sessionId }));
+    expect(html).toContain("会话身份");
+    expect(html).toContain('value="' + expected + '" selected');
+  }
 });
 
 it("手册默认阅读，可对照随包版本，保留 Markdown 结构且不解析内嵌 HTML", () => {
   const props = { busy: false, dirty: vi.fn(), done: vi.fn(), lock: vi.fn() };
   const html = renderToStaticMarkup(React.createElement(Handbook, { ...props, role: custom, saved: vi.fn() }));
   expect(html).toContain("对照默认");
+  const same = renderToStaticMarkup(React.createElement(Handbook, {
+    ...props, saved: vi.fn(), role: { ...custom, instructions: "第一行\n第二行", defaultInstructions: "第一行\r\n第二行" },
+  }));
+  expect(same).toContain("随附默认");
+  expect(same).not.toMatch(/对照默认|恢复默认/);
   expect(html).toContain("用户覆写");
   expect(html).not.toContain("<textarea");
   const rich = renderToStaticMarkup(React.createElement(RoleText, { text: "## 方法\n保留反例\n\n<script>" }));
@@ -126,20 +115,32 @@ it("绘图手册完整渲染列表、强调、代码和末段，不激活外链�
   expect(html).not.toMatch(/<img|<a |\*\*|id="md-h-/);
 });
 
-it("预览完整展示有序来源，不把手册里的标题误判成系统段落", () => {
+it("系统目录逐项对应运行时来源，专业入口可查，编辑只针对手册和页面职责", () => {
   const sections = [
-    { id: "manual", title: "角色手册", text: "示例\n\n## 共同指导\n这句属于手册" },
-    { id: "common", title: "共同指导", text: "## 共同指导\n\n真正的规则" },
-    { id: "topicSoul", title: "课题灵魂", text: "课题的偏好" },
+    { id: "common", title: "共同引导", text: "共同规则" },
+    { id: "manual", title: "角色手册", text: "## 共同引导\n这句属于手册" },
+    { id: "page", title: "页面职责", text: "修改后接待" },
+    { id: "bootstrap", title: "专业入口", text: "sample_get_guidance" },
+    { id: "future", title: "新来源", text: "新内容" },
   ];
-  const data = { text: sections.map(x => x.text).join("\n\n"), sections };
-  const html = renderToStaticMarkup(React.createElement(PreviewContent, { data }));
-  expect(html.match(/data-part=/g)).toHaveLength(3);
-  expect(html).toContain("完整原文");
-  expect(html).toContain("这句属于手册");
-  expect(html).toContain("真正的规则");
-  expect(html).toContain("课题的偏好");
-  expect(html).not.toContain("全局灵魂");
+  const data = { text: sections.map(x => x.text).join("\n\n"), sections, clientNote: "新连接时发送",
+    additions: [{ id: "consult", title: "咨询示例", text: "临时咨询内容" }] };
+  const view = (selected: string) => renderToStaticMarkup(React.createElement(InstructionList, {
+    ...systemProps, data, selected, select: vi.fn(),
+  }));
+  for (const { id } of sections) {
+    const html = view(id);
+    expect([...html.matchAll(/data-source="([^"]+)"/g)].map(m => m[1])).toEqual(sections.map(s => s.id));
+    expect(html.match(/data-part=/g)).toHaveLength(1);
+    expect(html).toContain('data-part="' + id + '"');
+    expect(html).not.toMatch(/完整原文|临时咨询内容|全局灵魂|课题灵魂/);
+  }
+  expect(view("manual")).toMatch(/编辑手册.*这句属于手册/s);
+  expect(view("page")).toMatch(/只注入页面常驻 Bot.*编辑页面职责.*修改后接待.*恢复默认/);
+  expect(view("bootstrap")).toMatch(/专业入口.*sample_get_guidance.*--help/);
+  expect(view("future")).toContain("新内容");
+  expect(view("missing")).toMatch(/共同规则.*新连接时发送/);
+  expect(view("additions")).toContain("临时咨询内容");
 });
 
 it("插件画布只显示本插件四层指导，历史文献示例和重复角色按钮不再出现", () => {
@@ -160,23 +161,6 @@ it("插件画布只显示本插件四层指导，历史文献示例和重复角�
   expect(html).toContain("本领域规则");
   expect(html).toContain("example");
   expect(html).not.toMatch(/graph-root-|db-v-root-card|briefings|library prepare/);
-});
-
-it("按调用证据区分启动目录、返回正文、失败与提示，不把目录当作正文", () => {
-  const render = (row: RoleDelivery) => renderToStaticMarkup(React.createElement(DeliveryRecord, { row }));
-  const catalog = render(event);
-  expect(catalog).toContain("L2 目录已返回");
-  expect(catalog).toContain("L3 行为规则");
-  expect(catalog).toContain("连接 0");
-  expect(catalog).toContain("轮次 selected");
-  expect(catalog).toContain("id-1");
-  expect(catalog).not.toMatch(/返回正文 ·|L4 动作提示已返回/);
-  const entry = render({ ...event, tool: { ...event.tool!, entries: ["方法甲"], hints: true } });
-  expect(entry).toContain("返回正文 · 方法甲");
-  expect(entry).toContain("L4 动作提示已返回");
-  const failed = render({ ...event, tool: { ...event.tool!, ok: false } });
-  expect(failed).toContain("失败");
-  expect(failed).not.toContain("已返回");
 });
 
 it("派工按原任务引用重点材料，切换当前任务不改变来源，移除关联即丢弃选择", () => {

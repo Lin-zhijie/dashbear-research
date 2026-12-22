@@ -1,4 +1,5 @@
-import { mcpNames, cliOperations } from "./core-commands.js";
+import { agentNames, cliOperations } from "./core-commands.js";
+import { commands } from "../cli/commands.js";
 
 type Data = Record<string, unknown>;
 const object = (value: unknown) => value as Data;
@@ -40,16 +41,21 @@ function briefValidation(value: unknown) {
   return facts;
 }
 
-export function present(name: string, data: Data, summary: boolean): Data {
+export function present(name: string, data: Data, summary: boolean, channel: "internal" | "mcp" = "mcp"): Data {
   if (name === "research_get_guidance" && data.mode === "bootstrap") {
-    return { ...data, access: { endpoint: "/mcp", cli: cliOperations, help: "dashbear --help" } };
+    // 保留操作映射，另给出与 CLI 帮助同源的完整命令名（含 handoff 的两个方向）。
+    return { ...data, access: {
+      ...(channel === "internal" ? { channel } : { endpoint: "/mcp" }),
+      cli: cliOperations, commands: [...commands.keys()], help: "dashbear --help",
+      hint: "可调用的工具以本次连接提供的清单为准。首次使用主干 CLI 或版本切换后，先用 dashbear --help --json 核对完整命令和用途。需要参数时用 dashbear schema <命令> --json。命令缺失时先核对版本。专业操作请查相应插件的启动指导。",
+    } };
   }
   if (name === "research_list_runs" && summary) {
     return { ...data, items: rows(data.items).map(runRow) };
   }
   const out = { ...data };
   if (Array.isArray(data.allowedActions)) {
-    out.allowedActions = data.allowedActions.filter(n => mcpNames.has(n));
+    out.allowedActions = data.allowedActions.filter(n => agentNames.has(n));
     out.cliActions = data.allowedActions.filter(n => Object.hasOwn(cliOperations, n))
       .map(n => cliOperations[n as keyof typeof cliOperations]);
   }

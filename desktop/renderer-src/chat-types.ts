@@ -44,13 +44,19 @@ export type SoulScope = "global" | "topic";
 export type SoulFile = { path: string; text: string; version: string; exists: boolean };
 export type RoleSouls = { global: SoulFile; topic?: SoulFile };
 type RoleScope = { roleId: string; topicId?: string };
-type PreviewRequest = RoleScope & { provider: "codex" | "claude" | "other" };
+type PreviewRequest = RoleScope & { provider: "codex" | "claude" | "other"; residentPage?: string };
 export interface InstructionPreview {
+  additions?: { id: string; title: string; text: string }[];
+  clientNote?: string;
   text: string;
   sections: { id: string; title: string; text: string }[];
   warning?: string;
 }
 export interface ChatRole {
+  residentPage?: string;
+  pageInstructions?: string;
+  defaultPageInstructions?: string;
+  pageSource?: string;
   id: string;
   name: string;
   description: string;
@@ -62,33 +68,12 @@ export interface ChatRole {
   instructions: string;
   defaultInstructions: string;
   common: string;
-  fragments?: { title: string; text: string }[];
   workspaceDir?: string;
   bootstrapTool?: string;
   pluginVersion?: string;
 }
-export interface RoleDelivery {
-  id: string;
-  version: string;
-  roleId: string;
-  connection?: number;
-  channel: "developerInstructions" | "systemPrompt" | "acp" | "tool" | "reuse";
-  tool?: {
-    callId: string;
-    tool: string;
-    ok: boolean;
-    bootstrap: boolean;
-    instructions?: boolean;
-    entries: string[];
-    catalog: boolean;
-    hints: boolean;
-  };
-  at: number;
-  turnId?: string;
-  instructions: string;
-  scope: string;
-}
 export interface ChatSession extends ChatScope, ChatSelection {
+  residentPage?: string;
   roleId?: string;
   roleName?: string;
   roleIcon?: string;
@@ -215,6 +200,8 @@ export interface ChatMessage {
   inherited?: boolean;
   omitted?: boolean;
   settled?: boolean;
+  phase?: "commentary" | "partial_answer" | "final_answer";
+  turnDurationMs?: number;
   boundary?: boolean;
   attachments?: ChatAttachment[];
   agent?: {
@@ -233,7 +220,13 @@ export interface ChatMessage {
   request?: ChatRequest;
   tool?: {
     name: string;
-    status: "running" | "completed" | "failed";
+    status: "running" | "completed" | "failed" | "declined" | "cancelled" | "unknown";
+    kind?: "command" | "file" | "search" | "mcp" | "dynamic" | "other";
+    input?: string;
+    server?: string;
+    exitCode?: number;
+    error?: string;
+    outputState?: "empty" | "hidden" | "truncated";
     detail?: string;
     diff?: string;
     durationMs?: number;
@@ -320,13 +313,15 @@ export interface ChatSendResult {
   action?: string;
 }
 export interface ChatBridge {
+  pageChat(input: import("./page-chat-types.js").PageAction): Promise<import("./page-chat-types.js").PageState>;
   listRoles(input: { topicId?: string }): Promise<ChatRole[]>;
   readSouls(input: RoleScope): Promise<RoleSouls>;
   saveSoul(input: RoleScope & { scope: SoulScope; expectedVersion: string; text: string }): Promise<RoleSouls>;
-  previewRole(input: PreviewRequest & { detailed: true; sessionId?: string }): Promise<InstructionPreview>;
+  previewRole(input: PreviewRequest & { detailed: true; sessionId?: string; systemOnly?: boolean }): Promise<InstructionPreview>;
   previewRole(input: PreviewRequest): Promise<string>;
-  saveRole(input: { roleId: string; instructions: string | null; expectedVersion: string }): Promise<ChatRole>;
-  listGuidance(input: ChatScope & { turnId?: string }): Promise<RoleDelivery[]>;
+  saveRole(input: { roleId: string; expectedVersion: string } & (
+    { instructions: string | null } | { pageInstructions: string | null }
+  )): Promise<ChatRole>;
   openOutput(input: ChatScope & {
     folder: "session" | "resident" | "run" | "input" | "work" | "output";
     runId?: string;
@@ -396,6 +391,7 @@ export interface ChatBridge {
     onError?: (message: string) => void,
   ): () => void;
   onSessionChanged(callback: (session: ChatSession) => void): () => void;
+  onPageActivity(callback: (scope: ChatScope) => void): () => void;
   saveDraft(input: ChatScope & ChatDraft): Promise<void>;
   sendMessage(
     input: ChatScope & {

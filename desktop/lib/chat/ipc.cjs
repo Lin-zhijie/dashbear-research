@@ -3,7 +3,7 @@ const path = require("node:path"),
   fs = require("node:fs/promises");
 const { fork } = require("node:child_process");
 const operations = new Set(
-    "listRoles saveRole readSouls saveSoul previewRole listGuidance openOutput prepareRun setSessionRuns refreshSessionRuns listProviders listBotSessions searchSessions configureBot createSession selectSession renameSession archiveSession restoreSession getSnapshot readHistory listChildTasks readChildHistory findMessages getBranchOffer branchSession markRead getReceipt dismissDelivery saveDraft queueMessage steerMessage sendMessage stopTurn respond getOptions stopAgent serviceStatus setOption getContextUsage uploadAttachment readAttachment removeAttachment".split(
+    "listRoles saveRole readSouls saveSoul previewRole openOutput prepareRun setSessionRuns refreshSessionRuns listProviders listBotSessions pageChat searchSessions configureBot createSession selectSession renameSession archiveSession restoreSession getSnapshot readHistory listChildTasks readChildHistory findMessages getBranchOffer branchSession markRead getReceipt dismissDelivery saveDraft queueMessage steerMessage sendMessage stopTurn respond getOptions stopAgent serviceStatus setOption getContextUsage uploadAttachment readAttachment removeAttachment".split(
     " ",
   ),
 );
@@ -102,6 +102,7 @@ function registerChat({ app, ipcMain, shell }, window, lookup, { sources = async
       "openOutput",
       "createSession",
       "listBotSessions",
+      "pageChat",
       "listChildTasks",
       "readChildHistory",
       "sendMessage",
@@ -130,7 +131,7 @@ function registerChat({ app, ipcMain, shell }, window, lookup, { sources = async
       if (!result?.run?.id) throw Error("未能确认任务创建结果，请在任务页核对");
       return { id: result.run.id, title: result.run.title };
     }
-    const registry = roleConfig || [
+    const registry = roleConfig || (op === "pageChat" && (input?.action !== "read" || !input.discussionId)) || [
       "listRoles",
       "saveRole",
       "createSession",

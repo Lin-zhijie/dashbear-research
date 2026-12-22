@@ -10,16 +10,34 @@
   color: var(--db-ink);
 }
 
-.db-g-topbar {
-  flex-shrink: 0;
-  justify-content: space-between;
-  border-bottom: 1px solid var(--db-border-subtle);
+.db-guidance-shell { container: guidance / inline-size; }
+.db-guidance-shell .db-g-topbar {
+  flex-wrap: nowrap;
+  min-height: 42px;
+  padding: 0 24px;
+  gap: 14px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  border-bottom: 1px solid var(--line-2);
 }
-
+.db-g-topbar .db-toolbar-group { flex: none; }
+.db-g-top-seg { display: flex; align-self: stretch; gap: 22px; flex: none; }
 .db-g-top-seg > button {
-  padding: 0 14px;
-  font-size: 13px;
+  display: flex;
+  align-items: center;
+  padding: 0;
+  background: transparent;
+  color: var(--muted);
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  font: 500 13.5px var(--font-sans);
+  white-space: nowrap;
+  cursor: pointer;
 }
+.db-g-top-seg > button:hover { color: var(--fg); }
+.db-g-top-seg > button.is-active { color: var(--fg); border-color: currentColor; font-weight: 600; }
+.db-g-top-seg > button:focus-visible { outline-offset: -3px; }
 
 .db-g-full-pane {
   flex: 1;
@@ -1183,22 +1201,6 @@
   gap: 6px;
 }
 
-.db-v-graph-stage {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 28px;
-  padding: 6px 2px 12px;
-}
-
-.db-v-svg-layer {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  z-index: 0;
-  overflow: visible;
-}
-
 .db-v-edge {
   transition: stroke 180ms ease, opacity 180ms ease;
 }
@@ -1235,26 +1237,6 @@
   opacity: 0.65;
 }
 
-.db-v-layer {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.db-v-layer-tag {
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.03em;
-  color: var(--db-ink-muted);
-}
-
-.db-v-layer-center {
-  display: flex;
-  justify-content: center;
-}
-
 .db-v-source-card,
 .db-v-guardrail-card {
   width: min(640px, 100%);
@@ -1286,106 +1268,10 @@
   background: color-mix(in srgb, var(--db-success) 6%, var(--db-bg-elevated));
 }
 
-.db-v-source-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 5px;
-  font-size: 13px;
-}
-
-.db-v-source-desc {
-  font-size: 12px;
-  color: var(--db-ink-muted);
-  line-height: 1.55;
-}
-
-.db-v-arteries-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 14px;
-  align-items: start;
-}
-
-@media (max-width: 1060px) {
-  .db-v-arteries-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-.db-v-artery {
-  border-radius: 11px;
-  border: 1px solid var(--db-border);
-  background: var(--card-2, var(--db-bg-sidebar));
-  padding: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.db-v-artery.is-tributary {
-  border-style: dashed;
-}
-
-.db-v-artery-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--db-border-subtle);
-}
-
-.db-v-artery-code {
-  display: block;
-  font-size: 10.5px;
-  font-weight: 600;
-  color: var(--db-ink-muted);
-  margin-bottom: 2px;
-}
-
-.db-v-artery-head h4 {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--db-ink);
-}
-
-.db-v-artery-body {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.db-v-heart-wrap,
-.db-v-branch-list {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
-.db-v-heart-caption,
 .db-v-branch-caption {
   font-size: 11px;
   font-weight: 560;
   color: var(--db-ink-muted);
-}
-
-.db-v-empty-artery {
-  padding: 10px;
-  border-radius: 7px;
-  background: var(--db-bg-surface);
-  border: 1px dashed var(--db-border-subtle);
-  font-size: 11.5px;
-  color: var(--db-ink-muted);
-  text-align: center;
-}
-
-.db-v-empty-cats {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
 }
 
 /* Individual Entry Node Card */
@@ -1522,21 +1408,6 @@
 .db-v-hit-pill.is-idle {
   background: var(--pill);
   color: var(--db-ink-muted);
-}
-
-/* L3 Guardrail Preview */
-.db-v-guardrail-preview {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.db-v-guardrail-line {
-  display: flex;
-  gap: 6px;
-  font-size: 11.5px;
-  color: var(--db-ink-secondary);
-  line-height: 1.45;
 }
 
 /* L4 Action Pulse Grid */
@@ -2091,45 +1962,51 @@
 
 /* ===== AI Guidance Center v2 — Hero Banner & Subbars ===== */
 .db-g-hero-banner {
-  flex-shrink: 0;
+  flex: none;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding: 12px 18px;
-  border-bottom: 1px solid var(--db-border-subtle);
+  gap: 8px 16px;
+  padding: 15px 24px 12px;
   background: var(--db-bg-surface);
 }
-
-.db-g-hero-identity {
+.db-g-hero-title-row, .db-g-hero-actions {
   min-width: 0;
-}
-
-.db-g-hero-title-row {
   display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
+  align-items: center;
   gap: 10px;
 }
-
+.db-g-hero-title-row { flex: 1 1 190px; }
 .db-g-hero-title-row h1 {
+  flex: none;
   margin: 0;
   font-size: 16px;
   font-weight: 650;
   letter-spacing: -0.015em;
-  color: var(--db-ink);
 }
-
-.db-g-hero-subtitle {
-  font-size: 12.5px;
-  color: var(--db-ink-muted);
+.db-g-hero-title-row svg { flex: none; color: var(--muted); }
+.db-g-hero-title-row strong {
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+  font-weight: 550;
+  font-size: 14px;
 }
-
-.db-g-hero-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
+.db-g-hero-actions { gap: 8px; flex-wrap: wrap; }
+.db-g-help-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border: 1px solid;
+  border-radius: 50%;
+  font: 600 11px/1 var(--font-sans);
+}
+@container guidance (width < 700px) {
+  .db-g-hero-banner { padding: 10px 14px; }
+  .db-guidance-shell .db-g-topbar { padding-inline: 14px; }
+  .db-g-top-seg { gap: 16px; }
 }
 
 .db-g-tab-shell {
@@ -2280,52 +2157,6 @@
   flex-wrap: wrap;
   gap: 6px;
   flex-shrink: 0;
-}
-
-/* ===== 4-Branch L2 Grid & L3/L4 Interactive Enhancements ===== */
-.db-v-branches-4grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
-  position: relative;
-  z-index: 2;
-}
-
-@media (max-width: 1180px) {
-  .db-v-branches-4grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 720px) {
-  .db-v-branches-4grid {
-    grid-template-columns: 1fr;
-  }
-}
-
-.db-v-layer-header-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 6px;
-}
-
-.db-v-layer-header-row .db-v-layer-tag {
-  margin-bottom: 0;
-}
-
-.db-v-inline-title {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.db-v-card-inline-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
 }
 
 .db-v-pulse-custom-count {
@@ -3016,30 +2847,21 @@
 }
 
 
-.db-g-root-bar {
-  flex-shrink: 0;
+.db-guidance-shell > .db-g-root-bar {
+  flex: none;
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 8px 16px;
-  background: var(--db-bg-sidebar);
-  border-bottom: 1px solid var(--db-border-subtle);
+  gap: 8px;
+  padding: 2px 16px 6px;
 }
-.db-g-root-bar > button { flex: none; }
-
-/* Pure 3-Branch Symmetric L2 Grid (for both Core Root & Plugin Root) */
-.db-v-branches-3grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 14px;
-  position: relative;
+.db-g-root-bar .db-role-list > button {
+  border: 0;
+  padding: 6px 12px;
+  background: transparent;
+  border-radius: 8px;
 }
-
-@media (max-width: 960px) {
-  .db-v-branches-3grid {
-    grid-template-columns: 1fr;
-  }
-}
+.db-g-root-bar .db-role-list > button:hover { background: var(--pill-hover); }
+.db-g-root-bar .db-role-list > button[aria-pressed="true"] { background: var(--sel); }
 
 .db-g-subbar-title {
   display: flex;
@@ -3092,14 +2914,6 @@
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 6px;
-}
-
-/* Plugin L1 AGENTS.md Injection Status */
-.db-v-l1-badges {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
 }
 
 /* L1 与其它节点使用同一侧栏。宽屏在图谱所在的工作区内替换画布，

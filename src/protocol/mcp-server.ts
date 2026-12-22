@@ -1,5 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/server";
-import { McpRegistry } from "./core-registry.js";
+import { AgentRegistry } from "./core-registry.js";
 import { registerOperations, type KernelOperations } from "./kernel-operations.js";
 
 export function createMcpServer(options: KernelOperations): McpServer {
@@ -8,7 +8,7 @@ export function createMcpServer(options: KernelOperations): McpServer {
     { maxToolInputElements: 10_000 },
   );
 
-  const registry = new McpRegistry(server);
+  const registry = new AgentRegistry(server, "mcp");
   registerOperations(registry, options);
   options.pluginHost?.registerMcpTools(server, options.caller);
   return server;

@@ -4,6 +4,7 @@ import { build } from "esbuild";
 import { z } from "zod";
 import { readFile, writeFile, chmod } from "node:fs/promises";
 import { registerOperations } from "../src/protocol/kernel-operations.ts";
+import { agentCatalog } from "../src/protocol/agent-operations.ts";
 import { cliOperations } from "../src/protocol/core-commands.ts";
 
 // Collect the same declarations without a database, server, credentials or plugin host.
@@ -49,3 +50,6 @@ const reference = Array.from(commands, ([command, name]) => {
   return { command, title: label ?? description.split(/[。；]/)[0], description, flags, examples: ["dashbear " + command + " " + (samples[command] ?? "--help")] };
 });
 await writeFile(join(dirname(outfile), "catalog.json"), JSON.stringify({ schemaVersion: 1, commands: reference }, null, 2) + "\n");
+
+// New native threads can load definitions even if the service is temporarily offline.
+await writeFile(join(dirname(outfile), "agent-tools.json"), JSON.stringify(agentCatalog({ workspaceService: {} })) + "\n");

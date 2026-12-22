@@ -1,11 +1,18 @@
 import { L1Inspector } from "./L1Inspector.js";
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  OverviewColumn,
+  OverviewEntry,
+  OverviewHeader,
+  OverviewMethods,
+  OverviewStep,
+  useOverviewDrawer,
+} from "./OverviewParts.js";
 import type { PluginGuidanceEntryFull, PluginGuidanceSnapshot } from "@dashbear/plugin-sdk";
 import { renderMarkdown } from "@dashbear/document-kit";
 import {
   extractPluginEntryExtended,
   extractPluginSnapshotExtended,
-  formatBytes,
   isPluginPlaybookEntry,
 } from "./model.js";
 
@@ -14,156 +21,62 @@ type PluginNodeSelection =
   | { kind: "bootstrap" }
   | { kind: "entry"; entry: PluginGuidanceEntryFull }
   | { kind: "l3-instructions" }
-  | { kind: "l4-action"; id: string; title: string; subtitle: string; detail: string };
+  | { kind: "l4-action" };
 
-interface ComputedPath {
-  id: string;
-  d: string;
+function entrySource(entry: PluginGuidanceEntryFull) {
+  const ext = extractPluginEntryExtended(entry);
+  return !ext.builtin ? "自建" : ext.overridden ? "已覆写" : "内置";
 }
-
-const l4Actions = [{
-  id: "plugin-runtime-l4",
-  title: "工具回执",
-  tag: "按操作触发",
-  subtitle: "查看角色投递记录，核对工具是否返回动作提示。",
-  detail: "工具调用后，以能够关联到本轮的回执为准。配置预览不产生调用记录。",
-}];
 
 interface PluginArchitectureOverviewProps {
   snapshot: PluginGuidanceSnapshot;
+  pluginVersion?: string | undefined;
   onJumpToPluginTab: (tab: "usage" | "playbooks" | "personal", itemId?: string) => void;
 }
 
 export const PluginArchitectureOverview: React.FC<PluginArchitectureOverviewProps> = ({
   snapshot,
+  pluginVersion,
   onJumpToPluginTab,
 }) => {
-  const stageRef = useRef<HTMLDivElement>(null);
-  const nodeRefs = useRef<Map<string, HTMLElement>>(new Map());
-  const [svgSize, setSvgSize] = useState({ width: 0, height: 0 });
-  const [paths, setPaths] = useState<ComputedPath[]>([]);
   const [selection, setSelection] = useState<PluginNodeSelection | null>(null);
+  const drawer = useOverviewDrawer(Boolean(selection), () => setSelection(null));
   useEffect(() => setSelection(null), [snapshot.pluginId]);
-
-  const registerNode = useCallback((id: string) => (el: HTMLElement | null) => {
-    if (el) nodeRefs.current.set(id, el);
-    else nodeRefs.current.delete(id);
-  }, []);
 
   const snapExt = useMemo(() => extractPluginSnapshotExtended(snapshot), [snapshot]);
 
   const activeEntries = useMemo(
-    () =>
-      snapshot.entries.filter(e => {
-        const ext = extractPluginEntryExtended(e);
-        return ext.status === "active";
-      }),
+    () => snapshot.entries.filter(e => extractPluginEntryExtended(e).status === "active"),
     [snapshot.entries],
   );
-
-  const playbookEntries = useMemo(
-    () => activeEntries.filter(e => isPluginPlaybookEntry(e, snapshot.categories)),
-    [activeEntries, snapshot.categories],
-  );
-
-  const personalEntries = useMemo(
-    () =>
-      activeEntries.filter(e => {
-        const ext = extractPluginEntryExtended(e);
-        return !ext.builtin;
-      }),
-    [activeEntries],
-  );
-
-  const domainEntries = useMemo(() => {
-    const playbookIds = new Set(playbookEntries.map(e => e.id));
-    const personalIds = new Set(personalEntries.map(e => e.id));
-    return activeEntries.filter(e => !playbookIds.has(e.id) && !personalIds.has(e.id));
-  }, [activeEntries, playbookEntries, personalEntries]);
-
-  const instructions = useMemo(
-    () => (Array.isArray(snapshot.instructions) ? snapshot.instructions : []),
-    [snapshot.instructions],
-  );
-
-
-  const edges = useMemo(
-    () => [
-      { id: "l1-domain", from: "p-l1", to: "p-branch-domain" },
-      { id: "l1-playbook", from: "p-l1", to: "p-branch-playbook" },
-      { id: "l1-personal", from: "p-l1", to: "p-branch-personal" },
-      { id: "domain-l3", from: "p-branch-domain", to: "p-l3" },
-      { id: "playbook-l3", from: "p-branch-playbook", to: "p-l3" },
-      { id: "personal-l3", from: "p-branch-personal", to: "p-l3" },
-      ...l4Actions.map(a => ({ id: `l3-${a.id}`, from: "p-l3", to: `p-l4-${a.id}` })),
-    ],
-    [],
-  );
-
-  const recomputePaths = useCallback(() => {
-    const stage = stageRef.current;
-    if (!stage) return;
-    const stageRect = stage.getBoundingClientRect();
-    setSvgSize({ width: stage.scrollWidth, height: stage.scrollHeight });
-
-    const nextPaths: ComputedPath[] = [];
-    for (const edge of edges) {
-      const fromEl = nodeRefs.current.get(edge.from);
-      const toEl = nodeRefs.current.get(edge.to);
-      if (!fromEl || !toEl) continue;
-      const r1 = fromEl.getBoundingClientRect();
-      const r2 = toEl.getBoundingClientRect();
-      const x1 = r1.left - stageRect.left + r1.width / 2;
-      const y1 = r1.bottom - stageRect.top;
-      const x2 = r2.left - stageRect.left + r2.width / 2;
-      const y2 = r2.top - stageRect.top;
-      const midY = y1 + (y2 - y1) * 0.52;
-      const d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${x1.toFixed(1)} ${midY.toFixed(1)}, ${x2.toFixed(1)} ${midY.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
-      nextPaths.push({ id: edge.id, d });
+  const { playbookEntries, personalEntries, domainEntries } = useMemo(() => {
+    const playbookEntries: PluginGuidanceEntryFull[] = [];
+    const personalEntries: PluginGuidanceEntryFull[] = [];
+    const domainEntries: PluginGuidanceEntryFull[] = [];
+    for (const entry of activeEntries) {
+      const playbook = isPluginPlaybookEntry(entry, snapshot.categories);
+      const personal = !extractPluginEntryExtended(entry).builtin;
+      if (playbook) playbookEntries.push(entry);
+      if (personal) personalEntries.push(entry);
+      if (!personal && !playbook) domainEntries.push(entry);
     }
-    setPaths(nextPaths);
-  }, [edges]);
+    return { playbookEntries, personalEntries, domainEntries };
+  }, [activeEntries, snapshot.categories]);
+  const instructions = snapshot.instructions ?? [];
+  const bootstrapTool = snapshot.bootstrapTool || `${snapshot.pluginId}_get_guidance(category="bootstrap")`;
+  const philosophySource = snapExt.overriddenPhilosophy ? "已覆写" : "内置";
 
-  useLayoutEffect(() => {
-    recomputePaths();
-  }, [recomputePaths, activeEntries.length, selection]);
-
-  useEffect(() => {
-    const stage = stageRef.current;
-    if (!stage || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => recomputePaths());
-    observer.observe(stage);
-    const raf = window.requestAnimationFrame(recomputePaths);
-    return () => {
-      observer.disconnect();
-      window.cancelAnimationFrame(raf);
-    };
-  }, [recomputePaths]);
-
-  const renderEntryCard = (entry: PluginGuidanceEntryFull) => {
-    const ext = extractPluginEntryExtended(entry);
-    const srcKind = !ext.builtin ? "custom" : ext.overridden ? "overridden" : "builtin";
-    const srcLabel = !ext.builtin ? "自建" : ext.overridden ? "已覆写" : "内置";
-    const isSelected = selection?.kind === "entry" && selection.entry.id === entry.id;
-    return (
-      <button
-        key={entry.id}
-        type="button"
-        className={`db-v-node ${isSelected ? "is-selected" : ""}`}
-        onClick={() => setSelection({ kind: "entry", entry })}
-      >
-        <div className="db-v-node-top">
-          <span className="db-v-node-title">{entry.title}</span>
-          <span className={`db-g-src-tag is-${srcKind}`}>{srcLabel}</span>
-        </div>
-        <div className="db-v-node-sub">
-          <span className="db-v-node-slug">{entry.slug || entry.id}</span>
-          {entry.content && <span className="db-v-node-size">{formatBytes(entry.content)}</span>}
-        </div>
-        {entry.summary && <div className="db-v-node-summary">{entry.summary}</div>}
-      </button>
-    );
-  };
+  const renderEntry = (entry: PluginGuidanceEntryFull) => (
+    <OverviewEntry
+      key={entry.id}
+      title={entry.title}
+      content={entry.content}
+      summary={entry.summary}
+      source={`${entrySource(entry)} · ${entry.slug || entry.id}`}
+      selected={selection?.kind === "entry" && selection.entry.id === entry.id}
+      onOpen={() => setSelection({ kind: "entry", entry })}
+    />
+  );
 
   const resolveTabForPluginEntry = (entry: PluginGuidanceEntryFull): "usage" | "playbooks" | "personal" => {
     const ext = extractPluginEntryExtended(entry);
@@ -173,221 +86,43 @@ export const PluginArchitectureOverview: React.FC<PluginArchitectureOverviewProp
   };
 
   return (
-    <div className={`db-v-layout ${selection ? "has-drawer" : ""}`} data-testid="plugin-architecture-overview">
+    <div {...drawer} className={`db-v-layout db-map-layout ${selection ? "has-drawer" : ""}`} data-testid="plugin-architecture-overview">
       <div className="db-v-canvas">
-        <div className="db-v-legend-bar">
-          <span className="db-v-legend-title">
-            {snapshot.pluginTitle} · 独立四层指导全景
-          </span>
-          <div className="db-v-legend-items">
-            <span className="db-v-legend-chip">哲学 {formatBytes(snapshot.philosophy || "")}</span>
-            <span className="db-v-legend-chip">L2 启用 {activeEntries.length} 条</span>
-            <span className="db-v-legend-chip">Playbook {playbookEntries.length} 条</span>
-            <span className="db-v-legend-chip">L3 红线 {instructions.length} 条</span>
-          </div>
-        </div>
-
-        <div className="db-v-graph-stage" ref={stageRef}>
-          <svg
-            className="db-v-svg-layer"
-            width={svgSize.width}
-            height={svgSize.height}
-            aria-hidden="true"
-          >
-            {paths.map(p => (
-              <path key={p.id} d={p.d} className="db-v-edge is-arch" fill="none" />
-            ))}
-          </svg>
-
-          {/* Plugin L1 */}
-          <section className="db-v-layer">
-            <div className="db-v-layer-tag">L1 · 专家工作入口与共享文件</div>
-            <div className="db-v-layer-center">
-              <button
-                type="button"
-                ref={registerNode("p-l1")}
-                className={`db-v-source-card ${selection?.kind === "l1-plugin" ? "is-selected" : ""}`}
-                onClick={() => setSelection({ kind: "l1-plugin" })}
-              >
-                <div className="db-v-source-head">
-                  <strong>{snapshot.pluginTitle} · 独立启动入口</strong>
-                  <div className="db-v-l1-badges">
-                    <span className="db-g-badge is-plugin">本域启动指导</span>
-                  </div>
-                </div>
-                <div className="db-v-source-desc">
-                  专家从本域入口读取{" "}
-                  <code>{snapshot.bootstrapTool || `${snapshot.pluginId}_get_guidance(category="bootstrap")`}</code>
-                  。点击核对共享 AGENTS.md，实际投递请查看根节点记录。
-                </div>
-              </button>
-            </div>
-          </section>
-
-          {/* Plugin L2: Symmetric 3-Branch Grid */}
-          <section className="db-v-layer">
-            <div className="db-v-layer-tag">
-              L2 · 插件指导与方法（均通过{" "}
-              <code>{(snapshot.bootstrapTool || `${snapshot.pluginId}_get_guidance`).split("(")[0]}</code>{" "}
-              读取：领域规范 / Playbook / 我的插件经验）
-            </div>
-            <div className="db-v-branches-3grid">
-              {/* Branch 1: Philosophy & Domain Standards */}
-              <div className="db-v-artery" ref={registerNode("p-branch-domain")}>
-                <div className="db-v-artery-head">
-                  <div>
-                    <span className="db-v-artery-code">领域规范</span>
-                    <h4>插件哲学与领域指南</h4>
-                  </div>
-                  <span className="db-g-cat-count">{1 + domainEntries.length}</span>
-                </div>
-                <div className="db-v-artery-body">
-                  <div className="db-v-heart-wrap">
-                    <div className="db-v-heart-caption">
-                      开局直达插件哲学 · {formatBytes(snapshot.philosophy || "")}
-                    </div>
-                    <button
-                      type="button"
-                      className={`db-v-node is-heart ${selection?.kind === "bootstrap" ? "is-selected" : ""}`}
-                      onClick={() => setSelection({ kind: "bootstrap" })}
-                    >
-                      <div className="db-v-node-top">
-                        <span className="db-v-node-title">{snapshot.pluginTitle} · Bootstrap 哲学</span>
-                        <span className={`db-g-src-tag is-${snapExt.overriddenPhilosophy ? "overridden" : "builtin"}`}>
-                          {snapExt.overriddenPhilosophy ? "已覆写" : "内置"}
-                        </span>
-                      </div>
-                      <div className="db-v-node-sub">
-                        <span className="db-v-node-slug">{snapshot.bootstrapTool}</span>
-                        <span className="db-v-node-size">{formatBytes(snapshot.philosophy || "")}</span>
-                      </div>
-                    </button>
-                  </div>
-                  {domainEntries.length > 0 && (
-                    <div className="db-v-branch-list">
-                      <div className="db-v-branch-caption">领域方法与学科子包</div>
-                      {domainEntries.map(renderEntryCard)}
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Branch 2: Plugin Playbooks */}
-              <div className="db-v-artery" ref={registerNode("p-branch-playbook")}>
-                <div className="db-v-artery-head">
-                  <div>
-                    <span className="db-v-artery-code">分步剧本</span>
-                    <h4>插件 Playbook 剧本</h4>
-                  </div>
-                  <span className="db-g-cat-count">{playbookEntries.length}</span>
-                </div>
-                <div className="db-v-artery-body">
-                  {playbookEntries.length > 0 ? (
-                    <div className="db-v-branch-list">
-                      <div className="db-v-branch-caption">端到端领域任务流程</div>
-                      {playbookEntries.map(renderEntryCard)}
-                    </div>
-                  ) : (
-                    <div className="db-v-empty-artery">
-                      暂无插件 Playbook，可切到「Playbook 剧本」页新建
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Branch 3: Plugin Personal Experience */}
-              <div className="db-v-artery" ref={registerNode("p-branch-personal")}>
-                <div className="db-v-artery-head">
-                  <div>
-                    <span className="db-v-artery-code">个人定制</span>
-                    <h4>我的插件经验</h4>
-                  </div>
-                  <span className="db-g-cat-count">{personalEntries.length}</span>
-                </div>
-                <div className="db-v-artery-body">
-                  {personalEntries.length > 0 ? (
-                    <div className="db-v-branch-list">
-                      <div className="db-v-branch-caption">用户自定义领域经验</div>
-                      {personalEntries.map(renderEntryCard)}
-                    </div>
-                  ) : (
-                    <div className="db-v-empty-artery">
-                      暂无自建条目，切到「我的经验」页即可为本插件新增自定义指导
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-          </section>
-
-          {/* Plugin L3 */}
-          <section className="db-v-layer">
-            <div className="db-v-layer-tag">L3 · 插件行为红线（{snapshot.pluginTitle} Instructions）</div>
-            <div className="db-v-layer-center">
-              <div
-                ref={registerNode("p-l3")}
-                role="button"
-                tabIndex={0}
-                className={`db-v-guardrail-card ${selection?.kind === "l3-instructions" ? "is-selected" : ""}`}
-                onClick={() => setSelection({ kind: "l3-instructions" })}
-                onKeyDown={e => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    setSelection({ kind: "l3-instructions" });
-                  }
-                }}
-              >
-                <div className="db-v-source-head">
-                  <div className="db-v-inline-title">
-                    <strong>{snapshot.pluginTitle} · 行为红线（{instructions.length} 条）</strong>
-                    <span className="db-g-badge is-always">调用插件 Bootstrap 直达</span>
-                  </div>
-                </div>
-                <div className="db-v-guardrail-preview">
-                  {instructions.length > 0 ? (
-                    instructions.slice(0, 3).map((line, i) => (
-                      <div key={i} className="db-v-guardrail-line">
-                        <span>{i + 1}.</span>
-                        <span>{line}</span>
-                      </div>
-                    ))
-                  ) : (
-                    <div className="db-v-guardrail-line">该插件暂未声明独立 L3 红线</div>
-                  )}
-                </div>
-              </div>
-            </div>
-          </section>
-
-          {/* Plugin L4 */}
-          <section className="db-v-layer">
-            <div className="db-v-layer-tag">L4 · 插件动作即时提示</div>
-            <div className="db-v-pulse-grid">
-              {l4Actions.map(action => (
-                <button
-                  key={action.id}
-                  type="button"
-                  ref={registerNode(`p-l4-${action.id}`)}
-                  className={`db-v-pulse-card ${selection?.kind === "l4-action" && selection.id === action.id ? "is-selected" : ""}`}
-                  onClick={() =>
-                    setSelection({
-                      kind: "l4-action",
-                      id: action.id,
-                      title: action.title,
-                      subtitle: action.subtitle,
-                      detail: action.detail,
-                    })
-                  }
-                >
-                  <div className="db-v-pulse-head">
-                    <code>{action.title}</code>
-                    <span className="db-g-badge is-muted">{action.tag}</span>
-                  </div>
-                  <div className="db-v-pulse-sub">{action.subtitle}</div>
-                </button>
-              ))}
-            </div>
-          </section>
+        <div className="db-map">
+          <OverviewHeader title={snapshot.pluginTitle} version={pluginVersion} active={activeEntries.length}
+            playbooks={playbookEntries.length} rules={instructions.length} />
+          <OverviewStep level={1} title={`${snapshot.pluginTitle}启动入口`} detail={bootstrapTool}
+            hint="核对共享 AGENTS.md" selected={selection?.kind === "l1-plugin"}
+            onOpen={() => setSelection({ kind: "l1-plugin" })} />
+          <OverviewMethods>
+            <OverviewColumn
+              kind="standards"
+              title="规范与领域指南"
+              entries={domainEntries}
+              renderEntry={renderEntry}
+              lead={
+                <OverviewEntry
+                  title={`${snapshot.pluginTitle}工作原则`}
+                  content={snapshot.philosophy}
+                  source={`${philosophySource} · Bootstrap 哲学`}
+                  selected={selection?.kind === "bootstrap"}
+                  onOpen={() => setSelection({ kind: "bootstrap" })}
+                />
+              }
+            />
+            <OverviewColumn kind="playbooks" title="Playbook 剧本" entries={playbookEntries}
+              renderEntry={renderEntry} empty="暂无启用的剧本，可前往「Playbook 剧本」新建" />
+            <OverviewColumn kind="personal" title="我的经验" entries={personalEntries}
+              renderEntry={renderEntry} empty={`还没有为${snapshot.pluginTitle}添加经验`}
+              onAdd={() => onJumpToPluginTab("personal")} />
+          </OverviewMethods>
+          <OverviewStep level={3} title="行为红线"
+            detail={instructions.length ? `共 ${instructions.length} 条，启动时读取` : "暂未声明独立行为红线"}
+            hint={instructions.slice(0, 3).join("\n")} selected={selection?.kind === "l3-instructions"}
+            onOpen={() => setSelection({ kind: "l3-instructions" })} />
+          <div className="db-map-stem" />
+          <OverviewStep level={4} title="工具回执" detail="按操作附加下一步提示"
+            selected={selection?.kind === "l4-action"} onOpen={() => setSelection({ kind: "l4-action" })} />
         </div>
       </div>
 
@@ -406,7 +141,7 @@ export const PluginArchitectureOverview: React.FC<PluginArchitectureOverviewProp
                 {selection.kind === "bootstrap" && `${snapshot.pluginTitle} · 独立哲学`}
                 {selection.kind === "entry" && selection.entry.title}
                 {selection.kind === "l3-instructions" && "行为红线清单"}
-                {selection.kind === "l4-action" && selection.title}
+                {selection.kind === "l4-action" && "工具回执"}
               </h3>
             </div>
             <button type="button" className="db-btn db-btn-ghost" onClick={() => setSelection(null)}>
@@ -415,6 +150,10 @@ export const PluginArchitectureOverview: React.FC<PluginArchitectureOverviewProp
           </div>
 
           <div className="db-v-drawer-body">
+            {selection.kind === "bootstrap" && <p className="db-v-drawer-note">{philosophySource} · {bootstrapTool}</p>}
+            {selection.kind === "entry" && (
+              <p className="db-v-drawer-note">{entrySource(selection.entry)} · {selection.entry.slug || selection.entry.id}</p>
+            )}
             {selection.kind === "bootstrap" && (
               <div className="db-v-drawer-section">
                 <div className="db-v-drawer-actions">
@@ -480,8 +219,8 @@ export const PluginArchitectureOverview: React.FC<PluginArchitectureOverviewProp
 
             {selection.kind === "l4-action" && (
               <div className="db-v-drawer-section">
-                <p><strong>{selection.subtitle}</strong></p>
-                <p>{selection.detail}</p>
+                <p><strong>工具完成操作时，可在结果中附加下一步提示。</strong></p>
+                <p>具体提示取决于插件和本次操作。预览指令不会调用工具。</p>
               </div>
             )}
           </div>

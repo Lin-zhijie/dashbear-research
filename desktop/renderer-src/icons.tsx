@@ -1,3 +1,4 @@
+import botUrl from "../assets/roles/king.png";
 import bearUrl from "../assets/dashbear.png";
 import React from "react";
 
@@ -182,11 +183,28 @@ export const ShieldFileIcon: React.FC<IconProps> = ({ size = 15, className }) =>
   </svg>
 );
 
-export const LibraryIcon: React.FC<IconProps> = ({ size = 15, className }) => (
-  <svg {...base(size, className)}>
-    <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />
-  </svg>
-);
+export function ModuleIcon({ name, size = 17 }: { name: string; size?: number }) {
+  switch (name) {
+    case "book":
+      return <svg {...base(size)}><path d="M3 4v16m4-16v16m4-13v13m3-16 4-1 4 16-4 1Z" /></svg>;
+    case "newspaper":
+      return <svg {...base(size)}>
+        <path d="M3 8v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V4H7v14a2 2 0 0 1-2 2M11 8h6m-6 8h6m-6-4h2m3 0h1" />
+      </svg>;
+    case "workflow":
+      return <svg {...base(size)}>
+        <rect x="2.7" y="3" width="7.5" height="7" rx="1.7" />
+        <rect x="13.8" y="14" width="7.5" height="7" rx="1.7" />
+        <path d="M6.5 10v4.5a3 3 0 0 0 3 3h4m-3-11H15a3 3 0 0 1 3 3v4" />
+      </svg>;
+    default:
+      return <BlocksIcon size={size} />;
+  }
+}
+
+export function BotIcon({ size = 21 }: IconProps) {
+  return <img alt="" src={botUrl} width={size} height={size} />;
+}
 
 export const OverviewIcon: React.FC<IconProps> = ({ size = 15, className }) => (
   <svg {...base(size, className)}>

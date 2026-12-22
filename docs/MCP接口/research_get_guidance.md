@@ -41,6 +41,7 @@ bootstrap 返回：
 - `entryIndex`：完整启用经验目录，动态生成；每项包含稳定 `id`、名称、摘要、`categoryId`、类别信息、`triggers`、`taskTypes`、`stages`、`artifactTypes`、前置条件及验收检查、内置标记 `builtin`，不含 `content`；
 - `categories`：类别说明，包含 `id`、`slug`、`title`、`description`、`useWhen`、`taskTypes` 等类别元数据，**不包含 `entries`**；
 - `registryVersion`；
+- `access.commands` 从主干命令表生成完整命令名，保留 `access.cli` 的业务映射和 `access.help` 入口。`access.hint` 提醒首次使用或换版后先查 `dashbear --help --json`，再按需查 `dashbear schema <命令> --json`。MCP 工具以当前连接的 `tools/list` 为准。插件能力在对应插件的启动指导中查阅。
 - `instructions`：输出、权限、安全和授权边界，不承载科研工作流程。
 
 bootstrap 不返回所有经验正文。它组合的是动态目录与通用哲学正文；其他条目按类别、单个或多个编号读取。

@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { TaskRequests, queueKey, remember } from "../task-requests.js";
+import { usePageEvents } from "./PageWorkspace.js";
 import {
   OutlineIcon,
   ChevronDownIcon,
@@ -522,6 +523,15 @@ export const TasksView: React.FC<Props> = ({
   const markdownText = docObj?.kind === "markdown" ? (docObj.content ?? "") : "";
   const runFolder = String(detail?.run?.relativeDirectory ?? "").replaceAll("\\", "/").replace(/\/+$/, "");
   const markdownPath = [runFolder, docObj?.relativePath ?? docPath].filter(Boolean).join("/");
+  const reportPage = usePageEvents()?.report;
+  const current = selectedListRun ?? (detail?.run?.id === selectedRunId ? detail.run : undefined);
+  const contextPath = detail?.run?.id === selectedRunId && detailTab !== "patches" ? markdownPath : undefined;
+  useLayoutEffect(() => {
+    reportPage?.(current && /^run_/.test(current.id) ? {
+      key: current.id, title: current.title, runId: current.id, path: contextPath,
+      detail: detailTab === "patches" ? "任务补丁" : docPath,
+    } : null);
+  }, [reportPage,current?.id,current?.title,contextPath,docPath,detailTab]);
   const prepared = useMemo(() => prepareMarkdown(markdownText, markdownPath, topic.workspaceRoot),
     [markdownText, markdownPath, topic.workspaceRoot]);
   const { toc } = prepared;
