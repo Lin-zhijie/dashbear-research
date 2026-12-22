@@ -79,6 +79,10 @@ AGENTS.md.dashbear-backup
 runs/
 literature/
 
+# 忽略独立课题，防止 git add 把它变成 gitlink。主仓仅跟踪其中的离线包。
+# 首次收录用 git update-index --add -- examples/seed-is-all-you-need/history.bundle
+/examples/seed-is-all-you-need/
+
 # 迁移探测残留：目标在会话工作区外，可恢复删除被本机策略拒绝，改为忽略。
 .migrate-probe.txt
 

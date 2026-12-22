@@ -8,6 +8,7 @@ import { readRunSettings, defaultRunSettings } from "./application/run-settings.
 import { setGovernanceDefaults } from "./application/governance-config.js";
 import { ArchiveService } from "./application/archive-service.js";
 import { AutoArchiveService } from "./application/auto-archive-service.js";
+import { registerBundledTopic } from "./application/bundled-topic.js";
 import { syncTopicAgentsBlocks } from "./application/agent-attachment-sync.js";
 import { ensureTopicAuthFile } from "./application/topic-auth-service.js";
 import { PatchService } from "./application/patch-service.js";
@@ -51,6 +52,9 @@ async function main(): Promise<void> {
   database.initialize();
   const topics = new TopicService(database);
   const topicRepository = new TopicRepository(database.connection);
+  await registerBundledTopic(topics, topicRepository).catch(error => {
+    console.error("跳过内置示例课题登记", error);
+  });
   const activeTopics = (database.connection.prepare("SELECT id FROM topics WHERE status = 'active'").all() as { id: string }[])
     .map(row => topicRepository.findById(row.id)!)
     .filter(Boolean);
