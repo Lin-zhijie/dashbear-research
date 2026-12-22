@@ -39,10 +39,10 @@ function Proposal({ state, busy, act, message, reference }: Props & { message: P
       <summary>建议{invite ? "邀请" : "私下问"} · {target.title}</summary>
       <div className="pc-meta">{route(target)}</div>
       {question && <p>{question}</p>}
-      <div className="pc-meta">{invite ? "下一句由对方接话，本次不发送问题。" : "仅发送上面的问题和页面引用 · " + reference}</div>
+      <div className="pc-meta">{invite ? "仅邀请加入本页讨论，接话人不变。" : "仅发送上面的问题和页面引用 · " + reference}</div>
       <button disabled={busy || (!invite && !question?.trim())}
         onClick={() => act({ action, messageId, targetId, ...(!invite && question ? { text: question } : {}) })}>
-        {invite ? "确认邀请接话" : "确认发送问题"}
+        {invite ? "确认邀请加入" : "确认发送问题"}
       </button>
     </details>
   );
@@ -123,7 +123,7 @@ export const Messages = React.memo(function Messages(props: Props) {
           earlier={!!state.hasEarlier}
           scope={m => ({ topicId, sessionId: m.sessionId })}
           active={m => !!m.turnId && members.get(m.sessionId)?.activeTurnId === m.turnId}
-          topicLinksOnly={m => !state.members.some(member => member.sessionId === m.sessionId && !member.residentPage)}
+          topicLinksOnly
           decorate={decorate}
         />
         {state.queued?.map(({sessionId:targetId,id:messageId,body,once}) => (

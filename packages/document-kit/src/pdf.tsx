@@ -57,8 +57,8 @@ function Page({ view, number, width, active }: { view: View; number: number; wid
   </div>;
 }
 
-export default function PdfView({ src, title, active = true, initialPage, onPageChange }: {
-  src: string; title: string; active?: boolean; initialPage?: number; onPageChange?: (page: number) => void;
+export default function PdfView({ src, title, active = true, initialPage, onPageChange, onPageError }: {
+  src: string; title: string; active?: boolean; initialPage?: number; onPageChange?: (page: number) => void; onPageError?: (message: string) => void;
 }) {
   const [view, setView] = useState<View>();
   const external = /^https?:/i.test(src) && new URL(src).origin !== location.origin;
@@ -119,15 +119,23 @@ export default function PdfView({ src, title, active = true, initialPage, onPage
     setPage(target);
     setInput(String(target));
   }
-  const restored = useRef(false);
-  React.useLayoutEffect(() => {
-    if (native || !view || !fit || restored.current) return;
-    restored.current = true;
-    if (initialPage && initialPage > 1) jump(initialPage);
-  }, [native, view, fit, initialPage]);
+  const [restored, setRestored] = useState(false);
+  const report = useRef(onPageError);
+  report.current = onPageError;
   useEffect(() => {
-    if (view && restored.current && !native) onPageChange?.(page);
-  }, [page, view, native, onPageChange]);
+    if (error) report.current?.("PDF 无法读取，请检查文件是否可用。");
+  }, [error]);
+  React.useLayoutEffect(() => {
+    if (native || !view || !fit || restored) return;
+    setRestored(true);
+    if (initialPage !== undefined && (!Number.isInteger(initialPage) || initialPage < 1 || initialPage > view.doc.numPages)) {
+      report.current?.("PDF 共 " + view.doc.numPages + " 页，无法定位到第 " + initialPage + " 页。");
+    }
+    if (initialPage && initialPage > 1) jump(initialPage);
+  }, [native, view, fit, initialPage, restored]);
+  useEffect(() => {
+    if (view && restored && !native) onPageChange?.(page);
+  }, [page, view, native, onPageChange, restored]);
   function changeZoom(value: number) {
     setZoom(Math.min(3, Math.max(.5, value)));
     requestAnimationFrame(() => { if (scroll.current) jump(page); });

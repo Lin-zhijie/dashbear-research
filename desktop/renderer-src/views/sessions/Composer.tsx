@@ -20,6 +20,9 @@ import type { Insert } from "./MessageActions.js";
 import { Aside, Queue, Mentions } from "./DraftTools.js";
 import { ServiceControls, modeLabel } from "./ServiceControls.js";
 import { FileChip } from "./Timeline.js";
+import { writingDraft } from "./draftHandoff.js";
+import type { PageContext } from "../../page-chat-types.js";
+import { materialReference } from "../page-chat/sidebar.js";
 
 const chat = window.dashbear.chat;
 type Menu = "mention" | "model" | "effort" | "slash" | "context" | "";
@@ -27,13 +30,14 @@ type Props = {
   snapshot: ChatSnapshot;
   insertion?: Insert;
   offline: boolean;
+  material?: PageContext;
   branch: (id: string, slash: boolean) => void;
   path: string;
   fail: (e: unknown) => void;
   select: (id: string) => Promise<void>;
   create: (s: Partial<ChatSelection>) => Promise<void>;
 };
-export function Composer({ snapshot, path, fail, select, create, insertion, branch, offline }: Props) {
+export function Composer({ snapshot, path, fail, select, create, insertion, branch, offline, material }: Props) {
   const s = snapshot.session,
     scope = scopeOf(s),
     idle = !offline && s.status === "idle";
@@ -178,18 +182,21 @@ export function Composer({ snapshot, path, fail, select, create, insertion, bran
     }
   }
   // 输入时合并写入，切走和发送前立即提交。宿主返回的旧草稿不得覆盖正在输入的内容。
-  function save() {
+  async function save() {
     window.clearTimeout(timer.current);
     timer.current = undefined;
     const current = latest.current;
-    return chat.saveDraft({
-      ...scope,
-      quote: current.quote,
-      notes: current.notes,
-      clientOperationId: current.clientOperationId,
-      text: current.text,
-      attachmentIds: current.files.map((f) => f.id),
-    });
+    const done = writingDraft(scope);
+    try {
+      await chat.saveDraft({
+        ...scope,
+        quote: current.quote,
+        notes: current.notes,
+        clientOperationId: current.clientOperationId,
+        text: current.text,
+        attachmentIds: current.files.map((f) => f.id),
+      });
+    } finally { done(); }
   }
   // 编辑和撤销只改当前会话的草稿。先保存新版本，成功后才回收旧标记副本。
   function changeNote(index: number, next?: ChatNote) {
@@ -211,6 +218,20 @@ export function Composer({ snapshot, path, fail, select, create, insertion, bran
     setFiles(attachments);
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => void save().catch(fail), 250);
+  }
+  async function referenceMaterial() {
+    if (!material || busy || failed) return;
+    lock(true);
+    try {
+      if (material.path) await window.dashbear.validateLinkFile(scope.topicId, material.path);
+      if (!alive.current) return;
+      update([latest.current.text, materialReference(material)].filter(Boolean).join("\n"));
+      input.current?.focus();
+    } catch {
+      if (alive.current) fail("材料已失效或无法读取，请重新选择。");
+    } finally {
+      lock(false);
+    }
   }
   const cursorKey = "chat.cursor." + scope.sessionId;
   useLayoutEffect(() => {
@@ -274,6 +295,7 @@ export function Composer({ snapshot, path, fail, select, create, insertion, bran
       return fail("最多 8 个非空附件，每个不超过 16 MiB");
     lock(true);
     display("");
+    const done = writingDraft(scope);
     try {
       for (const f of incoming) {
         const file = await chat.uploadAttachment({
@@ -282,15 +304,17 @@ export function Composer({ snapshot, path, fail, select, create, insertion, bran
           mime: f.type,
           bytes: new Uint8Array(await f.arrayBuffer()),
         });
-        if (!alive.current) {
-          await chat.removeAttachment({ ...scope, id: file.id });
-          break;
+        const next = [...latest.current.files, file];
+        if (alive.current) update(latest.current.text, next);
+        else {
+          latest.current.files = next;
+          await save();
         }
-        update(latest.current.text, [...latest.current.files, file]);
       }
     } catch (e) {
       fail(e);
     } finally {
+      done();
       lock(false);
     }
   }
@@ -420,6 +444,7 @@ export function Composer({ snapshot, path, fail, select, create, insertion, bran
     }
     lock(true);
     const clientOperationId = crypto.randomUUID();
+    const done = writingDraft(scope);
     try {
       if (fromDraft) await save();
       const data = {
@@ -450,6 +475,7 @@ export function Composer({ snapshot, path, fail, select, create, insertion, bran
       fail(e);
       return false;
     } finally {
+      done();
       lock(false);
     }
   }
@@ -543,6 +569,7 @@ export function Composer({ snapshot, path, fail, select, create, insertion, bran
     const clientOperationId = failed || crypto.randomUUID();
     let accepted = false;
     if (approved) reading.shelf.start();
+    const done = writingDraft(scope);
     try {
       latest.current.clientOperationId = clientOperationId;
       latest.current.text = value;
@@ -590,6 +617,7 @@ export function Composer({ snapshot, path, fail, select, create, insertion, bran
       recover(clientOperationId);
       warn(String(e));
     } finally {
+      done();
       if (approved) reading.shelf.finish(accepted ? approved : []);
       lock(false);
       input.current?.focus();
@@ -691,6 +719,11 @@ export function Composer({ snapshot, path, fail, select, create, insertion, bran
           open={openAside}
         />
       )}
+      {material && <div className="db-right-recipient">
+        <span title={s.title}>给 {s.title} · {s.role === "home" ? "主聊天" : "子会话"}</span>
+        {material.key !== "@page" && <button disabled={busy || !!failed} title={materialReference(material)}
+          onClick={() => void referenceMaterial()}>引用当前材料</button>}
+      </div>}
       {main && <Batch state={reading} />}
       {review && main && (
         <ReviewReading

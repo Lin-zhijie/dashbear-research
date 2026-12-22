@@ -57,6 +57,8 @@ export interface PluginReloadResult {
 }
 
 interface LoadedPluginEntry {
+  ui?: PluginManifest["ui"];
+  workspaceDir?: string;
   cli?: NonNullable<PluginManifest["cli"]>;
   pluginDir: string;
   entryPath: string;
@@ -177,6 +179,8 @@ export class PluginHost {
           manifestSignature,
           manifestPath: descriptor.manifestPath,
           layer1: descriptor.manifest.layer1,
+          ui: descriptor.manifest.ui,
+          workspaceDir: descriptor.manifest.workspaceDir,
           expert: descriptor.manifest.expert,
           entryMtime: statSync(descriptor.entryPath).mtimeMs,
           ...(descriptor.manifest.cli ? { cli: descriptor.manifest.cli } : {}),
@@ -252,10 +256,16 @@ export class PluginHost {
   enabledManifests(): readonly PluginManifest[] {
     return this.entries.filter(({ plugin }) => this.enabledSet.has(plugin.manifest.id))
       // 对已装配实例采用装载时校验过的注册清单，不能把磁盘待重启版本混入当前快照。
-      .map(({ plugin, layer1, cli, expert }) => ({
-        ...plugin.manifest, layer1: layer1 ?? plugin.manifest.layer1, ...(cli ? { cli } : {}),
-        ...(expert ? { expert } : {}),
-      }));
+      .map(({ plugin, layer1, cli, expert, ui, workspaceDir }) => {
+        const manifest = { ...plugin.manifest, layer1: layer1 ?? plugin.manifest.layer1, ...(cli ? { cli } : {}),
+          ...(expert ? { expert } : {}) };
+        if (workspaceDir) {
+          manifest.workspaceDir = workspaceDir;
+          if (ui) manifest.ui = ui;
+          else delete manifest.ui;
+        }
+        return manifest;
+      });
   }
 
   createEmbeddedContext(): PluginRuntimeContext {

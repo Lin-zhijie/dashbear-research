@@ -78,12 +78,19 @@ async function fixture(ipcMain, plugins) {
     "list-run-files": [{ title: report.relativePath, relativePath: report.relativePath, directory: false }],
     "read-run-document": report, "set-titlebar-theme": true,
   })) ipcMain.handle("manager:" + op, () => data);
+  ipcMain.handle("manager:validate-link-file", async (_event,topicId,relative) => {
+    if (topicId!==id || !(await fs.stat(path.join(workspaceRoot,relative))).isFile()) throw Error("文件不存在");
+  });
+  ipcMain.handle("manager:open-external-url",(_event,url)=>{
+    if (url !== "https://example.org/test") throw Error("不应打开该地址");
+    return {ok:true};
+  });
   ipcMain.handle("desk:request", () => []);
   return topic;
 }
 
 // 在本次构建的测试窗口内运行。所有等待均基于可见控件或真实聊天回执。
-async function exercise(step, topicId) {
+async function exercise(step, topicId, pluginId) {
   const find = selector => [...document.querySelectorAll(selector)].find(el => el.getClientRects().length);
   async function wait(selector, accept = () => true) {
     for (let n = 0; n < 125; n++) {
@@ -98,8 +105,9 @@ async function exercise(step, topicId) {
   const check = (ok, reason) => { if (!ok) throw Error(step + " " + reason); };
   const nav = page => click('[data-nav-module="' + page + '"]:enabled');
   const open = async label => {
-    if (!find(".page-chat.is-open")) await click(".pc-launch");
-    await wait('.page-chat.is-open[aria-label="' + label + '"] textarea');
+    await wait('[data-testid=right-sidebar-toggle]');
+    if (!find(".db-right")) await click("[data-testid=right-sidebar-toggle]");
+    await wait('.page-chat[aria-label="' + label + '"] textarea');
   };
   const send = async text => {
     const input = await wait(".pc-compose textarea");
@@ -127,10 +135,13 @@ async function exercise(step, topicId) {
   if (step === "tasks") {
     await click("[data-open-topic]");
     await nav("tasks");
+    await wait('.db-right-bar button:nth-child(2)', el=>el.innerText==="文件与大纲");
+    await click('.db-right-bar button:nth-child(2)');
     await wait('[data-testid="run-files-tree"]');
+    await wait('[data-testid="run-doc-outline"] .db-toc-link');
+    await click('.db-right-bar button:first-child');
     await open("问这项任务");
     check((await sessions()).length === 1, "浏览时不应创建接待会话");
-    await click(".pc-pin");
     await send("核对任务 · 代号甲");
     const rows = await sessions();
     check(rows.length === 2 && rows.some(s => s.residentPage === "tasks"), "未复用任务助手");
@@ -186,6 +197,140 @@ async function exercise(step, topicId) {
     await click(".bc-feed .ct-work > button[aria-expanded=true]");
     await wait(".bc-feed .ct-work > button[aria-expanded=false]");
     await folded(".bc-feed", mainWords);
+    return true;
+  }
+  const fileLink = '.bc-feed a[data-rel-href="README.md"]';
+  const temporary = 'button[aria-label="关闭临时会话视图"]';
+  const composer = '.bc textarea[aria-label="发送消息"]';
+  const setDraft = async text=>{
+    const el = await wait(composer,el=>!el.disabled);
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(el, text);
+    el.dispatchEvent(new Event("input", {bubbles:true}));
+    await wait(composer,el=>el.value===text);
+  };
+  if (step==="sidebar-width") {
+    await wait(".bc[data-sidebar] .bc-send");
+    const panel=find(".db-right");
+    const results=[];
+    for(const width of [310,320,360,370,388,410]){
+      panel.style.width=width+"px";
+      const tools=find(".bc-tools"), send=find(".bc-send").getBoundingClientRect(), plus=find(".bc-tools .bc-plus").getBoundingClientRect();
+      results.push({width,height:tools.offsetHeight,overflow:tools.scrollWidth-tools.clientWidth,sendInset:Math.round(panel.getBoundingClientRect().right-send.right)});
+      check(Math.abs(plus.y-send.y)<5 && tools.scrollWidth<=tools.clientWidth+1 && panel.getBoundingClientRect().right-send.right<32,JSON.stringify(results));
+    }
+    panel.style.width="388px";
+    return results;
+  }
+  if (step==="archive-pin"){
+    const child = (await sessions()).find(s=>s.title==="方法复核");
+    check(!!child,"子会话缺失");
+    await window.dashbear.chat.archiveSession({topicId,sessionId:child.sessionId});
+    localStorage.setItem("dashbear.rightSidebar.pinned."+topicId,child.sessionId);
+    await nav("files");
+    await wait(".db-right .bc-center[role=alert]", el=>el.innerText.includes("已归档"));
+    check(!find(composer),"归档后不得显示输入框");
+    await click(".db-right .bc-center button");
+    await wait(".pc-compose textarea");
+    check(!find(".db-right-tabs") && !localStorage.getItem("dashbear.rightSidebar.pinned."+topicId),"解除失效固定失败");
+    return true;
+  }
+  if (step==="switches") {
+    const start=performance.now();
+    for (let n=0; n<10; n++) {
+      await click(".db-right-tabs button:first-child");
+      await wait(".pc-compose textarea");
+      check(!find(composer),"切到本页后原会话仍可输入");
+      await click(".db-right-tabs button:nth-child(2)");
+      await wait(composer,el=>el.value==="原会话草稿");
+      check(!find(".pc-compose textarea") && document.querySelectorAll(composer).length===1,"切换后输入目标不唯一");
+    }
+    return Math.round(performance.now()-start);
+  }
+  if (step === "temporary") {
+    await nav("files");
+    await wait(".pc-compose");
+    check(!find(temporary),"单纯从会话切换模块，不应把来源带到文件页");
+    await click(".bc-home");
+    await wait(fileLink);
+    await setDraft("原会话草稿");
+    await click(fileLink);
+    await wait(temporary);
+    await wait('.bc[data-sidebar] .bc-feed .ct-work');
+    await wait(composer,el=>el.value==="原会话草稿");
+    check(document.querySelectorAll(composer).length===1,"出现重复投递入口");
+    await click('.bc-feed a[data-external-href]');
+    await wait(temporary);
+    await click(".db-right-tabs button:first-child");
+    await wait(".pc-compose");
+    check(!find(".pc-compose textarea").value,"页面讨论不应继承原会话草稿");
+    await click(".db-right-tabs button:nth-child(2)");
+    await wait(composer,el=>el.value==="原会话草稿");
+    return true;
+  }
+  if(step==="back") {
+    await click('[data-testid="nav-history-back"]');
+    await wait(".bc:not([data-sidebar]) .bc-feed");
+    await wait(composer,el=>el.value==="原会话草稿");
+    await click('[data-testid="nav-history-forward"]');
+    await wait(".pc-compose");
+    check(!find(temporary),"前进不应复活临时签");
+    await click(".bc-home");
+    await click(fileLink);
+    await wait(temporary);
+    await click(".db-right-caption button:last-child");
+    await wait(".bc:not([data-sidebar]) .bc-feed");
+    await wait(composer,el=>el.value==="原会话草稿");
+    const run=(await window.dashbear.listRuns({topicId})).items[0].run;
+    const sessionId=(await window.dashbear.chat.listBotSessions(topicId)).bot.homeChatId;
+    const messageId=find(fileLink).closest("[data-history]").dataset.history;
+    window.dispatchEvent(new CustomEvent("dashbear:open-link",{detail:{
+      topicId,sessionId,messageId,href:"dashbear://run/"+run.id
+    }}));
+    await wait("[data-testid=run-file-reader]");
+    await wait(temporary);
+    await click(".db-right-bar button:nth-child(2)");
+    await wait("[data-testid=run-doc-outline]");
+    await click(".db-right-bar button:first-child");
+    await wait(temporary);
+    await click('[aria-label="固定此会话"]');
+    await wait('[aria-label="取消固定"]');
+    await nav("files");
+    await wait('[aria-label="取消固定"]');
+    check(!find(temporary),"固定后留下临时签");
+    return true;
+  }
+  if (step==="pin") {
+    const ready = await wait("[data-nav-module=files]:enabled, [data-open-topic]");
+    if (ready.hasAttribute("data-open-topic")) ready.click();
+    await nav("files");
+    await wait('[aria-label="取消固定"]');
+    await wait(composer,el=>el.value==="原会话草稿");
+    const child = await window.dashbear.chat.createSession({topicId,title:"方法复核"});
+    const href = ({diagram:"dashbear://plugin/diagram/diagram/fig1",news:"dashbear://plugin/news/task/science",
+      literature:"literature/papers/演示组/sample/report-ai.md"})[pluginId] || "README.md";
+    await window.dashbear.chat.sendMessage({topicId,sessionId:child.sessionId,clientOperationId:crypto.randomUUID(),
+      text:"[样本]("+href+") 代号甲"});
+    window.dispatchEvent(new CustomEvent("dashbear:open-link",{detail:{
+      topicId,href:"dashbear://session/"+child.sessionId
+    }}));
+    await wait(".bc:not([data-sidebar]) .bc-feed");
+    await click(".bc-feed a[data-rel-href]");
+    await wait(temporary);
+    await wait(".db-right-caption",el=>el.innerText.includes("方法复核"));
+    await wait(".db-right-notice",el=>el.innerText.includes("已固定"));
+    if(pluginId) await wait('[data-testid="plugin-iframe-'+pluginId+'"]');
+    check(find(composer).value!=="原会话草稿","借用固定签时串入草稿");
+    return true;
+  }
+  if(step==="unpin") {
+    await click(temporary);
+    await wait('[aria-label="取消固定"]');
+    await wait(composer,el=>el.value==="原会话草稿");
+    await click('[aria-label="取消固定"]');
+    await wait(temporary);
+    await nav("tasks");
+    await open("问这项任务");
+    check(!find(temporary) && !find(".db-right-tabs"),"解除固定后离页应自动退出");
     return true;
   }
   if (step === "locate") {
@@ -341,17 +486,17 @@ async function exercise(step, topicId) {
     await open("问这项任务");
     await wait(".pc-log", el => el.innerText.includes("核对任务") && el.innerText.includes("已记录"));
     check(!find(".pc-log").innerText.includes("核对文件"), "文件回复不应串到任务页");
-    await click('[aria-label="收起对话"]');
-    await wait(".pc-launch");
+    await click('[aria-label="收起右侧栏"]');
+    await wait('[data-testid=right-sidebar-toggle][aria-expanded=false]');
     return;
   }
   if (step === "reload") {
     const ready = await wait("[data-nav-module=tasks]:enabled, [data-open-topic]");
     if (ready.hasAttribute("data-open-topic")) ready.click();
     await nav("tasks");
-    await wait('[data-testid="run-files-tree"]');
+    await wait('[data-testid="run-file-reader"]');
     await open("问这项任务");
-    await click(".pc-last");
+    if (find(".pc-last")) await click(".pc-last");
     await wait(".pc-log", el => el.innerText.includes("核对任务") && el.innerText.includes("已记录"));
     await wait(".pc-log .ct-work > button", el => el.title.includes("7 次调用"));
     check((await sessions()).length === 2 && !find(".bc-row[data-role=subchat]"), "重新进入后常驻身份重复出现");
@@ -361,7 +506,6 @@ async function exercise(step, topicId) {
     await nav("plugin:diagram");
     await wait('[data-testid="plugin-iframe-diagram"]');
     await open("问绘图专家");
-    await click(".pc-pin");
     return;
   }
   if (step === "diagram") {
@@ -374,12 +518,11 @@ async function exercise(step, topicId) {
   }
   if (step === "literature") {
     // 从页面回复中的相对文件链接打开材料。没有可转移的普通会话时由文献台接待。
-    window.dispatchEvent(new CustomEvent("dashbear:chat-file",{detail:{
-      topicId,path:"literature/papers/演示组/sample/report-ai.md",
+    window.dispatchEvent(new CustomEvent("dashbear:open-link",{detail:{
+      topicId,href:"literature/papers/演示组/sample/report-ai.md",
     }}));
     await wait('[data-testid="plugin-iframe-literature"]');
     await open("问文献专家");
-    await click(".pc-pin");
     await wait(".pc-compose", el => el.innerText.includes("样本筛选方法"));
     await send("核对这篇文献 · 代号甲");
     await folded(".pc-log", expertWords);
@@ -395,7 +538,6 @@ async function exercise(step, topicId) {
     await nav("plugin:news");
     await wait('[data-testid="plugin-iframe-news"]');
     await open("问新闻专家");
-    await click(".pc-pin");
     await wait(".pc-compose", el => el.innerText.includes("科研晨报"));
     await send("核对这份晨报 · 代号甲");
     const rows = await sessions();
@@ -407,20 +549,22 @@ async function exercise(step, topicId) {
     input.dispatchEvent(new Event("input", { bubbles: true }));
     await click(".pc-actions button:nth-child(2)");
     await click(".pc-menu .pc-person:last-child button");
+    await wait(".pc-members button:nth-child(2)[aria-pressed=false]");
+    check(find(".pc-compose textarea").value==="原接待人的未发草稿","邀请不应切换接话人");
+    await click(".pc-members button:nth-child(2)");
     await wait(".pc-members button:nth-child(2)[aria-pressed=true]");
     check(find(".pc-compose textarea").value === "", "切换接话人带出了旧草稿");
     await click(".pc-members button:first-child");
     await wait(".pc-compose textarea", el=>el.value==="原接待人的未发草稿");
     check(find(".pc-log").innerText.includes("核对任务"), "切回后原讨论丢失");
   }
-  const panel = await wait(".page-chat.is-open", el => step !== "narrow" ||
-    innerWidth <= 960 && getComputedStyle(el).position === "absolute");
+  const panel = await wait(".db-right", el => step !== "narrow" || innerWidth <= 960 && el.clientWidth>500);
   const box = panel.getBoundingClientRect();
   const input = find(".pc-compose textarea").getBoundingClientRect();
   check(box.left >= -1 && box.top >= -1 && box.right <= innerWidth + 1 && box.bottom <= innerHeight + 1,
     "面板越界 " + JSON.stringify(box));
   check(input.width > 150 && input.bottom <= box.bottom && input.top >= box.top, "输入框被遮挡");
-  if (step === "narrow") check(!find(".pc-pin") && getComputedStyle(panel).position === "absolute", "窄屏未改用底部面板");
+  if (step === "narrow") check(!find(".pc-pin") && !find(".pc-launch") && box.width>500,"窄屏未切换为单区阅读");
   if (step === "tasks") check(getComputedStyle(panel).position === "relative", "宽屏未固定到右侧");
   return [innerWidth, innerHeight, Math.round(box.width), Math.round(box.height)];
 }
@@ -440,11 +584,16 @@ async function desktop() {
     ...(process.platform === "win32" ? { titleBarStyle: "hidden",
       titleBarOverlay: { color: "#ffffff", symbolColor: "#18181b", height: 44 } } : {}),
     webPreferences: { preload: path.join(root, "desktop/preload.cjs"), backgroundThrottling: false } });
-  const stop = require("../desktop/lib/chat/ipc.cjs").registerChat({ app, ipcMain }, () => win.isDestroyed() ? null : win, async () => topic,
+  let reads=0;
+  const observed = {handle: (channel,handle)=>ipcMain.handle(channel,(e,op,...args)=>{
+    if (op==="getSnapshot") reads++;
+    return handle(e,op,...args);
+  })};
+  const stop = require("../desktop/lib/chat/ipc.cjs").registerChat({ app, ipcMain:observed }, () => win.isDestroyed() ? null : win, async () => topic,
     { sources: async () => plugins });
   const run = async step => {
     const result = await win.webContents.executeJavaScript("(" + exercise.toString() + ")(" +
-      JSON.stringify(step) + "," + JSON.stringify(topic.id) + ")").catch(async error=>{
+      JSON.stringify(step) + "," + JSON.stringify(topic.id) + "," + JSON.stringify(plugin?.descriptor.manifest.id) + ")").catch(async error=>{
         for (const frame of win.webContents.mainFrame.frames) if (frame.url.startsWith("dashbear-plugin-ui:"))
           console.error(await frame.executeJavaScript("document.body.innerText.slice(0,700)"));
         throw error;
@@ -498,11 +647,22 @@ async function desktop() {
     const commands = await run("commands");
     const collapsed = await run("collapsed");
     const locate = await run("locate");
+    await run("temporary");
+    const widths=await run("sidebar-width");
+    const before=reads;
+    const switchMs=await run("switches");
+    const snapshots=reads-before;
+    if (snapshots>10) throw Error("十次返回会话发生重复订阅 "+snapshots);
+    await run("back");
+    await win.loadFile(path.join(user, "../ui/index.html"));
+    await run("pin");
+    await run("unpin");
+    await run("archive-pin");
     if (win.isVisible()) throw Error("测试窗口不应可见");
     const log = await fs.readFile(path.join(user, "fixture-sends.log"), "utf8");
-    if (log.trim() !== "subchat\nhome"+(plugin?"\nsubchat":"")) throw Error("页面投递目标或调用次数异常");
-    console.log(JSON.stringify({ tasks, narrow, files, group, main, receipt, commands, collapsed, locate, restored: true, resumedAfterReload: true,
-      pluginId, taskInstructions, contexts, sends: plugin ? 3 : 2 }));
+    if (log.trim() !== "subchat\nhome"+(plugin?"\nsubchat":"")+"\nsubchat") throw Error("页面投递目标或调用次数异常");
+    console.log(JSON.stringify({ tasks, narrow, files, group, main, widths, switches:20,switchMs,snapshots,archivePin:true, receipt, commands, collapsed, locate, restored: true, resumedAfterReload: true,
+      pluginId, taskInstructions, contexts, sends: plugin ? 4 : 3, temporary:true, back:true, pinnedAcrossReload:true, child:true, unpin:true }));
   } finally {
     // 先停止夹具窗口的轮询，再关闭 IPC，避免卸载期间迟到的已读请求。
     win.destroy();

@@ -11,12 +11,11 @@ export function entryLabel(page: string, label?: string) {
 }
 
 // 草稿只属于当前对象和对话。用户可在输入后重新选择本次引用。
-export function scopeKey({ topicId, pageId, context, originSessionId }: PageChatProps) {
-  return JSON.stringify([topicId, pageId, context.key, context.runId, originSessionId]);
+export function scopeKey({ topicId, pageId, context }: PageChatProps) {
+  return JSON.stringify([topicId, pageId, context.key, context.runId]);
 }
 
 export function draftKey(props: PageChatProps, state: PageState, consult?: string) {
-  // 来路只用于定位讨论。次日独立打开同一讨论，也应能找回原收件人的文字。
   const { topicId, pageId, context } = props;
   return JSON.stringify(["dashbear.page-draft", topicId, pageId, context.key, context.runId,
     state.discussionId, state.activeId, consult]);
@@ -46,7 +45,7 @@ export class Drafts {
     } catch { this.unsaved = true; }
   }
   sent(key: string, text: string) {
-    this.buffer.delete(key);
+    if (this.buffer.get(key) === text) this.buffer.delete(key);
     try {
       // 另一窗口可能已另写了下一条消息。
       if (localStorage.getItem(key) === text) localStorage.removeItem(key);
@@ -57,15 +56,14 @@ export class Drafts {
 export type Change = Pick<PageAction, "action" | "targetId" | "messageId" | "text" | "discussionId">;
 
 export function actionInput(
-  props: PageChatProps, state: PageState | undefined, change: Change, operationId?: string, local = false,
+  props: PageChatProps, state: PageState | undefined, change: Change, operationId?: string,
 ): PageAction {
-  const { topicId, pageId, originSessionId } = props;
+  const { topicId, pageId } = props;
   const { selection, detail, ...reference } = props.context;
   const context = change.action === "dispatch" || change.action === "invite" ||
     (change.action === "consult" && change.messageId) ? reference : props.context;
   return {
     topicId, pageId, context,
-    ...(originSessionId && !local ? { originSessionId } : {}),
     ...(state?.discussionId ? { discussionId: state.discussionId } : {}),
     ...(state ? { version: state.version } : {}),
     ...(state?.activeId && (change.action === "send" || change.action === "queue") ? { targetId: state.activeId } : {}),

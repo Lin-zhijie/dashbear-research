@@ -565,6 +565,7 @@ export function Timeline({
             : "";
     return (
       <MessageActions
+        scope={scope}
         key={m.id}
         m={m}
         latest={m.id === latest?.id}

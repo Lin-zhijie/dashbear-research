@@ -1,13 +1,17 @@
-import React, { createContext, lazy, Suspense, useContext, useEffect, useMemo, useRef, useState } from "react";
+import React, { createContext, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { watchDocumentSelection, type DocumentSelection } from "@dashbear/document-kit";
 import type { PageContext } from "../page-chat-types.js";
 import type { TopicRecord } from "../types.js";
 
-const PageChat = lazy(async () => ({default:(await import("./page-chat/PageChat.js")).PageChat}));
+import { RightSidebar } from "./page-chat/RightSidebar.js";
+export { RightSidebarToggle } from "./page-chat/RightSidebar.js";
 type PageEvents = {
   report: (context: PageContext | null) => void;
   result: number;
-  link?: { path: string; seq: number };
+  link?: { seq: number; path?: string; key?: string; kind?: string; page?: number; anchor?: string };
+  onLocated?: (seq: number, key?: string, error?: string) => void;
+  toolHost: HTMLDivElement | null;
+  setToolLabel: (label: string) => void;
 };
 const Page = createContext<PageEvents | null>(null);
 export const usePageEvents = () => useContext(Page);
@@ -37,18 +41,38 @@ type Props = {
   title:string;
   origin?:string;
   link?:PageEvents["link"];
-  openSession:(id:string)=>void;
+  openSession:(id:string, messageId?:string)=>void;
+  visitSeq?:number;
+  originKey?:string;
+  originMessageId?:string;
+  onDismissOrigin?:()=>void;
+  onLocated?:PageEvents["onLocated"];
   children:React.ReactNode;
 };
 
-export function PageWorkspace({topic,pageId,visible,enabled=true,label,title,origin,link,openSession,children}:Props) {
+export function PageWorkspace({topic,pageId,visible,enabled=true,label,title,origin,link,openSession,children,
+  visitSeq,originKey,originMessageId,onDismissOrigin,onLocated}:Props) {
   const [object,report] = useState<PageContext | null>(null);
   const [selection,select] = useState<string>();
+  const [toolHost,setToolHost] = useState<HTMLDivElement | null>(null);
+  const [toolLabel,setToolLabel] = useState("");
+  const confirmed = useRef<{seq?:number; key:string; origin:string} | null>(null);
+  const key = object?.key ?? "@page";
+  const matches = visible && enabled && !!origin && !!object && originKey === key;
+  useLayoutEffect(()=>{
+    const last = confirmed.current;
+    if (last && last.origin === origin && last.seq === visitSeq && last.key !== key) {
+      confirmed.current = null;
+      onDismissOrigin?.();
+    } else if (matches && origin) {
+      confirmed.current = {seq:visitSeq, key, origin};
+    } else confirmed.current = null;
+  },[key,origin,visitSeq,matches,onDismissOrigin]);
   const [result,refresh] = useState(0);
-  const events = useMemo(()=>({report,result,link}),[result,link]);
+  const events = useMemo(()=>({report,result,link,onLocated,toolHost,setToolLabel}),[result,link,onLocated,toolHost]);
   const surface = useRef<HTMLDivElement>(null);
   const plugin = pageId.startsWith("plugin:");
-  useEffect(()=>{
+  useLayoutEffect(()=>{
     select(undefined);
     if (!visible || !enabled) return;
     const offer = (s:DocumentSelection | null) => {
@@ -84,13 +108,14 @@ export function PageWorkspace({topic,pageId,visible,enabled=true,label,title,ori
       <Page.Provider value={events}>
         <div className="db-topic-slot" ref={surface}>{children}</div>
       </Page.Provider>
-      {enabled && <Suspense fallback={null}>
-        <PageChat topicId={topic.id} workspaceRoot={topic.workspaceRoot} pageId={pageId}
+      {visible && enabled && <RightSidebar key={pageId} toolLabel={toolLabel} setToolHost={setToolHost}
+          origin={matches ? origin : undefined} originMessageId={originMessageId}
+          visitSeq={visitSeq} locating={!!link} dismiss={onDismissOrigin}
+          topicId={topic.id} workspaceRoot={topic.workspaceRoot} pageId={pageId}
           topicTitle={topic.title} roleId={plugin ? pageId.slice(7) : pageId==="tasks" ? "general" : "core"}
-          label={label} visible={visible} originSessionId={origin}
+          label={label} visible={visible}
           context={selection ? {...material,selection} : material}
-          onOpenSession={openSession} onResult={()=>refresh(n=>n+1)} />
-      </Suspense>}
+          onOpenSession={openSession} onResult={()=>refresh(n=>n+1)} />}
     </div>
   );
 }

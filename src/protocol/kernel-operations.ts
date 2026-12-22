@@ -44,6 +44,7 @@ export function registerOperations(registry: CoreRegistry, options: KernelOperat
   registerTopicTools(registry, {
     caller: options.caller,
     service: options.topicService,
+    linkManifests: () => options.pluginHost?.enabledManifests() ?? [],
     traceSink: options.traceSink,
     ...(options.onTopicCreated ? { onTopicCreated: options.onTopicCreated } : {}),
   });

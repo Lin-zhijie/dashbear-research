@@ -1,0 +1,79 @@
+import { describe, expect, it, vi } from "vitest";
+import { clickedMarkdownHref, markdownHref, renderMarkdown } from "@dashbear/document-kit/markdown";
+import { formatLink, parseLink, type LinkTarget } from "../desktop/renderer-src/links.js";
+import type { PluginDescriptor } from "../desktop/renderer-src/types.js";
+
+const plugin: PluginDescriptor = {
+  manifest: {
+    id: "atlas", workspaceDir: "maps", displayName: "地图", standaloneName: "地图", description: "", version: "1",
+    uiIcon: "map", standaloneCommand: "", layer1: { title: "", coverage: "", assetLocation: "", bootstrapTool: "", tools: [] },
+    ui: { mode: "iframe", entryHtml: "index.html", distDir: "dist",
+      links: [{ kind: "map", label: "图", extensions: [".svg"] }] },
+  },
+  runtime: [], enabled: true,
+};
+const request = { topicId: "source", sessionId: "current", messageId: "latest", workspaceRoot: "D:/work" };
+function parse(href: string, plugins: PluginDescriptor[] = [plugin]) {
+  return parseLink({ ...request, href }, plugins);
+}
+
+describe("工作台链接", () => {
+  it("按一次编码往返，来源、标题与发送权限不参与定位", () => {
+    const targets: LinkTarget[] = [
+      { type: "plugin", pluginId: "atlas", kind: "map", available: true, topicId: "next", key: "a(甲)/%2F#?", path: "maps/a b.svg", page: 4, anchor: "图层" },
+      { type: "run", topicId: "next", runId: "run_123", path: "docs/原文 #1.md", anchor: "L12" },
+      { type: "session", topicId: "next", sessionId: "chat-1", messageId: "message-1" },
+      { type: "file", topicId: "next", path: "maps/a# ?%.svg", anchor: "段落" },
+      { type: "web", topicId: "source", url: "https://EXAMPLE.com/a?q=%2F&x=1#intro" },
+    ];
+    for (const target of targets) {
+      const href = formatLink(target);
+      expect(parse(href)).toEqual(target);
+      expect(renderMarkdown("[目标](" + href + ")")).toContain(href.replaceAll("&", "&amp;"));
+    }
+  });
+
+  it("新插件无须注册专家，冲突、停用、旧版本和卸载按当前目录处理", () => {
+    const href = "dashbear://plugin/atlas/map/abc?path=maps%2Fa.svg";
+    const path = "maps/A.SVG";
+    expect(parse(path)).toEqual({ type: "plugin", topicId: "source", pluginId: "atlas", kind: "map", path, available: true });
+    expect(parse("dashbear://file/maps/A.SVG").type).toBe("file");
+    expect(parse("maps-other/A.SVG").type).toBe("file");
+    expect(parse(path, [plugin, { ...plugin, manifest: { ...plugin.manifest, id: "second" } }]).type).toBe("file");
+    for (const plugins of [[], [{ ...plugin, enabled: false }], [{ ...plugin, loadError: "missing" }],
+      [{ ...plugin, manifest: { ...plugin.manifest, ui: { ...plugin.manifest.ui!, links: [] } } }]]) {
+      expect(parse(path, plugins).type).toBe("file");
+      expect(parse(href, plugins)).toMatchObject({ type: "plugin", key: "abc", available: false, path: "maps/a.svg" });
+    }
+  });
+
+  it("相对路径按引用文档解析，保留片段和盘符内文件", () => {
+    const docPath = "runs/甲/docs/b.md";
+    expect(parseLink({ ...request, docPath, href: "../a.md#%E5%9B%BE" }, [])).toMatchObject({ path: "runs/甲/a.md", anchor: "图" });
+    expect(parseLink({ ...request, docPath, href: "#L3" }, [])).toMatchObject({ path: docPath, anchor: "L3" });
+    expect(parse("file:///D:/work/a%23b.md")).toMatchObject({ type: "file", path: "a#b.md" });
+  });
+
+  it.each([
+    "javascript:alert(1)", "data:text/html,x", "mailto:person", "//evil.test/", "https://", "https:///host", "http://user:password@host",
+    "http://bad host/", "https://evil.test\\share", "https://example.com/\u0000", "../secret", "file:///D:/work2/x", "%2e%2e/a",
+    "dashbear://file/a/%2e%2e/secret", "dashbear://file/C%3A%5Csecret", "dashbear://file/%2Ftmp", "dashbear://file/%00a", "dashbear://file/%zz",
+    "dashbear://plugin/atlas/map/key?page=0", "dashbear://plugin/atlas/map/key?page=1&page=2", "dashbear://plugin/atlas/map/key/extra",
+    "dashbear://run/r?path=..%5Cbad", "dashbear://run/r?path=C%3Asecret", "dashbear://session/x?topic=one&topic=two",
+    "dashbear://session/abc?pin=true", "dashbear://file/a?sessionId=sender", "dashbear://run/a?draft=hello",
+  ])("拒绝越界或未声明的参数 %s", href => { expect(() => parse(href)).toThrow(); });
+
+  it("拖选、辅助键与复制不触发导航，键盘打开保留原始链接", () => {
+    const href = "dashbear://file/a%20b";
+    const target = {
+      closest: () => ({ href: "file:///app/index.html#rel:...", dataset: { relHref: href } }),
+      ownerDocument: { getSelection: () => ({ isCollapsed: false }) },
+    } as unknown as HTMLElement;
+    const click = { target, detail: 1, button: 0, preventDefault: vi.fn() };
+    expect(markdownHref(target)).toBe(href);
+    expect(clickedMarkdownHref(click)).toBeUndefined();
+    expect(clickedMarkdownHref({ ...click, button: 1 })).toBeUndefined();
+    expect(clickedMarkdownHref({ ...click, detail: 0 })).toBe(href);
+    expect(click.preventDefault).toHaveBeenCalledTimes(3);
+  });
+});

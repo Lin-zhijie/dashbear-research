@@ -7,6 +7,8 @@ import { workspaceLabel } from "./RoleActions.js";
 import { Timeline } from "./Timeline.js";
 import { Composer } from "./Composer.js";
 import type { Actions } from "./Workbench.js";
+import type { PageContext } from "../../page-chat-types.js";
+import { draftReady } from "./draftHandoff.js";
 
 const chat = window.dashbear.chat;
 
@@ -20,12 +22,14 @@ export default function Conversation({
   create,
   anchor,
   pendingJump,
+  material,
   returned,
   consumed,
 }: {
   returned?: string;
   consumed: () => void;
   pendingJump?: object;
+  material?: PageContext;
   anchor?: string;
   id: string;
   topic: TopicRecord;
@@ -56,28 +60,36 @@ export default function Conversation({
   useEffect(() => {
     let current: ChatSnapshot | undefined,
       detached = false;
-    const dispose = chat.subscribe(
-      { topicId: topic.id, sessionId: id },
-      (frame) => {
-        if (detached) return;
-        current = project(current, frame);
-        if (!current) {
+    const scope = { topicId: topic.id, sessionId: id };
+    let dispose: (() => void) | undefined;
+    void draftReady(scope).then(() => {
+      if (detached) return;
+      dispose = chat.subscribe(
+        scope,
+        (frame) => {
+          if (detached || frame.sessionId !== id || frame.topicId !== topic.id) return;
+          current = project(current, frame);
+          if (!current) {
+            detached = true;
+            refresh((x) => x + 1);
+            return;
+          }
+          setDisconnect("");
+          historyListener.current?.(frame);
+          render(current);
+        },
+        (err) => {
+          if (detached) return;
           detached = true;
-          refresh((x) => x + 1);
-          return;
-        }
-        setDisconnect("");
-        historyListener.current?.(frame);
-        render(current);
-      },
-      (err) => {
-        detached = true;
-        setDisconnect(String(err));
-      },
-    );
+          setDisconnect(String(err));
+        },
+      );
+    }).catch(error => {
+      if (!detached) setDisconnect(String(error));
+    });
     return () => {
       detached = true;
-      dispose();
+      dispose?.();
     };
   }, [id, topic.id, retry]);
   const reconnect = offline && (
@@ -86,6 +98,10 @@ export default function Conversation({
     </button>
   );
   if (!snapshot) return reconnect || <div className="bc-center">正在读取会话…</div>;
+  if (snapshot.session.archived || snapshot.session.role === "worker" || snapshot.session.residentPage ||
+      snapshot.session.sessionId !== id || snapshot.session.topicId !== topic.id) {
+    return <div className="bc-center" role="alert">会话已归档或无法访问。</div>;
+  }
   const view = { ...snapshot, session: displaySession(snapshot.session, bot) };
   return (
     <>
@@ -112,6 +128,7 @@ export default function Conversation({
       />
       <div className="bc-composer-area">
         <Composer
+          material={material}
           offline={offline}
           insertion={insertion}
           branch={branch}

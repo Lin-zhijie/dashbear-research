@@ -229,6 +229,7 @@ export interface DashBearBridge {
   pluginFsWrite: (request: { pluginId: string; topicId: string; relativePath: string; content: string }) => Promise<{ saved: boolean; bytes: number }>;
   pluginFsOpen: (request: { pluginId: string; topicId: string; relativePath?: string }) => Promise<{ ok: boolean }>;
   openPluginStandalone: (request: { pluginId: string; workspaceRoot?: string }) => Promise<{ ok: boolean; uiUrl: string; endpoint: string; started: boolean }>;
+  validateLinkFile: (topicId: string, relativePath: string) => Promise<void>;
   openExternalUrl: (url: string) => Promise<{ ok: boolean }>;
   listGuidance: (options?: any) => Promise<GuidanceAdminPayload>;
   getGuidanceRaw: (input: Record<string, unknown>) => Promise<any>;

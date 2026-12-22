@@ -15,7 +15,6 @@ interface PluginOverviewCard {
 }
 
 interface Props {
-  onOpenFile: (path: string) => void;
   topic: TopicRecord;
   plugins: PluginDescriptor[];
   refreshToken: number;
@@ -31,7 +30,6 @@ export const TopicOverviewView: React.FC<Props> = ({
   refreshToken,
   visible,
   onNavigateModule,
-  onOpenFile,
   onTopicDeleted,
   onToast,
 }) => {
@@ -351,7 +349,7 @@ export const TopicOverviewView: React.FC<Props> = ({
 
         {docTab === "readme" ? (
           <TopicDocEditor topicId={topic.id} visible={visible} refreshToken={refreshToken}
-            onOpenFile={onOpenFile} workspaceRoot={topic.workspaceRoot} testIdPrefix="topic-readme"
+            onToast={onToast} workspaceRoot={topic.workspaceRoot} testIdPrefix="topic-readme"
             label="README.md"
             targetPath={readme.data?.targetPath}
             exists={readme.data?.exists ?? false}
@@ -366,7 +364,7 @@ export const TopicOverviewView: React.FC<Props> = ({
           />
         ) : (
           <TopicDocEditor topicId={topic.id} visible={visible} refreshToken={refreshToken}
-            onOpenFile={onOpenFile} workspaceRoot={topic.workspaceRoot} testIdPrefix="topic-agents"
+            onToast={onToast} workspaceRoot={topic.workspaceRoot} testIdPrefix="topic-agents"
             label="AGENTS.md"
             targetPath={agents.data?.targetPath}
             exists={agents.data?.exists ?? false}

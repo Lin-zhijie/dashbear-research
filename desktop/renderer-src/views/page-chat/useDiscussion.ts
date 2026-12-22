@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import type { PageChatProps, PageState } from "../../page-chat-types.js";
+import type { PageChatProps, PageMember, PageState } from "../../page-chat-types.js";
 import type { ChatSession } from "../../chat-types.js";
-import { actionInput, deferredReads, finished, type Change, type Drafts } from "./state.js";
+import { actionInput, deferredReads, draftKey, finished, type Change, type Drafts } from "./state.js";
 
-type Place = { discussionId?: string; local?: boolean };
+type Place = { discussionId?: string };
 export type Memory = {
   place: Place;
-  quote?: boolean;
+  consult?: PageMember;
   pending?: Promise<unknown>;
   drafts: Drafts;
   operations: Map<string, string>;
@@ -61,7 +61,7 @@ export function useDiscussion(props: PageChatProps, memory: Memory) {
     lock(true);
     const request = ++ticket.current;
     try {
-      const input = actionInput(latest.current, current, { action: "read" }, undefined, memory.place.local);
+      const input = actionInput(latest.current, current, { action: "read" });
       loadingHistory.current = window.dashbear.chat.pageChat({ ...input, before: current.earlier });
       const data = await loadingHistory.current;
       if (ticket.current === request) accept(data, true);
@@ -82,12 +82,12 @@ export function useDiscussion(props: PageChatProps, memory: Memory) {
     const request = ++ticket.current;
     if (memory.pending) await memory.pending;
     if (request !== ticket.current) return;
-    const { discussionId, local } = memory.place;
+    const { discussionId } = memory.place;
     try {
       const command: Change = discussionId ? { action: "read", discussionId } : { action: "read" };
-      const data = await window.dashbear.chat.pageChat(actionInput(latest.current, undefined, command, undefined, local));
+      const data = await window.dashbear.chat.pageChat(actionInput(latest.current, undefined, command));
       if (ticket.current === request) {
-        // 来时会话可能关联多段讨论。首次定位后只读这一段，避免被另一个窗口带走。
+        // 同一材料可能有多段讨论。首次定位后只读这一段，避免被另一个窗口带走。
         if (data.discussionId) memory.place.discussionId = data.discussionId;
         accept(data);
       }
@@ -143,15 +143,26 @@ export function useDiscussion(props: PageChatProps, memory: Memory) {
     report("");
     try {
       const delivery = window.dashbear.chat.pageChat(local
-        ? actionInput(props, undefined, { action: "read" }, undefined, true)
-        : actionInput(props, state, command, id, memory.place.local));
+        ? actionInput(props, undefined, { action: "read" })
+        : actionInput(props, state, command, id));
       memory.pending = delivery.catch(() => {});
       const data = await delivery;
       memory.operations.delete(operation);
-      memory.place = { local: local || !!memory.place.local };
+      memory.place = {};
       if (data.discussionId) memory.place.discussionId = data.discussionId;
       // 已记录的待发或待核对请求归宿主处理，避免把队列中同一条文字再次显示为未发草稿。
       if (draft && command.text) memory.drafts.sent(draft, command.text);
+      // 首次邀请或私询会给本页讨论分配 ID，原接待人的未发文字随同一讨论保留。
+      if (!state.discussionId && data.discussionId && (command.action === "invite" || command.action === "consult")
+          && (!state.activeId || state.activeId === data.activeId)) {
+        const previous = draftKey(props, state);
+        const next = draftKey(props, data);
+        const text = memory.drafts.get(previous);
+        if (text && !memory.drafts.get(next)) {
+          memory.drafts.set(next, text);
+          memory.drafts.sent(previous, text);
+        }
+      }
       accept(data);
       return true;
     } catch (e) {

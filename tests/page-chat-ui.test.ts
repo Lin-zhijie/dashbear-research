@@ -5,7 +5,7 @@ import { expect, it, vi } from "vitest";
 import type { PageChatProps, PageMember, PageState } from "../desktop/renderer-src/page-chat-types.js";
 import { PageChat } from "../desktop/renderer-src/views/page-chat/PageChat.js";
 import { Messages } from "../desktop/renderer-src/views/page-chat/Messages.js";
-import { chatFile } from "../desktop/renderer-src/views/page-chat/MessageContent.js";
+import { parseLink } from "../desktop/renderer-src/links.js";
 import { renderMarkdown } from "@dashbear/document-kit/markdown";
 import {
   actionInput, Drafts, draftKey, scopeKey, deferredReads, finished,
@@ -33,9 +33,9 @@ it("收起和隐藏不需要宿主、不预读历史，文件页没有常驻身�
   expect(render({ pageId: "tasks" })).toContain("问这项任务");
   expect(render({ pageId: "plugin:other", label: "问文献" })).toContain("问文献");
   const origin = render({ originSessionId: originSessionId! });
-  expect(origin).toContain("is-docked");
-  expect(origin).toContain("回原对话");
-  expect(origin).toContain('aria-label="页面助手设置"');
+  expect(origin).toBe(render({}));
+  expect(origin).not.toMatch(/is-docked|pc-launch|回原对话|固定到右侧/);
+  expect(scopeKey(props)).toBe(scopeKey(fresh));
 });
 
 it("聊天链接只向工作台交付课题内路径，不把页面常驻身份带到其他页面", () => {
@@ -43,10 +43,12 @@ it("聊天链接只向工作台交付课题内路径，不把页面常驻身份�
   const from = { topicId: "topic", sessionId: "home" };
   expect(renderMarkdown("[本地](runs/a.md) [网页](https://example.com)")).toContain('data-rel-href="runs/a.md"');
   expect(renderMarkdown("[网页](https://example.com)")).not.toContain("data-rel-href");
-  expect(chatFile(from, "./runs/a%20b.md#intro", root)).toEqual({ ...from, path: "runs/a b.md" });
-  expect(chatFile({ topicId: "topic" }, "D:/work/topic/x.pdf", root)).toEqual({ topicId: "topic", path: "x.pdf" });
-  for (const href of ["https://example.com", "file:///D:/work/other/a", "../other/a", "%2e%2e/a", "javascript:run()", "x:script", "#section", "//external/share"]) {
-    expect(chatFile(from, href, root)).toBeUndefined();
+  const parse = (href: string) => parseLink({ ...from, href, workspaceRoot: root }, []);
+  expect(parse("./runs/a%20b.md#intro")).toEqual({ topicId: "topic", type: "file", path: "runs/a b.md", anchor: "intro" });
+  expect(parse("D:/work/topic/x.pdf")).toEqual({ topicId: "topic", type: "file", path: "x.pdf" });
+  expect(parse("https://example.com")).toEqual({ topicId: "topic", type: "web", url: "https://example.com" });
+  for (const href of ["file:///D:/work/other/a", "../other/a", "%2e%2e/a", "javascript:run()", "x:script", "#section", "//external/share"]) {
+    expect(() => parse(href)).toThrow();
   }
 });
 
@@ -88,6 +90,7 @@ it("重启恢复本机文字草稿，已发消息只清自己的版本，存储�
   } finally { vi.unstubAllGlobals(); }
   const draft = new Drafts();
   draft.set("x", "本机");
+  draft.sent("x", "旧稿");
   expect(draft.get("x")).toBe("本机");
 });
 
@@ -95,8 +98,9 @@ it("投递保留版本和目标，显式留言不插话，邀请不带未发正�
   for (const action of ["send", "queue"] as const) {
     expect(actionInput(props, state, { action, text: "改图" }, "once")).toMatchObject({
       action, targetId: "first", clientOperationId: "once", version: 8, discussionId: "discussion",
-      originSessionId: "home", context: props.context, text: "改图",
+      context: props.context, text: "改图",
     });
+    expect(actionInput(props, state, { action })).not.toHaveProperty("originSessionId");
   }
   expect(actionInput(props, state, { action: "invite", targetId: "other" })).not.toHaveProperty("text");
   for (const action of ["invite", "dispatch", "consult"] as const) {

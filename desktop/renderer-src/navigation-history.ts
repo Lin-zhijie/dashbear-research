@@ -38,6 +38,8 @@ export interface ToolsSubRoute {
   docName?: string;
 }
 
+export type MaterialLocation = { path?: string; key?: string; kind?: string; page?: number; anchor?: string };
+
 export type NavLocation =
   | {
       kind: "global";
@@ -51,6 +53,8 @@ export type NavLocation =
       module: TopicModuleId;
       tasks?: TasksSubRoute;
       filePath?: string;
+      chat?: { sessionId:string; messageId?:string };
+      object?: MaterialLocation;
       git?: GitSubRoute;
       pluginState?: PluginState;
     };
@@ -106,6 +110,8 @@ export function locationsEqual(
 
   if (a.kind === "topic" && b.kind === "topic") {
     if (a.topicId !== b.topicId || a.module !== b.module) return false;
+    if (a.module === "sessions") return shallowEqualRecord(a.chat,b.chat);
+    if (!shallowEqualRecord(a.object,b.object)) return false;
     if (a.module === "tasks") {
       return shallowEqualRecord(
         a.tasks as Record<string, unknown> | undefined,

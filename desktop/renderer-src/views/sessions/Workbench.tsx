@@ -9,6 +9,8 @@ import { useReading } from "../../annotations/Annotations.js";
 import { TaskContext } from "./ChildTasks.js";
 import { SessionMenu } from "../SessionMenu.js";
 import { ChatWorkspace } from "../page-chat/MessageContent.js";
+import { stillOpen, useSidebar } from "../page-chat/sidebar.js";
+import { SessionCaption } from "./SessionCaption.js";
 import "./chat.css";
 import { SessionRoleSettings } from "../guidance/RoleRoot.js";
 import { RoleIcon } from "../RoleUI.js";
@@ -24,7 +26,7 @@ export type Actions = {
   fail: (e: unknown) => void;
 };
 
-type Target = { sessionId: string };
+type Target = { sessionId: string; messageId?: string };
 
 export default function Workbench({
   openHomeRequest,
@@ -57,7 +59,11 @@ export default function Workbench({
   const [targetTask, openTask] = useState<{ sessionId: string; card?: string }>();
   const [bot, setBot] = useState<ChatBot>();
   const [items, setItems] = useState<ChatSession[]>([]);
-  const [id, pick] = useState(target?.sessionId || "");
+  const sidebar = useSidebar();
+  // 全屏和右栏复用唯一的正文挂载点。借用侧栏不改变主导航的选中记录。
+  const slot = !active && sidebar?.slot?.topicId === topicId ? sidebar.slot : undefined;
+  const [selectedId, pick] = useState(target?.sessionId || "");
+  const id = slot?.sessionId ?? selectedId;
   const wantsHome = useRef(false);
   const [anchor, locate] = useState<string>();
   const [pendingJump, jump] = useState<Target>();
@@ -126,7 +132,7 @@ export default function Workbench({
       locate(undefined);
       version.current++;
     }
-  }, [visible, dismiss]);
+  }, [visible, dismiss, slot?.sessionId, slot?.host]);
   useLayoutEffect(
     () => () => {
       version.current++;
@@ -138,19 +144,18 @@ export default function Workbench({
     () => (bot ? sortedSessions(items, bot.homeChatId).map((s) => displaySession(s, bot)) : []),
     [items, bot],
   );
-  const selected = rows.find((s) => s.sessionId === id && !s.archived && s.role !== "worker");
+  const selected = rows.find((s) => s.topicId === topicId && s.sessionId === id && !s.archived && s.role !== "worker");
   const title = selected?.title;
-  useEffect(() => {
-    if (visible && selected?.topicId === topicId) {
-      window.dispatchEvent(new CustomEvent("dashbear:chat-active", {
-        detail: { topicId, sessionId: selected.sessionId },
-      }));
-    }
-  }, [visible, topicId, selected?.topicId, selected?.sessionId]);
   const homeSession = rows.find((s) => s.sessionId === bot?.homeChatId);
 
-  async function select(sessionId: string, at?: string, pending?: Target) {
+  async function select(sessionId: string, at?: string, pending?: Target, fromLink = false) {
     const archived = items.find((x) => x.sessionId === sessionId)?.archived;
+    if (fromLink && archived) {
+      ++version.current;
+      pick("");
+      setError("会话已归档，请从会话列表手动恢复。");
+      return;
+    }
     if (at && archived && !window.confirm("来源已归档，恢复后查看？")) return;
     const ticket = ++version.current;
     try {
@@ -170,7 +175,8 @@ export default function Workbench({
       if (ticket === version.current) setItems((old) => upsert(old, s));
     } catch (e) {
       if (ticket === version.current) {
-        pick(id);
+        // 链接失效时不能把输入框悄悄交回上一位收件人。
+        pick(fromLink ? "" : selectedId);
         jump(undefined);
         locate(undefined);
         fail(e);
@@ -181,7 +187,7 @@ export default function Workbench({
   useLayoutEffect(() => {
     if (!target) return;
     wantsHome.current = false;
-    if (bot) void select(target.sessionId, undefined, target);
+    if (bot) void select(target.sessionId, target.messageId, target.messageId ? undefined : target, true);
     else pick(target.sessionId);
   }, [target, bot?.homeChatId]);
 
@@ -206,7 +212,7 @@ export default function Workbench({
   }, [bot?.homeChatId]);
 
   function start(input: NewChat) {
-    if (!visible) activate();
+    if (!visible && !slot) activate();
     begin(input);
   }
 
@@ -221,7 +227,7 @@ export default function Workbench({
     const ticket = version.current;
     try {
       await chat.archiveSession(scopeOf(s));
-      if (ticket === version.current && id === s.sessionId && bot) await select(bot.homeChatId);
+      if (visible && ticket === version.current && selectedId === s.sessionId && bot) await select(bot.homeChatId);
     } catch (e) {
       fail(e);
     }
@@ -232,6 +238,10 @@ export default function Workbench({
     void select(s.sessionId, undefined, s.pendingCount ? { sessionId: s.sessionId } : undefined);
     if (!visible) activate();
   }
+  const destination = visible && stage?.dataset.sessionTopic === topicId ? stage : slot?.host;
+  const navigate = slot ? async (next: string, at?: string) => {
+    if (stillOpen(slot)) slot.open(next, at);
+  } : select;
   return (
     <>
       <ChatNavigation
@@ -247,10 +257,9 @@ export default function Workbench({
         archive={archive}
         fail={fail}
       />
-      {visible &&
-        stage?.dataset.sessionTopic === topicId &&
+      {destination &&
         createPortal(
-          <section className="bc" aria-label="课题 Bot 工作台">
+          <section className="bc" data-sidebar={slot ? true : undefined} aria-label={slot ? "会话" : "课题 Bot 工作台"}>
             {creating && bot && homeSession && (
               <CreateChild
                 key={topicId}
@@ -261,7 +270,7 @@ export default function Workbench({
                 created={(session) => {
                   begin(undefined);
                   setItems((old) => upsert(old, session));
-                  void select(session.sessionId);
+                  void navigate(session.sessionId);
                 }}
               />
             )}
@@ -286,7 +295,9 @@ export default function Workbench({
               />
             )}
             <div className="bc-main">
-              <div className="bc-head">
+              {slot ? selected && <SessionCaption slot={slot} session={selected}
+                previous={rows.find(s => s.sessionId === slot.pinned)} settings={() => manage(true)} />
+              : <div className="bc-head">
                 {selected && <RoleIcon icon={selected.roleIcon} name={selected.roleName} size={26} />}
                 <strong title={title}>{title || topic.title}</strong>
                 {selected && selected.role !== "worker" && (
@@ -345,7 +356,7 @@ export default function Workbench({
                     </button>
                   </SessionMenu>
                 )}
-              </div>
+              </div>}
               {error && (
                 <div role="alert" className="bc-error">
                   {error}
@@ -366,7 +377,11 @@ export default function Workbench({
                   )}
                 </div>
               )}
-              {!selected && !error && <div className="bc-center">正在打开会话…</div>}
+              {!selected && !error && (slot && bot ? <div className="bc-center" role="alert">
+                {rows.find(s => s.sessionId === id)?.archived ? "会话已归档" : "会话不存在或已无权访问"}
+                {slot.pinned === id && <button onClick={() => slot.pin(undefined, true)}>取消固定</button>}
+              </div> : <div className="bc-center">{bot && (!id || rows.some(s => s.sessionId === id && s.archived))
+                ? "会话不可用，请从列表选择其他会话。" : "正在打开会话…"}</div>)}
               {selected && bot && (
                 <TaskContext.Provider value={{ sessions: rows, target: targetTask, open: openTask }}>
                   <RoleActions.Provider
@@ -375,12 +390,12 @@ export default function Workbench({
                       open: (sessionId) => {
                         const item = rows.find((row) => row.sessionId === sessionId);
                         if (!item?.archived || window.confirm("派工会话已归档，恢复后查看？"))
-                          void select(sessionId);
+                          void navigate(sessionId);
                       },
                       create: start,
                       bringBack: (text) => {
                         deliver("来自「" + (selected.roleName || selected.title) + "」的回复\n" + text);
-                        void select(bot.homeChatId);
+                        void navigate(bot.homeChatId);
                       },
                     }}
                   >
@@ -390,13 +405,14 @@ export default function Workbench({
                           key={id}
                           returned={id === bot.homeChatId ? returned : undefined}
                           consumed={() => deliver(undefined)}
-                          anchor={anchor}
-                          pendingJump={pendingJump}
+                          material={slot?.material}
+                          anchor={slot ? slot.messageId : anchor}
+                          pendingJump={slot ? undefined : pendingJump}
                           id={id}
                           topic={topic}
                           bot={bot}
                           fail={fail}
-                          select={select}
+                          select={navigate}
                           create={create}
                         />
                       </React.Suspense>
@@ -406,7 +422,7 @@ export default function Workbench({
               )}
             </div>
           </section>,
-          stage,
+          destination,
         )}
     </>
   );

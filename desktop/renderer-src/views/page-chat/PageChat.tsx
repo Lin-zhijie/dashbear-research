@@ -1,7 +1,7 @@
-import React, { useEffect, useReducer, useRef, useState } from "react";
+import React, { useReducer, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { PageChatProps, PageMember } from "../../page-chat-types.js";
-import { BrandMark, CloseIcon, PinIcon, SettingsIcon } from "../../icons.js";
+import { BrandMark, CloseIcon, SettingsIcon } from "../../icons.js";
 import { RoleDialog, RoleIcon, useRead } from "../RoleUI.js";
 import { SessionRoleSettings } from "../guidance/RoleRoot.js";
 import { Messages } from "./Messages.js";
@@ -39,53 +39,24 @@ function PageSettings({ topicId, topicTitle, pageId, roleId, close }: PageChatPr
 }
 
 export function PageChat(props: PageChatProps) {
-  const [open, expand] = useState(!!props.originSessionId);
-  const [settings, manage] = useState(false);
-  const [docked, pin] = useState(!!props.originSessionId);
-  useEffect(() => {
-    if (props.originSessionId) {
-      expand(true);
-      pin(true);
-    }
-  }, [props.originSessionId]);
-  const label = entryLabel(props.pageId, props.label);
-  const scope = scopeKey(props);
   if (!props.visible) return null;
-  if (!open) return (
-    <div className="page-chat">
-      <button className="pc-launch" aria-expanded={false} onClick={() => expand(true)}>
-        <BrandMark size={19} /> <span className="pc-clip">{label}</span>
-      </button>
-    </div>
-  );
-  return (
-    <aside className={"page-chat is-open" + (docked ? " is-docked" : "")} aria-label={label}>
-      <div className="pc-row pc-head">
-        <BrandMark size={20} /><strong className="pc-fill pc-clip">{label}</strong>
-        {props.originSessionId && <button onClick={() => props.onOpenSession(props.originSessionId!)}>回原对话</button>}
-        <button aria-label="页面助手设置" title={props.pageId === "files" ? "课题 Bot 指令设置" : "页面助手设置"}
-          onClick={() => manage(true)}><SettingsIcon /></button>
-        <button className="pc-pin" aria-label="固定到右侧" title={docked ? "取消固定" : "固定到右侧"} aria-pressed={docked}
-          onClick={() => pin(!docked)}><PinIcon /></button>
-        <button title="收起对话" aria-label="收起对话" onClick={() => expand(false)}><CloseIcon /></button>
-      </div>
-      {settings && createPortal(<PageSettings {...props} close={() => manage(false)} />, document.body)}
-      <ChatWorkspace.Provider value={props.workspaceRoot}>
-        <Discussion key={scope} scope={scope} {...props} />
-      </ChatWorkspace.Provider>
-    </aside>
-  );
+  const scope = scopeKey(props);
+  return <section className="page-chat" aria-label={entryLabel(props.pageId, props.label)}>
+    <ChatWorkspace.Provider value={props.workspaceRoot}>
+      <Discussion key={scope} scope={scope} {...props} />
+    </ChatWorkspace.Provider>
+  </section>;
 }
 
 function Discussion({ scope, ...props }: PageChatProps & { scope: string }) {
   const [memory] = useState(() => remember(scope));
   const [menu, open] = useState<"history" | "people" | undefined>();
-  const [consult, ask] = useState<PageMember>();
-  const [share, attach] = useState(false);
-  const [quote, include] = useState(memory.quote ?? true);
+  const consult = memory.consult;
+  const [settings, manage] = useState(false);
+  const [quote, include] = useState<{ text:string; receiver:string | undefined }>();
   const [, redraw] = useReducer(n => n + 1, 0);
   const { selection, ...object } = props.context;
-  const quoted = consult ? share : quote;
+  const quoted = !!selection && quote?.text === selection && quote.receiver === consult?.sessionId;
   const context = quoted ? props.context : object;
   const { state, error, reload, change, busy, loadEarlier } = useDiscussion({ ...props, context }, memory);
   const action = useRef(act);
@@ -97,20 +68,24 @@ function Discussion({ scope, ...props }: PageChatProps & { scope: string }) {
   </div>;
   if (!state) return warning || <div className="pc-log pc-hint" role="status">正在读取讨论…</div>;
   const active = state.members.find(m => m.sessionId === state.activeId);
-  const receiver = consult ? [...state.members, ...state.candidates].find(m => m.sessionId === consult.sessionId) ?? consult : active;
+  const available = consult && [...state.members, ...state.candidates].find(m => m.sessionId === consult.sessionId);
+  const receiver = consult ? available ?? consult : active;
   const name = receiver?.title || state.defaultName;
   const draft = draftKey(props, state, consult?.sessionId);
   const text = memory.drafts.get(draft) || "";
   const queued = receiver?.status === "replying";
-  const disabled = busy || !text.trim() || !!receiver?.archived || receiver?.status === "needs_you";
+  const unavailable = !!consult && !available;
+  const disabled = busy || unavailable || !text.trim() || !!receiver?.archived || receiver?.status === "needs_you";
   const related = state.related.filter(item => item.discussionId !== state.discussionId);
-  const recent = !state.discussionId && (!props.originSessionId || memory.place.local) && related[0];
+  const recent = !state.discussionId && related[0];
   const candidates = state.candidates.filter(item => !state.members.some(m => m.sessionId === item.sessionId));
-  const owned = !!active?.residentPage || (!props.originSessionId && !state.discussionId);
+  const owned = !!active?.residentPage || !state.discussionId;
   async function act(command: Change, clear?: string) {
     if (await change(command, clear)) {
       open(undefined);
-      ask(undefined);
+      delete memory.consult;
+      redraw();
+      include(undefined);
     }
   }
   function send() {
@@ -132,10 +107,10 @@ function Discussion({ scope, ...props }: PageChatProps & { scope: string }) {
         <div className="pc-row">
           {!isActive && !m.archived && <button disabled={busy}
             onClick={() => act({ action: member ? "switch" : "invite", targetId: m.sessionId })}>
-            {member ? "切换接话" : "邀请接话"}
+            {member ? "切换接话" : "邀请加入"}
           </button>}
           {!isActive && !m.archived && !m.residentPage &&
-            <button disabled={busy} onClick={() => { ask(m); attach(false); open(undefined); }}>私下问</button>}
+            <button disabled={busy} onClick={() => { memory.consult = m; include(undefined); open(undefined); }}>私下问</button>}
           {!m.residentPage && <button onClick={() => props.onOpenSession(m.sessionId)}>看会话</button>}
           {member && !isActive && !m.residentPage && m.sessionId !== state?.members[0]?.sessionId && <button disabled={busy}
             onClick={() => act({ action: "remove", targetId: m.sessionId })}>移出</button>}
@@ -144,6 +119,16 @@ function Discussion({ scope, ...props }: PageChatProps & { scope: string }) {
     );
   }
   return <>
+    <div className="pc-row pc-head">
+      {receiver ? <RoleIcon icon={receiver.roleIcon} name={receiver.roleName} size={20} /> : <BrandMark size={20} />}
+      <strong className="pc-fill pc-clip" title={name}>{name}</strong>
+      <button aria-label="页面助手设置" title={name + " · 设置"} onClick={() => manage(true)}><SettingsIcon /></button>
+    </div>
+    {settings && createPortal(receiver ? <SessionRoleSettings topic={{id:props.topicId,title:props.topicTitle || props.topicId}}
+      sessionId={receiver.sessionId}
+      roleId={receiver.role === "home" ? "core" : receiver.roleId || (receiver.residentPage && props.roleId) || "general"}
+      provider={receiver.provider} resident={!!receiver.residentPage} close={() => manage(false)} />
+      : <PageSettings {...props} close={() => manage(false)} />, document.body)}
     <div className="pc-row pc-actions">
       <button aria-pressed={menu === "history"} onClick={() => open(menu === "history" ? undefined : "history")}>
         {related.length ? "历史 · " + related.length : "历史"}
@@ -165,7 +150,7 @@ function Discussion({ scope, ...props }: PageChatProps & { scope: string }) {
       </button>)}
     </div> : menu === "people" ? <div className="pc-menu">
       {state.members.map(m => person(m, true))}
-      <p className="pc-hint">{candidates.length ? "邀请只切换下一句的接话人，不发送消息。私询可另写问题。" : "没有其他可邀请的会话。"}</p>
+      <p className="pc-hint">{candidates.length ? "邀请只添加成员。切换接话后，下一句才交给对方。私询可另写问题。" : "没有其他可邀请的会话。"}</p>
       {candidates.map(m => person(m, false))}
     </div> : <>
       {state.members.length > 1 && <div className="pc-row pc-members" role="group" aria-label="切换下一句的接话人">
@@ -186,16 +171,16 @@ function Discussion({ scope, ...props }: PageChatProps & { scope: string }) {
     {warning}
     {!menu && <div className="pc-compose">
       <div className="pc-row">
-        <strong className="pc-clip" title={name}>{consult ? "私下问 " : "给 "}{name}</strong>
+        <strong className="pc-clip" title={name}>给 {name} · {consult ? "私询" : "本页讨论"}</strong>
         <span className="pc-clip pc-meta pc-fill" title={context.path || context.title}>· {context.title}</span>
-        {consult && <button title="取消私询" onClick={() => ask(undefined)}><CloseIcon /></button>}
+        {consult && <button title="取消私询" onClick={() => { delete memory.consult; redraw(); include(undefined); }}><CloseIcon /></button>}
       </div>
       {receiver && <div className="pc-meta pc-clip" title={route(receiver)}>{route(receiver)}</div>}
       {memory.drafts.unsaved && <div className="pc-meta">本地存储不可用，草稿仅保留在本窗口。</div>}
       {context.detail && <div className="pc-meta pc-clip" title={context.detail}>{context.detail}</div>}
       {context.dirty && <div className="pc-meta">正文仅引用已保存版本</div>}
       {selection && <button className="pc-quote" disabled={busy} aria-pressed={quoted}
-        onClick={() => { if (consult) attach(!share); else { memory.quote = !quote; include(!quote); } }}
+        onClick={() => include(quoted ? undefined : { text: selection, receiver: consult?.sessionId })}
         title={selection}>
         <span className="pc-clip">{quoted ? "选段 · " + selection : "附上选段"}</span>
         {quoted && <CloseIcon />}
@@ -213,7 +198,7 @@ function Discussion({ scope, ...props }: PageChatProps & { scope: string }) {
           }
         }} />
       <div className="pc-row">
-        <span className="pc-fill pc-meta">{receiver?.archived ? "已归档，可另问" :
+        <span className="pc-fill pc-meta">{unavailable ? "私询对象已不可用" : receiver?.archived ? "已归档，可另问" :
           receiver?.status === "needs_you" ? "等待你处理" : queued ? "本轮结束后再发送" :
           receiver?.queuedCount ? "已留言 " + receiver.queuedCount : busy ? "正在处理…" : ""}</span>
         {receiver?.status === "needs_you" && !receiver.residentPage &&

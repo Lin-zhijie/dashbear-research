@@ -1,0 +1,46 @@
+import { resolveDocumentPath } from "@dashbear/document-kit/paths";
+import { linkCatalog, linkPath, parseAddress, type LinkTarget } from "../../src/domain/links.js";
+import type { PluginDescriptor } from "./types.js";
+
+export { formatLink, type LinkTarget } from "../../src/domain/links.js";
+
+export interface LinkRequest {
+  topicId: string;
+  sessionId?: string;
+  messageId?: string;
+  href: string;
+  docPath?: string;
+  workspaceRoot?: string | undefined;
+}
+
+export function requestLink(detail: LinkRequest) {
+  window.dispatchEvent(new CustomEvent("dashbear:open-link", { detail }));
+}
+
+export function parseLink(request: LinkRequest, plugins: readonly PluginDescriptor[]): LinkTarget {
+  const { topicId, docPath = "", workspaceRoot } = request;
+  const href = request.href.trim();
+  const catalog = linkCatalog(plugins.filter(p => p.enabled && !p.loadError).map(p => p.manifest));
+  if (/^(?:https?|dashbear):/i.test(href)) return parseAddress(href, topicId, catalog);
+  // Legacy Markdown paths are relative to the referring document. An explicit file URI
+  // always opens in Files, even when an extension would match exactly one plugin.
+  const hash = href.indexOf("#");
+  const raw = (hash < 0 ? href : href.slice(0, hash)).split("?")[0]!;
+  let anchor: string;
+  try {
+    decodeURIComponent(raw);
+    anchor = hash < 0 ? "" : decodeURIComponent(href.slice(hash + 1));
+  } catch { throw Error("链接编码无效。"); }
+  if (/[\u0000-\u001f\u007f]/.test(href + anchor)) throw Error("链接中有控制字符。");
+  const resolved = raw ? resolveDocumentPath(docPath, raw, workspaceRoot) : hash === 0 ? docPath : "";
+  if (!resolved) throw Error("链接协议不支持，或文件超出当前课题范围。");
+  const path = linkPath(resolved);
+  const file = { topicId, path, ...(anchor ? { anchor } : {}) };
+  const matches = catalog.filter(item => path.startsWith(item.workspaceDir + "/") &&
+    item.extensions.some(ext => path.toLowerCase().endsWith(ext.toLowerCase())));
+  if (matches.length === 1) {
+    const { pluginId, kind } = matches[0]!;
+    return { type: "plugin", ...file, pluginId, kind, available: true };
+  }
+  return { type: "file", ...file };
+}

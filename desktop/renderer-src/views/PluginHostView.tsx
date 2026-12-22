@@ -1,3 +1,4 @@
+import { requestLink } from "../links.js";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PluginDescriptor, TopicRecord } from "../types.js";
 import { pluginContext, usePageEvents } from "./PageWorkspace.js";
@@ -93,7 +94,16 @@ export const PluginHostView: React.FC<Props> = ({
     instanceIdRef.current = createInstanceId(pluginId);
   }
   const instanceId = instanceIdRef.current;
-  const [ready, setReady] = useState(false);
+  const [ready, setReady] = useState(0);
+  const opening = useRef<{requestId:string;seq:number;confirmed?:string} | null>(null);
+  const materialKey = useRef<string | undefined>(undefined);
+  useEffect(()=>{
+    if (!alive) {
+      setReady(0);
+      materialKey.current = undefined;
+      opening.current = null;
+    }
+  },[alive]);
   const lastLocalStateRef = useRef<PluginBridgeState | undefined>(undefined);
 
   const ui = plugin.manifest.ui;
@@ -147,7 +157,7 @@ export const PluginHostView: React.FC<Props> = ({
     };
     // The iframe can reload independently between host renders. Read the
     // latest full workspace snapshot at its ready handshake.
-    const state = readCachedState?.() ?? navRequest?.state;
+    const state = page?.link ? undefined : readCachedState?.() ?? navRequest?.state;
     if (state !== undefined) {
       payload.navRequest = { seq: navRequest?.seq ?? 0, state };
     }
@@ -160,6 +170,7 @@ export const PluginHostView: React.FC<Props> = ({
     refreshToken,
     assetUrlBase,
     readCachedState,
+    page?.link,
     navRequest,
     postToPlugin,
   ]);
@@ -242,8 +253,37 @@ export const PluginHostView: React.FC<Props> = ({
 
   const handleBridgeEvent = useCallback(
     (event: string, payload: unknown) => {
+      const current = opening.current;
+      const locating = visible && current && current.seq === page?.link?.seq;
+      if (event === "open-link") {
+        const href = (payload as {href?:unknown} | null)?.href;
+        if (visible && typeof href === "string" && /^(https?|dashbear):\/\//i.test(href)) requestLink({topicId:topic.id,href});
+        return;
+      }
       if (event === "page-context") {
-        report?.(pluginContext(payload));
+        const context = pluginContext(payload);
+        materialKey.current = context?.key;
+        report?.(context);
+        if (locating && current.confirmed && current.confirmed === context?.key) {
+          opening.current = null;
+          page?.onLocated?.(current.seq,current.confirmed);
+        }
+        return;
+      }
+      if (event === "open-object-result") {
+        const result = payload as {requestId?:unknown;ok?:unknown;key?:unknown;error?:unknown} | null;
+        if (!locating || result?.requestId !== current.requestId) return;
+        if (result?.ok !== true || typeof result.key !== "string" || !result.key.trim() || result.key.length>2048) {
+          opening.current = null;
+          page?.onLocated?.(current.seq,undefined,typeof result?.error === "string" && result.error ?
+            result.error.slice(0,240) : "插件未找到该对象");
+        } else if (result.key === materialKey.current) {
+          opening.current = null;
+          page?.onLocated?.(current.seq,result.key);
+        } else {
+          // A bridge may acknowledge before React publishes its page context.
+          current.confirmed = result.key;
+        }
         return;
       }
       if (event === "document-selection") {
@@ -286,7 +326,7 @@ export const PluginHostView: React.FC<Props> = ({
         }
       }
     },
-    [onPluginNavigate, onPluginStateSnapshot, onHistoryTrigger, onShortcut, topic.id, visible, pluginId, report],
+    [onPluginNavigate, onPluginStateSnapshot, onHistoryTrigger, onShortcut, topic.id, visible, pluginId, report, page?.link?.seq, page?.onLocated],
   );
 
   useEffect(() => {
@@ -298,7 +338,9 @@ export const PluginHostView: React.FC<Props> = ({
       if (!isPluginBridgeMessage(message)) return;
       if (message.instanceId !== instanceId) return;
       if (message.type === "ready") {
-        setReady(true);
+        opening.current = null;
+        materialKey.current = undefined;
+        setReady(n=>n+1);
         sendInit();
         return;
       }
@@ -340,16 +382,21 @@ export const PluginHostView: React.FC<Props> = ({
     if (!alive || !ready) return;
     postToPlugin({ type: "event", event: "refresh", payload: { refreshToken: refreshToken + (page?.result ?? 0) } });
   }, [alive, ready, refreshToken, postToPlugin, page?.result]);
-  const opened = useRef<number | undefined>(undefined);
   useEffect(() => {
-    if (!alive || !ready || !visible || !page?.link || opened.current === page.link.seq) return;
-    opened.current = page.link.seq;
-    postToPlugin({type:"event",event:"open-object",payload:{path:page.link.path}});
-  }, [alive, ready, visible, page?.link, postToPlugin]);
+    if (!alive || !ready || !visible || !page?.link) {
+      opening.current = null;
+      return;
+    }
+    const {seq,...object} = page.link;
+    if (opening.current?.seq === seq) return;
+    const requestId = instanceId+"-"+ready+"-"+seq;
+    opening.current = {seq,requestId};
+    postToPlugin({type:"event",event:"open-object",payload:{...object,requestId}});
+  }, [alive,ready,visible,page?.link,postToPlugin,instanceId]);
 
   // 宿主历史栈回放：把现场同步回插件（插件自己发起的导航不重复回放）。
   useEffect(() => {
-    if (!alive || !ready || !navRequest) return;
+    if (!alive || !ready || !navRequest || page?.link) return;
     const state = navRequest.state;
     if (state === undefined) return;
     if (pluginStatesEqual(state, lastLocalStateRef.current)) return;

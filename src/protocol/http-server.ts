@@ -106,7 +106,7 @@ export async function startKernelServer(options: {
         runGovernanceService,
         patchService,
         archiveService,
-        ...(pluginHost && !authInfo?.extra?.coreOnly ? { pluginHost } : {}),
+        ...(pluginHost ? { pluginHost, coreOnly: !!authInfo?.extra?.coreOnly } : {}),
         traceSink,
         ...(onTopicCreated ? { onTopicCreated } : {}),
       });

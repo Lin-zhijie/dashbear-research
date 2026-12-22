@@ -1,4 +1,8 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { clickedMarkdownHref } from "@dashbear/document-kit/markdown";
+import { requestLink } from "../links.js";
+import { copyObjectLink, revealAnchor } from "../document-link.js";
 import { TaskRequests, queueKey, remember } from "../task-requests.js";
 import { usePageEvents } from "./PageWorkspace.js";
 import {
@@ -18,7 +22,6 @@ import type { RunFileItem, RunTreeNode, TopicRecord } from "../types.js";
 import { topicImageUrl, useTopicImages } from "./TopicMarkdown.js";
 
 interface Props {
-  onOpenFile: (path: string) => void;
   visible: boolean;
   topic: TopicRecord;
   initialQueue?: string;
@@ -198,7 +201,6 @@ export const TasksView: React.FC<Props> = ({
   navRequest,
   onNavChange,
   refreshToken,
-  onOpenFile,
   onFocusConsumed,
   onToast,
 }) => {
@@ -228,7 +230,10 @@ export const TasksView: React.FC<Props> = ({
   const [patchLoading, setPatchLoading] = useState(false);
   const [patchActionBusy, setPatchActionBusy] = useState<string | null>(null);
   const patchTextCacheRef = useRef<Map<string, string>>(new Map());
-  const [reportRailOpen, setReportRailOpen] = useState(true);
+  const page = usePageEvents();
+  const link = visible ? page?.link : undefined;
+  // A direct destination remains readable outside the current page of a filtered list.
+  const exactRun = useRef<string | undefined>(undefined);
   const positions = useRef(new Map<string, number>());
   const readerRef = useRef<HTMLDivElement>(null);
   const [resuming, setResuming] = useState(false);
@@ -323,8 +328,12 @@ export const TasksView: React.FC<Props> = ({
     const show = (list: any[], fresh: boolean) => {
       setRuns(list);
       const target = pendingRunIdRef.current;
-      const preferred = target === undefined ? currentRun.current : target;
+      const preferred = exactRun.current ?? (target === undefined ? currentRun.current : target);
       const found = preferred && list.some(r => r.id === preferred);
+      if (exactRun.current && !found) {
+        setSelectedRunId(exactRun.current);
+        return;
+      }
       if (!fresh && target && !found) return;
       pendingRunIdRef.current = undefined;
       const next = found ? preferred : target === null ? null : list[0]?.id ?? null;
@@ -336,7 +345,7 @@ export const TasksView: React.FC<Props> = ({
     if (cached) show(cached, false);
     else {
       setRuns([]);
-      setSelectedRunId(null);
+      setSelectedRunId(exactRun.current ?? null);
     }
 
     const load = async () => {
@@ -359,7 +368,7 @@ export const TasksView: React.FC<Props> = ({
         let after = res?.nextCursor;
         // 返回已翻页的队列时保留选中项。首屏永远不等待额外页。
         const target = pendingRunIdRef.current ?? currentRun.current;
-        while (after && target && !list.some(r => r.id === target) &&
+        while (!exactRun.current && after && target && !list.some(r => r.id === target) &&
             (pendingRunIdRef.current || list.length < (cached?.length ?? 0))) {
           const more = await readPage(after);
           if (seq !== reqSeqRef.current) return;
@@ -402,6 +411,7 @@ export const TasksView: React.FC<Props> = ({
 
   useEffect(() => {
     if (focusRunId) {
+      exactRun.current = focusRunId;
       pendingRunIdRef.current = focusRunId;
       setSelectedRunId(focusRunId);
       onFocusConsumed();
@@ -453,11 +463,15 @@ export const TasksView: React.FC<Props> = ({
     setTabLoading(true);
     void requests.current.read(JSON.stringify(["detail", id, selectedVersion, listedPatchCount]), () => window.dashbear.getRun(id)).then(d => {
       if (!alive) return;
+      if (d?.run?.id !== id || d.run.topicId !== topic.id) throw Error("找不到该课题下的任务");
       bundle.detail = d;
       remember(runCacheRef.current, id, bundle, 24);
       setDetail(d);
     }).catch(error => {
-      if (alive) onToast(error instanceof Error ? error.message : String(error), true);
+      if (alive) {
+        if (link?.key === id) page?.onLocated?.(link.seq,undefined,"无法打开此任务");
+        else onToast(error instanceof Error ? error.message : String(error), true);
+      }
     }).finally(() => { if (alive) setTabLoading(false); });
     return () => { alive = false; };
   }, [selectedRunId, directory, selectedVersion, listedPatchCount, detailTab, visible, refreshToken, revision]);
@@ -497,7 +511,7 @@ export const TasksView: React.FC<Props> = ({
   };
 
   // Apply browser-like back/forward navigation requests from the shell
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!navRequest || navRequest.seq === lastNavSeqRef.current) return;
     lastNavSeqRef.current = navRequest.seq;
     const sub = navRequest.sub;
@@ -513,17 +527,31 @@ export const TasksView: React.FC<Props> = ({
     const tab = sub.detailTab ?? detailTab;
     setDetailTab(tab);
     const target = sub.runId === undefined ? selectedRunId : sub.runId;
+    exactRun.current = target || undefined;
     if (target && sub.docPath) setSelection({ runId: target, path: sub.docPath });
     if (sub.runId !== undefined && sub.runId !== selectedRunId) {
       pendingRunIdRef.current = sub.runId;
-      if (!queueChanged) setSelectedRunId(sub.runId);
+      setSelectedRunId(sub.runId);
     }
   }, [navRequest]);
 
   const markdownText = docObj?.kind === "markdown" ? (docObj.content ?? "") : "";
   const runFolder = String(detail?.run?.relativeDirectory ?? "").replaceAll("\\", "/").replace(/\/+$/, "");
   const markdownPath = [runFolder, docObj?.relativePath ?? docPath].filter(Boolean).join("/");
-  const reportPage = usePageEvents()?.report;
+  const reportPage = page?.report;
+  const setTool = page?.setToolLabel;
+  const filesAvailable = !!readerDir;
+  useLayoutEffect(()=>{
+    setTool?.(filesAvailable ? "文件与大纲" : "");
+  },[filesAvailable,setTool]);
+  useEffect(()=>{
+    if (!link || !readerDir || docLoading || link.key !== selectedRunId || link.path !== docPath) return;
+    if (!docObj || docObj.kind === "missing") page?.onLocated?.(link.seq,undefined,"任务中找不到该文件");
+    else {
+      page?.onLocated?.(link.seq,selectedRunId);
+      if (link.anchor) revealAnchor(readerRef.current,link.anchor,onToast);
+    }
+  },[link,readerDir,docLoading,selectedRunId,docPath,docObj,page?.onLocated]);
   const current = selectedListRun ?? (detail?.run?.id === selectedRunId ? detail.run : undefined);
   const contextPath = detail?.run?.id === selectedRunId && detailTab !== "patches" ? markdownPath : undefined;
   useLayoutEffect(() => {
@@ -565,24 +593,19 @@ export const TasksView: React.FC<Props> = ({
       .catch(error => onToast(String(error), true));
   };
 
-  const handleDocClick = async (e: React.MouseEvent<HTMLDivElement>) => {
-    const anchor = (e.target as HTMLElement).closest("a");
-    if (!anchor) return;
-    const ext = anchor.getAttribute("data-external-href");
-    if (ext) {
-      e.preventDefault();
-      await window.dashbear.openExternalUrl(ext).catch(() => undefined);
+  const handleDocClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const href = clickedMarkdownHref(e);
+    if (!href) return;
+    if (href.startsWith("#")) {
+      try { revealAnchor(readerRef.current,decodeURIComponent(href.slice(1)),onToast); }
+      catch { onToast("链接编码无效",true); }
       return;
     }
-    const rel = anchor.getAttribute("data-rel-href");
-    if (rel && selectedRunId) {
-      e.preventDefault();
-      const file = resolveDocumentPath(markdownPath, rel, topic.workspaceRoot);
-      if (!file) return onToast("文件不在当前课题内或路径无效", true);
-      if (!runFolder || !file.startsWith(runFolder + "/")) return onOpenFile(file);
-      const target = file.slice(runFolder.length + 1);
-      openRunFile(target);
+    if (!/^[a-z]+:/i.test(href) && runFolder && !href.includes("#")) {
+      const file = resolveDocumentPath(markdownPath, href, topic.workspaceRoot);
+      if (file?.startsWith(runFolder + "/")) return openRunFile(file.slice(runFolder.length+1));
     }
+    requestLink({topicId:topic.id,href,workspaceRoot:topic.workspaceRoot,docPath:markdownPath});
   };
 
   const invalidateAndReload = () => {
@@ -945,6 +968,7 @@ export const TasksView: React.FC<Props> = ({
                   className={queue === q.id ? "is-active" : ""}
                   data-queue-tab={q.id}
                   onClick={() => {
+                    exactRun.current = undefined;
                     pendingRunIdRef.current = undefined;
                     setSelection(null);
                     setQueue(q.id);
@@ -1001,6 +1025,16 @@ export const TasksView: React.FC<Props> = ({
         </div>
       </div>
 
+      {exactRun.current && !loading && !selectedListRun && detail?.run?.id===selectedRunId &&
+        <div className="db-report-note" role="status">已定位到任务，当前筛选或列表分页未包含它。
+          <button type="button" className="db-btn sm" onClick={()=>{
+            setSearch("");setRunType("");setOnlyFavorites(false);
+            setQueue(detail.run.status==="archived"?"archived":"active");
+            pendingRunIdRef.current=detail.run.id;
+            exactRun.current=undefined;
+            setQueueRevision(n=>n+1);
+          }}>在列表中定位</button>
+        </div>}
       {activeQueueMeta?.hint && (
         <div style={{ padding: "7px 16px", fontSize: 12, color: "var(--db-ink-muted)", borderBottom: "1px solid var(--db-border-subtle)", background: "var(--db-bg-sidebar)" }}>
           {activeQueueMeta.hint}
@@ -1024,6 +1058,7 @@ export const TasksView: React.FC<Props> = ({
                   className={`db-list-row ${selectedRunId === run.id ? "is-active" : ""}`}
                   data-run-row={run.id}
                   onClick={() => {
+                    exactRun.current = undefined;
                     pendingRunIdRef.current = undefined;
                     setSelection(null);
                     setSelectedRunId(run.id);
@@ -1181,11 +1216,9 @@ export const TasksView: React.FC<Props> = ({
                       {docObj?.kind === "pdf" && (
                         <button className="db-btn sm" type="button" onClick={openExternalFile}>外部打开 PDF</button>
                       )}
-                      <button type="button" className="db-btn db-btn-ghost sm" aria-expanded={reportRailOpen}
-                        data-testid="toggle-report-rail" onClick={() => setReportRailOpen(value => !value)}>
-                        {reportRailOpen ? "收起侧栏" : "展开侧栏"}
-                      </button>
-                      {docPath !== "README.md" && (!reportRailOpen || treeQuery.trim()) && (
+                      <button type="button" className="db-btn db-btn-ghost sm"
+                        onClick={()=>void copyObjectLink({type:"run",topicId:topic.id,runId:detail.run.id,path:docPath},onToast)}>复制链接</button>
+                      {docPath !== "README.md" && (
                         <button className="db-btn db-btn-ghost sm" type="button" onClick={() => openRunFile("README.md")}>
                           返回 README.md
                         </button>
@@ -1227,7 +1260,7 @@ export const TasksView: React.FC<Props> = ({
                       </div>
                     )}
                   </section>
-                  {reportRailOpen && (
+                  {page?.toolHost && createPortal(
                     <ReportRail key={topic.id} topicId={topic.id}>
                       <section>
                         <div className="db-doc-rail-header">
@@ -1255,7 +1288,7 @@ export const TasksView: React.FC<Props> = ({
                             ? "请在 PDF 阅读器中查看书签" : "当前文件暂无标题"}</div>}
                         </nav>
                       </section>
-                    </ReportRail>
+                    </ReportRail>,page.toolHost
                   )}
                 </div>
               ) : (

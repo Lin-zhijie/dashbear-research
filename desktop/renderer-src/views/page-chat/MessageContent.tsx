@@ -1,26 +1,22 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, memo } from "react";
-import { resolveDocumentPath } from "@dashbear/document-kit/paths";
+import { requestLink, type LinkRequest } from "../../links.js";
 import { ShieldFileIcon } from "../../icons.js";
 import type { ChatRequest, ChatScope } from "../../chat-types.js";
-import { renderMarkdown } from "../../markdown.js";
+import { clickedMarkdownHref, renderMarkdown } from "../../markdown.js";
 
 export const ChatWorkspace = React.createContext<string | undefined>(undefined);
-type Origin = { topicId: string; sessionId?: string };
-
-// 链接只申请工作台内部导航，文件读取仍由宿主按实际课题边界校验。
-export function chatFile(origin: Origin, href: string, root?: string) {
-  const path = resolveDocumentPath("", href, root);
-  if (!origin.topicId || !path || /[:\u0000-\u001f]/.test(path)) return;
-  return { ...origin, path };
-}
+type Origin = Pick<LinkRequest, "topicId" | "sessionId" | "messageId">;
 
 // 代码由 document-kit 转义，语言标签只写 textContent，避免插入原始 HTML。
-export const Markdown = memo(function Markdown({ text, origin }: { text: string; origin?: Origin }) {
+export const Markdown = memo(function Markdown({ text, origin }: { text: string; origin: Origin }) {
   const workspace = React.useContext(ChatWorkspace);
   const root = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const node = root.current!;
-    node.innerHTML = renderMarkdown(text);
+    // A copied address pasted on its own should be usable just like a Markdown link.
+    const address = text.trim();
+    node.innerHTML = renderMarkdown(/^(?:dashbear|https?):\/\/[^\s<>\[\]]+$/i.test(address)
+      ? "[" + address + "](<" + address + ">)" : text);
     const fences = text
       .split(/\r?\n/)
       .map((x) => x.trim())
@@ -44,14 +40,10 @@ export const Markdown = memo(function Markdown({ text, origin }: { text: string;
     });
   }, [text]);
   function follow(event: React.MouseEvent<HTMLDivElement>) {
-    const link = (event.target as Element).closest<HTMLAnchorElement>("a[data-rel-href]");
-    if (!link) return;
-    event.preventDefault();
-    if (!origin) return;
-    const detail = chatFile(origin, link.dataset.relHref || "", workspace);
-    if (detail) window.dispatchEvent(new CustomEvent("dashbear:chat-file", { detail }));
+    const href = clickedMarkdownHref(event);
+    if (href !== undefined) requestLink({ ...origin, href, workspaceRoot: workspace });
   }
-  return <div className="bc-md" data-note-body="" ref={root} onClick={follow} />;
+  return <div className="bc-md" data-note-body="" ref={root} onClick={follow} onAuxClick={follow} />;
 });
 
 type Answers = Record<string, string[]>;

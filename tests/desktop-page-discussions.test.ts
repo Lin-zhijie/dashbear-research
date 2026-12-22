@@ -73,7 +73,7 @@ it("页面阅读不创建常驻会话，按对象续聊，任务与文件互不�
   expect(received).toHaveLength(1);
 });
 
-it("邀请与静默只改变后续接话人，私询和迟到回复均不抢话",async()=>{
+it("只有显式切换才改变后续接话人，私询和迟到回复均不抢话",async()=>{
   const worker=await call("createSession",{title:"阿衡"});
   await busy(worker.sessionId);
   const first=await page("send",{text:"本地提问"});
@@ -88,9 +88,14 @@ it("邀请与静默只改变后续接话人，私询和迟到回复均不抢话"
   expect(read.messages.map(m=>m.text)).toContain("核对样本数");
   expect(read.messages.map(m=>m.text).join("")).not.toContain("另一处私聊");
   const group=await page("invite",{targetId:worker.sessionId},read);
-  expect(group.activeId).toBe(worker.sessionId);
+  expect(group.activeId).toBe(first.activeId);
+  expect(group.members.map(m=>m.sessionId)).toContain(worker.sessionId);
+  expect(received).toHaveLength(3);
+  await expect(page("send",{text:"误投",targetId:worker.sessionId},group)).rejects.toThrow(/变化/);
+  const chosen=await page("switch",{targetId:worker.sessionId},group);
+  expect(chosen.activeId).toBe(worker.sessionId);
   await expect(page("send",{text:"错误窗口"},read)).rejects.toThrow(/变更/);
-  const follow=await page("send",{text:"等待一下",targetId:group.activeId},group);
+  const follow=await page("send",{text:"等待一下",targetId:chosen.activeId},chosen);
   const back=await page("switch",{targetId:first.activeId},follow);
   await finish(worker.sessionId);
   const after=await page("read",{},back);

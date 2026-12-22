@@ -6,7 +6,7 @@
 
 | 工具 | 用途 | 输入摘要 | 输出摘要 | 详细说明 |
 |---|---|---|---|---|
-| `research_get_topic` | 读取单个课题 | `topicId` | `traceId`、`topic`、`allowedActions` | [research_get_topic.md](research_get_topic.md) |
+| `research_get_topic` | 读取课题、按需生成工作台链接 | `topicId`、可选 `link` | `traceId`、`topic`、`allowedActions`、可选 `linkCatalog` 或 `link` | [research_get_topic.md](research_get_topic.md) |
 | `research_list_topics` | 分页列出已登记课题 | `cursor?`、`limit?`、`status?` | `traceId`、`items`、`nextCursor?` | [research_list_topics.md](research_list_topics.md) |
 | `research_create_run` | 预览、创建或复用 Run | `topicId`、`runType`、目标、验收、交付键、工作区模式、课题内幂等键、`previewOnly?` | 预览返回 `preview`、`reused`、`warnings`，创建返回 `run`、`reused`、`workspace?`、`readmes`、`warnings`、`reuseCandidates`、`backlog`、`workflowGuidance`、`reportingGuidance?` | [research_create_run.md](research_create_run.md) |
 | `research_resume_run` | 拉起已有 Run（含归档回退） | `runId`、`note?`、`claim?` | `run`、`progress`、`reopened`、`restoredFromArchive`、`claimed`、`allowedActions`、`summary`、`warnings?`、`reportingGuidance?` | [research_resume_run.md](research_resume_run.md) |
@@ -40,7 +40,7 @@
 - 经验管理接口只允许 `user-ui` 调用方，Agent 只能读取；其它接口不要求特定调用方身份。
 - `dashbear topic create` 只登记现有工作区，不替用户创建课题根目录；它会写入 `.dashbear/topic-auth.json` 课题授权记录。
 - `workspaceRoot` 可以是任意位置的已有目录，须提供绝对路径。详见[登记课题](../操作参考/research_create_topic.md)。
-- `research_get_topic` 只读取数据库登记，不扫描工作区文件。
+- `research_get_topic` 读取数据库登记，按需查询已装配的插件链接类型。两者均不扫描课题文件。
 - MCP 不包装普通文件读写；Agent 继续使用原生文件工具工作。
 - 所有正式写操作都有调用方、版本、幂等或审计检查。
 

@@ -127,7 +127,7 @@ class PdfBoundary extends React.Component<React.PropsWithChildren> {
 }
 
 const PdfView = React.lazy(() => import("./pdf.js"));
-export function PdfReader(props: { src: string; title: string; path: string; className?: string; active?: boolean; initialPage?: number; onPageChange?: (page: number) => void }) {
+export function PdfReader(props: { src: string; title: string; path: string; className?: string; active?: boolean; initialPage?: number; onPageChange?: (page: number) => void; onPageError?: (message: string) => void }) {
   return <div className={"db-pdf " + (props.className ?? "")} data-pdf-src={props.src} data-document-path={props.path}>
     <PdfBoundary key={props.src}>
       <React.Suspense fallback={<div className="db-pdf-wait">正在打开 PDF…</div>}>

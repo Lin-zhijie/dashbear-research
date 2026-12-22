@@ -106,7 +106,9 @@ function fixture(s, dir, emit, ask) {
             ? "分支仅继承了第一轮。"
             : text.endsWith("代号乙")
               ? "已记录第二轮。"
-              : "你好！已记录 **代号甲**。",
+              : text.includes("核对文件 · 代号甲")
+                ? "已记录 **代号甲**。[查看文件](README.md) · [网页](https://example.org/test)"
+                : "你好！已记录 **代号甲**。",
         });
         return;
       }

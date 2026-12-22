@@ -375,7 +375,7 @@ class Discussions {
           if (action==="switch") throw Error("请先邀请该会话");
           r.members.push(targetId);
         }
-        r.active = targetId;
+        if (action==="switch") r.active = targetId;
       } else if (action==="remove") {
         if (!r.members.includes(targetId) || targetId===r.origin) throw Error("保留原接待者");
         r.members = r.members.filter(id=>id!==targetId);

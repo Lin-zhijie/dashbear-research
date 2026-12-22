@@ -23,6 +23,31 @@
 
 `topicId` 必须来自 `dashbear topic create` 或 `research_list_topics`。
 
+## 引用工作台材料
+
+可选的 `link` 让 AI 按需查找可用类型或生成链接。省略时与原调用相同。
+
+```json
+{
+  "topicId": "top_<uuid>",
+  "link": { "type": "catalog" }
+}
+```
+
+返回的 `linkCatalog.types` 列出内置类型。`linkCatalog.plugins` 列出当前已启用插件的 `pluginId`、`kind`、`label`、`workspaceDir` 与 `extensions`。使用插件装载时的注册清单。路径热插拔随内核刷新，清单改写随实例重启生效。
+
+生成时将 `link` 换成下表中的对象，路径与 ID 都传原文。返回 `link.label` 和 `link.href`。在 Markdown 中可用 `[阅读原文](<返回的 href>)`，自行替换显示文字。不要把链接重复编码。
+
+| 类型 | link 示例 | 定位规则 |
+| --- | --- | --- |
+| 网页 | `{"type":"web","url":"https://example.com/paper"}` | HTTP 或 HTTPS，保留原地址 |
+| 文件 | `{"type":"file","path":"资料/样本.csv","anchor":"L12"}` | 相对课题根，可选行号或标题 |
+| 任务 | `{"type":"run","runId":"run_…","path":"README.md","anchor":"结论"}` | 使用真实任务 ID，可选任务内相对路径与段落 |
+| 会话 | `{"type":"session","sessionId":"…","messageId":"…"}` | 进入完整会话，可选具体消息 |
+| 插件对象 | `{"type":"plugin","pluginId":"atlas","kind":"map","key":"A/B","path":"maps/图.svg"}` | 示例插件需在目录中，使用真实对象键。可选原文件路径、正整数 `page` 或 `anchor` |
+
+生成器检查地址格式和已装配的插件类型。文件是否存在、会话是否可见、插件是否能定位到具体对象，由工作台在点击时核验。地址不携带来路会话或发送权限。
+
 ## 在 Codex 中调用
 
 ```text

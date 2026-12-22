@@ -73,8 +73,10 @@ export function L1Inspector({ pluginId, onClose }: { pluginId?: string; onClose:
       if (!block || !pre) return;
       // 末段较短时只补足对齐所需的滚动余量，避免尾段受容器底部约束。
       pre.style.removeProperty("--l1-tail");
-      const top = pre.scrollTop + block.getBoundingClientRect().top - pre.getBoundingClientRect().top;
-      pre.style.setProperty("--l1-tail", Math.max(0, top + pre.clientHeight - pre.scrollHeight) + "px");
+      // 宽屏上整段正文可能比抽屉矮，scrollHeight 至少等于 clientHeight，不能代表正文底部。
+      const bottom = (pre.lastElementChild ?? block).getBoundingClientRect().bottom;
+      const remaining = bottom - block.getBoundingClientRect().top;
+      pre.style.setProperty("--l1-tail", Math.max(0, pre.clientHeight - remaining) + "px");
       // 隐藏窗口没有合成帧，切换视角或尊重减少动态效果偏好时也直接定位。
       const smooth = animate.current && !document.hidden && !matchMedia("(prefers-reduced-motion: reduce)").matches;
       animate.current = false;

@@ -5,7 +5,9 @@ import type { TopicService } from "../application/topic-service.js";
 import { visibleTopic } from "../application/topic-service.js";
 import { TraceRecorder, type TraceSink } from "../audit/trace.js";
 import type { CallerIdentity, TopicRecord } from "../domain/types.js";
-import { normalizeResearchError } from "../errors/research-error.js";
+import type { PluginManifest } from "@dashbear/plugin-sdk";
+import { formatLink, linkCatalog } from "../domain/links.js";
+import { ResearchError, normalizeResearchError } from "../errors/research-error.js";
 
 const topicStatusSchema = z.enum(["active", "archived"]);
 const preferencesSchema = z.record(z.string(), z.unknown());
@@ -47,11 +49,47 @@ const createOutputSchema = z.object({
   reused: z.boolean(),
 });
 
+const key = z.string().min(1);
+const linkInput = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("catalog") }),
+  z.strictObject({ type: z.literal("file"), path: key, anchor: key.optional() }),
+  z.strictObject({ type: z.literal("run"), runId: key, path: key.optional(), anchor: key.optional() }),
+  z.strictObject({ type: z.literal("session"), sessionId: key, messageId: key.optional() }),
+  z.strictObject({ type: z.literal("web"), url: key }),
+  z.strictObject({
+    type: z.literal("plugin"), pluginId: key, kind: key, key,
+    path: key.optional(), page: z.number().int().positive().optional(), anchor: key.optional(),
+  }),
+]);
+
+function topicLink(topicId: string, input: z.infer<typeof linkInput>, manifests: readonly PluginManifest[]) {
+  const plugins = linkCatalog(manifests);
+  if (input.type === "catalog") return { linkCatalog: { types: ["web", "file", "run", "session", "plugin"], plugins } };
+  const label = input.type === "plugin"
+    ? plugins.find(p => p.pluginId === input.pluginId && p.kind === input.kind)?.label
+    : { file: "课题文件", web: "网页", run: "任务", session: "会话" }[input.type];
+  if (!label) throw new ResearchError("VALIDATION_ERROR", "未装配该插件链接类型，请先查询 link.type=catalog。");
+  try {
+    const href = formatLink(input.type === "plugin" ? { ...input, topicId, available: true } : { ...input, topicId });
+    return { link: { label, href } };
+  } catch (error) {
+    throw new ResearchError("VALIDATION_ERROR", error instanceof Error ? error.message : "链接参数无效。");
+  }
+}
+
 const getInputSchema = z.object({
+  link: linkInput.optional().describe("type=catalog 查询工作台链接类型，其他类型按稳定 ID 或相对路径生成链接。"),
   topicId: z.string().regex(/^top_[0-9a-f-]{36}$/i).describe("稳定课题 ID"),
 });
 
 const getOutputSchema = z.object({
+  link: z.object({ label: z.string(), href: z.string() }).optional(),
+  linkCatalog: z.object({
+    types: z.array(z.string()),
+    plugins: z.array(z.object({
+      pluginId: z.string(), workspaceDir: z.string(), kind: z.string(), label: z.string(), extensions: z.array(z.string()),
+    })),
+  }).optional(),
   traceId: z.string(),
   topic: topicSchema,
   allowedActions: z.array(z.string()),
@@ -105,6 +143,7 @@ const deleteOutputSchema = z.object({
 });
 
 export interface TopicToolDependencies {
+  linkManifests?: () => readonly PluginManifest[];
   caller: CallerIdentity;
   service: TopicService;
   traceSink: TraceSink;
@@ -163,7 +202,7 @@ export function registerTopicTools(
     "research_get_topic",
     {
       title: "读取科研课题",
-      description: "按课题 ID 读取当前课题元数据、版本和允许动作。",
+      description: "按课题 ID 读取登记信息。传 link.type=catalog 查询链接目录，或传 link 生成可放进 Markdown 的工作台链接。",
       inputSchema: getInputSchema,
       outputSchema: getOutputSchema,
       annotations: {
@@ -181,6 +220,7 @@ export function registerTopicTools(
         const output = {
           traceId: trace.traceId,
           topic: visibleTopic(topic),
+          ...(input.link ? topicLink(topic.id, input.link, dependencies.linkManifests?.() ?? []) : {}),
           allowedActions: topic.status === "active" ? ["research_update_topic"] : [],
         };
         await safelyWriteTrace(() => trace.success(output));

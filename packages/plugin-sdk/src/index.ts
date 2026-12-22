@@ -81,7 +81,15 @@ export interface PluginLayer1Exposure {
   tools: readonly string[];
 }
 
+/** 注册在插件 ID 下的对象类型。后缀规则仅匹配 workspaceDir 内的普通路径。 */
+export interface PluginLinkRegistration {
+  kind: string;
+  label: string;
+  extensions?: string[];
+}
+
 export interface PluginUiRegistration {
+  links?: PluginLinkRegistration[];
   /** 宿主承载方式；目前只支持 iframe（方案 A） */
   mode: "iframe";
   /** 插件自带前端构建产物目录（相对插件根目录） */

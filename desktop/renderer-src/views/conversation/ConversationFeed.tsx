@@ -222,7 +222,7 @@ type Props<M extends Entry> = {
   reveal?: { id: string } | undefined;
   scope: (m: M) => ChatScope;
   active: (m: M) => boolean;
-  topicLinksOnly?: (m: M) => boolean;
+  topicLinksOnly?: boolean;
   decorate: (m: M, i: number, body: ReactNode) => ReactNode;
 };
 
@@ -245,10 +245,10 @@ export function ConversationFeed<M extends Entry>({
     if (m.type === "tool" || m.type === "thinking") return <Activity key={key} m={m} />;
     const body = m.request ? (
       <RequestCard request={m.request} scope={origin} />
-    ) : m.type === "assistant" ? (
-      <Markdown text={m.text} origin={topicLinksOnly?.(m) ? { topicId: origin.topicId } : origin} />
-    ) : m.type === "user" ? (
+    ) : m.type === "user" && !m.text.includes("](") && !/^(?:dashbear|https?):\/\//i.test(m.text.trim()) ? (
       <span data-note-body="">{m.text}</span>
+    ) : m.type === "assistant" || m.type === "user" ? (
+      <Markdown text={m.text} origin={topicLinksOnly ? { topicId: origin.topicId } : { ...origin, messageId: m.id }} />
     ) : m.type === "notice" || m.type === "error" ? (
       <div className="bc-notice" role={m.type === "error" ? "alert" : "status"}>
         {m.text}

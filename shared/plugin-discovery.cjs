@@ -70,6 +70,22 @@ function validateManifest(raw) {
     if (!raw.ui || typeof raw.ui !== "object") {
       errors.push("ui 必须是对象");
     } else {
+      if (raw.ui.links !== undefined) {
+        const seen = new Set();
+        if (!Array.isArray(raw.ui.links)) errors.push("ui.links 必须是数组");
+        else for (const link of raw.ui.links) {
+          if (typeof link?.kind !== "string" || !PLUGIN_ID_PATTERN.test(link.kind) || seen.has(link.kind)) {
+            errors.push("ui.links 的 kind 应为唯一的小写标识符");
+            continue;
+          }
+          seen.add(link.kind);
+          requireString("ui.links.label", link.label);
+          if (link.extensions !== undefined && (!Array.isArray(link.extensions) ||
+              link.extensions.some(ext => typeof ext !== "string" || !/^\.[a-z0-9][a-z0-9._-]*$/i.test(ext)))) {
+            errors.push("ui.links.extensions 需要 .pdf 形式的后缀数组");
+          }
+        }
+      }
       if (raw.ui.mode !== "iframe") errors.push("ui.mode 目前只支持 iframe");
       if (typeof raw.ui.distDir !== "string" || raw.ui.distDir.trim() === "") errors.push("ui.distDir 必须是非空字符串");
       if (typeof raw.ui.entryHtml !== "string" || raw.ui.entryHtml.trim() === "") errors.push("ui.entryHtml 必须是非空字符串");

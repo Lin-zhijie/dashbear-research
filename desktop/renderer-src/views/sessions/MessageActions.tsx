@@ -2,6 +2,8 @@
 import { selectionStart, type NoteEdit } from "./Notes.js";
 import React, { useRef, useState, useEffect } from "react";
 import type { ChatMessage, Quote, ChatScope, BranchOffer, BranchMode } from "../../chat-types.js";
+import { formatLink } from "../../links.js";
+import { markdownHref } from "../../markdown.js";
 import { RoleActions } from "./RoleActions.js";
 import { branchName } from "./logic.js";
 const paths = {
@@ -15,6 +17,7 @@ const paths = {
 };
 export type Insert = { note?: NoteEdit; quote?: Quote; append?: string; service?: boolean };
 export function MessageActions({
+  scope,
   m,
   latest,
   controls,
@@ -25,6 +28,7 @@ export function MessageActions({
   insert,
   branch,
 }: {
+  scope: ChatScope;
   m: ChatMessage;
   latest: boolean;
   controls: boolean;
@@ -143,7 +147,7 @@ export function MessageActions({
           left: Math.max(8, Math.min(innerWidth - 210, e.clientX)),
           top: Math.max(8, Math.min(innerHeight - 310, e.clientY)),
           code: target.closest("pre")?.textContent || undefined,
-          link: target.closest("a")?.href,
+          link: markdownHref(target),
         });
       }}
     >
@@ -213,6 +217,9 @@ export function MessageActions({
           )}
           {menu.code && <button onClick={() => void copy(menu.code!)}>复制代码</button>}
           {menu.link && <button onClick={() => void copy(menu.link!)}>复制链接</button>}
+          <button onClick={() => void copy(formatLink({ type: "session", ...scope, messageId: m.id }))}>
+            复制这条消息的链接
+          </button>
           {actions()}
         </div>
       )}

@@ -1,0 +1,104 @@
+.db-right-toggle svg { transform: scaleX(-1); }
+.db-right:not([hidden]), .db-right-body:not([hidden]) {
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+  flex-direction: column;
+}
+.db-right {
+  flex: none;
+  position: relative;
+  border-left: 1px solid var(--line);
+  color: var(--fg);
+  background: var(--card);
+  box-sizing: border-box;
+  font-size: 13px;
+}
+.db-right-body { flex: 1; overflow: hidden; }
+.db-right-resize {
+  position: absolute;
+  left: -4px;
+  top: 0;
+  height: 100%;
+  width: 7px;
+  z-index: 3;
+  touch-action: none;
+  cursor: col-resize;
+}
+.db-right-resize:is(:focus-visible, :hover, :active) { background: var(--accent-soft); }
+.db-right-bar, .db-right-caption {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: none;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line-2);
+}
+.db-right-bar strong { padding-inline-start: 7px; font-weight: 550; }
+.db-right-bar button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font: inherit;
+  color: var(--fg-2);
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  min-height: 28px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+.db-right-bar button:hover { background: var(--pill-hover); }
+.db-right-bar button:focus-visible { outline: 2px solid var(--accent); }
+.db-right-bar button[aria-pressed=true], .db-right-caption button[aria-pressed=true] {
+  color: var(--fg);
+  background: var(--sel);
+  font-weight: 550;
+}
+.db-right-close { margin-inline-start: auto; }
+.db-right-tabs { font-size: 12px; padding-block: 5px; }
+.db-right-notice, .db-right-recipient {
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 5px 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.db-right-recipient { color: var(--fg-2); display: flex; align-items: center; gap: 5px; }
+.db-right-recipient span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.db-right-caption { flex-wrap: wrap; }
+.db-right-caption strong { flex: 1 0 72px; overflow-wrap: anywhere; max-height: 5em; overflow-y: auto; }
+.db-right-caption button { font-size: 12px; }
+.db-right .bc-error { overflow-wrap: anywhere; }
+.db-right .bc-main { min-height: 0; }
+/* 收窄时先省去重复标签，让模型名在附件与发送键之间弹性截断。 */
+@container conversation (width < 520px) {
+  .db-right .bc-compose { width: calc(100% - 24px); }
+  .db-right .bc-box { padding-inline: 8px; }
+  .db-right .bc-box .bc-tools { flex-wrap: nowrap; gap: 2px; }
+  .db-right .bc-tools button { padding-inline: 3px; gap: 3px; }
+  .db-right .bc-tools .bc-model { min-width: 44px; }
+  .db-right .bc-tools .bc-model small { display: none; }
+  .db-right .bc-tools select { flex: none; padding-inline: 1px; }
+  .db-right .bc-tools .bc-send { margin-inline-start: 0; }
+}
+@container conversation (width < 370px) {
+  .db-right .bc-tools .bc-ring { font-size: 0; gap: 0; }
+  .db-right .bc-tools .bc-model svg { display: none; }
+}
+@container conversation (width < 300px) {
+  .db-right .bc-tools .bc-model { min-width: 23px; }
+  .db-right .bc-tools .bc-model span { display: none; }
+  .db-right .bc-box .bc-tools { flex-wrap: wrap; }
+  .db-right .bc-tools .bc-send { margin-inline-start: auto; }
+}
+@container page-workspace (width < 770px) {
+  .db-page-workspace:has(> .db-right:not([hidden])) > .db-topic-slot {
+    visibility: hidden;
+    position: absolute;
+    inset: 0;
+  }
+  .db-right { flex: 1; border-left: none; }
+  .db-right-resize { display: none; }
+}

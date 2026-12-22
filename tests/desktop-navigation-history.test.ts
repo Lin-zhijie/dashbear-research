@@ -168,3 +168,17 @@ it("课题文件页区分目录、文件和课题", () => {
   expect(locationsEqual(file, { ...file, filePath: "docs/" })).toBe(false);
   expect(locationsEqual(file, { ...file, topicId: "top_b" })).toBe(false);
 });
+
+describe("工作台链接的历史记录",()=>{
+  it("区分会话、消息和材料，不把发起者写入目的页",()=>{
+    const chat:NavLocation = {kind:"topic",topicId:"a",module:"sessions",chat:{sessionId:"s1",messageId:"m1"}};
+    const paper:NavLocation = {kind:"topic",topicId:"a",module:"plugin:demo",object:{kind:"paper",key:"p"}};
+    expect(locationsEqual(chat,{...chat,chat:{sessionId:"s1",messageId:"m2"}})).toBe(false);
+    expect(locationsEqual(chat,{...chat,chat:{sessionId:"s2",messageId:"m1"}})).toBe(false);
+    expect(locationsEqual(paper,{...paper,object:{kind:"paper",key:"q"}})).toBe(false);
+    const state = pushHistory(pushHistory(createHistoryState(),chat),paper);
+    const back = stepHistory(state,"back",()=>true);
+    expect(back.target).toEqual(chat);
+    expect(stepHistory(back.state,"forward",()=>true).target).toEqual(paper);
+  });
+});

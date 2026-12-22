@@ -6,6 +6,9 @@ import type { TopicFilePreview, TopicRecord } from "../types.js";
 import { basename, dirty, editorsFor, type EditorTab, type FileEditors, type SessionFiles, type Mode } from "./file-editors.js";
 import { TopicFileTree } from "./TopicFileTree.js";
 import "./topic-files.css";
+import { clickedMarkdownHref } from "@dashbear/document-kit/markdown";
+import { requestLink } from "../links.js";
+import { copyObjectLink, revealAnchor } from "../document-link.js";
 import { usePageEvents } from "./PageWorkspace.js";
 
 const CodeEditor = lazy(() => import("./CodeEditor.js"));
@@ -30,7 +33,18 @@ export function TopicFilesView({ side, topic, visible, refreshToken, path, onNav
   const [showOpen, setShowOpen] = useState(true);
   const [revision, setRevision] = useState(0);
   const tab = group.tabs.find(item => item.path === path);
-  const reportPage = usePageEvents()?.report;
+  const page = usePageEvents();
+  const reportPage = page?.report;
+  const link = !side && visible ? page?.link : undefined;
+  useEffect(()=>{
+    if (!link || path !== link.path || !tab || tab.loading) return;
+    if (tab.error || tab.doc?.kind==="directory") {
+      page?.onLocated?.(link.seq,undefined,tab.error || "目标是目录");
+    } else if (tab.doc) {
+      page?.onLocated?.(link.seq,path);
+      if (link.anchor) revealAnchor(root.current,link.anchor,onToast);
+    }
+  }, [path,link,tab,tab?.loading,tab?.error,tab?.doc,page?.onLocated]);
   const edited = !!tab && dirty(tab);
   useLayoutEffect(() => {
     if (!side) reportPage?.(path ? {key:path,title:basename(path),path,revision:tab?.doc?.hash,dirty:edited} : null);
@@ -117,15 +131,17 @@ export function TopicFilesView({ side, topic, visible, refreshToken, path, onNav
       .catch(error => onToast(String(error), true));
   };
   const follow = (e: React.MouseEvent) => {
-    const anchor = (e.target as HTMLElement).closest("a");
-    if (!anchor) return;
-    e.preventDefault();
-    const external = anchor.getAttribute("data-external-href");
-    if (external) {
-      void window.dashbear.openExternalUrl(external).catch(error => onToast(String(error), true));
+    const href = clickedMarkdownHref(e);
+    if (!href) return;
+    if (href.startsWith("#")) {
+      try { revealAnchor(root.current,decodeURIComponent(href.slice(1)),onToast); }
+      catch { onToast("链接编码无效",true); }
       return;
     }
-    const href = anchor.getAttribute("data-rel-href") ?? "";
+    if (!side || /^(?:https?|dashbear):/i.test(href)) {
+      requestLink({topicId,href,workspaceRoot:topic.workspaceRoot,docPath:path});
+      return;
+    }
     const target = resolveDocumentPath(path, href, topic.workspaceRoot);
     if (!target) {
       onToast("文件不在当前课题内或路径无效", true);
@@ -183,7 +199,7 @@ export function TopicFilesView({ side, topic, visible, refreshToken, path, onNav
       {!tab ? <div className="db-editor-blank">
         <FileIcon size={42} /><strong>从{side ? "右" : "左"}侧选择文件</strong>
         <span>单击临时打开，双击保留标签</span>
-      </div> : <EditorPane readOnly={!!side} workspaceRoot={topic.workspaceRoot} key={path} {...{ group, tab, topicId, visible, follow, reveal }} token={refreshToken + revision} />}
+      </div> : <EditorPane readOnly={!!side} workspaceRoot={topic.workspaceRoot} key={path} {...{ group, tab, topicId, visible, follow, reveal, onToast }} token={refreshToken + revision} />}
     </section>
     {closeTarget && <div className="db-modal-backdrop">
       <div className="db-modal" role="dialog" aria-modal="true" aria-label="保存更改">
@@ -203,9 +219,9 @@ export function TopicFilesView({ side, topic, visible, refreshToken, path, onNav
   </div>;
 }
 
-function EditorPane({ readOnly, workspaceRoot, tab, group, topicId, visible, token, follow, reveal }: {
+function EditorPane({ readOnly, workspaceRoot, tab, group, topicId, visible, token, follow, reveal, onToast }: {
   readOnly: boolean; workspaceRoot: string; tab: EditorTab; group: FileEditors; topicId: string; visible: boolean; token: number;
-  follow: React.MouseEventHandler; reveal: (path: string) => void;
+  onToast: Props["onToast"]; follow: React.MouseEventHandler; reveal: (path: string) => void;
 }) {
   const { doc, path, mode } = tab;
   const previewText = useDeferredValue(tab.text);
@@ -225,6 +241,7 @@ function EditorPane({ readOnly, workspaceRoot, tab, group, topicId, visible, tok
     <div className="db-reader-path">
       <span title={path}>{path.split("/").join("  ›  ")}</span>
       {markdown && editable && <DocumentModes mode={mode} change={value => { tab.mode = value; group.changed(); }} />}
+      <button type="button" className="db-btn db-btn-ghost sm" onClick={()=>void copyObjectLink({type:"file",topicId,path},onToast)}>复制链接</button>
       <button type="button" className="db-btn db-btn-ghost sm" onClick={() => reveal(path)}>在文件夹中显示</button>
       <button type="button" className="db-btn sm" disabled={tab.saving || tab.loading} onClick={reload}>重新加载</button>
       {editable && <button type="button" data-file-save className="db-btn db-btn-primary sm" title="保存 (Ctrl+S)"

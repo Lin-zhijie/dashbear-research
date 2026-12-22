@@ -131,6 +131,7 @@ contextBridge.exposeInMainWorld("dashbear", {
   pluginFsWrite: request => ipcRenderer.invoke("manager:plugin-fs-write", request),
   pluginFsOpen: request => ipcRenderer.invoke("manager:plugin-fs-open", request),
   openPluginStandalone: request => ipcRenderer.invoke("manager:open-plugin-standalone", request),
+  validateLinkFile: (topicId, relativePath) => ipcRenderer.invoke("manager:validate-link-file", topicId, relativePath),
   openExternalUrl: url => ipcRenderer.invoke("manager:open-external-url", url),
   listGuidance: options => ipcRenderer.invoke("manager:list-guidance", options),
   getGuidanceRaw: input => ipcRenderer.invoke("manager:get-guidance-raw", input),

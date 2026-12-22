@@ -1,10 +1,11 @@
+import { createRequire } from "node:module";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { syncTopicAgentsBlock } from "../src/application/agent-attachment-sync.js";
 import { discoverPluginDescriptors, loadDiscoveredPlugin } from "../src/application/plugin-discovery.js";
-import { connectTestClient, TOKEN_A, startTestKernel, type TestKernel } from "./helpers.js";
+import { connectTestClient, structuredContent, TOKEN_A, startTestKernel, type TestKernel } from "./helpers.js";
 
 // 发现层只用临时目录里的假插件：主仓库不含任何具体插件。
 const FAKE_MANIFEST = {
@@ -226,6 +227,64 @@ describe("插件路径热拔插：路径增删在下一个请求生效", () => {
   async function writeConfig(configPath: string, paths: readonly string[]): Promise<void> {
     await fs.writeFile(configPath, JSON.stringify({ plugins: { paths: [...paths] } }, null, 2), "utf8");
   }
+
+  it("插件更新前内核使用装载时的目录，新实例的桌面和 AI 从同一份注册清单读取", async () => {
+    const root = await tempDir();
+    const ui = { mode: "iframe", distDir: "ui", entryHtml: "index.html" };
+    const link = { kind: "map", label: "地图", extensions: [".svg"] };
+    const pluginPaths = [root];
+    await writePlugin(root, "fake", registration({ ui }), fakeEntrySource());
+    kernel = await startTestKernel({ pluginPaths });
+    const { createEmbeddedPlugins } = createRequire(import.meta.url)("../desktop/lib/embedded-plugins.cjs");
+    const desktop = createEmbeddedPlugins();
+    const links = async () => (await desktop.listPlugins(undefined, { pluginPaths }))[0].manifest.ui.links;
+    try {
+      desktop.observe({ state: "running", pid: 1 });
+      expect(await links()).toBeUndefined();
+      await writePlugin(root, "fake", registration({ ui: { ...ui, links: [link] } }));
+      await kernel.pluginHost.reloadPluginPaths(pluginPaths);
+      expect(kernel.pluginHost.enabledManifests()[0]?.ui?.links).toBeUndefined();
+      await kernel.close();
+      kernel = undefined;
+      kernel = await startTestKernel({ pluginPaths });
+      desktop.observe({ state: "running", pid: 2 });
+      expect(kernel.pluginHost.enabledManifests()[0]?.ui?.links).toEqual([link]);
+      expect(await links()).toEqual([link]);
+      expect(await desktop.listPlugins(undefined, { pluginPaths: [] })).toEqual([]);
+    } finally {
+      desktop.observe({ state: "stopped" });
+    }
+  });
+
+  it("从已装配的清单查询链接并生成地址，移除即失效，普通读取不附带目录", async () => {
+    const root = await tempDir();
+    const ui = { mode: "iframe", distDir: "ui", entryHtml: "index.html" };
+    const link = { kind: "map", label: "地图", extensions: [".svg"] };
+    for (const links of [[link, link], [{ ...link, extensions: ["../*"] }], [{ ...link, kind: "a/b" }]]) {
+      await writePlugin(root, "fake", registration({ ui: { ...ui, links } }));
+      expect(discoverPluginDescriptors({ pluginPaths: [root] }).plugins).toHaveLength(0);
+    }
+    await writePlugin(root, "fake", registration({ ui: { ...ui, links: [link] } }), fakeEntrySource());
+    const configPath = path.join(root, "kernel-config.json");
+    await writeConfig(configPath, [root]);
+    kernel = await startTestKernel({ pluginConfigPath: configPath });
+    const { client, workspaceA } = kernel;
+    const { topic } = structuredContent<{ topic: { id: string } }>(await client.invoke({
+      name: "research_create_topic", arguments: { workspaceRoot: workspaceA, idempotencyKey: "link-test-01" },
+    }));
+    const get = (link?: object) => client.callTool({ name: "research_get_topic", arguments: { topicId: topic.id, link } });
+    expect((await get()).structuredContent).not.toHaveProperty("linkCatalog");
+    const catalog = () => get({ type: "catalog" }).then(result => result.structuredContent);
+    expect(await catalog()).toMatchObject({ linkCatalog: { plugins: [{ ...link, pluginId: "fake", workspaceDir: "fake" }] } });
+    const target = { type: "plugin", pluginId: "fake", kind: "map", key: "A/B" };
+    expect((await get(target)).structuredContent).toMatchObject({
+      link: { label: "地图", href: "dashbear://plugin/fake/map/A%2FB?topic=" + topic.id },
+    });
+    expect((await get({ type: "file", path: "../escape" })).isError).toBe(true);
+    await writeConfig(configPath, []);
+    expect(await catalog()).toMatchObject({ linkCatalog: { plugins: [] } });
+    expect((await get(target)).isError).toBe(true);
+  });
 
   it("新增与移除路径：下一个请求的工具面即生效，无需重启内核", async () => {
     const root = await tempDir();

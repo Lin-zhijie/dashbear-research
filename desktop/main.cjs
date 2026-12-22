@@ -81,6 +81,7 @@ const { versionStore, electron: electronPath } = require("./lib/version-store.cj
 const docsRoot = path.join(projectRoot, "docs", "MCP接口");
 const desktopIconPath = path.join(__dirname, "assets", "dashbear.png");
 const smokeScreenshot = process.env.DASHBEAR_DESKTOP_SMOKE_SCREENSHOT;
+if (smokeScreenshot && process.env.DASHBEAR_DESKTOP_SMOKE_HIDDEN === "1") app.disableHardwareAcceleration();
 
 if (process.env.DASHBEAR_USER_DATA_DIR) {
   app.setPath("userData", path.resolve(process.env.DASHBEAR_USER_DATA_DIR));
@@ -268,6 +269,7 @@ function createWindow() {
         }
       : {}),
     webPreferences: {
+      backgroundThrottling: !(smokeScreenshot && process.env.DASHBEAR_DESKTOP_SMOKE_HIDDEN === "1"),
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
@@ -341,6 +343,10 @@ function createWindow() {
     }
   });
   mainWindow.once("ready-to-show", () => {
+    if (smokeScreenshot && process.env.DASHBEAR_DESKTOP_SMOKE_HIDDEN === "1") {
+      mainWindow.setContentSize(1920, 1030);
+      return;
+    }
     if (smokeScreenshot && (process.env.DASHBEAR_DESKTOP_SMOKE_CHAT_ONLY === "1" ||
         process.env.DASHBEAR_DESKTOP_SMOKE_RESTART === "1")) return;
     mainWindow.maximize();
@@ -928,6 +934,10 @@ function registerIpc() {
     }
     return pendingRoots.get(id);
   }
+  ipcMain.handle("manager:validate-link-file", async (_event, topicId, relativePath) => {
+    const file = await resolveWorkspacePath(await topicRoot(topicId), relativePath);
+    if (!file.exists || !file.isFile) throw Error("目标文件不存在或不是普通文件。");
+  });
   ipcMain.handle("manager:list-topic-files", async (_event, { topicId, relativePath }) =>
     listTopicFiles(await topicRoot(topicId), relativePath));
   ipcMain.handle("manager:read-topic-file", async (_event, request) =>
@@ -1155,7 +1165,9 @@ function registerIpc() {
   });
   ipcMain.handle("manager:open-external-url", async (_event, rawUrl) => {
     const url = typeof rawUrl === "string" ? rawUrl.trim() : "";
-    if (!/^https?:\/\/\S+$/i.test(url)) {
+    const parsed = URL.parse(url);
+    if (!/^https?:\/\/[^/\\\s][^\\\s]*$/i.test(url) || !parsed?.hostname || parsed.username || parsed.password ||
+        /[\u0000-\u001f\u007f]/.test(url)) {
       throw new Error("仅允许打开 http:// 或 https:// 外部链接");
     }
     await shell.openExternal(url);

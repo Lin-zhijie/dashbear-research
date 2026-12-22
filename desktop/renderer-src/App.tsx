@@ -85,7 +85,8 @@ import { TopicOverviewView } from "./views/TopicOverviewView.js";
 import { TasksView } from "./views/TasksView.js";
 import { GitHistoryView } from "./views/GitHistoryView.js";
 import { PluginHostView } from "./views/PluginHostView.js";
-import { PageWorkspace } from "./views/PageWorkspace.js";
+import { useResourceNavigation, type PageVisit } from "./resource-navigation.js";
+import { PageWorkspace, RightSidebarToggle } from "./views/PageWorkspace.js";
 import { GuidanceView } from "./views/GuidanceView.js";
 import { SettingsView } from "./views/SettingsView.js";
 
@@ -149,16 +150,11 @@ function defaultSession(topicId: string): TopicWorkspaceSession {
   };
 }
 
-interface PageVisit {
-  topicId: string;
-  module: TopicModuleId;
-  sessionId?: string;
-  link?: { path: string; seq: number };
-}
-
 interface TopicSlotProps {
   visit?: PageVisit;
-  openSession: (sessionId: string) => void;
+  openSession: (sessionId: string, messageId?:string) => void;
+  dismissOrigin: ()=>void;
+  located: (seq:number,key?:string,error?:string)=>void;
   sessionStageRef: React.RefCallback<HTMLDivElement>;
   topic: TopicRecord;
   session: TopicWorkspaceSession;
@@ -207,7 +203,7 @@ interface TopicSlotProps {
 }
 
 const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
-  visit, openSession,
+  visit, openSession, dismissOrigin, located,
   sessionStageRef,
   topic,
   session,
@@ -286,7 +282,11 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
   const active = session.activeModule;
   const page = (module: TopicModuleId) => ({
     topic, openSession, pageId: module, visible: visible && active === module,
-    origin: visit?.module === module ? visit.sessionId : undefined,
+    origin: visit?.module === module && visit.confirmedKey ? visit.source?.sessionId : undefined,
+    originMessageId: visit?.module === module ? visit.source?.messageId : undefined,
+    originKey: visit?.module === module ? visit.confirmedKey : undefined,
+    visitSeq: visit?.module === module ? visit.seq : undefined,
+    onDismissOrigin: dismissOrigin, onLocated: located,
     link: visit?.module === module ? visit.link : undefined,
   });
   // 驻留页签保留各自的刷新版本，隐藏模块不跟着当前页发请求。
@@ -327,7 +327,6 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
             plugins={plugins}
             visible={visible && active === "overview"}
             refreshToken={tokenFor("overview")}
-            onOpenFile={openTopicFile}
             onNavigateModule={handleNavigateModule}
             onTopicDeleted={onTopicDeleted}
             onToast={onToast}
@@ -341,7 +340,6 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
           <TasksView
             topic={topic}
             visible={visible && active === "tasks"}
-            onOpenFile={openTopicFile}
             initialQueue={tasksQueueHint}
             focusRunId={session.focusRunId}
             navRequest={tasksNavRequest}
@@ -755,7 +753,9 @@ export const App: React.FC = () => {
     return true;
   }, []);
 
+  const [chatJump, routeChat] = useState<{topicId:string;sessionId:string;messageId?:string}>();
   const applyLocation = useCallback((loc: NavLocation) => {
+    routeChat(loc.kind === "topic" && loc.module === "sessions" && loc.chat ? {topicId:loc.topicId,...loc.chat} : undefined);
     setSwitcherOpen(false);
     const seq = ++navApplySeqRef.current;
     setNavApply({ seq, location: loc });
@@ -801,6 +801,12 @@ export const App: React.FC = () => {
     setOpenTabIds(prev => (prev.includes(loc.topicId) ? prev : [...prev, loc.topicId]));
   }, [touchPluginFrame]);
 
+  const {visit, pending:currentVisit, start:restoreVisit, dismiss:dismissOrigin, located} = useResourceNavigation({
+    topicId:globalView ? null : activeTopicId, module:activeTopicId ? sessions[activeTopicId]?.activeModule : undefined,
+    topics,plugins:managerState?.pluginGeneration ? plugins : [],toast:showToast,
+    remember:loc=>commitHistory(loc,"replace"),
+    navigate:(loc,mode)=>{commitHistory(loc,mode);applyLocation(loc);},
+  });
   const navigateHistory = useCallback(
     (direction: HistoryDirection, source: HistoryTriggerSource) => {
       if (!navDeduplicatorRef.current.shouldTrigger(source, direction)) return;
@@ -808,9 +814,10 @@ export const App: React.FC = () => {
       if (!target) return;
       historyRef.current = nextState;
       setHistoryState(nextState);
+      restoreVisit(target);
       applyLocation(target);
     },
-    [applyLocation, isLocationValid],
+    [applyLocation, isLocationValid, restoreVisit],
   );
 
   /** 插件 iframe 上报的鼠标侧键/键盘导航：复用宿主既有去重器与历史栈。 */
@@ -888,13 +895,15 @@ export const App: React.FC = () => {
 
   const openGlobalView = useCallback(
     (view: GlobalViewId) => {
+      dismissOrigin();
       setGlobalView(view);
       commitHistory(buildGlobalLocation(view), "push");
     },
-    [buildGlobalLocation, commitHistory],
+    [buildGlobalLocation, commitHistory, dismissOrigin],
   );
 
   const selectTopic = useCallback((topicId: string, moduleOverride?: TopicModuleId) => {
+    dismissOrigin();
     const existing = sessionsRef.current[topicId];
     const targetModule: TopicModuleId = moduleOverride ?? existing?.activeModule ?? "overview";
     if (targetModule.startsWith("plugin:")) {
@@ -926,7 +935,7 @@ export const App: React.FC = () => {
     // 点一个课题开一个页签：已打开则只激活，不重复开、不改顺序。
     setOpenTabIds(prev => openTab({ open: prev, active: null }, topicId).open);
     commitHistory(buildTopicLocation(topicId, targetModule), "push");
-  }, [buildTopicLocation, commitHistory, touchPluginFrame]);
+  }, [buildTopicLocation, commitHistory, touchPluginFrame, dismissOrigin]);
 
   const recordTopicLocation = useCallback(
     (
@@ -944,13 +953,25 @@ export const App: React.FC = () => {
       // Hidden Keep-Alive slots/modules may finish background refreshes; only mutate active history for the visible view.
       const isVisibleTopic = !globalViewRef.current && activeTopicIdRef.current === topicId;
       if (!isVisibleTopic) return;
+      const current = currentVisit.current;
+      if (module.startsWith("plugin:")) {
+        if (sessionsRef.current[topicId]?.activeModule !== module) return;
+        // The explicit destination is already in history. Initial iframe navigation
+        // describes that destination, never a second Back stop.
+        if (current?.module === module && current.link) return;
+      } else if (current && (current.module !== module ||
+          (module === "tasks" && (sub?.tasks?.runId !== (current.link?.key ?? current.confirmedKey) ||
+            (sub?.tasks?.docPath && sub.tasks.docPath !== current.docPath))) ||
+          (module === "files" && sub?.filePath !== (current.link?.path ?? current.confirmedKey)))) {
+        dismissOrigin();
+      }
       if (mode === "replace") {
         const currentMod = sessionsRef.current[topicId]?.activeModule ?? "overview";
         if (currentMod !== module) return;
       }
       commitHistory(loc, mode);
     },
-    [buildTopicLocation, commitHistory],
+    [buildTopicLocation, commitHistory,currentVisit,dismissOrigin],
   );
 
   /** 插件上报导航现场：写入统一历史栈与现场缓存。 */
@@ -1123,36 +1144,6 @@ export const App: React.FC = () => {
   useEffect(() => () => cancelReveal.current?.(), [activeTopicId]);
   // 保留后台课题的待答索引，只在数量变化时刷新主壳，避免将正文与草稿提到 App。
   const [pendingChats,showPendingChats]=useState<Record<string,Record<string,number>>>({});
-  const [chatJump, routeChat] = useState<{ topicId: string; sessionId: string }>();
-  const [visit, setVisit] = useState<PageVisit>();
-  const chatSource = useRef(new Map<string,string>());
-  const linkSeq = useRef(0);
-  useEffect(() => {
-    const remember = (e:Event) => {
-      const { topicId,sessionId } = (e as CustomEvent).detail ?? {};
-      if (topicId && sessionId) chatSource.current.set(topicId,sessionId);
-    };
-    const follow = (e:Event) => {
-      const {topicId, sessionId, path} = (e as CustomEvent).detail ?? {};
-      if (!topicId || topicId !== activeTopicIdRef.current || globalViewRef.current ||
-          typeof path !== "string" || /^(?:[a-z]+:|[/\\])/i.test(path) ||
-          path.split(/[\\/]/).some(part=>!part || part === ".." || part === ".")) return;
-      const filePath = path.replaceAll("\\","/");
-      const target = plugins.find(p=>p.enabled && p.manifest.ui?.mode==="iframe" && !p.loadError &&
-        p.manifest.expert && filePath.startsWith(p.manifest.workspaceDir + "/"));
-      const module:TopicModuleId = target ? `plugin:${target.manifest.id}` : "files";
-      if (target) touchPluginFrame(topicId,target.manifest.id);
-      setVisit({topicId,module,sessionId,link:{path:filePath,seq:++linkSeq.current}});
-      updateTopicSession(topicId,{activeModule:module,...(!target ? {filePath}: {})});
-      recordTopicLocation(topicId,module,target ? undefined : {filePath});
-    };
-    window.addEventListener("dashbear:chat-active",remember);
-    window.addEventListener("dashbear:chat-file",follow);
-    return ()=>{
-      window.removeEventListener("dashbear:chat-active",remember);
-      window.removeEventListener("dashbear:chat-file",follow);
-    };
-  },[plugins,recordTopicLocation,touchPluginFrame,updateTopicSession]);
   const syncPending = useCallback((rows: import("./chat-types.js").ChatSession[]) => {
     showPendingChats((old) => {
       const topicId = rows[0]?.topicId;
@@ -1183,9 +1174,7 @@ export const App: React.FC = () => {
   }
   const handleSelectModule = (moduleId: TopicModuleId) => {
     if (!activeTopicId) return;
-    setVisit(activeSession?.activeModule==="sessions" && !globalView
-      ? {topicId:activeTopicId,module:moduleId,sessionId:chatSource.current.get(activeTopicId)}
-      : undefined);
+    dismissOrigin();
     setGlobalView(null);
     if (moduleId.startsWith("plugin:")) {
       touchPluginFrame(activeTopicId, moduleId.slice("plugin:".length));
@@ -1566,14 +1555,14 @@ export const App: React.FC = () => {
                       syncPending={syncPending}
                       source={readingSource}
                       openRun={runId=>{
-                        setVisit({topicId:activeTopic.id,module:"tasks",sessionId:chatSource.current.get(activeTopic.id)});
+                        dismissOrigin();
                         updateTopicSession(activeTopic.id,{activeModule:"tasks",focusRunId:runId});
                         commitHistory(buildTopicLocation(activeTopic.id,"tasks",{tasks:{runId,docPath:"README.md",detailTab:"files"}}),"push");
                       }}
                       jump={note => {
                         if (!note.path) return;
                         const filePath = note.path;
-                        setVisit({topicId:activeTopic.id,module:"files",sessionId:chatSource.current.get(activeTopic.id)});
+                        dismissOrigin();
                         setGlobalView(null);
                         updateTopicSession(activeTopic.id, { activeModule: "files", filePath });
                         commitHistory(buildTopicLocation(activeTopic.id,"files",{filePath}),"push");
@@ -1814,6 +1803,7 @@ export const App: React.FC = () => {
               <RefreshIcon size={14} />
               <span>刷新</span>
             </button>
+            <RightSidebarToggle />
           </div>
         </header>
 
@@ -1830,9 +1820,13 @@ export const App: React.FC = () => {
                   key={tid}
                   sessionStageRef={setSessionStage}
                   visit={visit?.topicId===tid ? visit : undefined}
-                  openSession={sessionId=>{
-                    handleSelectModule("sessions");
-                    routeChat({topicId:tid,sessionId});
+                  dismissOrigin={dismissOrigin}
+                  located={located}
+                  openSession={(sessionId,messageId)=>{
+                    dismissOrigin();
+                    const loc:NavLocation = {kind:"topic",topicId:tid,module:"sessions",chat:{sessionId,messageId}};
+                    commitHistory(loc);
+                    applyLocation(loc);
                   }}
                   topic={topic}
                   session={session}

@@ -116,6 +116,22 @@ function renderEmphasis(escaped: string): string {
   return out.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
 }
 
+/** Keep the original address for copying. Never use the browser-resolved #rel: URL. */
+export function markdownHref(target: EventTarget | null): string | undefined {
+  const link = (target as Element | null)?.closest?.<HTMLAnchorElement>("a[data-rel-href],a[data-external-href]");
+  return link?.dataset.externalHref ?? link?.dataset.relHref;
+}
+
+export function clickedMarkdownHref(event: Pick<MouseEvent, "target" | "detail" | "button" | "preventDefault">) {
+  const href = markdownHref(event.target);
+  if (href === undefined) return;
+  event.preventDefault();
+  if (event.button !== 0) return;
+  // Keyboard activation has detail 0, even if another range is still selected.
+  if (event.detail && (event.target as Element).ownerDocument.getSelection()?.isCollapsed === false) return;
+  return href;
+}
+
 function renderAnchor(labelHtml: string, target: string): string {
   const safeTarget = escapeHtml(target);
   if (/^https?:\/\//i.test(target)) {

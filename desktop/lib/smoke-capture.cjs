@@ -865,6 +865,12 @@ async function runDesktopSmoke({
   quitApplication,
 }) {
   const consoleErrors = [];
+  // A hidden window needs compositor frames for scroll and resize events.
+  let frameTimer;
+  if (process.env.DASHBEAR_DESKTOP_SMOKE_HIDDEN === "1") {
+    frameTimer = setInterval(()=>void mainWindow.webContents.capturePage({x:0,y:0,width:1,height:1})
+      .catch(()=>{}), 40);
+  }
   const onConsole = (_event, level, message) => {
     if (level >= 2) consoleErrors.push(message);
   };
@@ -1067,6 +1073,18 @@ async function runDesktopSmoke({
     await mainWindow.webContents.executeJavaScript('document.querySelector("[data-nav-module=tasks]").click()');
     await sleep(600);
 
+    await mainWindow.webContents.executeJavaScript(`(async () => {
+      const button = document.querySelector('[data-testid=right-sidebar-toggle]');
+      if (button?.getAttribute('aria-expanded') === 'false') button.click();
+      for (let i = 0; i < 100; i++) {
+        const tools = document.querySelector('.db-right-bar button:nth-child(2)');
+        if (tools?.textContent === '文件与大纲') { tools.click(); return; }
+        await new Promise(r => setTimeout(r,25));
+      }
+      throw Error('文件与大纲页签未就绪');
+    })()`);
+    await sleep(120);
+
     // 1. 浅色纯白画布 + 250/250/250 侧栏 + MiniMax 顶部全局导航审计 + 任务视图截图
     await capture(mainWindow, smokeScreenshot, "-tasks");
 
@@ -1138,9 +1156,9 @@ async function runDesktopSmoke({
       const dragged = ratio();
       const resized = dragged < 50 && dragged >= 20 && find('[data-testid=run-files-tree]').clientHeight <
         find('[data-testid=run-doc-outline]').clientHeight;
-      find('[data-testid=toggle-report-rail]').click();
+      document.querySelector('[data-testid=right-sidebar-toggle]').click();
       await paint();
-      find('[data-testid=toggle-report-rail]').click();
+      document.querySelector('[data-testid=right-sidebar-toggle]').click();
       await paint();
       const remembered = ratio() === dragged;
       grip().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
@@ -1177,10 +1195,10 @@ async function runDesktopSmoke({
       const outlineCount = slot.querySelectorAll('[data-testid=run-doc-outline] button').length;
       const switched = find('[data-testid=run-doc-outline]').textContent.includes('隔离方案') &&
         !!find('[data-run-tree-file="docs/design-notes.md"][aria-current=page]');
-      find('[data-testid=toggle-report-rail]').click();
+      document.querySelector('[data-testid=right-sidebar-toggle]').click();
       await paint();
-      const folded = !find('[data-testid=run-right-rail]');
-      find('[data-testid=toggle-report-rail]').click();
+      const folded = !find('[data-testid=run-right-rail]')?.getClientRects().length;
+      document.querySelector('[data-testid=right-sidebar-toggle]').click();
       (await wait('[data-run-tree-file="README.md"]')).click();
       await wait('[data-rel-href="docs/design-notes.md"]');
       positions.restored = reader().scrollTop;
@@ -2266,7 +2284,7 @@ async function runDesktopSmoke({
     }
     mainWindow.close();
     const hiddenLifecycle = { visible: mainWindow.isVisible(), ...(await kernelProcess.refresh(configSummary)) };
-    showWindow();
+    if (process.env.DASHBEAR_DESKTOP_SMOKE_HIDDEN !== "1") showWindow();
 
     await fs.writeFile(
       `${smokeScreenshot}.json`,
@@ -2349,11 +2367,12 @@ async function runDesktopSmoke({
   } catch (error) {
     await fs.writeFile(
       `${smokeScreenshot}.error.txt`,
-      `${error instanceof Error ? error.stack : String(error)}\n`,
+      `${error instanceof Error ? error.stack : String(error)}\n${consoleErrors.slice(-4).join("\n")}\n${await mainWindow.webContents.executeJavaScript("document.body.innerText.slice(0,750)").catch(()=>"")}\n`,
       "utf8",
     );
     throw error;
   } finally {
+    clearInterval(frameTimer);
     mainWindow.webContents.off("console-message", onConsole);
     await quitApplication();
   }

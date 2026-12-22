@@ -1,5 +1,7 @@
 import React, { useMemo, useState } from "react";
-import { DocumentModes, MarkdownEditor, renderMarkdown, resolveDocumentPath } from "@dashbear/document-kit";
+import { requestLink } from "../links.js";
+import { revealAnchor } from "../document-link.js";
+import { clickedMarkdownHref, DocumentModes, MarkdownEditor, renderMarkdown } from "@dashbear/document-kit";
 import { useTopicImages } from "./TopicMarkdown.js";
 
 function parseManagedBlockMeta(raw: string): {
@@ -26,7 +28,7 @@ function parseManagedBlockMeta(raw: string): {
 }
 
 interface Props {
-  onOpenFile: (path: string) => void;
+  onToast: (message: string, isError?: boolean) => void;
   workspaceRoot: string;
   topicId: string;
   visible: boolean;
@@ -52,7 +54,7 @@ interface Props {
 
 /** 课题级 Markdown 文档的查看、编辑与保存（双栏 / 编辑 / 预览）。 */
 export const TopicDocEditor: React.FC<Props> = ({
-  topicId, workspaceRoot, onOpenFile,
+  topicId, workspaceRoot, onToast,
   visible,
   refreshToken,
   testIdPrefix,
@@ -75,6 +77,16 @@ export const TopicDocEditor: React.FC<Props> = ({
   const [managedOpen, setManagedOpen] = useState(false);
   const [managedView, setManagedView] = useState<"rendered" | "raw">("rendered");
   const loadImage = useTopicImages(topicId, refreshToken);
+  function follow(event: React.MouseEvent<HTMLDivElement>) {
+    const href = clickedMarkdownHref(event);
+    if (!href) return;
+    if (href.startsWith("#")) {
+      try { revealAnchor(event.currentTarget, decodeURIComponent(href.slice(1)), onToast); }
+      catch { onToast("链接编码无效", true); }
+      return;
+    }
+    requestLink({ topicId, href, docPath: label, workspaceRoot });
+  }
   const managedMeta = useMemo(
     () => (managedBlock ? parseManagedBlockMeta(managedBlock) : null),
     [managedBlock],
@@ -178,6 +190,7 @@ export const TopicDocEditor: React.FC<Props> = ({
               {managedView === "rendered" ? (
                 <div
                   className="db-prose db-managed-prose"
+                  onClick={follow}
                   data-testid={`${testIdPrefix}-managed-preview`}
                   dangerouslySetInnerHTML={{ __html: managedHtml }}
                 />
@@ -195,15 +208,7 @@ export const TopicDocEditor: React.FC<Props> = ({
       ) : null}
 
       <div style={{ display: "flex", height: mode === "split" ? 480 : 400 }}>
-        <MarkdownEditor workspaceRoot={workspaceRoot} onClick={event => {
-          const anchor = (event.target as HTMLElement).closest("a");
-          if (!anchor) return;
-          event.preventDefault();
-          const external = anchor.dataset.externalHref;
-          if (external) return void window.dashbear.openExternalUrl(external);
-          const file = resolveDocumentPath(label, anchor.dataset.relHref ?? "", workspaceRoot);
-          if (file) onOpenFile(file);
-        }} mode={mode} path={label} text={content} prefix={testIdPrefix} active={visible}
+        <MarkdownEditor workspaceRoot={workspaceRoot} onClick={follow} mode={mode} path={label} text={content} prefix={testIdPrefix} active={visible}
           placeholder={emptyHint} previewClass="db-section-card" loadImage={loadImage} onChange={onChange}
           onSave={() => { if (dirty && !saving && !loading) onSave(); }} />
       </div>
