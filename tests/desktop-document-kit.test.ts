@@ -3,9 +3,46 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import {
   DocumentModes, MarkdownReader, imageLoader, prepareMarkdown, renderMarkdown, resolveRunRelativeImagePath,
+  collectMarkdownImageSources, inspectMarkdown, renderMarkdownWithToc,
 } from "@dashbear/document-kit";
 
 describe("shared document components", () => {
+  it("renders a report command with either kind of code fence", () => {
+    const command = "node ../../../experiment/transfer.mjs artifacts";
+    for (const fence of ["~~~", "```"]) {
+      const md = [fence + "sh", command, fence, "下一步"].join("\r\n");
+      expect(prepareMarkdown(md, "README.md").html).toBe(`<pre><code>${command}</code></pre>\n<p>下一步</p>`);
+    }
+  });
+
+  it("keeps literal examples out of the outline, references and image requests", () => {
+    const md = [
+      "<!--", "~~~sh", "-->", "  ~~~~md", "  # 示例", "~~~", "```", "~~~~ text",
+      "<!--原样-->", "![图](skip.png) [链接](skip.md)", " ~~~~~  ", "# 正文", "![图](show.png)",
+    ].join("\n");
+    const { html, toc } = renderMarkdownWithToc(md);
+    expect(html).toContain("<pre><code># 示例\n~~~\n```\n~~~~ text\n&lt;!--原样--&gt;\n![图](skip.png) [链接](skip.md)</code></pre>");
+    expect(toc.map(h => h.text)).toEqual(["正文"]);
+    expect(collectMarkdownImageSources(md)).toEqual([{ src: "show.png", alt: "图" }]);
+    expect(inspectMarkdown(md)).toEqual({
+      headings: [{ line: 12, level: 1, text: "正文" }],
+      references: [{ line: 13, target: "show.png", kind: "image" }],
+    });
+  });
+
+  it("keeps an unterminated block separate from the previous table", () => {
+    const md = ["a | b", "--|--", "1 | 2", "````sh", "cat file | head", "```", "~~~", "# literal"].join("\n");
+    expect(renderMarkdown(md)).toContain("</table>\n<pre><code>cat file | head\n```\n~~~\n# literal</code></pre>");
+    expect(inspectMarkdown(md).headings).toEqual([]);
+  });
+
+  it("keeps inline code literal inside emphasis", () => {
+    expect(renderMarkdown("**复用当天的 `daily` Run**"))
+      .toBe("<p><strong>复用当天的 <code>daily</code> Run</strong></p>");
+    expect(renderMarkdown("<code/> **`**` 和 `<x>`**"))
+      .toBe("<p>&lt;code/&gt; <strong><code>**</code> 和 <code>&lt;x&gt;</code></strong></p>");
+  });
+
   it("renders outline and image placeholders once, without fetching on render", () => {
     const loadImage = vi.fn(() => "/never");
     const path = "reports/intro.md";

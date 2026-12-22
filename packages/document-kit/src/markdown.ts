@@ -109,8 +109,8 @@ function splitInlineSegments(line: string): InlineSegment[] {
   return segments;
 }
 
-function renderEmphasis(text: string): string {
-  let out = escapeHtml(text).replace(/&lt;br\s*\/?&gt;/gi, "<br />");
+function renderEmphasis(escaped: string): string {
+  let out = escaped.replace(/&lt;br\s*\/?&gt;/gi, "<br />");
   out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
   out = out.replace(/(^|[^*])\*([^*]+)\*/g, "$1<em>$2</em>");
   return out.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
@@ -159,12 +159,27 @@ function renderImage(alt: string, src: string, options?: MarkdownRenderOptions, 
 
 function renderInline(raw: string, options?: MarkdownRenderOptions, depth = 0): string {
   const out: string[] = [];
+  // 先转义正文，再用正文无法生成的占位符跨行内代码匹配强调。代码中的星号保持字面量。
+  const codes: string[] = [];
+  let pending = "";
+  function flush() {
+    let index = 0;
+    if (pending) out.push(renderEmphasis(pending).replaceAll("<code/>", () => codes[index++]!));
+    codes.length = 0;
+    pending = "";
+  }
   for (const segment of splitInlineSegments(String(raw ?? ""))) {
     if (segment.kind === "text") {
-      out.push(renderEmphasis(segment.text));
-    } else if (segment.kind === "code") {
-      out.push(`<code>${escapeHtml(segment.text)}</code>`);
-    } else if (segment.kind === "link") {
+      pending += escapeHtml(segment.text);
+      continue;
+    }
+    if (segment.kind === "code") {
+      pending += "<code/>";
+      codes.push(`<code>${escapeHtml(segment.text)}</code>`);
+      continue;
+    }
+    flush();
+    if (segment.kind === "link") {
       const inner = depth < MAX_INLINE_DEPTH
         ? renderInline(segment.label, options, depth + 1)
         : escapeHtml(segment.label);
@@ -175,23 +190,43 @@ function renderInline(raw: string, options?: MarkdownRenderOptions, depth = 0): 
       out.push(options?.passive ? escapeHtml(segment.alt || segment.src) : renderImage(segment.alt, segment.src, options, segment.width));
     }
   }
+  flush();
   return out.join("");
 }
 
-// Standalone HTML comments are not visible and must not trigger image reads.
-function documentLines(markdown: string): string[] {
+// 围栏内的内容整体保留为纯文本。渲染、引用检查和图片收集共用边界与原文行号。
+function documentLines(markdown: string) {
   const lines = String(markdown ?? "").replace(/\r\n/g, "\n").split("\n");
-  if (!markdown?.includes("<!--")) return lines;
-  let code = false;
+  const result: { line: number; text: string; code: boolean }[] = [];
   let comment = false;
-  return lines.map(line => {
-    const trimmed = line.trim();
-    if (!comment && trimmed.startsWith("```")) code = !code;
-    if (code || (!comment && !trimmed.startsWith("<!--"))) return line;
-    const end = line.indexOf("-->");
-    comment = end === -1;
-    return comment ? "" : line.slice(end + 3);
-  });
+  for (let i = 0; i < lines.length; i++) {
+    const line = i + 1;
+    let text = lines[i]!;
+    if (comment || text.trimStart().startsWith("<!--")) {
+      const end = text.indexOf("-->");
+      comment = end === -1;
+      text = comment ? "" : text.slice(end + 3);
+    }
+    const open = /^( {0,3})(`{3,}|~{3,})(.*)$/.exec(text);
+    if (!open || (open[2]![0] === "`" && open[3]!.includes("`"))) {
+      result.push({ line, text, code: false });
+      continue;
+    }
+
+    const marker = open[2]!;
+    const indent = open[1]!.length;
+    const body: string[] = [];
+    while (++i < lines.length) {
+      const raw = lines[i]!;
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(raw);
+      if (close?.[1]?.startsWith(marker)) break;
+      let offset = 0;
+      while (offset < indent && raw[offset] === " ") offset++;
+      body.push(raw.slice(offset));
+    }
+    result.push({ line, text: body.join("\n"), code: true });
+  }
+  return result;
 }
 
 /**
@@ -202,7 +237,6 @@ export function collectMarkdownImageSources(markdown: string): MarkdownImageSour
   const lines = documentLines(markdown);
   const sources: MarkdownImageSource[] = [];
   const seen = new Set<string>();
-  let inCode = false;
 
   const push = (src: string, alt: string) => {
     const value = src.trim();
@@ -221,15 +255,28 @@ export function collectMarkdownImageSources(markdown: string): MarkdownImageSour
     }
   };
 
-  for (const line of lines) {
-    if (line.trim().startsWith("```")) {
-      inCode = !inCode;
-      continue;
-    }
-    if (inCode) continue;
-    scan(line, 0);
+  for (const { text, code } of lines) {
+    if (!code) scan(text, 0);
   }
   return sources;
+}
+
+/** 与阅读器共用行内语法，保留原文行号。调用方决定文件作用域与是否检查磁盘。 */
+export function inspectMarkdown(markdown: string) {
+  const references: Array<{ line: number; target: string; kind: "link" | "image" }> = [];
+  const headings: Array<{ line: number; level: number; text: string }> = [];
+  for (const { line, text: raw, code } of documentLines(markdown)) {
+    if (code) continue;
+    const heading = /^(#{1,6})\s+(.+)$/.exec(raw);
+    if (heading && heading[2]!.trim()) {
+      headings.push({ line, level: heading[1]!.length, text: heading[2]!.trim() });
+    }
+    for (const part of splitInlineSegments(raw)) {
+      if (part.kind === "link") references.push({ line, kind: part.kind, target: part.target });
+      if (part.kind === "image") references.push({ line, kind: part.kind, target: part.src });
+    }
+  }
+  return { headings, references };
 }
 
 export function renderMarkdownWithToc(
@@ -239,8 +286,6 @@ export function renderMarkdownWithToc(
   const lines = documentLines(markdown);
   const out: string[] = [];
   const toc: TocHeading[] = [];
-  let inCode = false;
-  let codeLines: string[] = [];
   let listTag: "ul" | "ol" | null = null;
   let headingSeq = 0;
   const blocks: { name: string; tag: string }[] = [];
@@ -253,20 +298,10 @@ export function renderMarkdownWithToc(
   };
 
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
-    if (line.trim().startsWith("```")) {
+    const { text: line, code } = lines[i]!;
+    if (code) {
       closeList();
-      if (inCode) {
-        out.push(`<pre><code>${escapeHtml(codeLines.join("\n"))}</code></pre>`);
-        codeLines = [];
-        inCode = false;
-      } else {
-        inCode = true;
-      }
-      continue;
-    }
-    if (inCode) {
-      codeLines.push(line);
+      out.push(`<pre><code>${escapeHtml(line)}</code></pre>`);
       continue;
     }
     if (!line.trim()) {
@@ -323,15 +358,16 @@ export function renderMarkdownWithToc(
       continue;
     }
 
-    if (line.includes("|") && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1]!)) {
+    const next = lines[i + 1];
+    if (line.includes("|") && next && !next.code && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(next.text)) {
       closeList();
       const parseRow = (row: string) => row.trim().replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map(c => c.replaceAll("\\|", "|").trim());
       const headers = parseRow(line);
       i += 1;
       const rows: string[][] = [];
-      while (i + 1 < lines.length && lines[i + 1]!.includes("|") && lines[i + 1]!.trim() !== "") {
+      while (i + 1 < lines.length && !lines[i + 1]!.code && lines[i + 1]!.text.includes("|")) {
         i += 1;
-        rows.push(parseRow(lines[i]!));
+        rows.push(parseRow(lines[i]!.text));
       }
       out.push(
         `<table><thead><tr>${headers.map(h => `<th>${renderInline(h, options)}</th>`).join("")}</tr></thead><tbody>${rows
@@ -368,9 +404,6 @@ export function renderMarkdownWithToc(
   }
 
   closeList();
-  if (inCode) {
-    out.push(`<pre><code>${escapeHtml(codeLines.join("\n"))}</code></pre>`);
-  }
   while (blocks.length) out.push(`</${blocks.pop()!.tag}>`);
   return { html: out.join("\n"), toc };
 }
