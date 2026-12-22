@@ -39,6 +39,7 @@ interface RunRow {
   acceptance_json: string;
   non_goals_json: string;
   last_activity_at: string;
+  keep_open: number;
   next_check_at: string | null;
   assignee_id: string | null;
   close_reason: string | null;
@@ -109,6 +110,7 @@ function runFromRow(row: RunRow): RunRecord {
     acceptance: JSON.parse(row.acceptance_json) as string[],
     nonGoals: JSON.parse(row.non_goals_json) as string[],
     lastActivityAt: row.last_activity_at,
+    keepOpen: row.keep_open === 1,
     ...(optional(row.next_check_at) === undefined ? {} : { nextCheckAt: row.next_check_at! }),
     ...(optional(row.assignee_id) === undefined ? {} : { assigneeId: row.assignee_id! }),
     ...(optional(row.reopened_at) === undefined ? {} : { reopenedAt: row.reopened_at! }),
@@ -197,6 +199,7 @@ export interface SyncRunUpsertRecord {
   acceptance: string[];
   nonGoals: string[];
   lastActivityAt: string;
+  keepOpen: boolean;
   nextCheckAt?: string;
   assigneeId?: string;
   reopenedAt?: string;
@@ -232,6 +235,7 @@ export interface RunChanges {
   acceptance?: string[];
   nonGoals?: string[];
   lastActivityAt?: string;
+  keepOpen?: boolean;
   nextCheckAt?: string | null;
   assigneeId?: string | null;
   reopenedAt?: string | null;
@@ -240,18 +244,47 @@ export interface RunChanges {
   updatedAt: string;
 }
 
+// 预留占用身份和序号，但不属于可接手的活跃池。旧记录没有预留，仍直接可见。
+// 在同一条 SQL 中判断，避免读出 Run 后跨过发布或回滚再查预留。
+const published = "NOT EXISTS (SELECT 1 FROM run_creation_intents i WHERE i.run_id = runs.id)";
+type Visibility = "published" | "registered";
+
 export class RunRepository {
   constructor(private readonly db: Database.Database) {}
 
-  findById(id: string): RunRecord | undefined {
-    const row = this.db.prepare("SELECT * FROM runs WHERE id = ?").get(id) as RunRow | undefined;
+  // 与 Run 同一事务写入。成功确认和失败回滚都必须匹配预留的原始身份。
+  reserveCreation(run: RunRecord, key: string, hash: string) {
+    this.db.prepare("INSERT INTO run_creation_intents(topic_id, request_key, request_hash, run_id) VALUES (?, ?, ?, ?)")
+      .run(run.topicId, key, hash, run.id);
+  }
+
+  releaseCreation(run: RunRecord, key: string, hash: string): boolean {
+    return this.db.prepare(`DELETE FROM run_creation_intents
+      WHERE topic_id = ? AND request_key = ? AND request_hash = ? AND run_id = ?`)
+      .run(run.topicId, key, hash, run.id).changes === 1;
+  }
+
+  /** 必须包含同步标记为缺失的行，否则重启会绕开未完成的交付。 */
+  pendingCreations(topicId: string) {
+    return this.db.prepare(`SELECT i.run_id AS runId, i.request_key AS requestKey, i.request_hash AS requestHash,
+        r.delivery_key AS deliveryKey, r.bucket_key AS bucketKey, r.goal, r.relative_directory AS relativeDirectory
+      FROM run_creation_intents i JOIN runs r ON i.run_id = r.id WHERE i.topic_id = ?`).all(topicId) as Array<{
+        runId: string; requestKey: string; requestHash: string; deliveryKey: string | null;
+        bucketKey: string | null; goal: string; relativeDirectory: string;
+      }>;
+  }
+
+  findById(id: string, visibility: Visibility = "published"): RunRecord | undefined {
+    const row = this.db.prepare(
+      `SELECT * FROM runs WHERE id = ? ${visibility === "published" ? `AND ${published}` : ""}`,
+    ).get(id) as RunRow | undefined;
     return row === undefined ? undefined : runFromRow(row);
   }
 
   findActiveDaily(topicId: string, bucketKey: string): RunRecord | undefined {
     const row = this.db.prepare(`
       SELECT * FROM runs
-      WHERE topic_id = ? AND run_type = 'daily' AND bucket_key = ? AND status = 'active'
+      WHERE topic_id = ? AND ${published} AND run_type = 'daily' AND bucket_key = ? AND status = 'active'
     `).get(topicId, bucketKey) as RunRow | undefined;
     return row === undefined ? undefined : runFromRow(row);
   }
@@ -259,7 +292,8 @@ export class RunRepository {
   findOpenDaily(topicId: string, bucketKey: string): RunRecord | undefined {
     const row = this.db.prepare(`
       SELECT * FROM runs
-      WHERE topic_id = ? AND run_type = 'daily' AND bucket_key = ? AND status <> 'archived'
+      WHERE topic_id = ? AND ${published} AND run_type = 'daily' AND bucket_key = ? AND status <> 'archived'
+        AND delivery_key IS NULL AND directory_missing = 0
       ORDER BY created_at DESC LIMIT 1
     `).get(topicId, bucketKey) as RunRow | undefined;
     return row === undefined ? undefined : runFromRow(row);
@@ -267,7 +301,7 @@ export class RunRepository {
 
   listByDeliveryKey(topicId: string, deliveryKey: string): RunRecord[] {
     return (this.db.prepare(
-      "SELECT * FROM runs WHERE topic_id = ? AND delivery_key = ? ORDER BY created_at DESC, id DESC",
+      `SELECT * FROM runs WHERE topic_id = ? AND delivery_key = ? AND ${published} ORDER BY created_at DESC, id DESC`,
     ).all(topicId, deliveryKey) as RunRow[]).map(runFromRow);
   }
 
@@ -275,14 +309,14 @@ export class RunRepository {
     if (statuses.length === 0) return 0;
     const placeholders = statuses.map(() => "?").join(",");
     const row = this.db.prepare(
-      `SELECT COUNT(*) AS count FROM runs WHERE topic_id = ? AND status IN (${placeholders})`,
+      `SELECT COUNT(*) AS count FROM runs WHERE topic_id = ? AND status IN (${placeholders}) AND ${published}`,
     ).get(topicId, ...statuses) as { count: number };
     return row.count;
   }
 
-  listByTopic(topicId: string): RunRecord[] {
+  listByTopic(topicId: string, visibility: Visibility = "published"): RunRecord[] {
     return (this.db.prepare(
-      "SELECT * FROM runs WHERE topic_id = ? ORDER BY created_at, id",
+      `SELECT * FROM runs WHERE topic_id = ? ${visibility === "published" ? `AND ${published}` : ""} ORDER BY created_at, id`,
     ).all(topicId) as RunRow[]).map(runFromRow);
   }
 
@@ -338,7 +372,8 @@ export class RunRepository {
   }
 
   update(runId: string, changes: RunChanges): RunRecord {
-    const current = this.findById(runId);
+    // 创建者在发布前也需要写入已准备的工作区。
+    const current = this.findById(runId, "registered");
     if (current === undefined) throw new Error(`run disappeared during update: ${runId}`);
     const result = this.db.prepare(`
       UPDATE runs SET
@@ -349,7 +384,7 @@ export class RunRepository {
         disposition = ?, acceptance_json = ?, non_goals_json = ?, last_activity_at = ?,
         next_check_at = ?, assignee_id = ?, close_reason = NULL, closed_at = NULL,
         reopened_at = ?, legacy = ?, sequence_number = ?, run_date = ?, bucket_key = ?,
-        sync_origin = 'local', directory_missing = 0,
+        sync_origin = 'local', directory_missing = 0, keep_open = ?,
         version = version + 1, updated_at = ?
       WHERE id = ? AND version = ?
     `).run(
@@ -381,12 +416,13 @@ export class RunRepository {
       changes.sequenceNumber ?? current.sequenceNumber,
       changes.runDate ?? current.runDate,
       changes.bucketKey === undefined ? current.bucketKey ?? null : changes.bucketKey,
+      (changes.keepOpen ?? current.keepOpen) ? 1 : 0,
       changes.updatedAt,
       runId,
       changes.expectedVersion,
     );
     if (result.changes !== 1) throw new Error("unexpected run update result");
-    return this.findById(runId)!;
+    return this.findById(runId, "registered")!;
   }
 
   deleteById(runId: string): void {
@@ -436,11 +472,13 @@ export class RunRepository {
     ).run(runId);
   }
 
-  setDirectoryMissing(runId: string, missing: boolean): boolean {
+  /** 文件检查可以跨过目录迁移。过期路径的结果不能写到新目录上。 */
+  setDirectoryMissing(run: RunRecord, missing: boolean): boolean {
     const flag = missing ? 1 : 0;
     const result = this.db.prepare(
-      "UPDATE runs SET directory_missing = ? WHERE id = ? AND directory_missing <> ?",
-    ).run(flag, runId, flag);
+      `UPDATE runs SET directory_missing = ? WHERE id = ? AND directory_missing <> ?
+        AND version = ? AND directory_path = ? AND ${published}`,
+    ).run(flag, run.id, flag, run.version, run.directoryPath);
     return result.changes === 1;
   }
 
@@ -466,12 +504,12 @@ export class RunRepository {
           completed_at, archived_at, delivery_key, parent_run_id, disposition,
           acceptance_json, non_goals_json, last_activity_at, next_check_at,
           assignee_id, close_reason, closed_at, reopened_at, legacy, suspended_at,
-          sync_origin, disk_fingerprint, directory_missing
+          sync_origin, disk_fingerprint, directory_missing, keep_open
         ) VALUES (
           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-          'imported', ?, 0
+          'imported', ?, 0, ?
         )
       `).run(
         record.id,
@@ -513,6 +551,7 @@ export class RunRepository {
         record.legacy ? 1 : 0,
         record.suspendedAt ?? null,
         record.diskFingerprint,
+        record.keepOpen ? 1 : 0,
       );
       return { run: this.findById(record.id)!, action: "inserted" };
     }
@@ -527,7 +566,7 @@ export class RunRepository {
         delivery_key = ?, parent_run_id = ?, disposition = ?,
         acceptance_json = ?, non_goals_json = ?, last_activity_at = ?, next_check_at = ?,
         assignee_id = ?, close_reason = ?, closed_at = ?, reopened_at = ?,
-        legacy = ?, suspended_at = ?, disk_fingerprint = ?, directory_missing = 0
+        legacy = ?, suspended_at = ?, disk_fingerprint = ?, directory_missing = 0, keep_open = ?
       WHERE id = ?
     `).run(
       record.topicId,
@@ -568,6 +607,7 @@ export class RunRepository {
       record.legacy ? 1 : 0,
       record.suspendedAt ?? null,
       record.diskFingerprint,
+      record.keepOpen ? 1 : 0,
       record.id,
     );
     return { run: this.findById(record.id)!, action: "updated" };
@@ -576,7 +616,7 @@ export class RunRepository {
   /** 挂起标记不改变 Run 版本，避免给进行中的乐观锁写入制造新的冲突。 */
   markSuspended(runId: string, at: string): boolean {
     const result = this.db.prepare(
-      "UPDATE runs SET suspended_at = ? WHERE id = ? AND suspended_at IS NULL AND status = 'active'",
+      "UPDATE runs SET suspended_at = ? WHERE id = ? AND suspended_at IS NULL AND status = 'active' AND keep_open = 0",
     ).run(at, runId);
     return result.changes === 1;
   }
@@ -597,7 +637,8 @@ export class RunRepository {
     if (topicIds !== undefined && topicIds.length === 0) return [];
     const values: unknown[] = [cutoff];
     let sql = `SELECT * FROM runs
-      WHERE status <> 'archived'
+      WHERE status <> 'archived' AND ${published}
+        AND keep_open = 0
         AND suspended_at IS NULL
         AND sync_origin = 'local'
         AND directory_missing = 0
@@ -618,7 +659,8 @@ export class RunRepository {
     if (topicIds !== undefined && topicIds.length === 0) return [];
     const values: unknown[] = [cutoff, now];
     let sql = `SELECT * FROM runs
-      WHERE status <> 'archived'
+      WHERE status <> 'archived' AND ${published}
+        AND keep_open = 0
         AND suspended_at IS NULL
         AND sync_origin = 'local'
         AND directory_missing = 0
@@ -642,7 +684,7 @@ export class RunRepository {
     if (options.topicIds.length === 0) return [];
     const placeholders = options.topicIds.map(() => "?").join(",");
     const values: unknown[] = [...options.topicIds];
-    let sql = `SELECT * FROM runs WHERE topic_id IN (${placeholders})`;
+    let sql = `SELECT * FROM runs WHERE topic_id IN (${placeholders}) AND ${published}`;
     if (options.runType !== undefined) {
       sql += " AND run_type = ?";
       values.push(options.runType);

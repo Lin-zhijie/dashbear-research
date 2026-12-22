@@ -1,3 +1,7 @@
+import { inspectReferences } from "./progress-references.js";
+import { RunGovernanceRepository } from "../storage/run-governance-repository.js";
+import { ReadmeService } from "./readme-service.js";
+import { reportBreadcrumb } from "./workflow-guidance.js";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { CallerIdentity, TopicRecord, TopicTrace } from "../domain/types.js";
@@ -9,6 +13,7 @@ import { RunVerificationRepository } from "../storage/run-verification-repositor
 import {
   type RunProgressRecord,
   type RunProgressReference,
+  type TemporaryReferences,
 } from "../domain/run-progress.js";
 import { RunClaimRepository } from "../storage/run-claim-repository.js";
 import { digest } from "../domain/values.js";
@@ -65,7 +70,19 @@ export interface UpdateRunProgressCommand {
   artifacts: RunProgressReference[];
 }
 
+/** 数据库事务与其后的附属操作有各自的成功边界。失败原因保持稳定，不向调用者泄露内部异常。 */
+type VerificationResult =
+  | { status: "recorded"; id: string; treeHash: string; recordedAt: string }
+  | { status: "skipped" | "failed"; reason: string };
+type ProgressResult = RunProgressRecord & {
+  mirror: { status: "recorded" } | { status: "failed"; reason: string };
+  verification: VerificationResult;
+  temporaryReferences?: TemporaryReferences;
+  reportingGuidance?: NonNullable<ReturnType<typeof reportBreadcrumb>>;
+};
+
 export class RunProgressService {
+  private readonly readmes: ReadmeService;
   private readonly progress: RunProgressRepository;
   private readonly runs: RunRepository;
   private readonly topics: TopicRepository;
@@ -76,6 +93,7 @@ export class RunProgressService {
     private readonly database: KernelDatabase,
     private readonly syncService?: RunSyncService,
   ) {
+    this.readmes = new ReadmeService(database);
     this.progress = new RunProgressRepository(database.connection);
     this.runs = new RunRepository(database.connection);
     this.topics = new TopicRepository(database.connection);
@@ -112,11 +130,18 @@ export class RunProgressService {
     return { ...progress, claims: this.claims.listByRun(run.id) };
   }
 
+  /** 解析结果与原报告分开返回，不写入镜像、不推进版本。 */
+  async references(progress: RunProgressRecord, temporaryOnly = false) {
+    const { run, topic } = requireRun(this.runs, this.topics, progress.runId);
+    const operations = new RunGovernanceRepository(this.database.connection).listArchiveOperations(run.id);
+    return inspectReferences(topic, run, progress, operations, temporaryOnly);
+  }
+
   async update(
     caller: CallerIdentity,
     command: UpdateRunProgressCommand,
     trace: TopicTrace,
-  ): Promise<RunProgressRecord> {
+  ): Promise<ProgressResult> {
     const { run, topic } = requireRun(this.runs, this.topics, command.runId);
     if (run.status !== "active") {
       throw new ResearchError(
@@ -200,27 +225,36 @@ export class RunProgressService {
       return next;
     });
     this.runs.touch(run.id, now);
-    await writeProgressMirror(run, updated).catch(error => {
-      logKernelEvent("run.progress_mirror_failed", {
-        runId: run.id,
-        reason: error instanceof Error ? error.message : String(error),
+    const mirror: ProgressResult["mirror"] = await writeProgressMirror(run, updated)
+      .then(() => ({ status: "recorded" as const }))
+      .catch(error => {
+        logKernelEvent("run.progress_mirror_failed", { runId: run.id, reason: String(error) });
+        return { status: "failed" as const, reason: "mirror-write-failed" };
       });
-    });
     await stampRunDiskFingerprint(this.runs, run);
-    if (command.verification !== undefined) {
-      await this.recordVerification(caller, run, topic, command.verification, now);
-    }
+    const verification: VerificationResult = command.verification === undefined
+      ? { status: "skipped", reason: "not-requested" }
+      : await this.recordVerification(caller, run, topic, command.verification, now);
+    // 报告检查只读本 Run，不能让附加诊断抹掉已经提交的进展。
+    const report = await this.readmes.inspectReport(topic, run, true).catch(() => undefined);
+    const reportingGuidance = report
+      ? reportBreadcrumb(report)
+      : { hint: "本次未能核查报告，请核对文件是否可读", nextRead: [] };
     trace.step("update_run_progress", {
       runId: run.id,
       version: updated.version,
       mode: append ? "append" : "replace",
     });
-    return { ...updated, claims: this.claims.listByRun(run.id) };
+    const temporaryReferences = await this.references(updated, true)
+      .then(result => result.temporaryReferences).catch(() => undefined);
+    return { ...updated, claims: this.claims.listByRun(run.id), mirror, verification,
+      ...(temporaryReferences ? { temporaryReferences } : {}),
+      ...(reportingGuidance ? { reportingGuidance } : {}) };
   }
 
   /**
    * 记录验证证据：内核自己算出当前工作区的内容树哈希，Agent 只声明跑了哪条命令。
-   * 记录失败不影响进展更新本身，只如实写日志。
+   * 记录失败不影响已提交的进展，另行返回跳过或失败原因。
    */
   private async recordVerification(
     caller: CallerIdentity,
@@ -228,20 +262,20 @@ export class RunProgressService {
     topic: TopicRecord,
     verification: { command: string; note?: string | undefined },
     at: string,
-  ): Promise<void> {
+  ): Promise<VerificationResult> {
     const workspacePath = run.candidateStatus === "prepared" && run.candidatePath !== undefined
       ? run.candidatePath
       : run.candidateStatus === "direct" ? topic.workspaceRoot : undefined;
     if (workspacePath === undefined) {
       logKernelEvent("run.verification_skipped", { runId: run.id, reason: "no-workspace" });
-      return;
+      return { status: "skipped", reason: "no-workspace" };
     }
     try {
       const linkedPaths = (await listLinksWithin(workspacePath))
         .map(link => path.relative(workspacePath, link.path).replaceAll("\\", "/"))
         .filter(relative => relative.length > 0 && !relative.startsWith(".."));
       const treeHash = await workingTreeHash(workspacePath, linkedPaths);
-      this.verifications.insert({
+      const record = this.verifications.insert({
         id: `rver_${randomUUID()}`,
         runId: run.id,
         topicId: topic.id,
@@ -254,11 +288,13 @@ export class RunProgressService {
         createdAt: at,
       });
       logKernelEvent("run.verification_recorded", { runId: run.id, workspacePath, treeHash });
+      return { status: "recorded", id: record.id, treeHash, recordedAt: at };
     } catch (error) {
       logKernelEvent("run.verification_failed", {
         runId: run.id,
         reason: error instanceof Error ? error.message : String(error),
       });
+      return { status: "failed", reason: "verification-record-failed" };
     }
   }
 }

@@ -1,13 +1,15 @@
+import { referenceResolutionSchema, temporaryReferencesSchema } from "../domain/run-progress.js";
 import type { CoreRegistry } from "../protocol/core-registry.js";
 import { z } from "zod";
 import type { RunProgressService } from "../application/run-progress-service.js";
 import { TraceRecorder, type TraceSink } from "../audit/trace.js";
 import type { CallerIdentity } from "../domain/types.js";
 import { normalizeResearchError } from "../errors/research-error.js";
-import { safelyWriteTrace, toolError, toolResult } from "./tool-common.js";
+import { reportBreadcrumbSchema, safelyWriteTrace, toolError, toolResult } from "./tool-common.js";
 
 const referenceSchema = z.object({
-  path: z.string().trim().min(1).max(2_048),
+  path: z.string().trim().min(1).max(2_048)
+    .describe("持久引用可用 evidence/、artifacts/ 下的 Run 相对文件、literature:KEY、DOI 或 HTTP(S) URL。根 tmp/ 随归档清理。"),
   note: z.string().trim().min(1).max(1_000).optional(),
 });
 
@@ -57,7 +59,7 @@ const updateInputSchema = z.object({
   verification: z.object({
     command: z.string().trim().min(1).max(2_000),
     note: z.string().trim().min(1).max(1_000).optional(),
-  }).optional().describe("声明当前工作区内容已用这条命令验证过；内核记录树哈希、命令与时间戳，归档时据此判断能否免验证"),
+  }).optional().describe("声明当前工作区内容已用这条命令验证过；内核记录树哈希、命令与时间戳，不执行命令或推断结果"),
   summary: z.string().trim().min(1).max(4_000),
   completed: stringListSchema.default([]),
   inProgress: stringListSchema.default([]),
@@ -83,11 +85,15 @@ export function registerRunProgressTools(
     "research_get_run_progress",
     {
       title: "读取任务进展报告",
-      description: "读取 Run 当前实时进展报告；已归档 Run 返回冻结的进展快照。",
+      description: "读取 Run 当前实时进展报告；已归档 Run 返回冻结的进展快照。按 references 同字段下标读取现址，仅 available 有可读本地文件。",
       inputSchema: getInputSchema,
       outputSchema: z.object({
         traceId: z.string(),
         progress: progressSchema,
+        references: z.object({
+          evidence: z.array(referenceResolutionSchema),
+          artifacts: z.array(referenceResolutionSchema),
+        }),
       }),
       annotations: {
         readOnlyHint: true,
@@ -101,7 +107,8 @@ export function registerRunProgressTools(
       try {
         await service.syncIfMissing(input.runId);
         const progress = service.get(caller, input.runId, trace);
-        const output = { progress };
+        const { references } = await service.references(progress);
+        const output = { progress, references };
         await safelyWriteTrace(() => trace.success(output));
         return toolResult(output, trace.traceId);
       } catch (error) {
@@ -116,12 +123,23 @@ export function registerRunProgressTools(
     "research_update_run_progress",
     {
       title: "更新任务进展报告",
-      description: "以乐观锁更新 Run 的当前进展摘要、已完成项、进行中工作、下一步、关键决策、证据和产物；仅未归档（active）Run 可写。mode=append 时改为追加式写入（不覆盖其它 Agent 的列表项，可省略 expectedVersion），claims 声明自己在这个 Run 里做哪一块。进展只有描述性事实：没有进展状态、没有阻塞标记，不存在需要你事后取消的标记；需要用户回答的问题直接在对话里问，不落在 Run 上，卡点写在 summary 或 nextSteps 里即可。传入 verification 可登记「当前工作区内容已用某条命令验证过」的证据。只返回精简回执（runId、版本、更新时间）；完整进展用 research_get_run_progress 读取。",
+      description: "更新未归档 Run 进展。replace 使用进展版本，append 合并列表并更新摘要。回执分别报告进展、镜像与验证声明登记结果。",
       inputSchema: updateInputSchema,
       outputSchema: z.object({
         traceId: z.string(),
+        temporaryReferences: temporaryReferencesSchema.optional(),
+        reportingGuidance: reportBreadcrumbSchema.optional(),
         receipt: z.object({
           runId: z.string(),
+          progress: z.object({
+            status: z.literal("recorded"), runId: z.string(), progressId: z.string(),
+            version: z.number().int().positive(), updatedAt: z.string(),
+          }),
+          mirror: z.union([z.object({ status: z.literal("recorded") }), z.object({ status: z.literal("failed"), reason: z.string() })]),
+          verification: z.union([
+            z.object({ status: z.literal("recorded"), id: z.string(), treeHash: z.string(), recordedAt: z.string() }),
+            z.object({ status: z.enum(["skipped", "failed"]), reason: z.string() }),
+          ]),
           progressId: z.string(),
           version: z.number().int().positive(),
           updatedAt: z.string(),
@@ -151,12 +169,15 @@ export function registerRunProgressTools(
           evidence: input.evidence,
           artifacts: input.artifacts,
         }, trace);
+        const identity = { runId: progress.runId, progressId: progress.id, version: progress.version, updatedAt: progress.updatedAt };
         const output = {
+          ...(progress.temporaryReferences ? { temporaryReferences: progress.temporaryReferences } : {}),
+          ...(progress.reportingGuidance ? { reportingGuidance: progress.reportingGuidance } : {}),
           receipt: {
-            runId: progress.runId,
-            progressId: progress.id,
-            version: progress.version,
-            updatedAt: progress.updatedAt,
+            ...identity, // 保留旧调用方依赖的版本与标识
+            progress: { status: "recorded", ...identity },
+            mirror: progress.mirror,
+            verification: progress.verification,
           },
         };
         await safelyWriteTrace(() => trace.success(output));

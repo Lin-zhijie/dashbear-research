@@ -6,6 +6,9 @@ import {
   BUILTIN_GUIDANCE_SOURCE,
   BUILTIN_OVERRIDE_GUIDANCE_SOURCE,
   BUILTIN_PHILOSOPHY_ENTRY_ID,
+  GUIDANCE_BATCH_LIMIT,
+  GUIDANCE_BATCH_CHARACTERS,
+  type MissingGuidanceEntry,
   GLOBAL_GUIDANCE_FLOW_TOPIC_ID,
   l4RuleTriggerValues,
   registerBuiltinGuidanceIds,
@@ -95,9 +98,10 @@ interface GuidanceQueryResultBase {
   instructions: string[];
 }
 
-// bootstrap 只暴露分类说明，完整目录统一放在 entryIndex；正文读取仍保留分类条目。
+// 启动目录不带正文；批量正文按请求顺序平铺，其他模式继续按分类组织。
 export type GuidanceQueryResult = GuidanceQueryResultBase & (
   | { mode: "bootstrap"; categories: GuidanceCategoryRecord[] }
+  | { mode: "entries"; entries: GuidanceEntryView[]; missingEntryIds: MissingGuidanceEntry[]; categories: [] }
   | { mode: "category" | "entry" | "admin"; categories: GuidanceCategoryView[] }
 );
 
@@ -252,44 +256,8 @@ const FACTORY_INSTRUCTION_SPECS: ReadonlyArray<{ id: string; text: string }> = [
     text: "任何提交都必须先由用户明确指定；不要因为完成了一个语义单元、跑完测试或写完文档就自行提交。",
   },
   {
-    id: "inst_queue_from_patch",
-    text: "队列由 patch 是否落地计算，你不需要声明任何状态：存在未落地 patch（已创建、已校验或已回退）就是未落地，满挂起阈值后停在挂起、不归档；没有未落地 patch 就是活跃池，满自动归档阈值后由内核归档。",
-  },
-  {
-    id: "inst_progress_no_status",
-    text: "进展没有状态也没有阻塞标记：只有摘要、已完成、进行中、下一步、决策、证据与产物这些描述性事实，不存在需要你事后取消的标记；需要用户回答的问题直接在对话里问，卡点写进摘要或下一步即可，不落在 Run 上。",
-  },
-  {
-    id: "inst_no_ask_archive",
-    text: "不要询问用户是否归档：活跃池的 Run 由内核按阈值自动归档，归档不需要用户确认，也不需要用户授权；也不要为了归档向用户发问并把它写进进展。",
-  },
-  {
-    id: "inst_worktree_for_patch",
-    text: "独享 worktree 的唯一目的是生成 patch：research_create_patch 默认在生成后立即释放它；需要下一个 patch 时重新准备干净工作区。长期工作区由你在内核管辖之外自行创建。",
-  },
-  {
-    id: "inst_archive_no_gate",
-    text: "归档不再因交付冲突、验证失败或未提交而拒绝；未落地的 patch 与后像漂移事实如实写进 manifest 与返回体。不要把已归档说成已交付或已在主干生效。",
-  },
-  {
     id: "inst_verify_quality",
-    text: "文件存在、标题齐全或工具返回成功不等于产物质量已验证；交付前必须独立核查内容是否真正回应原始问题、逻辑是否闭环、边界是否写明。",
-  },
-  {
-    id: "inst_honest_evidence",
-    text: "绝不为显得完整或充实而编造证据、文献引用、实验数据或指标；缺失项、未验证项与不确定性必须如实标注。",
-  },
-  {
-    id: "inst_stand_on_shoulders",
-    text: "把自己定位为站在学术与领域前沿工作的领域专家：学会主动调研，充分借鉴已有研究成果与成熟方案，站在巨人的肩膀上开展科研与设计，避免闭门造车。",
-  },
-  {
-    id: "inst_verify_prior_work",
-    text: "提出新想法、新方案或大幅投入实验/实现前，必须先核查该领域的已有工作与成熟方案，确认问题真实有价值、思路相对前人确有实质差异再推进；严禁把通用或成熟做法重新包装成创新自嗨。发现重复或方向走偏时，须诚实说明并在 Run 报告中显式记录。",
-  },
-  {
-    id: "inst_clear_plain_reporting",
-    text: "向用户撰写任何报告、总结或方案说明，必须假设读者没看过过程记录、从零讲清前因后果与整体全貌；严禁堆砌内部术语或干瘪罗列敷衍了事，须用朴素语言、直观结构/流程图与具体例子把来龙去脉讲懂。",
+    text: "文件存在、命令成功或验证声明已登记，均不能证明科研质量达标。未验证项与不确定性必须如实说明。",
   },
 ];
 
@@ -910,6 +878,9 @@ export class GuidanceService {
     if (command.entryId !== undefined) {
       return this.readEntry(caller, command, trace);
     }
+    if (command.entryIds.length > 0) {
+      return this.readEntries(caller, command, trace);
+    }
     if (command.category === "bootstrap") {
       return this.bootstrap(caller, command, trace);
     }
@@ -921,7 +892,7 @@ export class GuidanceService {
       });
     }
 
-    const entries = this.selectEntries(category, command)
+    const entries = this.repository.listEntries(category.id, false)
       .filter(entry => entry.status === "active" && matchesEntry(entry, command));
     const withContent = await Promise.all(entries.map(entry => this.attachContent(entry)));
     const returnedIds = withContent.map(entry => entry.id);
@@ -1564,8 +1535,8 @@ export class GuidanceService {
         existingCaller.lastSeenAt = maxIso(existingCaller.lastSeenAt, query.createdAt);
       }
 
-      const mode: GuidanceFlowEvent["mode"] = query.category === "bootstrap"
-        ? "bootstrap"
+      const mode: GuidanceFlowEvent["mode"] = query.category === "bootstrap" || query.category === "entries"
+        ? query.category
         : query.category === "entry" || query.entryId !== undefined
           ? "entry"
           : "category";
@@ -1782,20 +1753,51 @@ export class GuidanceService {
       ?? this.repository.findCategoryBySlug(categoryReference);
   }
 
-  private selectEntries(
-    category: GuidanceCategoryRecord,
+  /** 按 ID 跨类别读取，返回顺序与去重后的请求一致。仅把实际交付的正文记为实读。 */
+  private async readEntries(
+    caller: CallerIdentity,
     command: GuidanceQueryCommand,
-  ): GuidanceEntryView[] {
-    if (command.entryIds.length === 0) {
-      return this.repository.listEntries(category.id, false);
+    trace: TopicTrace,
+  ): Promise<GuidanceQueryResult> {
+    const entries: GuidanceEntryView[] = [];
+    const missingEntryIds: MissingGuidanceEntry[] = [];
+    const readIds: string[] = [];
+    let remaining = GUIDANCE_BATCH_CHARACTERS;
+    for (const entryId of new Set(command.entryIds)) {
+      const entry = this.repository.findEntryById(entryId);
+      if (!entry || entry.status !== "active" || entry.categoryStatus !== "active") {
+        missingEntryIds.push({ entryId, reason: entry ? "inactive" : "not_found" });
+        continue;
+      }
+      // 按顺序读前五个有效条目。单篇放不下时保留余额给后面的短文，绝不裁切正文。
+      if (entries.length < GUIDANCE_BATCH_LIMIT && remaining > 0) {
+        const content = await this.readContentIfPresent(entry.contentPath);
+        // 索引和文件可能暂时不同步。单篇正文不可用时，其余条目仍可交付。
+        if (content === undefined) {
+          missingEntryIds.push({ entryId, reason: "not_found" });
+          continue;
+        }
+        if (content.length <= remaining) {
+          remaining -= content.length;
+          entries.push({ ...entry, content });
+          readIds.push(entryId);
+          continue;
+        }
+      }
+      entries.push({ ...entry, contentOmitted: "budget" });
+      missingEntryIds.push({ entryId, reason: "over_budget" });
     }
-    const byId = new Map(
-      command.entryIds.map(entryId => [entryId, this.repository.findEntryById(entryId)]),
-    );
-    return command.entryIds
-      .map(entryId => byId.get(entryId))
-      .filter((entry): entry is GuidanceEntryView =>
-        entry !== undefined && entry.categoryId === category.id);
+    this.recordQuery(caller, { ...command, category: "entries" }, readIds);
+    trace.step("read_guidance_entries", { readIds, missingEntryIds });
+    return {
+      registryVersion: this.repository.registryVersion(),
+      mode: "entries",
+      entries,
+      missingEntryIds,
+      entryIndex: entries.map(withoutContent),
+      categories: [],
+      instructions: ["经验不代表项目事实。预算外条目仅含摘要，可按 entryId 单独读取全文。"],
+    };
   }
 
   private async attachContent(entry: GuidanceEntryView): Promise<GuidanceEntryView> {

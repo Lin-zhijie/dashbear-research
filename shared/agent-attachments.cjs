@@ -1,376 +1,246 @@
-const {
-  promises: fs,
-  lstatSync,
-  readFileSync,
-  renameSync,
-  unlinkSync,
-  writeFileSync,
-} = require("node:fs");
+const fs = require("node:fs");
 const path = require("node:path");
+const { createHash, randomUUID } = require("node:crypto");
+const { pluginSections } = require("../packages/plugin-sdk/src/layer1.cjs");
 
-const PROJECT_ROOT = path.resolve(__dirname, "..");
 const BEGIN = "<!-- DASHBEAR:AGENTS:BEGIN version=1 -->";
 const END = "<!-- DASHBEAR:AGENTS:END -->";
-const AGENTS_FILE_NAME = "AGENTS.md";
-const BACKUP_SUFFIX = ".dashbear-backup";
+const SLOT = "<!-- DASHBEAR:PLUGINS -->";
+const MAX_CONTENT_CHARS = 1_000_000;
+const defaultPolicyPath = () => path.resolve(__dirname, "../config/agent-policy.md");
+const topicAgentsPath = root => path.join(root, "AGENTS.md");
+const contentHash = text => createHash("sha256").update(text).digest("hex");
+const lf = text => text.replaceAll("\r\n", "\n");
+const readDefaultPolicy = async (options = {}) => decode(await fs.promises.readFile(options.policyPath ?? defaultPolicyPath()));
 
-/**
- * 第一层能力暴露的唯一落点：课题工作区根目录的 AGENTS.md 受管区块。
- * 区块之外的内容由用户和 Agent 自由编辑，内核不会覆盖。
- * 受管标记不含正则元字符，可以直接参与字符串查找。
- */
-
-/** 策略文件位置；测试可以用 options.policyPath 覆盖。 */
-function defaultPolicyPath() {
-  return path.join(PROJECT_ROOT, "config", "agent-policy.md");
-}
-
-function policyPathFor(options = {}) {
-  return options.policyPath ?? defaultPolicyPath();
-}
-
-/** 课题工作区根目录下的受管文件；所有课题级注入都以 workspaceRoot 为入口。 */
-function topicAgentsPath(workspaceRoot, options = {}) {
-  return options.targetPath ?? path.join(workspaceRoot, AGENTS_FILE_NAME);
-}
-
-async function readTextIfExists(filePath, fallback = "") {
-  try {
-    return await fs.readFile(filePath, "utf8");
-  } catch (error) {
-    if (error && error.code === "ENOENT") return fallback;
-    throw error;
+// 偏移按 JS UTF-16 半开区间，行号从 1 开始，末行取最后一个实际字符所在行。
+function buildManagedDocument({ policy, plugins = [], topicId, newline = "\n" }) {
+  if (!policy?.trim()) throw Error("L1 主干模板缺失或为空，拒绝写入");
+  const id = topicId?.trim();
+  const call = 'research_get_guidance(category="bootstrap"' + (id ? ', topicId="' + id + '"' : "") + ')';
+  const count = plugins.reduce((sum, plugin) => sum + plugin.layer1.tools.length, 15);
+  const source = lf(policy).replaceAll("{{TOTAL_TOOLS}}", String(count))
+    .replaceAll(policy.includes("{{BOOTSTRAP_CALL}}") ? "{{BOOTSTRAP_CALL}}" : 'research_get_guidance(category="bootstrap")', call);
+  const [head, tail, duplicate] = source.split(SLOT);
+  if (duplicate !== undefined || !head.trim() || /DASHBEAR:AGENTS/i.test(source)) throw Error("L1 模板插槽或标记异常");
+  const segments = [];
+  let renderedText = "", line = 1;
+  function add(id, kind, title, raw, pluginId) {
+    if (segments.length) append("gap:" + id, "separator", "间隔", "\n\n");
+    append(id, kind, title, raw, pluginId);
   }
-}
-
-async function readDefaultPolicy(options = {}) {
-  return readTextIfExists(policyPathFor(options), "");
-}
-
-const CORE_TOOL_COUNT = 15;
-const PLUGINS_SLOT = "<!-- DASHBEAR:PLUGINS -->";
-
-
-function renderPluginsFromManifests(manifests) {
-  if (!Array.isArray(manifests) || manifests.length === 0) return "";
-  const blocks = manifests.map(manifest => {
-    const l1 = manifest.layer1 ?? {};
-    const tools = Array.isArray(l1.tools) ? l1.tools : [];
-    const toolList = tools.map(name => `\`${name}\``).join("、");
-    const triggers = Array.isArray(l1.triggerScenarios) && l1.triggerScenarios.length > 0
-      ? `- **强制触发场景**：${l1.triggerScenarios.join("、")}。`
-      : null;
-    return [
-      `### ${l1.title ?? manifest.displayName ?? manifest.id}`,
-      "",
-      ...(triggers ? [triggers] : []),
-      `- **覆盖范围**：${l1.coverage ?? ""}`,
-      `- **资产位置**：${l1.assetLocation ?? ""}`,
-      `- **独立启动入口（强制）**：涉及上述场景或本插件覆盖领域，且当前上下文尚无本插件有效 bootstrap（首次进入或上下文压缩后）时，**必须先调用** \`${l1.bootstrapTool ?? ""}\`；会话内有效时复用，不重复读取。`,
-      `- **MCP 工具（${tools.length}）**：${toolList}`,
-      ...(manifest.cli ? [`- **CLI** \`${manifest.cli.executable} --help\``] : []),
-    ].join("\n");
+  function append(id, kind, title, raw, pluginId) {
+    const content = lf(raw).replaceAll("\n", newline);
+    const startOffset = renderedText.length, startLine = line;
+    renderedText += content;
+    line += content.split("\n").length - 1;
+    segments.push({ id, kind, title, pluginId, content, startOffset, endOffset: renderedText.length,
+      startLine, endLine: line - Number(content.endsWith("\n")) });
+  }
+  add("begin", "marker", "开始", BEGIN);
+  add("kernel", "kernel", "主干入口", head.trim());
+  // 只有明确声明插件插槽的旧版自定义模板才展开清单。默认共享入口与已安装插件无关。
+  const [intro, ...sections] = tail === undefined ? [] : pluginSections(plugins);
+  if (intro) add("intro", "intro", "插件公共引导", intro);
+  sections.forEach((text, i) => {
+    const plugin = plugins[i];
+    add("plugin:" + plugin.id, "plugin", plugin.layer1.title, text, plugin.id);
   });
-  return [
-    "## 已挂载能力插件（独立四层，涉及对应领域强制读 bootstrap）",
-    "",
-    "下列插件由当前内核启用并挂载。**强制规则**：只要任务涉及任一插件的触发场景或覆盖领域，且当前上下文尚无该插件有效 bootstrap（首次进入该领域或上下文压缩后丢失），在开始检索、阅读、分析或落盘前**必须先调用对应插件的独立 bootstrap**；会话内已读且有效时复用。过程证据归当前 Run，长期资产归对应插件目录。",
-    "",
-    ...blocks.flatMap((block, index) => (index === 0 ? [block] : ["", block])),
-  ].join("\n");
+  if (tail?.trim()) add("tail", "kernel", "主干后段", tail.trim());
+  add("end", "marker", "结束", END);
+  if (!findManagedBlockSpan(renderedText)) throw Error("L1 渲染结果包含非法标记");
+  return { renderedText, segments };
 }
 
-/** 受管区块内容：核心策略模板 + 动态已启用插件发现段；不含提交约定与用户自定义指令区。 */
 async function renderManagedBlock(options = {}) {
-  const rawPolicy = await readDefaultPolicy(options);
-  const hasExplicitPlugins = options.pluginsSection !== undefined;
-  const hasManifestList = Array.isArray(options.plugins);
-  const pluginsSection = hasExplicitPlugins
-    ? String(options.pluginsSection ?? "").trim()
-    : hasManifestList
-      ? renderPluginsFromManifests(options.plugins).trim()
-      : "";
-  const pluginToolCount = typeof options.pluginToolCount === "number"
-    ? options.pluginToolCount
-    : hasExplicitPlugins
-      ? 0
-      : hasManifestList
-        ? options.plugins.reduce((sum, m) => sum + (Array.isArray(m?.layer1?.tools) ? m.layer1.tools.length : 0), 0)
-        : 0;
-  const totalTools = CORE_TOOL_COUNT + pluginToolCount;
+  return buildManagedDocument({ ...options, policy: options.policy ?? await readDefaultPolicy(options) }).renderedText;
+}
 
-  const rawTopicId = typeof options.topicId === "string" ? options.topicId.trim() : "";
-  const bootstrapCall = rawTopicId.length > 0
-    ? `research_get_guidance(category="bootstrap", topicId="${rawTopicId}")`
-    : 'research_get_guidance(category="bootstrap")';
-
-  let policy = rawPolicy
-    .replaceAll("{{TOTAL_TOOLS}}", String(totalTools))
-    .replaceAll("{{BOOTSTRAP_CALL}}", bootstrapCall);
-  if (rawTopicId.length > 0 && !rawPolicy.includes("{{BOOTSTRAP_CALL}}")) {
-    policy = policy.replaceAll('research_get_guidance(category="bootstrap")', bootstrapCall);
+// 只识别独占一行且唯一、顺序正确的一对标记。疑似残缺的标记不能当作未注入。
+function findManagedBlockSpan(text) {
+  const markers = [...text.matchAll(/DASHBEAR\s*:\s*AGENTS\b/gi)];
+  if (!markers.length) return undefined;
+  const start = text.indexOf(BEGIN), stop = text.indexOf(END), end = stop + END.length;
+  if (markers.length !== 2 || start < 0 || stop < start + BEGIN.length ||
+      (start && text[start - 1] !== "\n" && !(start === 1 && text[0] === "\uFEFF")) ||
+      text[stop - 1] !== "\n" || !/^(?:\r?\n|$)/.test(text.slice(end))) {
+    throw Error("AGENTS.md 受管标记重复、破损或顺序错误，已保留原文件");
   }
-  if (policy.includes(PLUGINS_SLOT)) {
-    policy = pluginsSection.length > 0
-      ? policy.replace(PLUGINS_SLOT, pluginsSection)
-      : policy.replace(new RegExp(`\\r?\\n?${PLUGINS_SLOT}\\r?\\n?`), "\n");
-  } else if (pluginsSection.length > 0) {
-    policy = `${policy.trimEnd()}\n\n${pluginsSection}`;
-  }
-  return [BEGIN, "", policy.trim(), "", END].join("\n");
+  return { start, end };
 }
 
-function normalizeNewline(content, newline) {
-  return String(content ?? "").replaceAll("\r\n", "\n").replaceAll("\n", newline);
-}
-
-function findManagedBlockSpan(existing) {
-  const start = existing.indexOf(BEGIN);
-  if (start === -1) return undefined;
-  const end = existing.indexOf(END, start);
-  if (end === -1) return undefined;
-  return { start, end: end + END.length };
-}
-
-/** 保留用户内容与原文件换行风格；已有区块原地替换，没有则追加。 */
 function upsertManagedBlock(existing, block) {
-  const newline = existing.includes("\r\n") ? "\r\n" : "\n";
-  const normalizedBlock = normalizeNewline(block, newline);
+  const nl = existing.includes("\r\n") ? "\r\n" : "\n";
   const span = findManagedBlockSpan(existing);
-  if (span !== undefined) {
-    const content = existing.slice(0, span.start) + normalizedBlock + existing.slice(span.end);
-    return { content, changed: content !== existing };
-  }
-  const separator = existing.trim() ? newline + newline : "";
-  const content = existing.trimEnd() + separator + normalizedBlock + newline;
+  const normalized = lf(block).replaceAll("\n", nl);
+  // 新注入置于 BOM 之后，保留原字节，包括末尾空白和原来的换行。
+  const pos = existing.startsWith("\uFEFF") ? 1 : 0;
+  const content = span
+    ? existing.slice(0, span.start) + normalized + existing.slice(span.end)
+    : existing.slice(0, pos) + normalized + nl + existing.slice(pos);
   return { content, changed: content !== existing };
 }
 
-/** 只移除受管区块，区块之外的用户内容原样保留。 */
-function removeManagedBlock(existing) {
-  const newline = existing.includes("\r\n") ? "\r\n" : "\n";
-  const span = findManagedBlockSpan(existing);
-  if (span === undefined) return existing;
-  const before = existing.slice(0, span.start).trim();
-  const after = existing.slice(span.end).trim();
-  const merged = [before, after].filter(part => part.length > 0).join(newline + newline);
-  return merged.length > 0 ? merged + newline : "";
+function removeManagedBlock(text) {
+  const span = findManagedBlockSpan(text);
+  return span ? text.slice(0, span.start) + text.slice(span.end) : text;
 }
 
-async function inspectTarget(targetPath) {
-  try {
-    const stat = await fs.lstat(targetPath);
-    return { exists: true, isSymbolicLink: stat.isSymbolicLink(), isFile: stat.isFile() };
-  } catch (error) {
-    if (error && error.code === "ENOENT") {
-      return { exists: false, isSymbolicLink: false, isFile: false };
-    }
-    throw error;
-  }
+function regular(stat) {
+  if (stat?.isSymbolicLink()) return "symbolic-link";
+  if (stat && !stat.isFile()) return "not-a-regular-file";
 }
-
-function describeContent(existing, block) {
-  const normalizedExisting = existing.replaceAll("\r\n", "\n");
-  const normalizedBlock = block.replaceAll("\r\n", "\n");
-  return {
-    installed: normalizedExisting.includes(BEGIN) && normalizedExisting.includes(END),
-    inSync: normalizedExisting.includes(normalizedBlock.trim()),
-  };
+function decode(bytes) {
+  if (!bytes) return "";
+  return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
 }
-
-/** 读取课题工作区 AGENTS.md 的受管区块状态。 */
-async function getTopicAgentsState(workspaceRoot, options = {}) {
-  const targetPath = topicAgentsPath(workspaceRoot, options);
-  const target = await inspectTarget(targetPath);
-  const existing = target.exists && target.isFile ? await fs.readFile(targetPath, "utf8") : "";
-  const block = await renderManagedBlock(options);
-  return { targetPath, exists: target.exists, ...describeContent(existing, block) };
-}
-
-async function writeBackup(targetPath, existing, options = {}) {
-  if (options.backup === false) return false;
-  if (!existing) return false;
-  await fs.writeFile(targetPath + BACKUP_SUFFIX, existing, "utf8");
-  return true;
-}
-
-async function writeFileAtomic(targetPath, content) {
-  const temporary = targetPath + "." + process.pid + "." + Date.now() + ".tmp";
-  try {
-    await fs.writeFile(temporary, content, "utf8");
-    await fs.rename(temporary, targetPath);
-  } finally {
-    await fs.rm(temporary, { force: true }).catch(() => undefined);
-  }
-}
-
-/**
- * 幂等注入或更新课题工作区根目录 AGENTS.md 的受管区块。
- * 符号链接和非普通文件一律跳过且不覆盖；只有内容真的变化时才写盘并备份。
- */
-async function ensureTopicAgentsBlock(workspaceRoot, options = {}) {
-  const targetPath = topicAgentsPath(workspaceRoot, options);
-  const target = await inspectTarget(targetPath);
-  if (target.exists && target.isSymbolicLink) {
-    return {
-      targetPath,
-      exists: true,
-      installed: false,
-      inSync: false,
-      changed: false,
-      skipped: true,
-      reason: "symbolic-link",
-    };
-  }
-  if (target.exists && !target.isFile) {
-    return {
-      targetPath,
-      exists: true,
-      installed: false,
-      inSync: false,
-      changed: false,
-      skipped: true,
-      reason: "not-a-regular-file",
-    };
-  }
-  const existing = target.exists ? await fs.readFile(targetPath, "utf8") : "";
-  const block = await renderManagedBlock(options);
-  const updated = upsertManagedBlock(existing, block);
-  if (!updated.changed) {
-    return {
-      targetPath,
-      exists: true,
-      ...describeContent(existing, block),
-      changed: false,
-      skipped: false,
-    };
-  }
-  await writeBackup(targetPath, existing, options);
-  await writeFileAtomic(targetPath, updated.content);
-  return {
-    targetPath,
-    exists: true,
-    ...describeContent(updated.content, block),
-    changed: true,
-    skipped: false,
-  };
-}
-
-/** 移除课题工作区 AGENTS.md 的受管区块，保留其余内容。 */
-async function removeTopicAgentsBlock(workspaceRoot, options = {}) {
-  const targetPath = topicAgentsPath(workspaceRoot, options);
-  const target = await inspectTarget(targetPath);
-  if (!target.exists) {
-    return { targetPath, exists: false, installed: false, inSync: false, changed: false, skipped: false };
-  }
-  if (target.isSymbolicLink) {
-    return {
-      targetPath,
-      exists: true,
-      installed: false,
-      inSync: false,
-      changed: false,
-      skipped: true,
-      reason: "symbolic-link",
-    };
-  }
-  if (!target.isFile) {
-    return {
-      targetPath,
-      exists: true,
-      installed: false,
-      inSync: false,
-      changed: false,
-      skipped: true,
-      reason: "not-a-regular-file",
-    };
-  }
-  const existing = await fs.readFile(targetPath, "utf8");
-  if (findManagedBlockSpan(existing) === undefined) {
-    return { targetPath, exists: true, installed: false, inSync: false, changed: false, skipped: false };
-  }
-  const updated = removeManagedBlock(existing);
-  if (updated === existing) {
-    return { targetPath, exists: true, installed: false, inSync: false, changed: false, skipped: false };
-  }
-  await writeBackup(targetPath, existing, options);
-  await writeFileAtomic(targetPath, updated);
-  return { targetPath, exists: true, installed: false, inSync: false, changed: true, skipped: false };
-}
-
-/**
- * 同步版本：供课题删除或归档等同步路径调用，避免改动既有方法签名。
- * 符号链接和非普通文件同样跳过，不覆盖。
- */
-function removeTopicAgentsBlockSync(workspaceRoot, options = {}) {
-  const targetPath = topicAgentsPath(workspaceRoot, options);
+const hash = bytes => bytes ? contentHash(bytes) : null;
+async function inspect(workspaceRoot, options = {}) {
+  const root = await fs.promises.realpath(workspaceRoot);
+  if (!(await fs.promises.stat(root)).isDirectory()) throw Error("课题根目录无效");
+  const targetPath = topicAgentsPath(root);
   let stat;
-  try {
-    stat = lstatSync(targetPath);
-  } catch (error) {
-    if (error && error.code === "ENOENT") {
-      return { targetPath, exists: false, installed: false, inSync: false, changed: false, skipped: false };
+  try { stat = await fs.promises.lstat(targetPath); }
+  catch (e) { if (e.code !== "ENOENT") throw e; }
+  const reason = regular(stat);
+  const base = { workspaceRoot: root, targetPath, exists: !!stat, installed: false, inSync: false,
+    changed: false, skipped: false, modifiedAt: stat?.mtime.toISOString() ?? null };
+  if (reason) return { ...base, status: "unreadable_or_missing", skipped: true, reason };
+  const bytes = stat && await fs.promises.readFile(targetPath);
+  const content = decode(bytes);
+  const newline = content.includes("\r\n") ? "\r\n" : "\n";
+  const document = buildManagedDocument({ ...options, newline, policy: options.policy ?? await readDefaultPolicy(options) });
+  let span;
+  try { span = findManagedBlockSpan(content); }
+  catch (e) { return { ...base, document, status: "marker_invalid", skipped: true, reason: e.message }; }
+  const actual = span ? content.slice(span.start, span.end) : null;
+  const inSync = actual !== null && lf(actual) === lf(document.renderedText);
+  const status = inSync ? "synced" : span ? "outdated" : stat ? "missing_block" : "unreadable_or_missing";
+  return { ...base, content, hash: hash(bytes), size: stat?.size ?? 0, document, span, actual,
+    inSync, installed: !!span, status, canCreate: !stat, maxContentChars: MAX_CONTENT_CHARS };
+}
+
+// 临时文件独占创建，备份也以替换方式发布，不跟随既有链接。最后核对和 rename
+// 同步执行，避免内核注销或另一项保存插入检查与替换之间。
+function publish(state, content, options) {
+  const file = state.targetPath, backup = file + ".dashbear-backup";
+  function check() {
+    options.guard?.();
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (regular(stat) || hash(stat && fs.readFileSync(file)) !== state.hash) {
+      throw Error("AGENTS.md 已在其他位置修改，请刷新后再保存");
     }
-    throw error;
+    return stat;
   }
-  if (stat.isSymbolicLink()) {
-    return {
-      targetPath,
-      exists: true,
-      installed: false,
-      inSync: false,
-      changed: false,
-      skipped: true,
-      reason: "symbolic-link",
-    };
-  }
-  if (!stat.isFile()) {
-    return {
-      targetPath,
-      exists: true,
-      installed: false,
-      inSync: false,
-      changed: false,
-      skipped: true,
-      reason: "not-a-regular-file",
-    };
-  }
-  const existing = readFileSync(targetPath, "utf8");
-  if (findManagedBlockSpan(existing) === undefined) {
-    return { targetPath, exists: true, installed: false, inSync: false, changed: false, skipped: false };
-  }
-  const updated = removeManagedBlock(existing);
-  if (updated === existing) {
-    return { targetPath, exists: true, installed: false, inSync: false, changed: false, skipped: false };
-  }
-  if (options.backup !== false && existing) {
-    writeFileSync(targetPath + BACKUP_SUFFIX, existing, "utf8");
-  }
-  const temporary = targetPath + "." + process.pid + "." + Date.now() + ".tmp";
-  try {
-    writeFileSync(temporary, updated, "utf8");
-    renameSync(temporary, targetPath);
-  } finally {
+  function replace(target, value, verify) {
+    const tmp = target + "." + randomUUID() + ".tmp";
+    const fd = fs.openSync(tmp, "wx", 0o600);
     try {
-      unlinkSync(temporary);
-    } catch {
-      // 临时文件可能已经随 rename 消失。
-    }
+      try { fs.writeFileSync(fd, value); } finally { fs.closeSync(fd); }
+      verify();
+      if (target === file && !state.exists) fs.linkSync(tmp, target);
+      else fs.renameSync(tmp, target);
+    } finally { fs.rmSync(tmp, { force: true }); }
   }
-  return { targetPath, exists: true, installed: false, inSync: false, changed: true, skipped: false };
+  const original = check();
+  if (original && options.backup !== false) {
+    replace(backup, state.content, () => {
+      if (regular(fs.lstatSync(backup, { throwIfNoEntry: false }))) throw Error("备份路径不安全");
+      check();
+    });
+  }
+  replace(file, content, check);
+  if (regular(fs.lstatSync(file)) || contentHash(fs.readFileSync(file)) !== contentHash(content)) {
+    throw Error("AGENTS.md 写后核验失败，请刷新");
+  }
+}
+
+const queues = new Map();
+function serialized(root, operation) {
+  const key = path.resolve(root).toLowerCase();
+  const previous = queues.get(key) ?? Promise.resolve();
+  const next = previous.then(operation, operation).finally(() => {
+    if (queues.get(key) === next) queues.delete(key);
+  });
+  queues.set(key, next);
+  return next;
+}
+
+function ensureTopicAgentsBlock(root, options = {}) {
+  return serialized(root, async () => {
+    const state = await inspect(root, options);
+    if (state.skipped) return state;
+    if (options.onlyOutdated && !state.installed) return { ...state, skipped: true, reason: "缺失区块需显式补注" };
+    if (options.expectedHash !== undefined && state.hash !== options.expectedHash) throw Error("课题文件已变化，请刷新");
+    if (state.inSync) return state;
+    const { content } = upsertManagedBlock(state.content, state.document.renderedText);
+    publish(state, content, options);
+    const result = await inspect(root, options);
+    if (!result.inSync || result.content !== content) throw Error("写入后文件已变化，请刷新");
+    return { ...result, changed: true };
+  });
+}
+
+// 编辑器隐藏 BOM 和紧贴标记的分隔换行，保存时按原位置还原。两侧均有用户正文时
+// 只在仍能确定锚点的情况下写入，避免把中间的受管块悄悄移到文末。
+function editorParts(state) {
+  const { content, span } = state;
+  const bom = content.startsWith("\uFEFF") ? "\uFEFF" : "";
+  const before = content.slice(bom.length, span?.start ?? bom.length);
+  const after = content.slice(span?.end ?? bom.length);
+  const left = before.match(/\r?\n$/)?.[0] ?? "";
+  const right = span ? after.match(/^\r?\n/)?.[0] ?? "" : "";
+  return { bom, left, right, prefix: before.slice(0, before.length - left.length), suffix: after.slice(right.length) };
+}
+async function readTopicAgents(root, options = {}) {
+  const state = await inspect(root, options);
+  if (state.skipped) throw Error(state.reason);
+  const { prefix, suffix } = editorParts(state);
+  return { ...state, userContent: prefix + suffix, managedBlock: state.actual ?? state.document.renderedText,
+    managedBlockInstalled: state.installed };
+}
+function writeTopicAgents(root, input, options = {}) {
+  return serialized(root, async () => {
+    if (input?.content !== undefined || typeof input?.userContent !== "string") throw Error("AGENTS 写入只接受 userContent");
+    const user = input.userContent;
+    if (/DASHBEAR\s*:\s*AGENTS/i.test(user)) throw Error("用户内容不能包含受管标记");
+    const state = await readTopicAgents(root, options);
+    if (input.expectedHash !== state.hash) throw Error("AGENTS.md 已在其他位置修改，请刷新后再保存");
+    const { bom, left, right, prefix, suffix } = editorParts(state);
+    let content;
+    if (!state.span) content = upsertManagedBlock(bom + user, state.document.renderedText).content;
+    else {
+      let pos;
+      if (user.startsWith(prefix)) pos = prefix.length;
+      else if (user.endsWith(suffix)) pos = user.length - suffix.length;
+      else throw Error("请分别保存受管区块前后的修改，以保留区块位置");
+      const tail = user.slice(pos);
+      content = bom + user.slice(0, pos) + left + state.document.renderedText + (right || (tail ? "\n" : "")) + tail;
+    }
+    if (content.length > MAX_CONTENT_CHARS) throw Error("AGENTS 内容不能超过 " + MAX_CONTENT_CHARS + " 字符");
+    findManagedBlockSpan(content);
+    if (state.content !== content) publish(state, content, options);
+    return readTopicAgents(root, options);
+  });
+}
+
+// 注销与登记回滚在同步事务里执行，复用同一标记解析、备份和冲突保护。
+function removeTopicAgentsBlockSync(root, options = {}) {
+  const targetPath = topicAgentsPath(root);
+  const stat = fs.lstatSync(targetPath, { throwIfNoEntry: false });
+  const reason = regular(stat);
+  const base = { targetPath, exists: !!stat, installed: false, inSync: false, changed: false, skipped: !!reason, reason };
+  if (!stat || reason) return base;
+  const bytes = fs.readFileSync(targetPath), content = decode(bytes);
+  const updated = removeManagedBlock(content);
+  if (updated === content) return base;
+  publish({ ...base, content, hash: hash(bytes) }, updated, options);
+  return { ...base, changed: true };
 }
 
 module.exports = {
-  BEGIN,
-  END,
-  defaultPolicyPath,
-  ensureTopicAgentsBlock,
-  getTopicAgentsState,
-  readDefaultPolicy,
-  removeManagedBlock,
-  removeTopicAgentsBlock,
-  removeTopicAgentsBlockSync,
-  renderManagedBlock,
-  topicAgentsPath,
-  upsertManagedBlock,
+  BEGIN, END, MAX_CONTENT_CHARS, contentHash, topicAgentsPath, readTopicAgents, writeTopicAgents,
+  buildManagedDocument, defaultPolicyPath, readDefaultPolicy, renderManagedBlock, findManagedBlockSpan,
+  upsertManagedBlock, removeManagedBlock, ensureTopicAgentsBlock, getTopicAgentsState: inspect,
+  removeTopicAgentsBlockSync, removeTopicAgentsBlock: async (...args) => removeTopicAgentsBlockSync(...args),
 };

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import type { RunRecord } from "../domain/run.js";
@@ -7,6 +8,13 @@ import { visibleRun } from "../domain/run.js";
 import { writeJsonAtomic } from "../infrastructure/filesystem.js";
 import { ensureDirectoryWithReadme } from "../infrastructure/directory-readme.js";
 import type { CustomL4Hint } from "./workflow-guidance.js";
+
+/** 根级临时目录由归档清理，预演与引用检查使用同一个名称和目录边界。 */
+export const RUN_TEMPORARY_DIRECTORY = "tmp";
+export function isRunTemporary(relative: string): boolean {
+  const first = relative.split("/", 1)[0]!;
+  return (process.platform === "win32" ? first.toLowerCase() : first) === RUN_TEMPORARY_DIRECTORY;
+}
 
 export interface RunDirectoryConvention {
   name: "docs" | "inputs" | "evidence" | "artifacts" | "patches" | "releases" | "tmp";
@@ -57,7 +65,7 @@ export const RUN_DIRECTORY_CONVENTIONS: readonly RunDirectoryConvention[] = [
     requireAgentContent: false,
   },
   {
-    name: "tmp",
+    name: RUN_TEMPORARY_DIRECTORY,
     title: "Run 临时目录",
     purpose: "保存可删除的 worktree、缓存和一次性文件；归档时清理。",
     requireAgentContent: false,
@@ -92,8 +100,10 @@ export async function writeRunMirror(run: RunRecord): Promise<void> {
 export async function writeProgressMirror(
   run: Pick<RunRecord, "directoryPath">,
   progress: RunProgressRecord,
+  preserveMatchingBytes = false,
 ): Promise<void> {
-  await writeJsonAtomic(runProgressJsonPath(run), {
+  const file = runProgressJsonPath(run);
+  const mirror = {
     schemaVersion: 1,
     id: progress.id,
     runId: progress.runId,
@@ -111,7 +121,14 @@ export async function writeProgressMirror(
     updatedByKind: progress.updatedByKind,
     createdAt: progress.createdAt,
     updatedAt: progress.updatedAt,
-  });
+  };
+  // 归档只迁移，语义相同的旧镜像保留原缩进、行尾和键顺序。缺失或过期仍按数据库修复。
+  if (preserveMatchingBytes) {
+    try {
+      if ((await fs.lstat(file)).isFile() && isDeepStrictEqual(JSON.parse(await fs.readFile(file, "utf8")), mirror)) return;
+    } catch { /* 沿用原来的镜像修复路径。 */ }
+  }
+  await writeJsonAtomic(file, mirror);
 }
 
 /**
@@ -197,12 +214,8 @@ export async function createRunScaffold(input: {
     "",
     "> **给 AI 的汇报要求（写正式汇报时删掉本段与上面的 pending 标记）**",
     ">",
-    "> 请把这份文件当成你**从零开始向研究者做的一次书面汇报**。假设研究者没看过聊天记录，直接打开这个 Run——只看这份文件就能清楚明白：",
-    "> 1. **前因后果**：最初为什么做这件事？遇到了什么真实问题或诉求？",
-    "> 2. **在做什么、做到哪了**：选了什么思路/路线、为什么没选别的、遇到了哪些转折或卡点、现在进展到哪一步？",
-    "> 3. **目前的结果与依据**：已经完成了什么、拿到了什么真实改动/数据/验证结果、哪些还没验证或需要拍板？",
-    ">",
-    "> **禁止机械堆砌固定小标题、每个标题下凑一两句填空交差，也禁止堆砌内部术语表格而不讲清全貌。** 请用朴素语言、必要时配直观结构/流程图与具体例子，按本次任务的真实内容自主组织最自然的结构；若涉及新想法或新方案，须先交代前人参考核查结果与真实差异，方向走偏须显式写明。长专题文档可放在 `docs/` 并在正文合适位置自然链接。右侧已有实时文件树，无需在文末机械抄写文件清单。",
+    "> 开局说明前因后果与思路。收口时写清在做什么、做到哪了、目前的结果与依据、适用边界，链接关键成果和证据。",
+    "> 用有意义的小标题组织复杂报告，禁止机械堆砌固定小标题。收口后删除本提示和 pending 标记。",
     ...customHintLines,
     "",
   ].join("\n"), "utf8");

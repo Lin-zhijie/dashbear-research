@@ -1,5 +1,6 @@
+import type { AcceptanceAddition } from "../domain/run.js";
 import { randomUUID } from "node:crypto";
-import { promises as fs } from "node:fs";
+import { lstatSync, promises as fs } from "node:fs";
 import path from "node:path";
 import type { CallerIdentity, TopicRecord, TopicTrace } from "../domain/types.js";
 import {
@@ -13,12 +14,13 @@ import {
   type RunType,
   type WorkspaceMode,
 } from "../domain/run.js";
+import { progressResolver } from "./progress-references.js";
 import type { RunProgressRecord, RunProgressReference } from "../domain/run-progress.js";
 import { digest } from "../domain/values.js";
 import { logKernelEvent } from "../audit/kernel-log.js";
 import { ResearchError } from "../errors/research-error.js";
 import { ensureDirectoryWithReadme } from "../infrastructure/directory-readme.js";
-import { assertInside, removePathWithoutFollowingLinks, safeSlug } from "../infrastructure/filesystem.js";
+import { assertInside, removePathWithoutFollowingLinks } from "../infrastructure/filesystem.js";
 import { gitRoot } from "../infrastructure/git.js";
 import { KernelDatabase } from "../storage/database.js";
 import { RunGovernanceRepository } from "../storage/run-governance-repository.js";
@@ -28,7 +30,10 @@ import { TopicRepository } from "../storage/topic-repository.js";
 import type { AutoArchiveService } from "./auto-archive-service.js";
 import {
   buildGuidanceNextRead,
+  reportBreadcrumb,
+  buildRunSplitReminder,
   buildWorkflowGuidance,
+  countRunRootLooseEntries,
   mergeRecommendedGuidanceIds,
   resolveRecommendedGuidanceIds,
   toCustomL4Hints,
@@ -42,6 +47,8 @@ import { ReadmeService, type ReadmeRequirement, type ReadmeStatus } from "./read
 import { requireActiveTopic, requireTopic } from "./research-access.js";
 import { requireRun } from "./run-access.js";
 import { createRunScaffold, writeProgressMirror, writeRunMirror } from "./run-files.js";
+import { withCreationLock, verifyCreation } from "./run-creation.js";
+import { runName, runRelativeDirectory } from "./run-name.js";
 import { stampRunDiskFingerprint } from "./run-sync-service.js";
 import { RunGovernanceService, type RunSummary } from "./run-governance-service.js";
 import { classifyRunQueue } from "./run-queue.js";
@@ -194,8 +201,10 @@ export interface UpdateRunCommand {
   runType?: RunType;
   status?: Extract<RunStatus, "active">;
   disposition?: RunDisposition;
+  keepOpen?: boolean;
   nextCheckAt?: string | null;
   assigneeId?: string | null;
+  appendAcceptance?: AcceptanceAddition;
 }
 
 export interface UpdateRunResult extends RunRecord {
@@ -234,6 +243,7 @@ export interface RunDetail {
   readmes: ReadmeRequirement[];
   summary: RunSummary;
   reportingGuidance?: ReportingGuidance;
+  splitReminder?: string;
 }
 
 export interface DeleteRunCommand {
@@ -277,9 +287,9 @@ export type RunListItem = (RunSummary & { allowedActions: string[] }) | {
 
 function navigationRun(run: RunRecord, patchCount: number) {
   const { id, topicId, title, runType, status, directoryPath, relativeDirectory, version,
-    archiveCategory, disposition, favorite, lastActivityAt, candidateStatus } = run;
+    archiveCategory, disposition, favorite, keepOpen, lastActivityAt, candidateStatus } = run;
   return { id, topicId, title, runType, status, directoryPath, relativeDirectory, version,
-    archiveCategory, disposition, favorite: favorite === true, lastActivityAt, candidateStatus, patchCount };
+    archiveCategory, disposition, favorite: favorite === true, keepOpen, lastActivityAt, candidateStatus, patchCount };
 }
 
 export interface ListRunsResult {
@@ -294,7 +304,7 @@ export class RunService {
   private readonly runs: RunRepository;
   private readonly progress: RunProgressRepository;
   private readonly governanceRecords: RunGovernanceRepository;
-  private readonly readmes = new ReadmeService();
+  private readonly readmes: ReadmeService;
 
   constructor(
     private readonly database: KernelDatabase,
@@ -305,6 +315,7 @@ export class RunService {
     private readonly autoArchive?: AutoArchiveService,
     private readonly l4RuleMatcher?: L4RuleMatcher,
   ) {
+    this.readmes = new ReadmeService(database);
     this.topics = new TopicRepository(database.connection);
     this.runs = new RunRepository(database.connection);
     this.progress = new RunProgressRepository(database.connection);
@@ -324,222 +335,171 @@ export class RunService {
     }
   }
 
-  async create(
-    caller: CallerIdentity,
-    command: CreateRunCommand,
-    trace: TopicTrace,
-  ): Promise<CreateRunResult> {
+  // 一次创建跨越 SQLite 和异步文件操作。同一内核的所有客户端按课题排队，
+  // 后到请求只看到已完成的脚手架或已回滚的失败，不占用其他课题的写入队列。
+  private static readonly creations = new Map<string, Promise<void>>();
+
+  async create(caller: CallerIdentity, command: CreateRunCommand, trace: TopicTrace): Promise<CreateRunResult> {
+    const key = command.topicId;
+    const queues = RunService.creations;
+    const previous = queues.get(key) ?? Promise.resolve();
+    const result = previous.then(() => withCreationLock(this.database.databasePath, key,
+      () => this.createOnce(caller, command, trace)));
+    const tail = result.then(() => undefined, () => undefined);
+    queues.set(key, tail);
+    try {
+      return await result;
+    } finally {
+      if (queues.get(key) === tail) queues.delete(key);
+    }
+  }
+
+  /** 预览和写入共用请求解析。请求键跨调用方、限本课题；旧版调用方回执只在原课题读取。 */
+  private planCreation(caller: CallerIdentity, command: CreateRunCommand) {
     const topic = requireActiveTopic(this.topics, command.topicId);
     const requestHash = digest(command);
-    const replay = this.topics.getIdempotency(
-      caller.id,
-      "research_create_run",
-      command.idempotencyKey,
-    );
-    if (replay !== undefined) {
-      if (replay.request_hash !== requestHash) {
-        throw new ResearchError(
-          "IDEMPOTENCY_CONFLICT",
-          "The idempotency key was already used with different input",
-        );
-      }
-      const run = JSON.parse(replay.response_json) as RunRecord;
-      const current = this.runs.findById(run.id) ?? run;
-      const matchedRules = this.matchCustomL4Rules({
-        trigger: "create_run",
-        runType: current.runType,
-        ...(command.workflow === undefined ? {} : { workflow: command.workflow }),
-        categories: current.categories,
-      });
-      const workflowGuidance = buildWorkflowGuidance(current, {
-        ...(command.workflow === undefined ? {} : { workflow: command.workflow }),
-        action: "create",
-        matchedRules,
-      });
-      const replayWarnings: string[] = [];
-      const readmes = await this.readmes.inspectRun(topic, current);
-      const reportingGuidance = this.buildReportingGuidance(current, readmes, {
-        force: false,
-        ...(command.workflow === undefined ? {} : { workflow: command.workflow }),
-        action: "create",
-        matchedRules,
-      });
-      logKernelEvent("run.reused", { runId: current.id, reason: "idempotency", by: caller.id });
-      return {
-        run: current,
-        reused: true,
-        readmes,
-        warnings: replayWarnings,
-        ...this.reuseHints(topic, current.id),
-        workflowGuidance,
-        ...(reportingGuidance === undefined ? {} : { reportingGuidance }),
-      };
-    }
-
-    // 验收标准、交付键和父 Run 都是推荐信息，不阻塞创建。
-
+    const receipt = {
+      callerId: topic.id, toolName: "research_create_run:v2", key: command.idempotencyKey, requestHash,
+    };
+    const replay = this.topics.getIdempotency(receipt.callerId, receipt.toolName, receipt.key)
+      ?? this.topics.getIdempotency(caller.id, "research_create_run", receipt.key);
+    const name = runName(command.slug ?? command.title, command.runType);
     const now = new Date();
-    const nowIso = now.toISOString();
-    const topicTimeZone = typeof topic.preferences.timezone === "string"
-      ? topic.preferences.timezone
-      : this.timeZone;
-    const runDate = localDate(topicTimeZone, now);
+    const runDate = localDate(typeof topic.preferences.timezone === "string" ? topic.preferences.timezone : this.timeZone, now);
     const bucketKey = command.runType === "daily"
-      ? `${runDate}:${command.slug ?? "default"}`
-      : undefined;
+      ? `${runDate}:${command.slug ? name.fragment : "default"}` : undefined;
+    const base = { topic, receipt, name, runDate, bucketKey, nowIso: now.toISOString() };
+    // 未完成请求不能经同一交付或无键 daily 间接取得成功回执。
+    const intents = this.runs.pendingCreations(topic.id);
+    const own = intents.find(item => item.requestKey === receipt.key);
+    if (own && own.requestHash !== requestHash) {
+      throw new ResearchError("IDEMPOTENCY_CONFLICT", "未完成请求已使用此键，参数不同。", { runId: own.runId });
+    }
+    const saved = replay ? JSON.parse(replay.response_json) as RunRecord : undefined;
+    const pending = own ?? (saved?.topicId !== topic.id && intents.find(item => command.deliveryKey
+      ? item.deliveryKey === command.deliveryKey && item.goal === command.goal.trim()
+      : bucketKey && !item.deliveryKey && item.bucketKey === bucketKey));
+    if (pending) {
+      throw new ResearchError("RUN_STATUS_CONFLICT", "创建尚未确认完成，未重放或补建。请用 dashbear run reconcile 核对。",
+        { runId: pending.runId, relativeDirectory: pending.relativeDirectory });
+    }
+    if (replay && saved?.topicId === topic.id) {
+      if (replay.request_hash !== requestHash) {
+        throw new ResearchError("IDEMPOTENCY_CONFLICT",
+          "本课题已用此 idempotencyKey 创建或复用 Run，但请求参数不同。重试请保持原参数，新请求请换键。",
+          { topicId: topic.id, runId: saved.id });
+      }
+      const current = this.runs.findById(saved.id);
+      if (!current || current.topicId !== topic.id) {
+        throw new ResearchError("RUN_NOT_FOUND", "原请求的 Run 已取消登记，请核对历史并为新请求换键。", { runId: saved.id });
+      }
+      if (current.directoryMissing) name.warnings.push("原请求的目录标记缺失，保留登记。请用 dashbear run reconcile 核对。");
+      if (current.status === "archived") name.warnings.push("原请求指向已归档 Run，仅返回当前登记，不拉起。新建请换请求键。");
+      return { ...base, existing: current, reason: "idempotency" };
+    }
+    // 显式交付以键和目标为准；只有未给交付键的 daily 才回退到同日无键桶。
+    const existing = command.deliveryKey !== undefined
+      ? this.runs.listByDeliveryKey(topic.id, command.deliveryKey)
+          .find(run => run.status !== "archived" && !run.directoryMissing && run.goal === command.goal.trim())
+      : bucketKey ? this.runs.findOpenDaily(topic.id, bucketKey) : undefined;
+    return { ...base, existing, reason: command.deliveryKey ? "deliveryKey" : "dailyBucket" };
+  }
 
-    if (command.deliveryKey !== undefined) {
-      // 交付键只用于“同目标复用”：只要存在目标相同的 Run 就复用它，
-      // 否则即使交付键已被占用也照常新建，不再视为冲突。
-      const candidates = this.runs.listByDeliveryKey(topic.id, command.deliveryKey);
-      const existing = candidates.find(candidate => candidate.goal === command.goal.trim());
-      if (existing !== undefined) {
-        const matchedRules = this.matchCustomL4Rules({
-          trigger: "create_run",
-          runType: existing.runType,
-          ...(command.workflow === undefined ? {} : { workflow: command.workflow }),
-          categories: existing.categories,
-        });
-        const workflowGuidance = buildWorkflowGuidance(existing, {
-          ...(command.workflow === undefined ? {} : { workflow: command.workflow }),
-          action: "create",
-          matchedRules,
-        });
-        const reuseWarnings: string[] = [];
-        const readmes = await this.readmes.inspectRun(topic, existing);
-        const reportingGuidance = this.buildReportingGuidance(existing, readmes, {
-          force: false,
-          ...(command.workflow === undefined ? {} : { workflow: command.workflow }),
-          action: "create",
-          matchedRules,
-        });
-        trace.step("reuse_delivery_run", { runId: existing.id, deliveryKey: command.deliveryKey });
-        logKernelEvent("run.reused", { runId: existing.id, reason: "deliveryKey", by: caller.id });
-        return {
-          run: existing,
-          reused: true,
-          readmes,
-          warnings: reuseWarnings,
-          ...this.reuseHints(topic, existing.id),
-          workflowGuidance,
-          ...(reportingGuidance === undefined ? {} : { reportingGuidance }),
-        };
+  /** 删除登记后原目录仍属于用户。预览和正式分配一起顺延，最终以独占 mkdir 为准。 */
+  private nextLocation(topic: TopicRecord, type: RunType, date: string, slug: string) {
+    for (let sequenceNumber = this.runs.nextSequence(topic.id, date); ; sequenceNumber++) {
+      const relativeDirectory = runRelativeDirectory(type, date, sequenceNumber, slug);
+      const directoryPath = assertInside(topic.workspaceRoot, path.join(topic.workspaceRoot, relativeDirectory));
+      if (!lstatSync(directoryPath, { throwIfNoEntry: false })) return { sequenceNumber, relativeDirectory, directoryPath };
+    }
+  }
+
+  previewCreation(caller: CallerIdentity, command: CreateRunCommand) {
+    // 同一次预览的回执、预留和复用查询共享只读快照。
+    const { topic, existing, reason, name, runDate } = this.database.connection.transaction(
+      () => this.planCreation(caller, command),
+    ).deferred();
+    const relativeDirectory = existing?.relativeDirectory ?? this.nextLocation(topic, command.runType, runDate, name.slug).relativeDirectory;
+    return {
+      preview: { relativeDirectory, slug: existing?.slug ?? name.slug,
+        ...(existing ? { runId: existing.id, reason } : {}) },
+      reused: !!existing, warnings: name.warnings,
+    };
+  }
+
+  /** 请求、交付匹配与新身份预留共用短事务。写盘完成后才能发布成功回执。 */
+  private reserveCreation(caller: CallerIdentity, command: CreateRunCommand) {
+    const plan = this.planCreation(caller, command);
+    const { topic, existing, receipt, name: { slug }, runDate, bucketKey, nowIso } = plan;
+    if (existing) {
+      return { ...plan, run: existing, reused: true };
+    }
+    const { requestHash } = receipt;
+    const { sequenceNumber, relativeDirectory, directoryPath } = this.nextLocation(topic, command.runType, runDate, slug);
+    const normalizedWorkflow = command.workflow?.trim();
+    const categories = normalizedWorkflow !== undefined && normalizedWorkflow.length > 0
+      ? [...new Set([...command.categories, normalizedWorkflow])]
+      : command.categories;
+    const run = this.runs.insert({
+      id: `run_${randomUUID()}`,
+      topicId: topic.id,
+      runType: command.runType,
+      title: command.title.trim(),
+      goal: command.goal.trim(),
+      slug,
+      categories,
+      tags: command.tags,
+      directoryPath,
+      relativeDirectory,
+      sequenceNumber,
+      runDate,
+      ...(bucketKey === undefined ? {} : { bucketKey }),
+      ownerId: caller.id,
+      ownerKind: caller.kind,
+      candidateStatus: "none",
+      ...(command.deliveryKey === undefined ? {} : { deliveryKey: command.deliveryKey }),
+      ...(command.parentRunId === undefined ? {} : { parentRunId: command.parentRunId }),
+      acceptance: command.acceptance,
+      nonGoals: command.nonGoals,
+      createdAt: nowIso,
+    });
+    this.progress.insertInitial({
+      id: `rprog_${randomUUID()}`,
+      runId: run.id,
+      topicId: topic.id,
+      summary: run.goal,
+      createdBy: caller.id,
+      createdByKind: caller.kind,
+      createdAt: nowIso,
+    });
+    this.runs.reserveCreation(run, receipt.key, requestHash);
+    return { ...plan, run, reused: false };
+  }
+
+  private async createOnce(caller: CallerIdentity, command: CreateRunCommand, trace: TopicTrace): Promise<CreateRunResult> {
+    const reservation = this.database.immediate(() => this.reserveCreation(caller, command));
+    const { topic, receipt, reason, name: { warnings }, nowIso } = reservation;
+    if (reservation.reused) {
+      const existing = reservation.run;
+      const run = reason === "dailyBucket" ? await this.reopenDaily(caller, topic, existing, command, trace, nowIso) : existing;
+      await verifyCreation(run);
+      const guidance = await this.creationGuidance(topic, run, command.workflow);
+      if (reason !== "idempotency") {
+        this.topics.saveIdempotency({ ...receipt, response: run, createdAt: nowIso });
       }
-      const latest = candidates[0];
-      if (latest !== undefined) {
-        trace.step("delivery_key_reused_for_new_goal", { runId: latest.id, deliveryKey: command.deliveryKey });
-      }
+      trace.step("reuse_run", { runId: run.id, reason });
+      logKernelEvent("run.reused", { runId: run.id, reason, by: caller.id });
+      return { run, reused: true, ...guidance, warnings, ...this.reuseHints(topic, run) };
     }
 
-    if (bucketKey !== undefined) {
-      const existing = this.runs.findOpenDaily(topic.id, bucketKey);
-      if (existing !== undefined) {
-        const reopened = await this.reopenDaily(caller, topic, existing, command, trace, nowIso);
-        const matchedRules = this.matchCustomL4Rules({
-          trigger: "create_run",
-          runType: reopened.runType,
-          ...(command.workflow === undefined ? {} : { workflow: command.workflow }),
-          categories: reopened.categories,
-        });
-        const workflowGuidance = buildWorkflowGuidance(reopened, {
-          ...(command.workflow === undefined ? {} : { workflow: command.workflow }),
-          action: "create",
-          matchedRules,
-        });
-        const reuseWarnings: string[] = [];
-        const readmes = await this.readmes.inspectRun(topic, reopened);
-        const reportingGuidance = this.buildReportingGuidance(reopened, readmes, {
-          force: false,
-          ...(command.workflow === undefined ? {} : { workflow: command.workflow }),
-          action: "create",
-          matchedRules,
-        });
-        trace.step("reuse_daily_run", { runId: reopened.id, bucketKey });
-        logKernelEvent("run.reused", { runId: reopened.id, reason: "dailyBucket", by: caller.id });
-        return {
-          run: reopened,
-          reused: true,
-          readmes,
-          warnings: reuseWarnings,
-          ...this.reuseHints(topic, reopened.id),
-          workflowGuidance,
-          ...(reportingGuidance === undefined ? {} : { reportingGuidance }),
-        };
-      }
-    }
-
-    const warnings: string[] = [];
-    // 活跃池允许一批 Run 长时间并存：数量本身不再是需要提醒的事实。
-
-    let created: RunRecord | undefined;
-    let directoryPath: string | undefined;
+    let ownsDirectory = false;
+    let created = reservation.run;
+    const { directoryPath } = created;
     try {
-      created = this.database.immediate(() => {
-        const sequenceNumber = this.runs.nextSequence(topic.id, runDate);
-        const slug = safeSlug(command.slug ?? command.title, command.runType);
-        const relativeDirectory = path.posix.join(
-          "runs",
-          command.runType,
-          `${runDate}-${String(sequenceNumber).padStart(2, "0")}-${slug}`,
-        );
-        directoryPath = assertInside(topic.workspaceRoot, path.join(topic.workspaceRoot, relativeDirectory));
-        const normalizedWorkflow = command.workflow?.trim();
-        const categories = normalizedWorkflow !== undefined && normalizedWorkflow.length > 0
-          ? [...new Set([...command.categories, normalizedWorkflow])]
-          : command.categories;
-        const run = this.runs.insert({
-          id: `run_${randomUUID()}`,
-          topicId: topic.id,
-          runType: command.runType,
-          title: command.title.trim(),
-          goal: command.goal.trim(),
-          slug,
-          categories,
-          tags: command.tags,
-          directoryPath,
-          relativeDirectory,
-          sequenceNumber,
-          runDate,
-          ...(bucketKey === undefined ? {} : { bucketKey }),
-          ownerId: caller.id,
-          ownerKind: caller.kind,
-          candidateStatus: "none",
-          ...(command.deliveryKey === undefined ? {} : { deliveryKey: command.deliveryKey }),
-          ...(command.parentRunId === undefined ? {} : { parentRunId: command.parentRunId }),
-          acceptance: command.acceptance,
-          nonGoals: command.nonGoals,
-          createdAt: nowIso,
-        });
-        this.progress.insertInitial({
-          id: `rprog_${randomUUID()}`,
-          runId: run.id,
-          topicId: topic.id,
-          summary: run.goal,
-          createdBy: caller.id,
-          createdByKind: caller.kind,
-          createdAt: nowIso,
-        });
-        this.topics.insertAudit({
-          eventId: `evt_${randomUUID()}`,
-          traceId: trace.traceId,
-          callerId: caller.id,
-          callerKind: caller.kind,
-          action: "RUN_CREATED",
-          topicId: topic.id,
-          toVersion: run.version,
-          inputDigest: requestHash,
-          details: {
-            runId: run.id,
-            runType: run.runType,
-            relativeDirectory: run.relativeDirectory,
-            deliveryKey: run.deliveryKey,
-            acceptance: run.acceptance,
-            ...(command.forceReason === undefined ? {} : { forceReason: command.forceReason }),
-          },
-          createdAt: nowIso,
-        });
-        return run;
-      });
+      // 独占新目录。绝不覆盖未登记的同名内容，也不在失败清理时删除它。
+      await fs.mkdir(path.dirname(created.directoryPath), { recursive: true });
+      await fs.mkdir(created.directoryPath);
+      ownsDirectory = true;
       // 默认直接使用正式工作区；显式请求 isolated/direct 时才准备对应工作区，worktree 的唯一用途是生成 patch。
       const autoMode = command.workspaceMode === "auto";
       const requestedMode = command.workspaceMode === "auto"
@@ -565,7 +525,8 @@ export class RunService {
         await writeProgressMirror(created, initialProgress);
       }
       await stampRunDiskFingerprint(this.runs, created);
-      await this.governance.refreshIndexes(topic);
+      // 索引只加入本次创建，不能顺带发布其他中断的预留。
+      await this.governance.refreshIndexes(topic, [...this.runs.listByTopic(topic.id), created]);
       trace.step("create_run_scaffold", {
         runId: created.id,
         relativeDirectory: created.relativeDirectory,
@@ -578,7 +539,7 @@ export class RunService {
             expectedVersion: created.version,
             mode: requestedMode,
             refresh: false,
-          }, trace);
+          }, trace, { run: created, topic });
         } catch (error) {
           // 显式请求的工作区失败照实抛出；默认解析出的独享 worktree 失败只降级，不回滚已创建的 Run。
           if (!autoMode) throw error;
@@ -588,77 +549,83 @@ export class RunService {
           );
           logKernelEvent("run.workspace_prepare_degraded", { runId: created.id, reason });
         }
-        created = this.runs.findById(created.id)!;
+        created = this.runs.findById(created.id, "registered")!;
       }
-      this.topics.saveIdempotency({
-        callerId: caller.id,
-        toolName: "research_create_run",
-        key: command.idempotencyKey,
-        requestHash,
-        response: created,
-        createdAt: nowIso,
-      });
-      trace.step("write_idempotency", { runId: created.id });
-      logKernelEvent("run.created", {
-        runId: created.id,
-        topicId: topic.id,
-        runType: created.runType,
-        relativeDirectory: created.relativeDirectory,
-        title: created.title,
-        by: caller.id,
-      });
-      const hints = this.reuseHints(topic, created.id);
+      const hints = this.reuseHints(topic, created, true);
       if (hints.reuseCandidates.length > 0) {
         warnings.push(
-          `活跃池里已有 ${hints.reuseCandidates.length} 个可以接手的 Run；先找匹配的 Run 继续，再决定是否新建。`,
+          `已新建 Run。另有相同目标的未归档任务，请核对交付范围。`,
         );
       }
-      const matchedRules = this.matchCustomL4Rules({
-        trigger: "create_run",
-        runType: created.runType,
-        ...(command.workflow === undefined ? {} : { workflow: command.workflow }),
-        categories: created.categories,
+      await verifyCreation(created);
+      const guidance = await this.creationGuidance(topic, created, command.workflow);
+      // 复用、重放和拉起都有引导，只有真正新建才需要开题提醒。
+      if (created.runType === "explore" && !created.acceptance.length) {
+        guidance.workflowGuidance.acceptanceReminder =
+          "尚未登记验收条件。可在归档前用 dashbear run update 补记条件和来源，补记不算预注册。";
+      }
+      // 成功回执是最后一步。退出后即使响应丢失，也不能再回滚已经确认的结果。
+      this.database.immediate(() => {
+        if (!this.runs.releaseCreation(created, receipt.key, receipt.requestHash)) {
+          throw new ResearchError("RUN_STATUS_CONFLICT", "原创建预留已改变，请核对登记。", { runId: created.id });
+        }
+        // 即使有旧版同步曾在预留期写过缺失，本次核验通过才允许复位。
+        this.runs.setDirectoryMissing(created, false);
+        this.topics.insertAudit({
+          eventId: `evt_${randomUUID()}`,
+          traceId: trace.traceId,
+          callerId: caller.id,
+          callerKind: caller.kind,
+          action: "RUN_CREATED",
+          topicId: topic.id,
+          toVersion: created.version,
+          inputDigest: receipt.requestHash,
+          details: {
+            runId: created.id,
+            runType: created.runType,
+            relativeDirectory: created.relativeDirectory,
+            deliveryKey: created.deliveryKey,
+            acceptance: created.acceptance,
+            ...(command.forceReason === undefined ? {} : { forceReason: command.forceReason }),
+          },
+          createdAt: new Date().toISOString(),
+        });
+        this.topics.saveIdempotency({ ...receipt, response: created, createdAt: nowIso });
       });
-      const workflowGuidance = buildWorkflowGuidance(created, {
-        ...(command.workflow === undefined ? {} : { workflow: command.workflow }),
-        action: "create",
-        matchedRules,
-      });
-      const readmes = await this.readmes.inspectRun(topic, created);
-      const reportingGuidance = this.buildReportingGuidance(created, readmes, {
-        force: true,
-        ...(command.workflow === undefined ? {} : { workflow: command.workflow }),
-        action: "create",
-        matchedRules,
-      });
+      trace.step("write_idempotency", { runId: created.id });
+      logKernelEvent("run.created", { runId: created.id, topicId: topic.id, runType: created.runType,
+        relativeDirectory: created.relativeDirectory, title: created.title, by: caller.id });
       return {
         run: created,
         reused: false,
-        readmes,
+        ...guidance,
         warnings,
         ...hints,
         ...(workspace === undefined ? {} : { workspace }),
-        workflowGuidance,
-        ...(reportingGuidance === undefined ? {} : { reportingGuidance }),
       };
     } catch (error) {
-      if (created !== undefined) {
-        const latest = this.runs.findById(created.id);
-        if (latest !== undefined) {
-          if (latest.candidateStatus === "prepared") {
-            await this.workspaceService.removeCandidate(topic.workspaceRoot, latest)
-              .catch(() => undefined);
-          }
-          this.database.immediate(() => this.runs.deleteById(latest.id));
-        }
+      // 已确认、身份已改变或已被显式取消的登记均不在本次清理范围。
+      const latest = this.runs.findById(created.id, "registered");
+      if (!latest || latest.directoryPath !== directoryPath || latest.status !== "active"
+          || !this.runs.pendingCreations(topic.id).some(item => item.runId === created.id
+            && item.requestKey === receipt.key && item.requestHash === receipt.requestHash)) throw error;
+      if (latest.candidateStatus === "prepared") {
+        await this.workspaceService.removeCandidate(topic.workspaceRoot, latest).catch(() => undefined);
       }
-      if (directoryPath !== undefined) {
+      // 保留预留直到自有目录清理完毕，防止同步把待回滚镜像重新导入。
+      if (ownsDirectory) {
         await removePathWithoutFollowingLinks(directoryPath)
           .then(links => {
             if (links.length > 0) logKernelEvent("run.rollback_links_removed", { directoryPath, links });
           })
-          .catch(() => undefined);
+          .catch(() => { throw error; });
       }
+      const released = this.database.immediate(() => {
+        if (!this.runs.releaseCreation(latest, receipt.key, receipt.requestHash)) return false;
+        this.runs.deleteById(latest.id);
+        return true;
+      });
+      if (!released) throw error;
       await this.governance.refreshIndexes(topic).catch(() => undefined);
       throw error;
     }
@@ -668,7 +635,7 @@ export class RunService {
     await this.syncIfRunMissing(runId);
     const { run, topic } = requireRun(this.runs, this.topics, runId);
     const patches = this.runs.listPatches(run.id);
-    const readmes = await this.readmes.inspectRun(topic, run);
+    const readmes = await this.readmes.inspectRun(topic, run, undefined, true);
     const summary = await this.governance.summarize(run, topic, new Date(), {
       drift: checkDrift, baseDrift: checkDrift, patches, readmes,
     });
@@ -683,6 +650,13 @@ export class RunService {
       onlyWhenReadmeIncomplete: true,
       action: "get",
     });
+    const currentProgress = this.progress.findByRunId(run.id);
+    const rootLooseEntries = await countRunRootLooseEntries(run.directoryPath);
+    const splitReminder = buildRunSplitReminder({
+      ...(currentProgress === undefined ? {} : { progressVersion: currentProgress.version }),
+      patchCount: patches.length,
+      rootLooseEntries,
+    });
     return {
       run,
       patches,
@@ -690,6 +664,7 @@ export class RunService {
       readmes,
       summary,
       ...(reportingGuidance === undefined ? {} : { reportingGuidance }),
+      ...(splitReminder === undefined ? {} : { splitReminder }),
     };
   }
 
@@ -797,8 +772,16 @@ export class RunService {
         currentVersion: run.version,
       });
     }
+    const addition = command.appendAcceptance;
+    // 在任何目录操作前判断，不能借同一请求的 status=active 解冻补记。
+    if (addition && run.status !== "active") {
+      throw new ResearchError("RUN_STATUS_CONFLICT", "归档记录已冻结，不能补记验收条件。", { runId: run.id });
+    }
     // 归档可逆：重新打开已归档 Run 时由内核把目录移回工作区、退役 manifest 并重建索引。
     const unarchiving = run.status === "archived" && command.status === "active";
+    if (command.keepOpen !== undefined && run.status === "archived" && !unarchiving) {
+      throw new ResearchError("RUN_STATUS_CONFLICT", "已归档任务需恢复后才能设置常驻。", { runId: run.id });
+    }
     // 状态迁移与类型变更不设门禁。
     const targetType = command.runType ?? run.runType;
 
@@ -843,6 +826,27 @@ export class RunService {
     const currentProgress = this.progress.findByRunId(run.id);
     try {
       const updated = this.database.immediate(() => {
+        if (addition) {
+          // 类型变更可能经过异步搬迁，写锁内重新核对状态和版本，再与同一 Run 的既有补记比较。
+          const latest = requireRun(this.runs, this.topics, run.id).run;
+          if (latest.status !== "active" || latest.topicId !== run.topicId) {
+            throw new ResearchError("RUN_STATUS_CONFLICT", "Run 已变化，不能补记。");
+          }
+          if (latest.version !== command.expectedVersion) {
+            throw new ResearchError("RUN_VERSION_CONFLICT", "Run 版本已变化，请重新读取。");
+          }
+          const history = this.topics.acceptanceHistories(topic.id, [latest]).get(run.id)!;
+          if (history.additions.some(item => item.criterion === addition.criterion && item.source === addition.source)) {
+            throw new ResearchError("VALIDATION_ERROR", "同一条件与来源已经补记，请读取 Run 核对。");
+          }
+          this.topics.insertAudit({
+            eventId: `evt_${randomUUID()}`, traceId: trace.traceId,
+            callerId: caller.id, callerKind: caller.kind, action: "RUN_ACCEPTANCE_ADDED",
+            topicId: topic.id, fromVersion: latest.version, toVersion: latest.version + 1,
+            inputDigest: digest(command), details: { runId: run.id, addition },
+            createdAt: new Date().toISOString(),
+          });
+        }
         const next = this.runs.update(run.id, {
           expectedVersion: run.version,
           ...(command.title === undefined ? {} : { title: command.title.trim() }),
@@ -854,6 +858,7 @@ export class RunService {
           directoryPath: nextDirectory,
           relativeDirectory: nextRelativeDirectory,
           ...(command.disposition === undefined ? {} : { disposition: command.disposition }),
+          ...(command.keepOpen === undefined ? {} : { keepOpen: command.keepOpen }),
           ...(command.nextCheckAt === undefined ? {} : { nextCheckAt: command.nextCheckAt }),
           ...(command.assigneeId === undefined ? {} : { assigneeId: command.assigneeId }),
           ...(unarchiving
@@ -906,7 +911,6 @@ export class RunService {
           topic,
           updated,
           run.directoryPath,
-          run.relativeDirectory,
           nextDirectory,
           nextRelativeDirectory,
           now,
@@ -932,6 +936,7 @@ export class RunService {
           fromStatus: run.status,
           toStatus: updated.status,
           disposition: updated.disposition,
+          ...(command.keepOpen === undefined ? {} : { keepOpen: updated.keepOpen }),
           ...(unarchiving ? { unarchived: true, fromArchiveCategory: run.archiveCategory ?? null } : {}),
         },
         createdAt: now,
@@ -1118,6 +1123,7 @@ export class RunService {
       readmes: detail.readmes,
       summary: detail.summary,
       ...(detail.reportingGuidance === undefined ? {} : { reportingGuidance: detail.reportingGuidance }),
+      ...(detail.splitReminder === undefined ? {} : { splitReminder: detail.splitReminder }),
     };
   }
 
@@ -1241,7 +1247,6 @@ export class RunService {
           topic,
           result.updated,
           run.directoryPath,
-          run.relativeDirectory,
           nextDirectory,
           nextRelativeDirectory,
           now,
@@ -1284,18 +1289,28 @@ export class RunService {
         relativeDirectory: result.updated.relativeDirectory,
         by: caller.id,
       });
-      const readmes = await this.readmes.inspectRun(topic, result.updated);
+      const readmes = await this.readmes.inspectRun(topic, result.updated, undefined, true);
       const summary = await this.governance.summarize(result.updated, topic, new Date(), { readmes });
       const matchedRules = this.matchCustomL4Rules({
         trigger: "resume_run",
         runType: result.updated.runType,
         categories: result.updated.categories,
       });
+      const rootLooseEntries = await countRunRootLooseEntries(result.updated.directoryPath);
       const workflowGuidance = buildWorkflowGuidance(result.updated, {
+        readmeStatus: readmes.find(item => item.scope === "run")?.status,
         action: "resume",
         matchedRules,
+        splitMetrics: {
+          progressVersion: result.progress.version,
+          patchCount: summary.patches.total,
+          rootLooseEntries,
+        },
       });
       const resumeWarnings: string[] = [];
+      if (summary.signals.overlappingPaths.length) {
+        resumeWarnings.push(`与其他 Run 有 ${summary.signals.overlappingPaths.length} 个改动路径重叠，请核对 summary.signals.overlappingPaths。`);
+      }
       const reportingGuidance = this.buildReportingGuidance(result.updated, readmes, {
         force: restoring || result.resumedFromSuspend,
         action: "resume",
@@ -1332,6 +1347,21 @@ export class RunService {
     }
   }
 
+  /** 新建、幂等重放、交付复用和 daily 接续共享同一份现场事实与提示。 */
+  private async creationGuidance(topic: TopicRecord, run: RunRecord, workflow?: string) {
+    const selection = workflow === undefined ? {} : { workflow };
+    const matchedRules = this.matchCustomL4Rules({
+      trigger: "create_run", runType: run.runType, categories: run.categories, ...selection,
+    });
+    const readmes = await this.readmes.inspectRun(topic, run);
+    const context = { action: "create" as const, matchedRules, ...selection };
+    const workflowGuidance = buildWorkflowGuidance(run, {
+      ...context, readmeStatus: readmes.find(item => item.scope === "run")?.status,
+    });
+    const reportingGuidance = this.buildReportingGuidance(run, readmes, { ...context, force: false });
+    return { readmes, workflowGuidance, ...(reportingGuidance ? { reportingGuidance } : {}) };
+  }
+
   /**
    * 为创建、拉起或按收敛条件读取的 Run 生成任务报告与结构化标注即时引导（纯建议，不构成门禁）。
    * 明确区分两层职责：
@@ -1357,9 +1387,10 @@ export class RunService {
     const readmeIncomplete = readmeStatus !== "complete";
     const progressUntouched = progressVersion <= 1;
     // 开局判定：进展仍是初始版本且报告尚未完成，说明这一轮还停在「动手之前」。
-    const kickoff = progressUntouched && readmeIncomplete;
+    const kickoff = progressUntouched && readmeIncomplete && !rootReadme?.report?.outputDirectories.length;
     const scenario: ReportingScenario = kickoff ? "new-run" : "existing-run";
     const baseRecommendedIds = resolveRecommendedGuidanceIds({
+      readmeStatus,
       runType: run.runType,
       categories: run.categories,
       ...(options.workflow === undefined ? {} : { workflow: options.workflow }),
@@ -1367,71 +1398,21 @@ export class RunService {
     });
     const recommendedGuidanceIds = mergeRecommendedGuidanceIds(baseRecommendedIds, options.matchedRules);
     const nextRead = buildGuidanceNextRead(recommendedGuidanceIds, options.matchedRules);
-    const narrativeFocus =
-      "把 README.md 当成从零开始向研究者做的书面汇报：讲清前因后果、正在做什么与做到哪了、目前的结果与依据，以及未验证项或待拍板问题。按任务真实内容自主组织标题、表格、图示与详略，禁止机械套用固定小标题凑一两句填空，也无需抄写右侧已有的实时文件树。";
-    const reportPhases: ReportingPhase[] = kickoff
-      ? [
-        {
-          phase: "开局（动手前）",
-          when: "创建 Run 后、开始检索、改代码或跑实验之前，先写清本次任务的出发点与打算。",
-          mustCover: [
-            "前因后果：最初为什么做这件事、遇到了什么真实问题或用户原话式诉求（可自然链接前置 Run 或文档）。",
-            "推进思路：打算怎么切入、备选路线与已知边界；标题与结构按任务内容自主组织，禁止空标题占位。",
-          ],
-        },
-        {
-          phase: "收口（全部做完后）",
-          when: "本轮工作全部做完并验证之后，更新成完整的自由叙事书面汇报并删掉 pending 标记。",
-          mustCover: [
-            "过程与进展：选了什么思路/路线、为什么没选别的、遇到了哪些转折或卡点、现在进展到哪一步。",
-            "结果与依据：已经完成了什么真实改动/数据/验证结果，还有哪些未验证边界或需要拍板。",
-            "长专题文档放 docs/ 并在正文合适位置自然链接，确认正文相对链接均真实存在，然后删掉 <!-- dashbear-readme:pending --> 与脚手架提示块。",
-          ],
-        },
-      ]
-      : [
-        {
-          phase: "本轮收口（只写一次）",
-          when: "本轮修改做完并验证后一次性更新主汇报；不重复重写开局背景。",
-          mustCover: [
-            "本轮为什么继续改、做了什么路线取舍、拿到什么真实结果与验证依据、还有哪些未验证边界。",
-            "按 appendPolicy 决定直接改写旧段落还是在合适位置追加本轮记录。",
-            "确认正文所有相对链接真实有效；若仍带 pending 标记或脚手架提示块则一并删掉。",
-          ],
-        },
-      ];
-    const appendPolicy = [
-      "破坏性修改（推翻既有结论、结论反转、需要与全文口径保持一致、路径/接口/命名变更需全篇统一）→ 直接改写原段落，改完自查全文没有残留旧结论。",
-      "追加性质修改（新增一轮实验、补充证据、追加验收或后续轮次记录）→ 在正文合适位置追加带日期或轮次的小节，保留历史叙述，不删除旧内容。",
-      "同一轮只写一次汇报：先做完并验证，再一次性落笔；不边做边反复改写或多轮追加。",
-      "判断不清时按追加处理，并在小节标题写明「第 N 轮（日期）」，避免覆盖前人结论。",
-    ];
-    const reportContentContract = [
-      "写清三件事：前因后果（最初为何做与真实诉求）、在做什么与做到哪了（路线取舍与卡点）、目前的结果与依据（真实改动/数据/验证结果与未验证边界）。",
-      "自主组织结构：按本次任务的真实内容设计最自然的标题、对比表、图示和详略；长专题文档放 docs/ 并在正文自然链接，禁止机械堆砌固定小标题逐个凑一两句填空。",
-      "不要写：机械抄写右侧实时文件树、空洞的套话总结，或逐条命令流水——过程日志放 evidence/ 与 progress.json。",
-      "完成自检（客观事实）：删掉 <!-- dashbear-readme:pending --> 与脚手架提示块、具备有效正文叙述，且文中所有相对路径链接均指向真实存在的文件（不要求固定章节名或「## 一级资产」）。",
-    ];
-    if (options.onlyWhenReadmeIncomplete === true) {
-      if (!readmeIncomplete) return undefined;
-    } else if (!options.force && !readmeIncomplete && !progressUntouched) {
-      return undefined;
-    }
+    if (!readmeIncomplete && (options.onlyWhenReadmeIncomplete || (!options.force && !progressUntouched))) return undefined;
+    const narrativeFocus = "面向研究者的书面汇报，讲清前因后果、结果、依据与边界。";
+    const reportPhases: ReportingPhase[] = kickoff ? [
+      { phase: "开局（动手前）", when: "开始前", mustCover: ["前因后果与思路"] },
+      { phase: "收口（全部做完后）", when: "验证后", mustCover: ["结果与依据、局限和成果入口"] },
+    ] : [{ phase: "本轮收口（只写一次）", when: "验证后", mustCover: ["变化、证据与未决项"] }];
+    const appendPolicy = ["结论变化直接改写原段落，新增证据追加。"];
+    const reportContentContract = ["自主组织结构，用小标题和有效链接导航。"];
     const readmePath = path.posix.join(run.relativeDirectory.replaceAll("\\", "/"), "README.md");
-    const taskReportResponsibilities = [
-      "作为管理台「文件」页默认展示的自由叙事主汇报，面向没看过聊天记录的研究者，用清晰连贯的 Markdown 讲清前因后果、正在做什么与做到哪了、目前的结果与依据。新建 Run 开局与收口各写一次，已有 Run 每轮只写一次。",
-      "承担对人阅读引导职责：长专题分析、调研或设计报告放在 docs/，并在正文对应语境中自然链接，便于读者在管理台直接点击钻取；右侧已有实时文件树，无需在文末机械抄写文件清单。",
-      "内容就绪后删掉 <!-- dashbear-readme:pending --> 与脚手架提示块，并确保正文所有相对链接真实有效；不在此堆砌每轮高频微观流水。",
-    ];
-    const structuredAnnotationResponsibilities = [
-      "作为面向 AI 接续与内核治理的结构化标注，通过 research_update_run_progress 维护一句话摘要、已完成、下一步、卡点（写进摘要或下一步，不维护状态标记）、关键决策、证据/产物路径及验证记录。",
-      "结构化标注供 Agent 接续任务、核对证据和协调分工。读者可在「文件」页打开 progress.json 查看进展。",
-    ];
-    const hint = kickoff
-      ? `第 1 步先写开局说明再动手：在 ${readmePath} 用自由叙事写清前因后果与推进思路（自主组织结构，不套固定模板），写完再开始检索、改代码或跑实验；全部做完并验证后写第 2 次完整结果与依据，并删掉 pending 标记与提示块。本轮共写两次，不要边做边反复改写。`
-      : readmeIncomplete
-        ? `本轮只写一次汇报：做完并验证后再一次性写入 ${readmePath}（当前状态：${readmeStatus}）。按自由叙事讲清本轮改动、结果与依据，破坏性改动直接改写原段落、追加改动在合适位置追加轮次小节；确保相对链接有效并删掉 pending 标记与提示块。`
-        : `本轮只写一次汇报：做完并验证后在 ${readmePath} 按「破坏性→直接改写原段落，追加性质→合适位置追加本轮小节」更新自由叙事汇报，确保相对链接有效；过程流水写进结构化标注。`;
+    const taskReportResponsibilities = ["「文件」页主报告负责对人阅读引导，交代前因后果，不抄实时文件树。"];
+    const structuredAnnotationResponsibilities = ["research_update_run_progress 维护接续事实，progress.json 是镜像。"];
+    const hint = rootReadme?.report?.findings.length || rootReadme?.danglingAssets.length
+      ? reportBreadcrumb(rootReadme)!.hint
+      : kickoff ? "自由叙事，先写问题与思路，收口用实际结果替代计划并删除占位提示。"
+        : "本轮只写一次，核对结论、证据与链接。";
     return {
       readmePath,
       readmeStatus,
@@ -1462,20 +1443,27 @@ export class RunService {
     };
   }
 
-  /** 复用候选与概况：让 Agent 在新建之前先看见能接手的旧 Run。 */
+  /** 复用依据来自交付意图。父子和标签只描述关联，不能证明任务重复。 */
   private reuseHints(
     topic: TopicRecord,
-    excludeRunId?: string,
+    current: RunRecord,
+    publishing = false,
   ): { reuseCandidates: ReuseCandidate[]; backlog: RunBacklog } {
     const rows = this.runs.listByTopic(topic.id);
+    if (publishing) rows.push(current);
     const backlog: RunBacklog = {
       active: rows.filter(run => run.status === "active").length,
       archived: rows.filter(run => run.status === "archived").length,
       total: rows.length,
     };
     // 复用默认来自活跃池：已归档的 Run 只有在用户显式指定时才拉起，因此不再作为候选。
+    // 保留数字、大小写和技术符号，避免把不同实验变量误并为同一目标。
+    const normalize = (goal: string) => goal.normalize("NFC").trim().replace(/\s+/gu, " ").replace(/[。！？]+$/u, "");
+    const goal = normalize(current.goal);
     const reuseCandidates = rows
-      .filter(run => run.id !== excludeRunId && run.status !== "archived")
+      .filter(run => run.id !== current.id && run.status !== "archived" && !run.directoryMissing
+        && goal.length > 0 && normalize(run.goal) === goal
+        && (!run.deliveryKey || !current.deliveryKey || run.deliveryKey === current.deliveryKey))
       .sort((left, right) => right.lastActivityAt.localeCompare(left.lastActivityAt)
         || right.id.localeCompare(left.id))
       .slice(0, 5)
@@ -1488,7 +1476,7 @@ export class RunService {
         disposition: run.disposition,
         relativeDirectory: run.relativeDirectory,
         lastActivityAt: run.lastActivityAt,
-        reason: "在活跃池中，可以直接接着做",
+        reason: "目标一致，请核对是否同一交付",
         resume: {
           tool: "research_resume_run",
           arguments: { runId: run.id, note: `复用已有 Run：${run.title}` },
@@ -1524,14 +1512,12 @@ export class RunService {
       ? topic.preferences.timezone
       : this.timeZone;
     const runDate = localDate(topicTimeZone, new Date());
-    const directoryName = (sequenceNumber: number) =>
-      `${runDate}-${String(sequenceNumber).padStart(2, "0")}-${run.slug}`;
     let sequenceNumber = this.runs.nextSequence(topic.id, runDate);
-    let relativeDirectory = path.posix.join("runs", targetType, directoryName(sequenceNumber));
+    let relativeDirectory = runRelativeDirectory(targetType, runDate, sequenceNumber, run.slug);
     let directoryPath = assertInside(topic.workspaceRoot, path.join(topic.workspaceRoot, relativeDirectory));
     while (await fs.stat(directoryPath).then(() => true, () => false)) {
       sequenceNumber += 1;
-      relativeDirectory = path.posix.join("runs", targetType, directoryName(sequenceNumber));
+      relativeDirectory = runRelativeDirectory(targetType, runDate, sequenceNumber, run.slug);
       directoryPath = assertInside(topic.workspaceRoot, path.join(topic.workspaceRoot, relativeDirectory));
     }
     await ensureDirectoryWithReadme(path.dirname(directoryPath), {
@@ -1562,7 +1548,6 @@ export class RunService {
     topic: TopicRecord,
     run: RunRecord,
     previousDirectory: string,
-    previousRelativeDirectory: string,
     nextDirectory: string,
     nextRelativeDirectory: string,
     now: string,
@@ -1593,27 +1578,15 @@ export class RunService {
     const progress = this.progress.findByRunId(run.id);
     if (progress === undefined) return;
     const operations = this.governanceRecords.listArchiveOperations(run.id);
-    const pairs: Array<[string, string]> = [
-      [previousDirectory.replaceAll("\\", "/"), nextDirectory],
-      [previousRelativeDirectory, nextRelativeDirectory],
-      ...operations.flatMap(operation => [
-        [operation.sourceDirectory.replaceAll("\\", "/"), nextDirectory] as [string, string],
-        [operation.targetDirectory.replaceAll("\\", "/"), nextDirectory] as [string, string],
-        [
-          path.relative(topic.workspaceRoot, operation.sourceDirectory).replaceAll("\\", "/"),
-          nextRelativeDirectory,
-        ] as [string, string],
-      ]),
-    ];
+    // 显式拉起仍按原协议更新已搬迁的路径。与只读解析共用目录边界和可读性检查。
+    const resolve = progressResolver(topic, run, operations, previousDirectory);
     const rewrite = async (reference: RunProgressReference): Promise<RunProgressReference> => {
-      const normalized = reference.path.replaceAll("\\", "/");
-      for (const [prefix, replacement] of pairs) {
-        if (prefix.length === 0 || !normalized.startsWith(prefix)) continue;
-        const candidate = `${replacement}${normalized.slice(prefix.length)}`;
-        const resolved = path.isAbsolute(candidate) ? candidate : path.join(topic.workspaceRoot, candidate);
-        if (candidate !== reference.path && await exists(resolved)) return { ...reference, path: candidate };
-      }
-      return reference;
+      const original = reference.path.replaceAll("\\", "/");
+      if (!path.isAbsolute(original) && !original.startsWith("runs/")) return reference;
+      const result = await resolve(original);
+      if (result.kind !== "run" || !result.currentPath) return reference;
+      return { ...reference, path: path.isAbsolute(original)
+        ? result.currentPath : nextRelativeDirectory + "/" + result.relativePath };
     };
     const evidence = await Promise.all(progress.evidence.map(rewrite));
     const artifacts = await Promise.all(progress.artifacts.map(rewrite));
@@ -1647,12 +1620,7 @@ export class RunService {
       `${new Date().toISOString().replaceAll(":", "-")}-restored-manifest.json`,
     );
     await fs.rename(manifestPath, historyPath);
-    // 仅当历史 Run README 包含受管的「## 一级资产」章节时才同步刷新，避免往自由叙事汇报注入额外清单。
-    const readmePath = path.join(directoryPath, "README.md");
-    const existingReadme = await fs.readFile(readmePath, "utf8").catch(() => "");
-    if (existingReadme.replaceAll("\r", "").split("\n").some(line => line.trim() === "## 一级资产")) {
-      await repairAssetIndex(readmePath).catch(() => false);
-    }
+    await repairAssetIndex(path.join(directoryPath, "README.md"), "report").catch(() => false);
     return historyPath;
   }
 

@@ -48,6 +48,7 @@ const entrySchema = z.object({
   summary: z.string(),
   contentPath: z.string(),
   content: z.string().optional(),
+  contentOmitted: z.literal("budget").optional(),
   builtinContent: z.string().optional(),
   builtinUpdateAvailable: z.boolean().optional(),
   taskTypes: z.array(z.string()),
@@ -86,15 +87,23 @@ const getInputSchema = z.object({
 const getOutputSchema = z.object({
   traceId: z.string(),
   registryVersion: z.number().int().positive(),
-  mode: z.enum(["bootstrap", "category", "entry", "admin"]),
+  mode: z.enum(["bootstrap", "category", "entry", "entries", "admin"]),
   access: z.object({ endpoint: z.string(), cli: z.record(z.string(), z.string()), help: z.string() }).optional(),
   philosophy: z.string().optional(),
   philosophyEntryId: z.string().optional(),
   entry: entrySchema.optional(),
+  entries: z.array(entrySchema).optional(),
+  missingEntryIds: z.array(z.object({
+    entryId: z.string(),
+    reason: z.enum(["not_found", "inactive", "over_budget"]),
+  })).optional(),
   entryIndex: z.array(entrySchema),
   instructions: z.array(z.string()),
   categories: z.array(categoryResultSchema),
 }).superRefine((value, context) => {
+  if (value.mode === "entries" && (!value.entries || !value.missingEntryIds || value.categories.length)) {
+    context.addIssue({ code: "custom", message: "entries requires a flat batch and missingEntryIds" });
+  }
   // 同一个读取接口按模式约束形态，防止 bootstrap 再次重复输出完整条目索引。
   value.categories.forEach((category, index) => {
     if ((value.mode === "bootstrap") !== (category.entries === undefined)) {
@@ -188,7 +197,7 @@ const flowOutputSchema = z.object({
     at: z.string(),
     callerId: z.string(),
     callerKind: z.string(),
-    mode: z.enum(["bootstrap", "entry", "category"]),
+    mode: z.enum(["bootstrap", "entry", "entries", "category"]),
     category: z.string(),
     topicId: z.string().optional(),
     entryId: z.string().optional(),
@@ -295,7 +304,7 @@ export function registerGuidanceTools(
     "research_get_guidance",
     {
       title: "读取科研经验",
-      description: "只维护通用经验：bootstrap 用 entryIndex 动态返回完整启用经验目录，categories 只含分类说明；可按类别筛选或按 entryId 读取正文。admin 仅管理台可用。课题专属约定由课题工作区根目录的 AGENTS.md 承担。",
+      description: "只维护通用经验：bootstrap 用 entryIndex 动态返回完整启用经验目录，categories 只含分类说明；可按类别筛选、entryId 单读或 entryIds 跨类批读。admin 仅管理台可用。课题专属约定由课题工作区根目录的 AGENTS.md 承担。",
       inputSchema: getInputSchema,
       outputSchema: getOutputSchema,
       annotations: {

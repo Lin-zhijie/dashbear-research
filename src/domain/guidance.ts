@@ -108,6 +108,14 @@ export function isBuiltinGuidanceEntry(entry: { id: string; source: string }): b
     || isBuiltinGuidanceEntryId(entry.id);
 }
 
+/** L4 按同一上限拆批，避免推荐的调用天然超出正文条数预算。 */
+export const GUIDANCE_BATCH_LIMIT = 5;
+export const GUIDANCE_BATCH_CHARACTERS = 48_000;
+export interface MissingGuidanceEntry {
+  entryId: string;
+  reason: "not_found" | "inactive" | "over_budget";
+}
+
 export interface GuidanceEntryView extends GuidanceEntryRecord {
   categorySlug: string;
   categoryTitle: string;
@@ -115,6 +123,7 @@ export interface GuidanceEntryView extends GuidanceEntryRecord {
   builtin: boolean;
   overridden?: boolean;
   content?: string;
+  contentOmitted?: "budget";
   builtinContent?: string;
   builtinUpdateAvailable?: boolean;
 }
@@ -193,7 +202,7 @@ export interface GuidanceFlowEvent {
   at: string;
   callerId: string;
   callerKind: string;
-  mode: "bootstrap" | "entry" | "category";
+  mode: "bootstrap" | "entry" | "entries" | "category";
   category: string;
   topicId?: string;
   entryId?: string;

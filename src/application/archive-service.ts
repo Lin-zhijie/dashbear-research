@@ -1,3 +1,8 @@
+import type { AcceptanceHistory } from "../domain/run.js";
+import { inspectReferences } from "./progress-references.js";
+import type { TemporaryReferences } from "../domain/run-progress.js";
+import { inspectArchiveLinks, type ArchiveLinkImpact } from "./archive-link-impact.js";
+import { reportBreadcrumb } from "./workflow-guidance.js";
 import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
@@ -15,7 +20,7 @@ import { RunRepository } from "../storage/run-repository.js";
 import { TopicRepository } from "../storage/topic-repository.js";
 import { ReadmeService } from "./readme-service.js";
 import { requireRun } from "./run-access.js";
-import { writeProgressMirror, writeRunMirror } from "./run-files.js";
+import { isRunTemporary, RUN_TEMPORARY_DIRECTORY, writeProgressMirror, writeRunMirror } from "./run-files.js";
 import { stampRunDiskFingerprint } from "./run-sync-service.js";
 import { RunGovernanceService } from "./run-governance-service.js";
 import { repairAssetIndex } from "./run-index-service.js";
@@ -23,6 +28,8 @@ import { WorkspaceService } from "./workspace-service.js";
 
 export interface ArchiveRunCommand {
   runId: string;
+  /** 仅由后台清扫设置，手动归档不受常驻影响。 */
+  automatic?: boolean;
   /** 可选：省略时内核使用当前版本，归档不再要求 Agent 先读版本号。 */
   expectedVersion?: number;
   category: ArchiveCategory;
@@ -49,9 +56,14 @@ export interface DeletedEphemeralEntry {
  * 只删 tmp/ 本身，链接只摘链接不碰目标，其它目录原样保留。
  */
 export async function removeRunTemporaryEntries(runDirectory: string): Promise<DeletedEphemeralEntry[]> {
-  const tmpDirectory = path.join(runDirectory, "tmp");
+  const tmpDirectory = path.join(runDirectory, RUN_TEMPORARY_DIRECTORY);
   let children;
   try {
+    // tmp 自身也可能是联接。枚举前先摘除，不能进入其目标删除文件。
+    if ((await fs.lstat(tmpDirectory)).isSymbolicLink()) {
+      const [link] = await removePathWithoutFollowingLinks(tmpDirectory);
+      return [{ path: RUN_TEMPORARY_DIRECTORY, type: "symlink", ...(link?.target === undefined ? {} : { target: link.target }) }];
+    }
     children = await fs.readdir(tmpDirectory, { withFileTypes: true });
   } catch {
     return [];
@@ -59,7 +71,7 @@ export async function removeRunTemporaryEntries(runDirectory: string): Promise<D
   const deleted: DeletedEphemeralEntry[] = [];
   for (const child of children) {
     const absolute = path.join(tmpDirectory, child.name);
-    const relativeToRun = `tmp/${child.name}`;
+    const relativeToRun = `${RUN_TEMPORARY_DIRECTORY}/${child.name}`;
     if (child.isSymbolicLink()) {
       const [link] = await removePathWithoutFollowingLinks(absolute);
       deleted.push({
@@ -78,7 +90,7 @@ export async function removeRunTemporaryEntries(runDirectory: string): Promise<D
   }
   try {
     await fs.rmdir(tmpDirectory);
-    deleted.push({ path: "tmp", type: "directory" });
+    deleted.push({ path: RUN_TEMPORARY_DIRECTORY, type: "directory" });
   } catch {
     // 仍有用户文件时保留目录本身。
   }
@@ -92,7 +104,7 @@ async function inventoryDirectory(root: string): Promise<InventoryEntry[]> {
     for (const child of children) {
       const absolute = path.join(directory, child.name);
       const relative = path.relative(root, absolute).replaceAll("\\", "/");
-      if (relative === "tmp" || relative.startsWith("tmp/")
+      if (isRunTemporary(relative)
         || relative === "manifest.json" || relative === "manifest-history" || relative.startsWith("manifest-history/")) continue;
       if (child.isDirectory()) {
         await walk(absolute);
@@ -119,13 +131,14 @@ export class ArchiveService {
   private readonly runs: RunRepository;
   private readonly progress: RunProgressRepository;
   private readonly governanceRecords: RunGovernanceRepository;
-  private readonly readmes = new ReadmeService();
+  private readonly readmes: ReadmeService;
 
   constructor(
     private readonly database: KernelDatabase,
     private readonly workspaceService: WorkspaceService,
     private readonly governance = new RunGovernanceService(database),
   ) {
+    this.readmes = new ReadmeService(database);
     this.topics = new TopicRepository(database.connection);
     this.runs = new RunRepository(database.connection);
     this.progress = new RunProgressRepository(database.connection);
@@ -146,9 +159,13 @@ export class ArchiveService {
     deletedEphemeral: DeletedEphemeralEntry[];
     operationId?: string;
     checklist?: unknown;
+    acceptanceHistory: AcceptanceHistory;
     /** 归档过程中如实记录的缺失、顺延与忽略事实；归档本身不因它们失败。 */
     warnings: string[];
     readmePending?: unknown[];
+    temporaryReferences?: TemporaryReferences;
+    linkImpact?: ArchiveLinkImpact;
+    reportingGuidance?: NonNullable<ReturnType<typeof reportBreadcrumb>>;
     alreadyArchived?: boolean;
     ignoredExpectedVersion?: { expectedVersion: number; currentVersion: number };
     renamedFrom?: string;
@@ -182,20 +199,24 @@ export class ArchiveService {
         tmpCleaned: true,
         deletedEphemeral: [],
         checklist: existing.checklist,
+        acceptanceHistory: existing.acceptanceHistory,
         warnings: [...warnings, "Run 已经归档，本次调用未重复移动目录。"],
         alreadyArchived: true,
         ...(ignoredExpectedVersion === undefined ? {} : { ignoredExpectedVersion }),
       };
     }
     // Run 自身 README 与一级资产不完整不再阻塞归档：缺失事实如实记录到 warnings、返回体和 manifest。
-    const pendingReadmes = await this.readmes.pendingForClose(topic, run);
+    const readmes = await this.readmes.inspectRun(topic, run);
+    const root = readmes.find(item => item.scope === "run");
+    const pendingReadmes = root && root.status !== "complete" ? [root] : [];
+    const reportingGuidance = reportBreadcrumb(root, command.category === "lessons");
     const readmePending: unknown[] | undefined = pendingReadmes.length === 0 ? undefined : pendingReadmes;
     if (pendingReadmes.length > 0) {
-      warnings.push(`Run README 或一级资产索引不完整，已带缺失归档：${pendingReadmes.map(requirement => requirement.path).join("、")}`);
+      warnings.push(`Run 主报告有待核实项：${pendingReadmes.map(requirement => requirement.path).join("、")}`);
     }
     // 体检清单只作为信息返回，不阻塞归档；未满足项如实记录在返回结果与 manifest 中。
     // drift=true 让归档如实记录已落地 patch 的后像漂移。
-    const governanceSummary = await this.governance.summarize(run, topic, new Date(), { drift: true });
+    const governanceSummary = await this.governance.summarize(run, topic, new Date(), { drift: true, readmes });
     const driftedPatchIds = governanceSummary.patches.driftedPatchIds;
 
     const previewInventory = await inventoryDirectory(run.directoryPath);
@@ -214,6 +235,31 @@ export class ArchiveService {
     if (renamedFrom !== undefined) {
       warnings.push(`归档目标已存在，已顺延为 ${path.basename(targetDirectory)}。`);
     }
+    // 目标顺延后才可推演链接。预演、实迁和 manifest 共用搬迁前快照，检查失败不影响归档。
+    let linkImpact: ArchiveLinkImpact | undefined;
+    try {
+      linkImpact = await inspectArchiveLinks(topic.workspaceRoot, run, targetDirectory, previewInventory,
+        this.runs.listByTopic(topic.id));
+    } catch {
+      warnings.push("未能核查归档链接影响，请复核原路径引用。");
+    }
+    // 预演、实迁和清单共用同一批归档前观察，未核实的缓存不宣称已删除。
+    let temporaryReferences: TemporaryReferences | undefined;
+    try {
+      const snapshot = this.progress.findByRunId(run.id);
+      if (snapshot) {
+        ({ temporaryReferences } = await inspectReferences(topic, run, snapshot,
+          this.governanceRecords.listArchiveOperations(run.id), true));
+      }
+    } catch {
+      warnings.push("未能核查进展中的临时引用，请复核 Run 根 tmp/。");
+    }
+    const reportFields = {
+      acceptanceHistory: governanceSummary.acceptanceHistory,
+      ...(temporaryReferences ? { temporaryReferences } : {}),
+      ...(reportingGuidance ? { reportingGuidance } : {}),
+      ...(linkImpact ? { linkImpact } : {}),
+    };
     if (command.dryRun) {
       return {
         runId: run.id,
@@ -226,6 +272,7 @@ export class ArchiveService {
         checklist: governanceSummary.checklist,
         ...(targetExists ? { operationId: "target-exists" } : {}),
         warnings: [...warnings],
+        ...reportFields,
         ...(readmePending === undefined ? {} : { readmePending }),
         ...(ignoredExpectedVersion === undefined ? {} : { ignoredExpectedVersion }),
         ...(renamedFrom === undefined ? {} : { renamedFrom }),
@@ -237,6 +284,13 @@ export class ArchiveService {
       });
     }
 
+    // 清点文件和检查引用期间，用户可能刚刚开启了常驻。
+    const checkKeepOpen = () => {
+      if (command.automatic && this.runs.findById(run.id)?.keepOpen) {
+        throw new ResearchError("RUN_STATUS_CONFLICT", "任务已开启常驻，跳过自动归档。");
+      }
+    };
+    checkKeepOpen();
     // 归档是纯迁移：不做交付、不产生提交、不因内容不成立而拒绝。
     // 若仍留着候选 worktree，先由内核保存完整保全快照再释放，不留下无人清理的工作区。
     if (run.candidateStatus === "prepared" && run.candidatePath !== undefined) {
@@ -281,6 +335,7 @@ export class ArchiveService {
         title: `${command.category} Run 归档`,
         purpose: `保存归档类别为 ${command.category} 的 Run。`,
       });
+      checkKeepOpen();
       await fs.rename(run.directoryPath, targetDirectory);
       moved = true;
       this.governanceRecords.updateArchiveOperation({
@@ -293,6 +348,7 @@ export class ArchiveService {
       const archivedRecord: RunRecord = {
         ...runWithoutCandidate,
         status: "archived",
+        keepOpen: false,
         archiveCategory: command.category,
         disposition: command.category,
         directoryPath: targetDirectory,
@@ -311,7 +367,7 @@ export class ArchiveService {
       await writeRunMirror(archivedRecord);
       const archiveProgress = this.progress.findByRunId(run.id);
       if (archiveProgress !== undefined) {
-        await writeProgressMirror(archivedRecord, archiveProgress);
+        await writeProgressMirror(archivedRecord, archiveProgress, true);
       }
       const deletedEphemeral = await removeRunTemporaryEntries(targetDirectory);
       let inventory = await inventoryDirectory(targetDirectory);
@@ -341,6 +397,7 @@ export class ArchiveService {
         unlandedPatches,
         driftedPatches: driftedPatchIds,
         warnings: [...warnings],
+        ...reportFields,
         ...(readmePending === undefined ? {} : { readmePending }),
         ...(renamedFrom === undefined ? {} : { renamedFrom }),
         generatedAt: new Date().toISOString(),
@@ -349,12 +406,7 @@ export class ArchiveService {
       };
       const manifestPath = path.join(targetDirectory, "manifest.json");
       await writeJsonAtomic(manifestPath, manifest);
-      // 仅当历史 Run README 包含受管的「## 一级资产」章节时才同步修复，避免往自由叙事汇报注入额外清单。
-      const archiveReadmePath = path.join(targetDirectory, "README.md");
-      const existingArchiveReadme = await fs.readFile(archiveReadmePath, "utf8").catch(() => "");
-      if (existingArchiveReadme.replaceAll("\r", "").split("\n").some(line => line.trim() === "## 一级资产")) {
-        await repairAssetIndex(archiveReadmePath);
-      }
+      await repairAssetIndex(path.join(targetDirectory, "README.md"), "report").catch(() => false);
       // README 修复属于归档内容，必须纳入最终 manifest，避免归档即漂移。
       inventory = await inventoryDirectory(targetDirectory);
       manifest.inventory = inventory;
@@ -376,6 +428,7 @@ export class ArchiveService {
         const changed = this.runs.update(run.id, {
           expectedVersion: run.version,
           status: "archived",
+          keepOpen: false,
           archiveCategory: command.category,
           disposition: command.category,
           directoryPath: targetDirectory,
@@ -443,6 +496,7 @@ export class ArchiveService {
         unlandedPatches,
         driftedPatches: driftedPatchIds,
         warnings,
+        ...reportFields,
         ...(readmePending === undefined ? {} : { readmePending }),
         ...(ignoredExpectedVersion === undefined ? {} : { ignoredExpectedVersion }),
         ...(renamedFrom === undefined ? {} : { renamedFrom }),
@@ -458,7 +512,7 @@ export class ArchiveService {
       }
       if (moved && !committed) {
         await fs.rename(targetDirectory, run.directoryPath).catch(() => undefined);
-        await writeRunMirror(run).catch(() => undefined);
+        await writeRunMirror(this.runs.findById(run.id) ?? run).catch(() => undefined);
         await this.governance.refreshIndexes(topic).catch(() => undefined);
       }
       throw error;

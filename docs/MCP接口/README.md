@@ -8,14 +8,14 @@
 |---|---|---|---|---|
 | `research_get_topic` | 读取单个课题 | `topicId` | `traceId`、`topic`、`allowedActions` | [research_get_topic.md](research_get_topic.md) |
 | `research_list_topics` | 分页列出已登记课题 | `cursor?`、`limit?`、`status?` | `traceId`、`items`、`nextCursor?` | [research_list_topics.md](research_list_topics.md) |
-| `research_create_run` | 创建或复用 Run | `topicId`、`runType`、目标、验收、交付键、工作区模式、幂等键 | `run`、`reused`、`workspace?`、`readmes`、`warnings`、`reuseCandidates`、`backlog`、`workflowGuidance`、`reportingGuidance?` | [research_create_run.md](research_create_run.md) |
-| `research_resume_run` | 拉起已有 Run（含归档回退） | `runId`、`note?`、`claim?` | `run`、`progress`、`reopened`、`restoredFromArchive`、`claimed`、`allowedActions`、`summary` | [research_resume_run.md](research_resume_run.md) |
-| `research_get_run` | 读取 Run 治理详情 | `runId` | `run`、`patches`、`allowedActions`、`readmes`、`summary` | [research_get_run.md](research_get_run.md) |
+| `research_create_run` | 预览、创建或复用 Run | `topicId`、`runType`、目标、验收、交付键、工作区模式、课题内幂等键、`previewOnly?` | 预览返回 `preview`、`reused`、`warnings`，创建返回 `run`、`reused`、`workspace?`、`readmes`、`warnings`、`reuseCandidates`、`backlog`、`workflowGuidance`、`reportingGuidance?` | [research_create_run.md](research_create_run.md) |
+| `research_resume_run` | 拉起已有 Run（含归档回退） | `runId`、`note?`、`claim?` | `run`、`progress`、`reopened`、`restoredFromArchive`、`claimed`、`allowedActions`、`summary`、`warnings?`、`reportingGuidance?` | [research_resume_run.md](research_resume_run.md) |
+| `research_get_run` | 读取 Run 治理详情与验收登记来源 | `runId` | `run`、`patches`、`allowedActions`、`readmes`、`summary`、`reportingGuidance?` | [research_get_run.md](research_get_run.md) |
 | `research_list_runs` | 按治理队列分页列出 Run | 课题、类型、状态、队列、搜索、分页 | 摘要、`allowedActions`、`total`、`queueCounts`、`nextCursor?` | [research_list_runs.md](research_list_runs.md) |
 | `research_release_run_workspace` | 保存保全快照并释放候选 worktree | `runId`、`expectedVersion`、`reason` | `run`、`release` | [research_release_run_workspace.md](research_release_run_workspace.md) |
-| `research_get_guidance` | 主动读取通用科研经验 | bootstrap、类别、场景和条目 ID | 经验目录、哲学、单条正文和原始输出 | [research_get_guidance.md](research_get_guidance.md) |
-| `research_get_run_progress` | 读取任务进展报告 | `runId` | `progress` | [research_get_run_progress.md](research_get_run_progress.md) |
-| `research_update_run_progress` | 更新任务进展报告 | Run、乐观锁、状态和进展结构化字段 | `progress` | [research_update_run_progress.md](research_update_run_progress.md) |
+| `research_get_guidance` | 主动读取通用科研经验 | bootstrap、类别、场景、entryId 或 entryIds，可附 topicId 归因 | 目录、哲学、单条或跨类批量正文及缺失原因 | [research_get_guidance.md](research_get_guidance.md) |
+| `research_get_run_progress` | 读取任务进展报告 | `runId` | `progress`、只读现址 `references` | [research_get_run_progress.md](research_get_run_progress.md) |
+| `research_update_run_progress` | 更新任务进展报告 | Run、进展版本、模式、进展字段、认领和验证声明 | `receipt.progress`、`mirror`、`verification`，按需返回 `reportingGuidance`、`temporaryReferences` | [research_update_run_progress.md](research_update_run_progress.md) |
 | `research_prepare_run_workspace` | 按需准备直接或候选工作区 | Run、模式、基线、刷新选项 | 工作区路径和基线 | [research_prepare_run_workspace.md](research_prepare_run_workspace.md) |
 | `research_create_patch` | 创建最终 patch | Run、来源、路径范围、`releaseWorkspaceAfterCreate?` | `patch`、`validation?`、`workspaceReleased?`、`warnings?` | [research_create_patch.md](research_create_patch.md) |
 | `research_validate_patch` | 验证 patch | `runId`、`patchId` | `patch` | [research_validate_patch.md](research_validate_patch.md) |

@@ -40,7 +40,7 @@ export function registerRunGovernanceTools(
     "research_reconcile_runs",
     {
       title: "对账科研 Run",
-      description: "核对 Run 登记、磁盘目录、Git worktree、README 索引；区分带合法 run.json 的可同步 Run（importable，不会被隔离）与无合法 run.json 的未登记普通目录（unregistered）。默认只读，dryRun=false 时应用修复或强制从工作区同步。",
+      description: "核对 Run 登记、磁盘目录、Git worktree、README 索引；区分带合法 run.json 的可同步 Run（importable，不会被隔离）与无合法 run.json 的未登记普通目录（unregistered）。默认只读核查未确认创建、目录缺失、不可访问、原始声明冲突和失效索引，返回处理预览。仅显式应用时按选项修复或同步。",
       inputSchema: reconcileInputSchema,
       outputSchema: z.object({ traceId: z.string() }).passthrough(),
       annotations: {

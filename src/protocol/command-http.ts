@@ -4,7 +4,7 @@ import { guidanceWrites } from "./core-commands.js";
 import { registerOperations, type KernelOperations } from "./kernel-operations.js";
 
 // No MCP transport, tool-name dispatch or discovery here. Only CLI verbs and
-// the two desktop guidance mutations are reachable on this local HTTP surface.
+// desktop guidance operations are reachable on this local HTTP surface.
 export async function handleCommand(req: IncomingMessage, res: ServerResponse, options: KernelOperations) {
   const send = (status: number, body: unknown) => {
     const text = JSON.stringify(body);
@@ -14,12 +14,13 @@ export async function handleCommand(req: IncomingMessage, res: ServerResponse, o
   const reject = (status: number, code: string, message: string) => send(status, { ok: false, error: { code, message } });
   if (req.method !== "POST") return reject(405, "METHOD", "POST required");
   const desktop = guidanceWrites.get(req.url!);
-  if (desktop && options.caller.kind !== "user-ui") return reject(403, "PERMISSION_DENIED", "仅管理台可编辑经验");
+  if (desktop && options.caller.kind !== "user-ui") return reject(403, "PERMISSION_DENIED", "仅管理台可调用此操作");
   const chunks: Buffer[] = [];
   let length = 0;
+  const limit = desktop === "desktop_l1" ? 6_001_024 : 1_048_576;
   for await (const chunk of req) {
     length += chunk.length;
-    if (length > 1_048_576) return reject(413, "BODY_LIMIT", "请求超过 1 MiB");
+    if (length > limit) return reject(413, "BODY_LIMIT", "请求超过正文大小限制");
     chunks.push(chunk);
   }
   let body;
@@ -31,6 +32,12 @@ export async function handleCommand(req: IncomingMessage, res: ServerResponse, o
   if (!name) return reject(404, "UNKNOWN_COMMAND", "未知命令");
   const args = body?.arguments;
   if (!args || typeof args !== "object" || Array.isArray(args)) return reject(400, "INVALID_INPUT", "参数应为对象");
+  if (desktop === "desktop_l1") {
+    if (!options.l1) return reject(503, "UNAVAILABLE", "内核未装配 L1 服务");
+    try { send(200, { ok: true, data: await options.l1.execute(args) }); }
+    catch (error) { reject(422, "L1_FAILED", String(error)); }
+    return;
+  }
   if (name === "research_topic_handoff") {
     const direction = command.split(" ")[1];
     if (args.direction !== undefined && args.direction !== direction) return reject(400, "INVALID_INPUT", "交接方向冲突");

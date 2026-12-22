@@ -1,3 +1,4 @@
+import { acceptanceAdditionSchema } from "../domain/run.js";
 import type { CoreRegistry } from "../protocol/core-registry.js";
 import { z } from "zod";
 import type { RunService } from "../application/run-service.js";
@@ -13,7 +14,7 @@ import {
 } from "../domain/run.js";
 import type { CallerIdentity } from "../domain/types.js";
 import { normalizeResearchError } from "../errors/research-error.js";
-import { safelyWriteTrace, toolError, toolResult } from "./tool-common.js";
+import { guidanceNextReadSchema, reportFactsSchema, safelyWriteTrace, toolError, toolResult } from "./tool-common.js";
 
 const runSchema = z.object({
   id: z.string(),
@@ -39,6 +40,7 @@ const runSchema = z.object({
   acceptance: z.array(z.string()),
   nonGoals: z.array(z.string()),
   lastActivityAt: z.string(),
+  keepOpen: z.boolean().describe("常驻时跳过自动挂起和自动归档，仍可手动归档"),
   nextCheckAt: z.string().optional(),
   assigneeId: z.string().optional(),
   reopenedAt: z.string().optional(),
@@ -93,6 +95,8 @@ const readmeSchema = z.object({
     type: z.enum(["file", "directory"]),
     linkPaths: z.array(z.string()),
   })),
+  report: reportFactsSchema.optional(),
+  readFailure: z.object({ path: z.string(), reason: z.string() }).optional(),
   missingAssets: z.array(z.string()),
   danglingAssets: z.array(z.string()),
   status: z.enum(["complete", "pending", "missing", "incomplete"]),
@@ -104,13 +108,11 @@ const customL4HintSchema = z.object({
   hint: z.string(),
 });
 
-const guidanceNextReadSchema = z.object({
-  tool: z.literal("research_get_guidance"),
-  arguments: z.object({ entryId: z.string() }),
-  reason: z.string(),
-});
-
 const workflowGuidanceSchema = z.object({
+  hint: z.string(),
+  splitReminder: z.string().optional(),
+  researchReminder: z.string().optional(),
+  acceptanceReminder: z.string().optional(),
   recommendedGuidanceIds: z.array(z.string()),
   customHints: z.array(customL4HintSchema).optional(),
   runTypeChoice: z.object({ hint: z.string(), daily: z.string() }),
@@ -159,14 +161,15 @@ const createInputSchema = z.object({
   runType: runTypeSchema,
   title: z.string().trim().min(1).max(160),
   goal: z.string().trim().min(1).max(4_000),
-  slug: z.string().trim().min(1).max(80).optional(),
+  slug: z.string().trim().min(1).max(160).optional().describe("目录片段，日期序号由内核分配"),
+  previewOnly: z.boolean().optional().describe("只预览复用或目录名，不登记、不预占序号"),
   workflow: z.string().trim().min(1).max(80).optional()
     .describe("可选任务流程类型（如 experiment-study / architecture-plan / code-change / research-resume / daily-maintenance 或自定义 slug）；传入后自动记入 categories 并匹配对应 Playbook 推荐"),
   categories: z.array(z.string().trim().min(1).max(80)).max(20).default([]),
   tags: z.array(z.string().trim().min(1).max(80)).max(50).default([]),
   workspaceMode: z.enum(["auto", "none", "direct", "isolated"]).default("auto")
     .describe("auto 解析为 direct：Run 默认直接在正式工作区工作；独享 worktree 的唯一目的是生成 patch，需要时显式调用 research_prepare_run_workspace"),
-  idempotencyKey: z.string().min(8).max(200),
+  idempotencyKey: z.string().min(8).max(200).describe("同课题同一次请求跨调用方沿用，参数变化请换键"),
   deliveryKey: z.string().trim().min(3).max(200).optional(),
   parentRunId: z.string().regex(/^run_[0-9a-f-]{36}$/i).optional(),
   acceptance: z.array(z.string().trim().min(1).max(1_000)).max(20).default([]).describe("推荐的验收标准；不阻塞创建"),
@@ -204,6 +207,7 @@ const updateInputSchema = z.object({
   runId: z.string().regex(/^run_[0-9a-f-]{36}$/i),
   expectedVersion: z.number().int().positive(),
   patch: z.object({
+    appendAcceptance: acceptanceAdditionSchema.optional().describe("活跃 Run 追加一条验收条件与来源，时间和调用方由内核登记"),
     title: z.string().trim().min(1).max(160).optional(),
     goal: z.string().trim().min(1).max(4_000).optional(),
     categories: z.array(z.string().trim().min(1).max(80)).max(20).optional(),
@@ -211,6 +215,7 @@ const updateInputSchema = z.object({
     runType: runTypeSchema.optional(),
     status: z.literal("active").optional(),
     disposition: runDispositionSchema.optional(),
+    keepOpen: z.boolean().optional().describe("开启或取消常驻，仅影响本 Run 的自动挂起和自动归档"),
     nextCheckAt: z.string().nullable().optional(),
     assigneeId: z.string().trim().min(1).max(200).nullable().optional(),
   }).refine(value => Object.values(value).some(item => item !== undefined), {
@@ -256,14 +261,15 @@ export function registerRunTools(
     "research_create_run",
     {
       title: "创建科研 Run",
-      description: "创建 explore、change 或 daily Run；daily 按日期和 bucket 复用，当天的小改动直接叠进 daily 的 patch，不要为每处改动新建 Run。内核不设路径权限分级：Run 类型与是否走 patch 由你按改动大小判断，返回体的 workflowGuidance 给出判断依据、patch 优先路径与小改动免 worktree 的 official-dirty 模板。新建前先看返回的 reuseCandidates 与 backlog：活跃池里有匹配的 Run 就直接接着做，不要重复新建；已归档的 Run 不再作为复用候选。",
+      description: "创建 explore、change 或 daily Run。previewOnly 可预览目录。创建未确认时保留原请求键，按提示核对。相同交付键和目标复用活跃 Run，无键 daily 按日期和桶复用。",
       inputSchema: createInputSchema,
       outputSchema: z.object({
         traceId: z.string(),
-        run: runSchema,
+        preview: z.object({ relativeDirectory: z.string(), slug: z.string(), runId: z.string().optional(), reason: z.string().optional() }).optional(),
+        run: runSchema.optional(),
         reused: z.boolean(),
         workspace: workspaceSchema.optional(),
-        readmes: z.array(readmeSchema),
+        readmes: z.array(readmeSchema).optional(),
         warnings: z.array(z.string()),
         reuseCandidates: z.array(z.object({
           runId: z.string(),
@@ -279,12 +285,12 @@ export function registerRunTools(
             tool: z.literal("research_resume_run"),
             arguments: z.object({ runId: z.string(), note: z.string() }),
           }),
-        })),
+        })).optional(),
         backlog: z.object({
           active: z.number().int().nonnegative(),
           archived: z.number().int().nonnegative(),
           total: z.number().int().nonnegative(),
-        }),
+        }).optional(),
         workflowGuidance: workflowGuidanceSchema.optional(),
         reportingGuidance: reportingGuidanceSchema.optional(),
       }),
@@ -299,7 +305,8 @@ export function registerRunTools(
       const trace = new TraceRecorder(traceSink, "research_create_run", caller, input);
       try {
         trace.step("input_validated");
-        const result = await service.create(caller, {
+        const { previewOnly } = input;
+        const command = {
           topicId: input.topicId,
           runType: input.runType,
           title: input.title,
@@ -315,7 +322,13 @@ export function registerRunTools(
           acceptance: input.acceptance,
           nonGoals: input.nonGoals,
           ...(input.forceReason === undefined ? {} : { forceReason: input.forceReason }),
-        }, trace);
+        };
+        if (previewOnly) {
+          const output = service.previewCreation(caller, command);
+          await safelyWriteTrace(() => trace.success(output));
+          return toolResult(output, trace.traceId);
+        }
+        const result = await service.create(caller, command, trace);
         recordCallerTopic(result.run.topicId);
         const output = {
           run: visibleRun(result.run),
@@ -441,7 +454,7 @@ export function registerRunTools(
     "research_list_runs",
     {
       title: "列出科研 Run",
-      description: "按课题、类型、状态、治理队列和搜索词分页列出 Run；返回健康度、体检清单、允许动作和各队列计数。队列由 patch 是否落地计算，AI 不声明任何队列状态：unlanded=存在未应用 patch（已创建、已校验或已回退）；active=活跃池，没有未应用 patch；suspended=未落地超过挂起阈值（缺省 72 小时，可由工作区 .dashbear/governance.json 覆盖）无活动；archived / unregistered 由归档与登记决定。没有 awaiting_decision：需要用户回答的问题直接在对话里问，不给 Run 打标记，进展报告也没有状态字段。读取时会顺带做两件幂等维护：把超期的未落地 Run 标记为挂起；把活跃池里超过自动归档阈值（缺省 24 小时）无活动的 Run 归档（纯迁移，不交付、不提交）。",
+      description: "按课题、类型、状态、治理队列和搜索词分页列出 Run，返回各队列计数。存在未应用 patch（已创建、已校验或已回退）时进入 unlanded，否则进入 active。读取时对超期未落地任务标记挂起（suspended，缺省 72 小时），对超期活跃任务自动归档（archived，缺省 24 小时）。工作区可覆盖阈值。常驻任务（keepOpen=true）跳过两种自动操作，仍可手动归档。",
       inputSchema: listInputSchema,
       outputSchema: z.object({
         traceId: z.string(),
@@ -494,7 +507,7 @@ export function registerRunTools(
     "research_update_run",
     {
       title: "更新科研 Run",
-      description: "以乐观锁更新 Run 元数据、类型、处置或从归档拉回 active。只返回精简回执（runId、版本、状态、处置、warnings、readmePending 路径）；完整 Run 内容用 research_get_run 读取。",
+      description: "以乐观锁更新 Run 元数据、类型、处置或从归档拉回 active。用 patch.keepOpen 切换常驻，用 patch.appendAcceptance 补记验收条件与来源。只返回精简回执，完整 Run 内容用 research_get_run 读取。",
       inputSchema: updateInputSchema,
       outputSchema: z.object({
         traceId: z.string(),
@@ -503,6 +516,7 @@ export function registerRunTools(
           version: z.number().int().positive(),
           status: runStatusSchema,
           disposition: runDispositionSchema,
+          keepOpen: z.boolean(),
           updatedAt: z.string(),
           lastActivityAt: z.string(),
           warnings: z.array(z.string()).optional(),
@@ -522,6 +536,7 @@ export function registerRunTools(
         const updated = await service.update(caller, {
           runId: input.runId,
           expectedVersion: input.expectedVersion,
+          ...(input.patch.appendAcceptance ? { appendAcceptance: input.patch.appendAcceptance } : {}),
           ...(input.patch.title === undefined ? {} : { title: input.patch.title }),
           ...(input.patch.goal === undefined ? {} : { goal: input.patch.goal }),
           ...(input.patch.categories === undefined ? {} : { categories: input.patch.categories }),
@@ -529,6 +544,7 @@ export function registerRunTools(
           ...(input.patch.runType === undefined ? {} : { runType: input.patch.runType }),
           ...(input.patch.status === undefined ? {} : { status: input.patch.status }),
           ...(input.patch.disposition === undefined ? {} : { disposition: input.patch.disposition }),
+          ...(input.patch.keepOpen === undefined ? {} : { keepOpen: input.patch.keepOpen }),
           ...(input.patch.nextCheckAt === undefined ? {} : { nextCheckAt: input.patch.nextCheckAt }),
           ...(input.patch.assigneeId === undefined ? {} : { assigneeId: input.patch.assigneeId }),
         }, trace);
@@ -538,6 +554,7 @@ export function registerRunTools(
             version: updated.version,
             status: updated.status,
             disposition: updated.disposition,
+            keepOpen: updated.keepOpen,
             updatedAt: updated.updatedAt,
             lastActivityAt: updated.lastActivityAt,
             ...(updated.warnings === undefined || updated.warnings.length === 0 ? {} : { warnings: updated.warnings }),

@@ -100,6 +100,18 @@ function optional<T>(value: T | null): T | undefined {
 export class RunGovernanceRepository {
   constructor(private readonly db: Database.Database) {}
 
+  /** 仅保留产出前首次正文摘要，并发接续不能覆盖更早的观察。 */
+  observeReport(runId: string, digest: string): void {
+    this.db.prepare("INSERT OR IGNORE INTO run_report_observations(run_id, body_digest) VALUES (?, ?)")
+      .run(runId, digest);
+  }
+
+  firstReportDigest(runId: string): string | undefined {
+    const row = this.db.prepare("SELECT body_digest FROM run_report_observations WHERE run_id = ?")
+      .get(runId) as { body_digest: string } | undefined;
+    return row?.body_digest;
+  }
+
   insertTombstone(input: Omit<RunTombstone, "id"> & { id: string }): RunTombstone {
     this.db.prepare(`
       INSERT INTO run_tombstones(

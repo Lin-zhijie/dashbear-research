@@ -40,6 +40,22 @@ export interface WorkspaceScope {
   displayName: string;
 }
 
+/** Desktop experts keep a private session directory and share live topic assets. */
+export interface ExpertWorkspaceScope {
+  /** This session's private working directory. */
+  readonly workspaceRoot: string;
+  /** Absolute topic root. Optional for older hosts. */
+  readonly topicRoot?: string;
+  /** Absolute resident directory under topicRoot, shared across this plugin's sessions. */
+  readonly residentRoot?: string;
+  /** Optional plugin task, resolved by the host before tool registration. */
+  readonly taskId?: string;
+  /** @deprecated Used only by older hosts without a residentRoot. */
+  readonly libraryMode?: "none" | "read" | "write";
+  /** @deprecated Used only by older hosts without a residentRoot. */
+  readonly libraryFolder?: string;
+}
+
 export interface PluginRuntimeContext {
   readonly mode: PluginMode;
   resolveScope(
@@ -121,7 +137,17 @@ export interface CliCatalog {
   commands: CliCommand[];
 }
 
+export interface PluginExpert {
+  name: string;
+  description: string;
+  /** Package-relative avatar and UTF-8 instruction file. */
+  icon?: string;
+  instructions: string;
+}
+
 export interface PluginManifest {
+  /** Optional desktop role. Registration alone does not activate expert tools. */
+  expert?: PluginExpert;
   /** Explicit user installation only. Relative path to the package's Node installer. */
   installer?: string;
   cli?: PluginCliRegistration;
@@ -203,6 +229,10 @@ export interface DashBearPlugin {
     caller: PluginCallerIdentity,
   ): void;
   getGuidanceSnapshot(mode?: PluginMode): Promise<PluginGuidanceSnapshot>;
+  /** Only tools for the selected role. Never fall back to the embedded topic interface. */
+  registerExpertTools?(server: McpServer, scope: ExpertWorkspaceScope): void;
+  /** Human preview of the same guidance available through the expert tool. */
+  getExpertGuidanceSnapshot?(): Promise<PluginGuidanceSnapshot>;
   handleBridgeAction(
     scope: WorkspaceScope,
     action: string,
@@ -250,34 +280,8 @@ export class PluginError extends Error {
   }
 }
 
-/**
- * Render one compact plugin discovery block for Layer-1 AGENTS.md managed section.
- * Strictly capped to concise discovery fields (never embeds full operating manuals).
- */
+// 保留独立插件使用的字符串接口，正文只由同一份紧凑模板生成。
+import { pluginSections } from "./layer1.cjs";
 export function renderPluginLayer1Section(manifests: readonly PluginManifest[]): string {
-  if (manifests.length === 0) return "";
-  const blocks = manifests.map(manifest => {
-    const toolList = manifest.layer1.tools.map(name => `\`${name}\``).join("、");
-    const triggerLine =
-      manifest.layer1.triggerScenarios && manifest.layer1.triggerScenarios.length > 0
-        ? `- **强制触发场景**：${manifest.layer1.triggerScenarios.join("、")}。`
-        : null;
-    return [
-      `### ${manifest.layer1.title}`,
-      "",
-      ...(triggerLine ? [triggerLine] : []),
-      `- **覆盖范围**：${manifest.layer1.coverage}`,
-      `- **资产位置**：${manifest.layer1.assetLocation}`,
-      `- **独立启动入口（强制）**：涉及上述场景或本插件覆盖领域，且当前上下文尚无本插件有效 bootstrap（首次进入或上下文压缩后）时，**必须先调用** \`${manifest.layer1.bootstrapTool}\`；会话内有效时复用，不重复读取。`,
-      `- **MCP 工具（${manifest.layer1.tools.length}）**：${toolList}`,
-      ...(manifest.cli ? [`- **CLI** \`${manifest.cli.executable} --help\``] : []),
-    ].join("\n");
-  });
-  return [
-    "## 已挂载能力插件（独立四层，涉及对应领域强制读 bootstrap）",
-    "",
-    "下列插件由当前内核启用并挂载。**强制规则**：只要任务涉及任一插件的触发场景或覆盖领域，且当前上下文尚无该插件有效 bootstrap（首次进入该领域或上下文压缩后丢失），在开始检索、阅读、分析或落盘前**必须先调用对应插件的独立 bootstrap**；会话内已读且有效时复用。过程证据归当前 Run，长期资产归对应插件目录。",
-    "",
-    ...blocks.flatMap((block, index) => (index === 0 ? [block] : ["", block])),
-  ].join("\n");
+  return pluginSections(manifests).join("\n\n");
 }

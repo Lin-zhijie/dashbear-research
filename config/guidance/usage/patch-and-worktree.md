@@ -20,7 +20,7 @@ Run 默认直接在正式工作区工作；**独享 worktree 的唯一目的是�
 - **小改动（改措辞、修单测断言、调参数、局部修复）**：不要新建 worktree，也不要为小改动新建 Run（复用当天 `daily` 即可）。直接在正式工作区修改后，调用 `research_create_patch(source="official-dirty")` 以当前 HEAD（或显式 `baseCommit`）为基线生成 patch，校验并应用。
 - **需要干净基线隔离验证的较大改动**：调用 `research_prepare_run_workspace` 准备独享 worktree，在其中完成修改与验证后生成 patch。
 - **即用即毁**：`research_create_patch` 默认在生成后立即销毁独享 worktree，避免长期残留导致基线漂移。需要提前释放时调用 `research_release_run_workspace`（释放前内核会保存保全快照）。需要长期隔离的工作区由你在内核管辖之外自行维护，内核不代管。
-- **多 Agent 同 Run 协作**：同一个 Run 的独享 worktree 内允许多个 Agent 协作；动手前先看 `progress.json` 的 `claims` 确认分工，写进展使用 `mode="append"` 防覆盖。
+- **多 Agent 同 Run 协作**：同一个 Run 的独享 worktree 内允许多个 Agent 协作；动手前先看 `research_get_run_progress` 返回的 `claims` 确认分工，写进展使用 `mode="append"` 防覆盖。
 
 ## 3. H / B / F / C 基线模型
 

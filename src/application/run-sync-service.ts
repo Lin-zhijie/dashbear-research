@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { promises as fs } from "node:fs";
+import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { logKernelEvent } from "../audit/kernel-log.js";
 import {
@@ -26,10 +26,10 @@ import { KernelDatabase } from "../storage/database.js";
 import { RunGovernanceRepository } from "../storage/run-governance-repository.js";
 import { RunProgressRepository } from "../storage/run-progress-repository.js";
 import { RunRepository, type SyncRunUpsertRecord } from "../storage/run-repository.js";
+import { DIRECTORY_DATE_SEQUENCE_REGEX } from "./run-name.js";
 
 const RUN_ID_REGEX = /^run_[0-9a-f-]{36}$/i;
 const PATCH_ID_REGEX = /^pat_[0-9a-f-]{36}$/i;
-const DIRECTORY_DATE_SEQUENCE_REGEX = /^(\d{4}-\d{2}-\d{2})-(\d+)-/;
 const OWNER_KINDS = new Set(["external-agent", "dsh-session", "user-ui"]);
 
 export interface StandardRunRoot {
@@ -49,6 +49,9 @@ export const STANDARD_RUN_ROOTS: readonly StandardRunRoot[] = [
 ] as const;
 
 export interface ParsedDiskRun {
+  /** 只供对账保留原始声明，不改变同步按归档根确定的投影状态。 */
+  declaredStatus?: unknown;
+  relativeDirectory?: string;
   id: string;
   runType: RunType;
   status: RunStatus;
@@ -72,6 +75,7 @@ export interface ParsedDiskRun {
   acceptance: string[];
   nonGoals: string[];
   lastActivityAt: string;
+  keepOpen: boolean;
   nextCheckAt?: string;
   assigneeId?: string;
   reopenedAt?: string;
@@ -85,7 +89,7 @@ export interface ParsedDiskRun {
 export type RunDirectoryInspection =
   | { kind: "valid"; run: ParsedDiskRun }
   | { kind: "missing-run-json" }
-  | { kind: "invalid-run-json"; reason: string };
+  | { kind: "invalid-run-json"; reason: string; readError?: boolean };
 
 export interface DuplicateRunIdReport {
   runId: string;
@@ -215,6 +219,7 @@ export async function inspectRunDirectory(
     }
     return {
       kind: "invalid-run-json",
+      readError: true,
       reason: `无法读取 run.json：${error instanceof Error ? error.message : String(error)}`,
     };
   }
@@ -284,14 +289,17 @@ export async function inspectRunDirectory(
   const assigneeId = optionalString(raw.assigneeId);
   const reopenedAt = optionalString(raw.reopenedAt);
   const archivedAt = optionalString(raw.archivedAt) ?? (normalizedStatus === "archived" ? updatedAt : undefined);
-  const suspendedAt = optionalString(raw.suspendedAt);
+  const keepOpen = normalizedStatus === "active" && raw.keepOpen === true;
+  const suspendedAt = keepOpen ? undefined : optionalString(raw.suspendedAt);
 
   return {
     kind: "valid",
     run: {
       id,
+      ...(typeof raw.relativeDirectory === "string" ? { relativeDirectory: raw.relativeDirectory } : {}),
       runType: runTypeParsed.data,
       status: normalizedStatus,
+      declaredStatus: raw.status,
       title,
       goal,
       slug,
@@ -312,6 +320,7 @@ export async function inspectRunDirectory(
       acceptance: stringList(raw.acceptance),
       nonGoals: stringList(raw.nonGoals),
       lastActivityAt,
+      keepOpen,
       ...(nextCheckAt === undefined ? {} : { nextCheckAt }),
       ...(assigneeId === undefined ? {} : { assigneeId }),
       ...(reopenedAt === undefined ? {} : { reopenedAt }),
@@ -443,10 +452,11 @@ export class RunSyncService {
     };
     if (!(await exists(topic.workspaceRoot))) return { ...empty, skipped: true };
 
+    // 先取得已发布集合，再做异步扫描。预留期间的观测即使延迟到发布后也没有写回资格。
+    const existingRuns = this.runs.listByTopic(topic.id);
     const candidates = await this.scanCandidates(topic);
     const tombstones = this.governance.listTombstones(topic.id);
     const tombstonedIds = new Set(tombstones.map(item => item.runId));
-    const existingRuns = this.runs.listByTopic(topic.id);
     const topicSignature = sha256Text(JSON.stringify({
       includeTombstoned: options.includeTombstoned === true,
       tombstones: [...tombstonedIds].sort(),
@@ -574,6 +584,8 @@ export class RunSyncService {
         continue;
       }
 
+      // 本轮开始时尚未发布的本机记录不参与磁盘投影。
+      if (!existing && this.runs.findById(entry.run.id, "registered")) continue;
       const [diskProgress, diskPatches] = await Promise.all([
         this.readProgress(topic, entry.candidate.directoryPath, entry.run),
         this.readPatches(entry.candidate.directoryPath, entry.run.id),
@@ -609,7 +621,7 @@ export class RunSyncService {
             // 只记录当前指纹并复位 directory_missing，不覆盖本机行。
             this.runs.setDiskFingerprint(existing.id, entry.candidate.fingerprint);
             if (existing.directoryMissing === true) {
-              this.runs.setDirectoryMissing(existing.id, false);
+              this.runs.setDirectoryMissing(existing, false);
             }
           }
           continue;
@@ -673,6 +685,7 @@ export class RunSyncService {
         acceptance: entry.run.acceptance,
         nonGoals: entry.run.nonGoals,
         lastActivityAt: effectiveLastActivityAt,
+        keepOpen: entry.run.keepOpen,
         ...(entry.run.nextCheckAt === undefined ? {} : { nextCheckAt: entry.run.nextCheckAt }),
         ...(entry.run.assigneeId === undefined ? {} : { assigneeId: entry.run.assigneeId }),
         ...(entry.run.reopenedAt === undefined ? {} : { reopenedAt: entry.run.reopenedAt }),
@@ -685,6 +698,9 @@ export class RunSyncService {
       };
 
       const saved = this.database.immediate(() => {
+        // 文件读取间隙可能有本机新建或回滚。只在导入陌生 ID 时于短事务中复核。
+        if (!existing && (this.runs.findById(entry.run.id, "registered")
+          || !existsSync(path.join(entry.candidate.directoryPath, "run.json")))) return;
         const upserted = this.runs.upsertFromSync(upsertRecord);
         const existingProgress = this.progress.findByRunId(upserted.run.id);
         if (existingProgress === undefined || diskProgress.fromFile || moved) {
@@ -696,6 +712,7 @@ export class RunSyncService {
         return upserted;
       });
 
+      if (!saved) continue;
       if (existing !== undefined) {
         existingByPath.delete(path.resolve(existing.directoryPath).toLowerCase());
       }
@@ -717,20 +734,23 @@ export class RunSyncService {
     for (const existing of existingRuns) {
       if (seenIds.has(existing.id)) {
         if (existing.directoryMissing === true) {
-          this.runs.setDirectoryMissing(existing.id, false);
+          this.runs.setDirectoryMissing(existing, false);
         }
         continue;
       }
       // 二次确认原路径是否真的不存在（兼容极少数自定义目录结构）。
-      if (await exists(existing.directoryPath)) continue;
-      this.runs.setDirectoryMissing(existing.id, true);
+      const missing = await fs.stat(existing.directoryPath).then(() => false,
+        (error: NodeJS.ErrnoException) => error.code === "ENOENT");
+      if (!missing || existsSync(existing.directoryPath)) continue;
+      if (!this.runs.setDirectoryMissing(existing, true) && !existing.directoryMissing) continue;
       missingRunIds.push(existing.id);
     }
 
     this.localAheadByTopic.set(topic.id, localAhead);
     this.duplicatesByTopic.set(topic.id, duplicateRunIds);
     // 刷新完成后的签名，使下一次无变化查询直接走快路径。
-    const finalRuns = this.runs.listByTopic(topic.id);
+    // 不能用本轮没看过的并发发布记录给旧扫描作缓存签名。
+    const finalRuns = this.runs.listByTopic(topic.id).filter(run => existingById.has(run.id));
     const finalSignature = sha256Text(JSON.stringify({
       includeTombstoned: options.includeTombstoned === true,
       tombstones: [...tombstonedIds].sort(),

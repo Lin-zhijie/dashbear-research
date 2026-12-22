@@ -1,6 +1,6 @@
 # research_create_run
 
-创建 `explore`、`change` 或 `daily` Run。
+供 Agent 预览目录、创建或复用任务（Run）。请求键标识一次调用意图，交付键标识要接续的工作。需要核查既有目录和登记时，使用 [只读对账](../操作参考/research_reconcile_runs.md)。
 
 ## 输入
 
@@ -10,11 +10,12 @@
 | `runType` | enum | 是 | | `explore`、`change`、`daily` |
 | `title` | string | 是 | | Run 标题 |
 | `goal` | string | 是 | | 目标和交付意图 |
-| `slug` | string | 否 | 由标题推导 | 目录名片段 |
+| `slug` | string | 否 | 由标题推导 | 目录名片段，最多 160 字符 |
+| `previewOnly` | boolean | 否 | `false` | 只返回命名与复用预览 |
 | `categories` | string[] | 否 | `[]` | 分类标签 |
 | `tags` | string[] | 否 | `[]` | 检索标签 |
 | `workspaceMode` | enum | 否 | `auto` | `auto`（解析为 `direct`）、`none`、`direct`、`isolated` |
-| `idempotencyKey` | string | 是 | | 同一调用方内唯一 |
+| `idempotencyKey` | string | 是 | | 同一课题内标识一次请求，跨调用方共享，重试保持原键和参数 |
 | `deliveryKey` | string | 否 | | 建议的稳定交付身份；同一课题内相同键和目标复用同一个 Run |
 | `parentRunId` | `run_<uuid>` | 否 | | 建议的父 Run，同一课题 |
 | `acceptance` | string[] | 否 | `[]` | 推荐的验收标准；不阻塞创建 |
@@ -24,6 +25,8 @@
 `auto` 现在解析为 `direct`：Run 默认直接在正式工作区工作，不再默认给每个 Run 一个独享 worktree。独享 worktree 的唯一目的是生成 patch，需要时显式调用 `research_prepare_run_workspace` 准备一个干净工作区。默认解析出的工作区准备失败只降级并写入 `warnings`，不回滚已创建的 Run；显式指定的模式失败照实抛出。独享 worktree 会把官方工作区的依赖目录以联接方式接入，生成 patch 与计算工作区树哈希时自动排除这些联接。
 
 验收标准和稳定 `deliveryKey` 是**推荐**：登记它们有助于他人理解目标、避免同一交付因重试、换标题或换 Agent 被重复创建，但都不强制，缺失也不阻塞创建。
+
+仅实际新建且 `acceptance` 为空的 explore 会在 `workflowGuidance.acceptanceReminder` 收到一句建议。预览、复用、幂等重放和拉起均不发送。条件已明确时建议创建时登记。之后可以[补记](../操作参考/research_update_run.md)，原数组保留。
 
 Run 创建没有 WIP 或归档积压上限，也不要求 `forceReason`。治理积压应先处理，但内核不会因此阻止创建。
 
@@ -38,43 +41,22 @@ Run 类型不决定是否需要 patch，改动性质才决定。内核没有路�
 
 上表是建议，不是门禁：内核不阻止任何操作。Agent 可以按改动本身判断，也可以在进展中说明选择理由。目录整理、文件搬迁、数据重排和正式文档整理通常使用 `direct`，不要为了流程完整把这类工作转换成大型 patch。
 
+## 如何预览和安全重试
+
+先带 `previewOnly: true` 调用，仍提供完整参数。返回 `preview.relativeDirectory`、`preview.slug`、`reused`、`warnings` 和追踪号。复用时另含 `preview.runId` 与 `preview.reason`。预览不登记、不锁号。去掉开关提交，在日期、登记与磁盘占用未变的情况下得到同一路径。旧目录已取消登记但仍占用路径时，序号顺延，旧内容保留。
+
+例如用 `2026-06-01-09-night-study` 作标题或 slug，内核提取 `night-study`，按课题时区和当日序号重新命名。连续完整前缀可逐层识别。标题原文保留。普通日期标题、无效日历日期、时间样式或非标准片段不强拆，歧义见警告，仍沿用文件名安全化规则。若真实标题恰好符合目录格式，可单独指定语义明确的 slug。
+
+同一课题同键重放已确认的可用结果，返回原 Run 当前登记，原任务已归档时会提示且不会拉起。参数变化返回 `IDEMPOTENCY_CONFLICT`，取消登记后重放返回 `RUN_NOT_FOUND`。另一次创建用新键。同名或同目标本身不触发复用。显式交付键与目标都匹配才复用活跃交付。无键 daily 按日期和桶接续无键任务。旧版回执仅按原调用方和课题兼容读取，历史不改写。
+
 ## 输出
 
-- `run`：完整 Run；
-- `reused`：daily 桶或幂等重放时为 `true`；
-- `workspace`：选择 `direct` 或 `isolated` 时返回路径、基线和版本；`isolated` 还返回 `linkedPaths`，列出本次接入的依赖联接；
-- `readmes`：Agent 必须维护的 README 清单，只包含实际存在的目录。
-- `warnings`：治理提示，例如活跃池复用提醒；不阻止创建。
-- `reuseCandidates`：活跃池里可接手的旧 Run（最多 5 个），每条含 `runId`、标题、目标、状态、处置、相对目录、最近活动时间和可直接照抄的 `resume`（`tool` 与 `arguments`）；已归档的 Run 不再作为复用候选；
-- `backlog`：课题未处理完的 Run 概况（`active`、`closedUnarchived`、`archived`、`total`）；
-- `workflowGuidance`：改动怎样成为正式结果的即时引导（纯建议，不构成门禁），包含四段：
-  - `runTypeChoice`：`hint` 说明 Run 类型由 Agent 判断（小改动不新建 Run，直接复用当天 `daily`），`daily` 说明同一个 `daily` 承载当天全部小改动、每个语义一个 patch；
-  - `patchFirst`：`hint` 说明所有修改优先走 patch，`exceptions` 列出不适用 patch 的情形（数据库迁移文件、依赖锁文件与构建产物、大规模目录搬迁或数据重排、`runs/**/tmp/**` 等临时内容）；
-  - `lightPatch`：`hint` 说明小改动不必新建 worktree，`createPatch` 给出可直接照抄的 `research_create_patch` 调用模板（含当前 `runId`、`expectedVersion`、`source: "official-dirty"`、`validateAfterCreate: true`）；
-  - `dailyReport`：`daily` 承载多个 patch 时逐 patch 维护作用说明的写法建议。
-- `reportingGuidance`（可选）：新建 Run 时返回（复用已有 Run 时仅在任务报告尚未完成或进展尚未更新时返回），给出双层记录职责与可执行的写作节奏（纯建议，不构成门禁），包含：
-  - `scenario`：`new-run`（开局 + 收口两次写作）或 `existing-run`（本轮只写一次）；判定依据是进展是否仍为初始版本且任务报告尚未完成；
-  - `writeCount`：本轮预计写报告次数，`new-run` 为 `2`，`existing-run` 为 `1`；
-  - `reportPhases`：逐阶段写清「什么时候写、这一阶段必须覆盖什么」。`new-run` 含两段：开局（动手前先写背景与前因、朴素需求、规划，写完再开始动手）与收口（全部做完并验证后写结果中的落地事实与汇报）；`existing-run` 只有一段本轮收口；
-  - `appendPolicy`：已有 Run 上继续改时的落笔规则——破坏性或需全文一致的内容直接改写原段落并自查旧结论残留；追加性质的内容在对应章节末尾追加带轮次的小节；同一轮只写一次，判断不清按追加处理；
-  - `reportContentContract`：报告必须维护与不必承写的内容清单（背景与触发、朴素需求、规划与取舍、落地事实、验证证据与未验证边界、结论与下一步；`## 报告索引` 与 `## 一级资产` 必须同步；命令流水与高频微观改动放 `evidence/` 与结构化标注）；
-  - `readmePath`、`readmeStatus`、`progressVersion`；
-  - `taskReportResponsibilities`：任务报告（Run 根 `README.md`）对人的职责（前因后果与叙事链、对人阅读引导、`## 报告索引` 列出规划/需求/设计/调研/验收等子报告、`## 一级资产` 登记直接文件与子目录）；
-  - `structuredAnnotationResponsibilities`：结构化标注（`progress.json`）对 AI 接续与内核治理的职责；
-  - `recommendedSections`：推荐叙事章节清单（背景与前因、朴素需求、目标、范围、规划、方案与推进、结果、报告索引、一级资产；自由叙事，非强制门禁）；
-  - `hint`：一段可直接执行的行动指引（新建 Run 会明确「先写报告再动手，本轮共写两次」；已有 Run 会明确「本轮只写一次」与直改/追加口径）；
-  - `updateProgressTemplate`（可选）：当 `progress` 仍为初始版本时附带可照抄的 `research_update_run_progress` 调用模板。
+默认提供摘要，`detail="full"` 返回完整字段。创建已发生，`warnings` 和 `reuseCandidates` 供接续判断，不能当作创建前预检。
 
-每个 README 任务包含：
-
-- `path`；
-- `scope`；
-- `requiredSections`，至少包含 `## 内容` 或 `## 结果` 以及 `## 一级资产`；
-- `assets`，当前目录直接包含的文件和目录；
-- `missingAssets`；
-- `status`。
-
-一级资产使用 Markdown 相对链接登记。目录资产可以链接到 `目录/` 或 `目录/README.md`。目录为空时写入“当前无一级资产。”
+- `run` 提供身份、目标和目录。`workspace` 描述已准备的工作区。`reused` 覆盖幂等重放、每日桶和同交付键同目标的复用。交付键匹配只直接复用未归档且目录可用的同目标 Run。
+- `reuseCandidates` 最多五条，排除本 Run、归档、目录缺失和交付键明确不同的任务。按目标文本规范化比较，保留实验数字与技术符号。每条提供 `reason` 和 `resume`。父子关系与标签仅供关联。`backlog` 统计 `active`、`archived`、`total`。
+- `workflowGuidance` 提供当前动作提示、专题入口和适用模板。`reportingGuidance` 按需提供报告路径、开局或收口建议、进展版本及 `nextRead`。有成果时优先核对报告缺口。
+- `readmes` 将受管索引与自由叙事分开。Run 主报告没有指定章节名，产物入口与演化事实见 [读取 Run](research_get_run.md)。目录树不需要另抄一份。
 
 ## 调用示例
 
@@ -94,55 +76,22 @@ Run 类型不决定是否需要 patch，改动性质才决定。内核没有路�
 }
 ```
 
-输出（节选，只保留与本说明相关的字段）：
+输出节选
 
 ```json
 {
-  "run": { "id": "run_22222222-2222-4222-8222-222222222222", "status": "active", "runType": "change", "version": 1,
-           "relativeDirectory": "runs/change/2026-12-10-09-night-temperature" },
+  "run": { "runType": "change", "version": 1, "relativeDirectory": "runs/change/2026-12-10-09-night-temperature" },
   "reused": false,
-  "readmes": [{ "path": "runs/change/2026-12-10-09-night-temperature/README.md", "scope": "run", "status": "pending",
-                "requiredSections": ["## 内容 或 ## 结果", "## 一级资产"], "missingAssets": [] }],
-  "warnings": [],
+  "readmes": [{ "scope": "run", "status": "pending" }],
   "reuseCandidates": [],
-  "backlog": { "active": 7, "archived": 120, "total": 130 },
-  "workflowGuidance": { "runTypeChoice": { "hint": "…", "daily": "…" }, "patchFirst": { "hint": "…", "exceptions": ["…"] }, "lightPatch": { "hint": "…", "createPatch": { "tool": "research_create_patch", "arguments": { "source": "official-dirty" } } }, "dailyReport": "…" },
   "reportingGuidance": {
     "scenario": "new-run",
     "writeCount": 2,
-    "reportPhases": [
-      {
-        "phase": "开局（动手前）",
-        "when": "创建 Run 后、开始检索、改代码或跑实验之前，先写完这一次再动手。",
-        "mustCover": ["背景与前因：为什么发起、触发问题与前置背景。", "朴素需求：用户原话式诉求要点，不提前翻译成技术方案。", "规划：打算怎么做、路线与备选、验收方式与已知边界。"]
-      },
-      {
-        "phase": "收口（全部做完后）",
-        "when": "本轮工作全部做完并验证之后，再写第二次。",
-        "mustCover": ["结果·落地：改了哪些文件/接口、生成并应用了哪些 patch。", "结果·汇报：做到了什么、未验证边界、风险与下一步。", "补齐报告索引与一级资产并移除 pending 标记。"]
-      }
-    ],
-    "appendPolicy": [
-      "破坏性修改（推翻既有结论、结论反转、需全篇统一）→ 直接改写原段落，改完自查旧结论残留。",
-      "追加性质修改（新一轮实验、补充证据、追加验收记录）→ 章节末尾追加带轮次的小节，保留历史。",
-      "同一轮只写一次报告：先做完并验证，再一次性落笔。"
-    ],
-    "reportContentContract": [
-      "必须写：背景与触发、朴素需求、规划与取舍、落地事实、验证证据与未验证边界、结论与下一步。",
-      "必须写：`## 报告索引` 与 `## 一级资产` 同步。",
-      "不要写：逐条命令流水与高频微观改动（放 evidence/ 与结构化标注）。"
-    ],
     "readmePath": "runs/change/2026-12-10-09-night-temperature/README.md",
-    "readmeStatus": "pending",
-    "progressVersion": 1,
-    "recommendedSections": ["背景与前因", "朴素需求", "目标", "范围", "规划", "方案与推进", "结果", "报告索引", "一级资产"],
-    "hint": "第 1 步先写报告再动手：…全部做完并验证后写第 2 次「结果」。本轮共写两次，不要边做边反复改写。",
-    "updateProgressTemplate": { "tool": "research_update_run_progress", "arguments": { "runId": "run_22222222-2222-4222-8222-222222222222", "expectedVersion": 1, "summary": "开始推进：…" } }
+    "recommendedGuidanceIds": ["gent_wf_code_change", "gent_usage_narrative_report"]
   }
 }
 ```
-
-同一份返回体在「已有 Run 上继续改」时，`reportingGuidance` 变为 `"scenario": "existing-run"`、`"writeCount": 1`，`reportPhases` 只剩「本轮收口（只写一次）」一段，`hint` 提示本轮只写一次并给出直改/追加口径。
 
 ## 目录
 
@@ -150,10 +99,11 @@ Run 类型不决定是否需要 patch，改动性质才决定。内核没有路�
 runs/<runType>/YYYY-MM-DD-NN-slug/
 ├── README.md
 ├── run.json
+├── progress.json
 └── contract.json
 ```
 
-创建 Run 时只生成以上三个文件。以下目录是按需目录，在首次真正使用时才创建：
+创建 Run 时只生成以上四个文件。以下目录是按需目录，在首次真正使用时才创建：
 
 ```text
 ├── docs/
@@ -165,22 +115,24 @@ runs/<runType>/YYYY-MM-DD-NN-slug/
 └── tmp/
 ```
 
-`docs`、`inputs`、`evidence` 和 `artifacts` 由 Agent 首次写入内容时创建；`tmp/` 在准备隔离工作区时创建，官方工作区 patch 使用的临时 index 用完后会删除空的 `tmp/`；`patches/` 在创建 patch 时创建；`releases/` 由 `research_release_run_workspace` 创建。目录一旦出现，下一次 `research_get_run` 就会要求对应 README。
+`docs`、`inputs`、`evidence` 和 `artifacts` 由 Agent 首次写入内容时创建；`tmp/` 在准备隔离工作区时创建，官方工作区 patch 使用的临时 index 用完后会删除空的 `tmp/`；`patches/` 在创建 patch 时创建；`releases/` 由 `research_release_run_workspace` 创建。这些目录不要求另建 README。
 
 ## 内部流程
 
-1. 校验课题、调用方、幂等键和 daily 桶；交付键命中相同目标或 daily 桶已有未归档 Run 时直接复用，不再新建。
-2. 生成 `workflowGuidance`（Run 类型判断、patch 优先、小改动免 worktree 模板、daily 报告建议）。
-3. 在项目当天序号中分配目录。
-4. 创建数据库记录、Run 根目录和三个基础文件。
-5. `direct` 直接绑定正式工作区；`isolated` 创建独享 worktree，`auto` 默认解析为 `direct`。
-6. 写入 Run 镜像、审计和幂等记录。
+1. 同一台机器使用同一数据库路径的新版内核按课题串行创建。在业务库旁的专用 SQLite 锁文件上取得写锁，进程退出由操作系统释放锁。锁文件可以长期存在，勿手工删除。等锁超过 30 秒会返回 `RUN_STATUS_CONFLICT`，此时保持原键和参数重试。
+2. 在短事务内查请求、交付或日常桶。新建先登记 Run、初始进展和未完成预留。预留只说明身份已分配。列表和复用建议排除未确认记录，预览同一请求、同交付或同一无交付键日常桶时提示尚未确认。随后写入基础文件、父索引并按所选模式准备工作区。
+3. 核对镜像 ID、基础文件和父级入口后，在同一事务中释放预留，写入创建审计与成功回执。复用也先核对可用性，再为新的请求键记录回执。旧版与跨端导入记录兼容缺少契约、进展镜像或本机索引的情形。
+4. 父索引替换失败时，仅尝试清理本次独占创建的临时文件，保留原错误。可正常回滚的失败只撤销匹配本次身份的预留与新登记，原请求可以重试。成功响应丢失时仍可凭原键重放。进程中断后若发现未确认的预留，即使目录已出现，也不推断成功。同键改参返回 `IDEMPOTENCY_CONFLICT`，原请求或同交付返回 `RUN_STATUS_CONFLICT`，请用 [只读核对](../操作参考/research_reconcile_runs.md) 查看 `pendingCreations`，不要换键强行重试。旧回执若指向不可用目录也会报告冲突，不补建或改写历史。
+
+例如甲正在替换父索引，乙使用不同请求键接续同一交付。乙等待甲完成。若甲回滚，乙可正常创建，后续甲以原键重试时接续乙已经完成的结果。若甲被强制终止，乙得到未完成提示。不同交付仍可独立创建。
 
 ## 限制
 
-- 同一课题同一天同一个 daily bucket 在归档前复用；已关闭的 daily 会重新打开继续使用；
-- 新建前先看 `reuseCandidates`：能接手旧 Run 就调用 `research_resume_run`，不要重复新建；
+- 无交付键的 daily 使用同一天的同一个无键桶，归档后新请求另建。
+- 按需核对已有任务。正交目标可以独立推进，写入冲突关注 `summary.signals.overlappingPaths`；
 - 每次新建或复用都会写入内核运行日志（`run.created` / `run.reused`），与管理台首页的内核日志同一条流。
 - `isolated` 要求课题根目录本身是 Git 仓库；
 - 归档是纯迁移：只移动目录、生成清单、清理临时内容，不做交付、不产生提交，也不因交付冲突或验证失败而拒绝归档；
 - 如果候选 patch 创建后最终树发生变化，必须重新创建和验证 patch。
+
+重试应复用原请求键。新交付应提供独立交付键和新请求键，预览路径不代表任务已创建。

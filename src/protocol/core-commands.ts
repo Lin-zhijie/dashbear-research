@@ -23,6 +23,7 @@ export const cliOperations: Readonly<Record<string, string>> = {
 };
 
 export const guidanceWrites = new Map([
+  ["/desktop/guidance/l1", "desktop_l1"],
   ["/desktop/guidance/category", "research_upsert_guidance_category"],
   ["/desktop/guidance/entry", "research_upsert_guidance_entry"],
   ["/desktop/guidance/reset", "research_reset_guidance_entry"],

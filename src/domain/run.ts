@@ -1,5 +1,31 @@
 import { z } from "zod";
 
+/** 来源保留可复核的定位符，不读取目标，也不从正文推断登记时间。 */
+export const acceptanceAdditionSchema = z.strictObject({
+  criterion: z.string().trim().min(1).max(1_000),
+  source: z.string().trim().min(1).max(2_048)
+    .regex(/^(?:[^\s#]+:[^\s]+|[^\r\n#]+[./\\][^\r\n#]+(?:#.+)?|[^\r\n#]+#.+)$/u,
+      "请给出文件路径、文档#章节、链接或带前缀的记录 ID"),
+});
+export type AcceptanceAddition = z.infer<typeof acceptanceAdditionSchema>;
+
+/** null 表示缺少可确认的审计事实，共用凭据只识别到调用端。 */
+const registration = z.object({
+  recordedAt: z.string().nullable(),
+  callerId: z.string().nullable(),
+  callerKind: z.string().nullable(),
+});
+export const acceptanceHistorySchema = z.object({
+  state: z.enum(["missing", "original", "supplemented", "both"]),
+  original: registration.extend({
+    origin: z.enum(["creation", "unknown"]),
+    criteria: z.array(z.string()),
+  }).nullable(),
+  additions: z.array(registration.extend(acceptanceAdditionSchema.shape)),
+  detail: z.string(),
+});
+export type AcceptanceHistory = z.infer<typeof acceptanceHistorySchema>;
+
 export const runTypeSchema = z.enum(["explore", "change", "daily"]);
 export type RunType = z.infer<typeof runTypeSchema>;
 
@@ -88,6 +114,8 @@ export interface RunRecord {
   acceptance: string[];
   nonGoals: string[];
   lastActivityAt: string;
+  /** 常驻期间跳过自动挂起和自动归档，保留手动归档。 */
+  keepOpen: boolean;
   nextCheckAt?: string;
   assigneeId?: string;
   reopenedAt?: string;
@@ -154,6 +182,7 @@ export function visibleRun(run: RunRecord) {
     acceptance: run.acceptance,
     nonGoals: run.nonGoals,
     lastActivityAt: run.lastActivityAt,
+    keepOpen: run.keepOpen,
     ...(run.nextCheckAt === undefined ? {} : { nextCheckAt: run.nextCheckAt }),
     ...(run.assigneeId === undefined ? {} : { assigneeId: run.assigneeId }),
     ...(run.reopenedAt === undefined ? {} : { reopenedAt: run.reopenedAt }),

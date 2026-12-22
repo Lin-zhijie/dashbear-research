@@ -1,6 +1,6 @@
+import { readFileSync, statSync } from "node:fs";
 import type { McpServer } from "@modelcontextprotocol/server";
 import {
-  renderPluginLayer1Section,
   type DashBearPlugin,
   type PluginCallerIdentity,
   type PluginGuidanceSnapshot,
@@ -61,6 +61,10 @@ interface LoadedPluginEntry {
   pluginDir: string;
   entryPath: string;
   manifestSignature: string;
+  manifestPath?: string;
+  layer1?: PluginManifest["layer1"];
+  expert?: PluginManifest["expert"];
+  entryMtime?: number;
   plugin: DashBearPlugin;
 }
 
@@ -171,6 +175,10 @@ export class PluginHost {
           pluginDir: descriptor.pluginDir,
           entryPath: descriptor.entryPath,
           manifestSignature,
+          manifestPath: descriptor.manifestPath,
+          layer1: descriptor.manifest.layer1,
+          expert: descriptor.manifest.expert,
+          entryMtime: statSync(descriptor.entryPath).mtimeMs,
           ...(descriptor.manifest.cli ? { cli: descriptor.manifest.cli } : {}),
           plugin,
         };
@@ -226,13 +234,28 @@ export class PluginHost {
     return this.allPlugins().find(plugin => plugin.manifest.id === pluginId);
   }
 
-  enabledManifests(): readonly PluginManifest[] {
-    return this.entries.filter(({ plugin }) => this.enabledSet.has(plugin.manifest.id))
-      .map(({ plugin, cli }) => cli ? { ...plugin.manifest, cli } : plugin.manifest);
+  /** 不重新执行缓存模块，只在管理端请求时核对已加载的清单与入口。 */
+  pendingRestart(): string[] {
+    return this.entries.flatMap(entry => {
+      if (!entry.manifestPath || !this.isEnabled(entry.plugin.manifest.id)) return [];
+      try {
+        const raw = readFileSync(entry.manifestPath, "utf8").replace(/^\uFEFF/, "");
+        if (JSON.stringify(JSON.parse(raw)) === entry.manifestSignature &&
+            statSync(entry.entryPath).mtimeMs === entry.entryMtime) return [];
+        return [entry.plugin.manifest.id];
+      } catch (error) {
+        return [entry.plugin.manifest.id + "（检查失败 " + String(error) + "）"];
+      }
+    });
   }
 
-  renderLayer1PluginsBlock(): string {
-    return renderPluginLayer1Section(this.enabledManifests());
+  enabledManifests(): readonly PluginManifest[] {
+    return this.entries.filter(({ plugin }) => this.enabledSet.has(plugin.manifest.id))
+      // 对已装配实例采用装载时校验过的注册清单，不能把磁盘待重启版本混入当前快照。
+      .map(({ plugin, layer1, cli, expert }) => ({
+        ...plugin.manifest, layer1: layer1 ?? plugin.manifest.layer1, ...(cli ? { cli } : {}),
+        ...(expert ? { expert } : {}),
+      }));
   }
 
   createEmbeddedContext(): PluginRuntimeContext {

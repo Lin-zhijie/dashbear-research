@@ -1,11 +1,12 @@
+import { temporaryReferencesSchema } from "../domain/run-progress.js";
 import type { CoreRegistry } from "../protocol/core-registry.js";
 import { z } from "zod";
 import type { ArchiveService } from "../application/archive-service.js";
 import { TraceRecorder, type TraceSink } from "../audit/trace.js";
-import { archiveCategorySchema } from "../domain/run.js";
+import { acceptanceHistorySchema, archiveCategorySchema } from "../domain/run.js";
 import type { CallerIdentity } from "../domain/types.js";
 import { normalizeResearchError } from "../errors/research-error.js";
-import { safelyWriteTrace, toolError, toolResult } from "./tool-common.js";
+import { reportBreadcrumbSchema, safelyWriteTrace, toolError, toolResult } from "./tool-common.js";
 
 const inputSchema = z.object({
   runId: z.string().regex(/^run_[0-9a-f-]{36}$/i),
@@ -13,6 +14,14 @@ const inputSchema = z.object({
   category: archiveCategorySchema,
   summary: z.string().trim().max(4_000).default(""),
   dryRun: z.boolean().default(false),
+});
+
+const linkChangeSchema = z.object({
+  source: z.string(),
+  sourceAfter: z.string(),
+  line: z.number().int().positive(),
+  originalTarget: z.string(),
+  suggestedTarget: z.string(),
 });
 
 export const archiveOutputSchema = z.object({
@@ -35,7 +44,15 @@ export const archiveOutputSchema = z.object({
   })),
   operationId: z.string().optional(),
   checklist: z.unknown().optional(),
+  acceptanceHistory: acceptanceHistorySchema,
   warnings: z.array(z.string()).optional(),
+  reportingGuidance: reportBreadcrumbSchema.optional(),
+  temporaryReferences: temporaryReferencesSchema.optional(),
+  linkImpact: z.object({
+    incoming: z.array(linkChangeSchema),
+    outgoing: z.array(linkChangeSchema),
+    unchecked: z.array(z.string()).optional(),
+  }).optional(),
   readmePending: z.array(z.unknown()).optional(),
   alreadyArchived: z.boolean().optional(),
   ignoredExpectedVersion: z.object({

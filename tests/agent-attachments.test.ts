@@ -78,7 +78,11 @@ describe("课题级 AGENTS.md 受管区块", () => {
     const content = await fs.readFile(path.join(root, "AGENTS.md"), "utf8");
     expect(content).toContain("<!-- DASHBEAR:AGENTS:BEGIN version=1 -->");
     expect(content).toContain("<!-- DASHBEAR:AGENTS:END -->");
-    expect(content).toContain("DashBear 科研内核能力入口");
+    expect(content).toContain("DashBear 协作入口");
+    expect(content).toContain("本次会话的角色入口");
+    expect(content).toContain("所有关联 Run 均可直接工作");
+    expect(content).toContain("其他位置建议使用 Patch");
+    expect(content).toContain("外部客户端");
 
     const after = await attachments.getTopicAgentsState(root);
     expect(after.exists).toBe(true);
@@ -179,20 +183,18 @@ describe("课题级 AGENTS.md 受管区块", () => {
 
     expect(content).toContain("research_get_guidance(");
     expect(content).toContain('category="bootstrap"');
-    expect(content).toContain("主干启动入口（强制）");
-    expect(content).toContain("首次进入本课题会话");
-    expect(content).toContain("上下文压缩");
+    expect(content).toContain("没有角色分配");
+    expect(content).toContain("首次实质工作前");
+    expect(content).toContain("上下文失效");
     expect(content).toContain("必须先调用一次");
-    expect(content).toContain("bootstrap.philosophy");
-    expect(content).toContain("bootstrap.instructions");
-    expect(content).toContain("尚无有效 bootstrap");
-    expect(content).toContain("不因新一轮对话或同一任务的下一步而重复读取");
-    expect(content).toContain("课题工作区根目录");
+    expect(content).toContain("已有有效指导时复用");
+    expect(content).not.toMatch(/plugins\.paths|gent_usage_|dashbear-plugin\.json/);
+    expect(content).toContain("用户约定");
 
-    // 未传入任何插件清单时：第一层只渲染主干 15 个工具，不含任何具体插件文案。
+    // 共享文件保留外部启动指引，工具由当前连接发现。
     expect(CORE_TOOL_NAMES).toHaveLength(15);
-    for (const tool of CORE_TOOL_NAMES) expect(content).toContain("`" + tool + "`");
-    expect(content).toContain("合计 15 个工具");
+    for (const tool of CORE_TOOL_NAMES.filter(t => t!=="research_get_guidance")) expect(content).not.toContain(tool);
+    expect(content).toContain("MCP 工具清单");
     expect(content).not.toContain("已挂载能力插件");
     expect(content).not.toContain("fake_probe");
 
@@ -204,8 +206,10 @@ describe("课题级 AGENTS.md 受管区块", () => {
     expect(content).not.toContain("VPN");
   });
 
-  it("传入已启用插件清单时渲染紧凑独立插件发现段", async () => {
+  it("挂载插件后默认共享入口逐字不变，避免其他角色被注入专业指导", async () => {
     const root = await workspace();
+    await attachments.ensureTopicAgentsBlock(root);
+    const before = await fs.readFile(path.join(root,"AGENTS.md"),"utf8");
     await attachments.ensureTopicAgentsBlock(root, {
       plugins: [
         {
@@ -224,13 +228,9 @@ describe("课题级 AGENTS.md 受管区块", () => {
       ],
     });
     const content = await fs.readFile(path.join(root, "AGENTS.md"), "utf8");
-    expect(content).toContain("合计 18 个工具");
-    expect(content).toContain("测试插件（Fake）");
-    expect(content).toContain("强制触发场景");
-    expect(content).toContain("假插件触发场景");
-    expect(content).toContain("独立启动入口（强制）");
-    expect(content).toContain('fake_get_guidance(category="bootstrap")');
-    for (const tool of PLUGIN_TOOL_NAMES) expect(content).toContain("`" + tool + "`");
+    expect(content).toBe(before);
+    expect(content).toContain("对应插件的启动指导");
+    for (const tool of PLUGIN_TOOL_NAMES) expect(content).not.toContain(tool);
   });
 
   it("不再注入提交约定状态小节，即使调用方仍传入 commit 选项", async () => {

@@ -127,10 +127,27 @@ describe("single MCP surface and distinct CLI", { timeout: 60000 }, () => {
         topicId: topic.id, runType: "explore", title: "test", goal: "test", idempotencyKey: "cli-run-probe",
       } });
       const id = (created.structuredContent as any).run.id;
+      const relative = (created.structuredContent as any).run.relativeDirectory;
+      const schema = await command(["schema", "run", "update"]);
+      expect(schema.input.properties.patch.properties.appendAcceptance.required).toEqual(["criterion", "source"]);
+      const version = (created.structuredContent as any).run.version;
+      const addition = { criterion: "复查样本量", source: "docs/plan.md#样本" };
+      const update = ["run", "update", "--run-id", id, "--expected-version", String(version),
+        "--patch", JSON.stringify({ appendAcceptance: addition })];
+      expect((await command(update)).receipt.version).toBe(version + 1);
+      expect((await command(update, 4)).error.code).toBe("RUN_VERSION_CONFLICT");
+      await writeFile(join(k.workspaceA, "README.md"), "[入口](" + relative + "/README.md)");
       const draft = ["run", "archive", "--run-id", id, "--category", "adopted", "--dry-run", "--out", join(k.tempRoot, "result.json")];
-      expect(await command(draft)).toMatchObject({ dryRun: true, warnings: expect.any(Array), traceId: expect.any(String) });
+      const preview = await command(draft);
+      expect(preview).toMatchObject({ dryRun: true, warnings: expect.any(Array), traceId: expect.any(String),
+        linkImpact: { incoming: [{ source: "README.md", line: 1 }], outgoing: [] } });
+      expect(JSON.parse(await readFile(join(k.tempRoot, "result.json"), "utf8")).linkImpact).toEqual(preview.linkImpact);
       expect(await command(draft, 5)).toMatchObject({ kernelSucceeded: true });
       expect(((await k.client.callTool({name: "research_get_run", arguments:{runId:id}})).structuredContent as any).run.status).toBe("active");
+      const archived = await command(["run", "archive", "--run-id", id, "--category", "adopted"]);
+      expect(archived.linkImpact).toEqual(preview.linkImpact);
+      expect(preview.acceptanceHistory).toMatchObject({ state: "supplemented", additions: [addition] });
+      expect(archived.acceptanceHistory).toEqual(preview.acceptanceHistory);
       expect((await command(["run", "reconcile", "--topic-id", topic.id])).dryRun).toBe(true);
       const missing = await command(["run", "reconcile", "--topic-id", "top_00000000-0000-4000-8000-000000000000"], 4);
       expect(missing.error.code).toBe("TOPIC_NOT_FOUND");

@@ -1,3 +1,26 @@
+import { z } from "zod";
+
+/** 原引用继续使用 path，沿用镜像、同步与追加协议。解析事实仅在读取时生成。 */
+export const referenceResolutionSchema = z.object({
+  kind: z.enum(["run", "literature", "doi", "url", "unknown"]),
+  status: z.enum(["available", "missing", "inaccessible", "unresolved", "cleaned", "source"]),
+  relativePath: z.string().optional(),
+  currentPath: z.string().optional(),
+});
+export type ReferenceResolution = z.infer<typeof referenceResolutionSchema>;
+
+export const temporaryReferencesSchema = z.object({
+  hint: z.string(),
+  items: z.array(z.object({
+    field: z.enum(["evidence", "artifacts"]),
+    index: z.number().int().nonnegative(),
+    path: z.string(),
+    relativePath: z.string(),
+    cleanupPath: z.string().optional().describe("拼写不同时，归档前核实的 tmp 直接子项，对应删除记录而非可打开地址"),
+  })),
+});
+export type TemporaryReferences = z.infer<typeof temporaryReferencesSchema>;
+
 export interface RunProgressReference {
   path: string;
   note?: string | undefined;

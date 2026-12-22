@@ -452,7 +452,7 @@ describe("Run 跨端自动发现与工作区只读同步", () => {
       }),
     ).run;
 
-    const runB = structuredContent<{ run: { id: string; directoryPath: string; relativeDirectory: string } }>(
+    const runB = structuredContent<{ run: { id: string; directoryPath: string; relativeDirectory: string; version: number } }>(
       await kernelB.client.invoke({
         name: "research_create_run",
         arguments: {
@@ -482,6 +482,10 @@ describe("Run 跨端自动发现与工作区只读同步", () => {
     ).run;
 
     // 模拟 Git 合并：把 repoB 的两个同日 Run 目录复制到 repoA
+    structuredContent(await kernelB.client.invoke({
+      name: "research_update_run",
+      arguments: { runId: runB.id, expectedVersion: runB.version, patch: { keepOpen: true } },
+    }));
     await fs.cp(runB.directoryPath, path.join(repoA, runB.relativeDirectory), { recursive: true });
     await fs.cp(dailyB.directoryPath, path.join(repoA, dailyB.relativeDirectory), { recursive: true });
 
@@ -493,6 +497,7 @@ describe("Run 跨端自动发现与工作区只读同步", () => {
       }),
     );
     expect(listedAfterMerge.total).toBe(4);
+    expect(listedAfterMerge.items.find(item => item.run.id === runB.id)?.run).toMatchObject({ keepOpen: true });
     expect(listedAfterMerge.items.map(item => item.run.id).sort()).toEqual(
       [runA.id, dailyA.id, runB.id, dailyB.id].sort(),
     );
@@ -523,6 +528,7 @@ describe("Run 跨端自动发现与工作区只读同步", () => {
     expect(listedAfterArchive.total).toBe(4);
     const migrated = listedAfterArchive.items.find(item => item.run.id === runB.id)!;
     expect(migrated.run.status).toBe("archived");
+    expect(migrated.run).toMatchObject({ keepOpen: false });
     expect(migrated.queue).toBe("archived");
   }, 30_000);
 

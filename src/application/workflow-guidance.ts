@@ -1,3 +1,7 @@
+import { GUIDANCE_BATCH_LIMIT } from "../domain/guidance.js";
+import type { ReadmeRequirement } from "./readme-service.js";
+import { promises as fs } from "node:fs";
+
 /**
  * 第四层：改动分类、Playbook 推荐与正式化路径的即时引导（创建 / 拉起 Run 时返回）。
  *
@@ -7,6 +11,71 @@
  * 纯建议、不构成门禁，也不改变任何工具的可用性。
  */
 export const NARRATIVE_REPORT_GUIDANCE_ID = "gent_usage_narrative_report";
+
+export const RUN_SPLIT_PROGRESS_VERSION_THRESHOLD = 15;
+export const RUN_SPLIT_PATCH_COUNT_THRESHOLD = 5;
+export const RUN_SPLIT_ROOT_LOOSE_ENTRIES_THRESHOLD = 20;
+
+const STANDARD_RUN_ROOT_ENTRIES = new Set<string>([
+  "README.md",
+  "run.json",
+  "progress.json",
+  "contract.json",
+  "manifest.json",
+  "docs",
+  "inputs",
+  "evidence",
+  "artifacts",
+  "patches",
+  "releases",
+  "tmp",
+  ".gitignore",
+]);
+
+export interface RunSplitMetrics {
+  progressVersion?: number;
+  patchCount?: number;
+  rootLooseEntries?: number;
+}
+
+/** 轻量单层扫描 Run 根目录，统计未归入标准子目录的散落文件/目录数（仅用于单 Run 详情/拉起，不用于列表）。 */
+export async function countRunRootLooseEntries(directoryPath: string): Promise<number> {
+  try {
+    const entries = await fs.readdir(directoryPath);
+    let loose = 0;
+    for (const name of entries) {
+      if (!STANDARD_RUN_ROOT_ENTRIES.has(name)) loose++;
+    }
+    return loose;
+  } catch {
+    return 0;
+  }
+}
+
+export function buildRunSplitReminder(metrics?: RunSplitMetrics): string | undefined {
+  if (metrics === undefined) return undefined;
+  const reasons: string[] = [];
+  if (
+    metrics.progressVersion !== undefined
+    && metrics.progressVersion >= RUN_SPLIT_PROGRESS_VERSION_THRESHOLD
+  ) {
+    reasons.push(`progressVersion=${metrics.progressVersion}`);
+  }
+  if (
+    metrics.patchCount !== undefined
+    && metrics.patchCount >= RUN_SPLIT_PATCH_COUNT_THRESHOLD
+  ) {
+    reasons.push(`patches=${metrics.patchCount}`);
+  }
+  if (
+    metrics.rootLooseEntries !== undefined
+    && metrics.rootLooseEntries >= RUN_SPLIT_ROOT_LOOSE_ENTRIES_THRESHOLD
+  ) {
+    reasons.push(`rootLooseEntries=${metrics.rootLooseEntries}`);
+  }
+  if (reasons.length === 0) return undefined;
+  return `${reasons.join("，")}。若阶段已收口，补齐结果后用 dashbear run archive 归档并链接接续。`;
+}
 
 export type L4Trigger = "create_run" | "resume_run" | "apply_patch" | "run_scaffold";
 
@@ -34,7 +103,7 @@ export interface CustomL4Hint {
 
 export interface GuidanceNextRead {
   tool: "research_get_guidance";
-  arguments: { entryId: string };
+  arguments: { entryId: string } | { entryIds: string[] };
   reason: string;
 }
 
@@ -97,19 +166,18 @@ export function buildGuidanceNextRead(
       }
     }
   }
-  const seen = new Set<string>();
+  // 保序去重后按服务端的正文预算分批。单条仍沿用原参数，保留每批对应的推荐理由。
+  const ids = mergeRecommendedGuidanceIds(recommendedGuidanceIds);
   const calls: GuidanceNextRead[] = [];
-  for (const rawId of recommendedGuidanceIds) {
-    const entryId = rawId.trim();
-    if (entryId.length === 0 || seen.has(entryId)) continue;
-    seen.add(entryId);
-    const reason = GUIDANCE_NEXT_READ_REASONS[entryId]
-      ?? customReasonByEntryId.get(entryId)
-      ?? "当前动作推荐阅读的配套经验条目";
+  for (let offset = 0; offset < ids.length; offset += GUIDANCE_BATCH_LIMIT) {
+    const entryIds = ids.slice(offset, offset + GUIDANCE_BATCH_LIMIT);
+    const reasons = entryIds.map(id => GUIDANCE_NEXT_READ_REASONS[id]
+      ?? customReasonByEntryId.get(id)
+      ?? "当前动作推荐阅读的配套经验条目");
     calls.push({
       tool: "research_get_guidance",
-      arguments: { entryId },
-      reason,
+      arguments: entryIds.length === 1 ? { entryId: entryIds[0]! } : { entryIds },
+      reason: [...new Set(reasons)].join("；"),
     });
   }
   return calls;
@@ -120,6 +188,7 @@ export function resolveRecommendedGuidanceIds(input: {
   categories?: readonly string[];
   workflow?: string;
   action?: "create" | "get" | "resume";
+  readmeStatus?: ReadmeRequirement["status"] | undefined;
 }): string[] {
   const ids: string[] = [];
   const push = (id: string) => {
@@ -153,13 +222,32 @@ export function resolveRecommendedGuidanceIds(input: {
     push("gent_wf_code_change");
   }
 
-  push(NARRATIVE_REPORT_GUIDANCE_ID);
+  if (input.readmeStatus !== "complete") push(NARRATIVE_REPORT_GUIDANCE_ID);
   return ids;
 }
 
+/** 同一份报告差额用于进展、归档与自动归档。只提醒可核实的缺口，不断言结论真伪。 */
+export function reportBreadcrumb(report?: ReadmeRequirement, lessons = false) {
+  const reasons = [...(report?.report?.findings ?? [])];
+  if (report?.danglingAssets.length) reasons.push("主报告存在失效链接");
+  if (report?.status === "pending") reasons.push("请删除占位提示");
+  if (report?.status !== "complete" && !reasons.length) reasons.push("主报告尚缺有效正文");
+  if (lessons) reasons.push("lessons 请写清否定或未采纳依据与适用边界");
+  if (!reasons.length) return undefined;
+  return {
+    hint: reasons.join("。"),
+    ...(report?.report ? { facts: report.report } : {}),
+    nextRead: buildGuidanceNextRead([NARRATIVE_REPORT_GUIDANCE_ID]),
+  };
+}
+
 export interface WorkflowGuidance {
+  hint: string;
   recommendedGuidanceIds: string[];
   customHints?: CustomL4Hint[];
+  researchReminder?: string;
+  acceptanceReminder?: string;
+  splitReminder?: string;
   runTypeChoice: {
     hint: string;
     daily: string;
@@ -184,9 +272,12 @@ export function buildWorkflowGuidance(
     workflow?: string;
     action?: "create" | "get" | "resume";
     matchedRules?: readonly MatchedL4Rule[];
+    splitMetrics?: RunSplitMetrics;
+    readmeStatus?: ReadmeRequirement["status"] | undefined;
   },
 ): WorkflowGuidance {
   const baseIds = resolveRecommendedGuidanceIds({
+    readmeStatus: options?.readmeStatus,
     runType: run.runType,
     ...(run.categories === undefined ? {} : { categories: run.categories }),
     ...(options?.workflow === undefined ? {} : { workflow: options.workflow }),
@@ -194,18 +285,30 @@ export function buildWorkflowGuidance(
   });
   const recommendedGuidanceIds = mergeRecommendedGuidanceIds(baseIds, options?.matchedRules);
   const customHints = toCustomL4Hints(options?.matchedRules);
+  const splitReminder = buildRunSplitReminder(options?.splitMetrics);
+  const needsResearchReminder = run.runType === "explore"
+    || recommendedGuidanceIds.includes("gent_wf_research_ideation")
+    || recommendedGuidanceIds.includes("gent_wf_experiment_study");
   return {
+    hint: "同一交付优先接续，独立验收可并行。",
     recommendedGuidanceIds,
     ...(customHints.length > 0 ? { customHints } : {}),
+    ...(needsResearchReminder
+      ? {
+        researchReminder:
+          "提出新方案前核对前作与最强基线。",
+      }
+      : {}),
+    ...(splitReminder === undefined ? {} : { splitReminder }),
     runTypeChoice: {
       hint:
-        "Run 类型由你判断，内核不按路径给权限或流程：改一句措辞、修一个测试断言、调一个参数、补一段文档这类小改动不要新建 Run——直接复用当天的 daily，把它记成那个 daily 的一个 patch。需要独立目标、验收与长期状态的改动建 change；比较路线、做实验、分析失败建 explore。",
+        "小改动复用 daily，调研用 explore，正式交付用 change。",
       daily:
         "一个 daily 承载当天全部小改动：每个语义一个 patch，标题写清作用；同一 daily 里叠加很多 patch 是常规做法，不必为每个 patch 新建 Run。",
     },
     patchFirst: {
       hint:
-        "所有修改优先走 patch：research_create_patch → research_validate_patch → research_apply_patch。patch 是改动可复核、可回退的依据，也是归档时唯一的正式证据；只有下一条列出的例外才直接改工作区。",
+        "优先生成、校验和应用 patch，落地不代表提交。",
       exceptions: [
         "数据库迁移文件：执行后无法回退，直接改并在 Run 里写清影响与回滚方式",
         "依赖锁文件与构建产物：由工具生成，不手工进 patch",

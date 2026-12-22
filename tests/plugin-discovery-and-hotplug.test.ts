@@ -198,7 +198,7 @@ describe("按配置路径发现插件", () => {
     expect(listed.tools.every(t => t.name.startsWith("research_"))).toBe(true);
     await syncTopicAgentsBlock(topicRecord(kernel.workspaceA), kernel.pluginHost);
     const agents = await fs.readFile(path.join(kernel.workspaceA, "AGENTS.md"), "utf8");
-    expect(agents).toContain("合计 15 个工具");
+    expect(agents).toContain("MCP 工具清单");
     expect(agents).not.toContain("已挂载能力插件");
     expect(agents).not.toContain("fake_probe");
   });

@@ -26,6 +26,8 @@ export interface AutoArchivedRunReport {
   topicId: string;
   category: ArchiveCategory;
   archivePath: string | null;
+  linkImpact?: Awaited<ReturnType<ArchiveService["archive"]>>["linkImpact"];
+  reportingGuidance?: Awaited<ReturnType<ArchiveService["archive"]>>["reportingGuidance"];
 }
 
 export interface AutoArchiveSweepResult {
@@ -34,7 +36,7 @@ export interface AutoArchiveSweepResult {
 }
 
 /**
- * 活跃池里静止超过阈值的 Run 由内核自动归档；阈值默认是 AUTO_ARCHIVE_AFTER_HOURS，
+ * 活跃池里未开启常驻且静止超过阈值的 Run 由内核自动归档；阈值默认是 AUTO_ARCHIVE_AFTER_HOURS，
  * 可由工作区的 `.dashbear/governance.json` 覆盖。
  *
  * 只有活跃池的 Run 会被回收：存在未应用 patch（未落地）的 Run 不归档，
@@ -89,7 +91,7 @@ export class AutoArchiveService {
 
   private async archiveOne(runId: string, autoArchiveAfterHours: number): Promise<AutoArchivedRunReport | undefined> {
     const run: RunRecord | undefined = this.runs.findById(runId);
-    if (run === undefined || run.status === "archived") return undefined;
+    if (run === undefined || run.status === "archived" || run.keepOpen) return undefined;
     if (run.suspendedAt !== undefined) return undefined;
     // 仅同步导入且尚未在本机接手的活跃 Run 或磁盘缺失 Run 不得由本机自动归档改脏工作区。
     if (run.syncOrigin === "imported" || run.directoryMissing === true) return undefined;
@@ -108,6 +110,7 @@ export class AutoArchiveService {
     const trace: TopicTrace = { traceId: `trc_${randomUUID()}`, step: () => undefined };
     const archived = await this.archiveService.archive(caller, {
       runId: run.id,
+      automatic: true,
       category,
       summary: `在活跃池中静止满 ${autoArchiveAfterHours} 小时，由内核自动归档。`,
       dryRun: false,
@@ -117,12 +120,15 @@ export class AutoArchiveService {
       topicId: topic.id,
       category,
       by: KERNEL_CALLER_ID,
+      reportHint: archived.reportingGuidance?.hint,
     });
     return {
       runId: run.id,
       topicId: topic.id,
       category,
       archivePath: archived.archivePath,
+      ...(archived.linkImpact ? { linkImpact: archived.linkImpact } : {}),
+      ...(archived.reportingGuidance ? { reportingGuidance: archived.reportingGuidance } : {}),
     };
   }
 }

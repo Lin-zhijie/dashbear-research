@@ -6,7 +6,7 @@
 
 经验库只维护跨课题复用的通用经验，不再区分作用域。课题专属的约定、规则和边界由该课题工作区根目录的 `AGENTS.md` 承担。
 
-每个条目都有稳定 `entryId`。通用科研哲学本身也是一条普通条目，当前稳定编号为 `gent_work_philosophy`；它是内核内置条目（`builtin=true`），正文与元数据以仓库种子为唯一真值，管理台只展示。
+每个条目都有稳定 `entryId`。通用科研哲学本身也是一条普通条目，当前稳定编号为 `gent_work_philosophy`；它是内核内置条目（`builtin=true`），默认值来自仓库种子，管理台可覆写或恢复。
 
 ## 输入
 
@@ -18,9 +18,10 @@
 | `stage` | string | 否 | 任务阶段，例如 `outline`、`draft`、`review`。 |
 | `artifactType` | string | 否 | 产物类型，例如 `pptx`、`docx`、`pdf`。 |
 | `query` | string | 否 | 便于审计和人工排查的查询描述，不参与向量检索。 |
-| `entryIds` | string[] | 否 | 在类别查询中精确读取多个条目；省略或空数组时读取类别内全部匹配条目。 |
+| `entryIds` | string[] | 否 | 非空时按稳定编号跨类别批读，最多输入 50 个编号，空数组等同省略。 |
+| `topicId` | string | 否 | 仅用于学习轨迹归因，省略时沿用调用方最近绑定的课题，未绑定则归到全局。 |
 
-不再接受 `scope` 与 `topicId`：输入 schema 为 strict，传入会明确报错，而不是被静默忽略。
+输入严格校验，不接受 `scope`。先处理管理台专用的 `admin`，其余请求按 `entryId`、非空 `entryIds`、启动目录或普通分类的顺序分派。
 
 ## bootstrap
 
@@ -42,9 +43,9 @@ bootstrap 返回：
 - `registryVersion`；
 - `instructions`：输出、权限、安全和授权边界，不承载科研工作流程。
 
-bootstrap 不返回所有经验正文。它组合的是动态目录与通用哲学正文；其他条目继续按类别或 `entryId` 读取。
+bootstrap 不返回所有经验正文。它组合的是动态目录与通用哲学正文；其他条目按类别、单个或多个编号读取。
 
-目录只包含启用类别下的启用条目，排除停用和归档条目；不受 `taskType`、`stage`、`artifactType` 和 `entryIds` 筛选影响。传入 `entryId` 会切换为单条读取模式，不再返回完整目录。新增或更新经验后，下次 bootstrap 自动反映，无需修改 `philosophy`。哲学只负责查阅时机与选择规则。
+目录只包含启用类别下的启用条目，排除停用和归档条目；不受 `taskType`、`stage` 和 `artifactType` 筛选影响。指定 `entryId` 或非空 `entryIds` 会切换为正文读取。新增或更新经验后，下次 bootstrap 自动反映，无需修改 `philosophy`。哲学只负责查阅时机与选择规则。
 
 兼容性：bootstrap 消费方应从 `entryIndex` 获取条目，用 `categoryId` 关联类别说明；此前读取 `categories[].entries` 的调用方需要迁移。此调整仅作用于 bootstrap，分类、单条及 admin 模式仍返回 `categories[].entries`，管理台编辑数据结构不变。
 
@@ -79,6 +80,20 @@ bootstrap 不返回所有经验正文。它组合的是动态目录与通用哲�
 - `mode` 为 `entry`；
 - `entry` 包含完整 Markdown `content`；
 - `entryIndex` 只包含该条目的摘要。
+
+## 批量读取指定条目
+
+创建或接续任务的即时提醒（L4）会把同一动作推荐的多篇经验合成一条 `nextRead` 调用，每组最多五篇，单篇继续用 `entryId`。直接将 `arguments` 传给本工具即可。
+
+```json
+{ "entryIds": ["gent_wf_code_change", "gent_usage_narrative_report"] }
+```
+
+批读返回 `mode: "entries"`，即使全部缺失、未传类别或显式指定 `bootstrap`。普通分类和场景过滤均不参与。按编号首次出现的顺序去重，跨类别正文仅在顶层 `entries` 返回一次，`entryIndex` 只含摘要，`categories` 为空数组。
+
+- 前五个有效条目共享 48,000 个 UTF-16 代码单元的正文预算。整篇放不下时不截断，保留摘要、标记 `contentOmitted: "budget"`，剩余容量可用于后面的短文。第五个有效条目之后也只给摘要。
+- `missingEntryIds` 逐项列出未交付正文的 `{ entryId, reason }`。编号不存在或读取时正文不可用为 `not_found`，条目或所属分类停用、归档为 `inactive`，超过条数或正文预算为 `over_budget`。前两类不返回摘要。全部成功时列表为空。
+- 审计类别和学习轨迹模式均为 `entries`，只有完整交付的正文计入实读。需要预算外全文时可按单个编号读取。
 
 ## admin
 

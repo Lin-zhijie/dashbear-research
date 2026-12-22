@@ -3,6 +3,8 @@ import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { inspectRunDirectory } from "../src/application/run-sync-service.js";
+import { KernelDatabase } from "../src/storage/database.js";
 import { RunRepository } from "../src/storage/run-repository.js";
 import { structuredContent, startTestKernel, type TestKernel } from "./helpers.js";
 
@@ -121,6 +123,14 @@ async function setDisposition(
     },
   }));
   expect(updated.receipt.disposition).toBe(disposition);
+}
+
+async function setKeepOpen(k: TestKernel, run: RunView, keepOpen: boolean): Promise<void> {
+  const { receipt } = structuredContent<{ receipt: { keepOpen: boolean; version: number } }>(await k.client.invoke({
+    name: "research_update_run",
+    arguments: { runId: run.id, expectedVersion: run.version, patch: { keepOpen } },
+  }));
+  expect(receipt).toMatchObject({ keepOpen, version: run.version + 1 });
 }
 
 async function listRuns(k: TestKernel, topicId: string): Promise<ListOutput> {
@@ -330,6 +340,96 @@ describe("Run 治理队列分级与自动归档", { timeout: 60000 }, () => {
 
     const detail = await getRun(k, created.run.id);
     expect(detail.run.status).toBe("archived");
+  });
+
+  it("旧库升级后默认关闭常驻，重开数据库保留已开启的设置", async () => {
+    const k = kernel = await startTestKernel();
+    const topic = await createTopic(k);
+    const { run } = await createRun(k, topic.id, "upgrade");
+    k.database.connection.exec(`
+      ALTER TABLE runs DROP COLUMN keep_open;
+      DELETE FROM schema_migrations WHERE name = '0032-run-keep-open.sql';
+    `);
+    k.database.initialize();
+    expect((await getRun(k, run.id)).run).toMatchObject({ keepOpen: false, version: run.version });
+    await setKeepOpen(k, run, true);
+    const reopened = await KernelDatabase.open(k.database.databasePath);
+    try {
+      reopened.initialize();
+      expect(new RunRepository(reopened.connection).findById(run.id)).toMatchObject({ keepOpen: true });
+    } finally {
+      reopened.close();
+    }
+  });
+
+  it("自动归档核查期间开启常驻，保留原目录及最新设置", async () => {
+    const k = kernel = await startTestKernel();
+    const topic = await createTopic(k);
+    const { run } = await createRun(k, topic.id, "keep-during-sweep");
+    backdate(k, run.id, 96);
+    const governance = k.runGovernanceService;
+    const summarize = governance.summarize.bind(governance);
+    vi.spyOn(governance, "summarize").mockImplementationOnce(async (...args) => {
+      await setKeepOpen(k, run, true);
+      return summarize(...args);
+    });
+    const sweep = await k.autoArchiveService.sweep();
+    expect(sweep.archived).toHaveLength(0);
+    expect((await getRun(k, run.id)).run).toMatchObject({ keepOpen: true, directoryPath: run.directoryPath });
+    expect(await inspectRunDirectory(run.directoryPath)).toMatchObject({ kind: "valid", run: { keepOpen: true } });
+  });
+
+  it("常驻只豁免所选 Run 的自动归档，手动归档时清除常驻", async () => {
+    const k = kernel = await startTestKernel();
+    const topic = await createTopic(k);
+    const { run } = await createRun(k, topic.id, "keep-open");
+    const { run: peer } = await createRun(k, topic.id, "ordinary");
+    expect(run).toMatchObject({ keepOpen: false });
+    await setKeepOpen(k, run, true);
+    await setDisposition(k, run.id, "adopted");
+    expect(await inspectRunDirectory(run.directoryPath)).toMatchObject({ kind: "valid", run: { keepOpen: true } });
+
+    for (const item of [run, peer]) backdate(k, item.id, 96);
+    const listed = await listRuns(k, topic.id);
+    const kept = listed.items.find(item => item.run.id === run.id)!;
+    expect(kept).toMatchObject({ queue: "active", run: { keepOpen: true } });
+    expect(kept.attentionReasons).not.toContain("AUTO_ARCHIVE_DUE");
+    expect(listed.items.find(item => item.run.id === peer.id)?.queue).toBe("archived");
+    const navigation = structuredContent<ListOutput>(await k.client.invoke({
+      name: "research_list_runs", arguments: { topicId: topic.id, queue: "active", view: "navigation" },
+    }));
+    expect(navigation.items[0]!.run).toMatchObject({ id: run.id, keepOpen: true });
+
+    const { archivePath } = structuredContent<{ archivePath: string }>(await k.client.invoke({
+      name: "research_archive_run", arguments: { runId: run.id, category: "adopted" },
+    }));
+    expect((await getRun(k, run.id)).run).toMatchObject({ status: "archived", keepOpen: false });
+    const mirror = JSON.parse(await fs.readFile(path.join(archivePath, "run.json"), "utf8"));
+    expect(mirror).toMatchObject({ status: "archived", keepOpen: false });
+  });
+
+  it("开启常驻解除挂起并保留未落地提示，关闭后重新计时挂起", async () => {
+    const k = kernel = await startTestKernel();
+    const topic = await createTopic(k);
+    const { run } = await createRun(k, topic.id, "keep-unlanded");
+    registerPatch(k, run, "created");
+    const current = async () => (await listRuns(k, topic.id)).items[0]!;
+    backdate(k, run.id, 96);
+    const suspended = await current();
+    expect(suspended.queue).toBe("suspended");
+
+    await setKeepOpen(k, suspended.run, true);
+    expect((await getRun(k, run.id)).run).not.toHaveProperty("suspendedAt");
+    backdate(k, run.id, 96);
+    const kept = await current();
+    expect(kept).toMatchObject({ queue: "unlanded", suspended: false, run: { keepOpen: true } });
+    expect(kept.attentionReasons).toContain("UNLANDED_PATCHES");
+    expect(kept.attentionReasons).not.toContain("SUSPEND_DUE");
+
+    await setKeepOpen(k, kept.run, false);
+    expect(await current()).toMatchObject({ queue: "unlanded", run: { keepOpen: false } });
+    backdate(k, run.id, 96);
+    expect((await current()).queue).toBe("suspended");
   });
 
   it("处置已定时按处置决定归档类别", async () => {

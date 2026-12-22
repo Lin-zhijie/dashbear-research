@@ -69,6 +69,8 @@ export class KernelDatabase {
       if (applied.has(name)) continue;
       const sql = readFileSync(path.join(migrationsDirectory, name), "utf8");
       this.immediate(() => {
+        // 同机多个内核可能同时读到旧迁移清单，取得写锁后再确认，避免重复建表。
+        if (this.connection.prepare("SELECT 1 FROM schema_migrations WHERE name = ?").get(name)) return;
         this.connection.exec(sql);
         this.connection.prepare(
           "INSERT INTO schema_migrations(name, applied_at) VALUES (?, ?)",

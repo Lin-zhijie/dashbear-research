@@ -23,7 +23,7 @@ dashbear schema run archive --json
 - `npm run build:cli` 单独生成可用 Node 启动的 `dist/cli/dashbear.cjs`，也可执行 `npm run dashbear -- run --help`。只打包单文件用 `npm run pack:cli`，生成当前平台的 `dist/cli/dashbear.exe` 或 `dist/cli/dashbear`。构建使用 Node SEA 和 postject，产物未签名。跨平台打包须使用版本一致、架构匹配的目标 Node，设置 `DASHBEAR_TARGET_PLATFORM=linux` 或 `win32` 以及 `DASHBEAR_TARGET_NODE` 为该二进制的路径。常规 build 会重新生成 dist，已安装命令独立保留。
 - 安装到用户 `~/.local/bin`，该目录需在 shell 的 PATH。安装器不会修改 PATH。用 `npm run uninstall:cli` 卸载，安装与卸载均核对上次安装摘要，不覆盖同名用户文件。
 - 沿用当前 Agent 的 `DASHBEAR_KERNEL_TOKEN`。端口不同时设置 `DASHBEAR_KERNEL_URL` 为本机内核地址，例如 `http://127.0.0.1:37621`。CLI 请求 `/cli`，doctor 核对命令目录。此检查不代表其他客户端已加载工具。
-- 更新内核和 CLI 后，重启内核，客户端只注册 `/mcp` 并重新加载。桌面主进程更新后，须退出托盘并重新打开管理台。
+- 更新内核和 CLI 后，重启内核，客户端只注册 `/mcp` 并重新加载。桌面端也有更新时，可从托盘选择「重启 DashBear」，同时重启管理台与内核。
 
 安装中断时请参阅[安装排查](手动安装.md#安装排查)。
 
@@ -46,7 +46,7 @@ dashbear git show --topic-id T --commit a5a23c6 --out commit.json --json
 | 内部操作标识，省略 research_ | 命令 | 注意事项 |
 |---|---|---|
 | create_topic / update_topic / delete_topic | topic create / update / unregister | 注销保留工作区文件，删除登记和关联元数据。版本、确认 ID 和原因仍必填。 |
-| update_run / delete_run / set_run_favorite | run update / unregister / favorite | 更新元数据与进展分开。注销须版本、确认 ID 和原因。 |
+| update_run / delete_run / set_run_favorite | run update / unregister / favorite | 更新元数据与进展分开。用 [patch.appendAcceptance](操作参考/research_update_run.md) 在归档前补记验收条件和来源。注销须版本、确认 ID 和原因。 |
 | topic_handoff | handoff out / in | out 需要 summary 与 state，in 默认认领，预览用 --no-claim。 |
 | reconcile_runs | run reconcile | 默认预演，--apply 执行，其他修复选项见 schema。 |
 | reconcile_patch | patch reconcile | 已有外部落地时传 runId、patchId、evidencePath 和 reason，核对完整后像。 |

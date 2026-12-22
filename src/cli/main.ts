@@ -147,7 +147,7 @@ async function main() {
   if (!out) print(output);
   else {
     const important = Object.fromEntries(Object.entries(payload).filter(([k]) =>
-      /^(traceId|runId|category|operationId|dryRun|archivePath|tmpCleaned|alreadyArchived|renamedFrom|ignoredExpectedVersion|readmePending|unlandedPatches|driftedPatches|warnings|workspaceReleased|receipt|.*Guidance|validation|backlog|reuseCandidates)$/.test(k)));
+      /^(traceId|runId|category|operationId|dryRun|archivePath|tmpCleaned|alreadyArchived|renamedFrom|ignoredExpectedVersion|acceptanceHistory|linkImpact|temporaryReferences|readmePending|unlandedPatches|driftedPatches|warnings|workspaceReleased|receipt|.*Guidance|validation|backlog|reuseCandidates)$/.test(k)));
     const ids = Object.fromEntries(["run", "topic", "patch", "progress"].flatMap(key => {
       const item = payload[key] as Data | undefined;
       if (!item) return [];

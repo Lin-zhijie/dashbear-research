@@ -1,3 +1,4 @@
+import { acceptanceAdditionSchema, type AcceptanceHistory, type RunRecord } from "../domain/run.js";
 import type Database from "better-sqlite3";
 import type { TopicPreferences, TopicRecord, TopicStatus } from "../domain/types.js";
 
@@ -217,6 +218,60 @@ export class TopicRepository {
       JSON.stringify(input.details),
       input.createdAt,
     );
+  }
+
+  /** 按课题批读当前页，避免对每条 Run 扫一遍审计。目录名、标题和来源文本均不能用于关联。 */
+  acceptanceHistories(topicId: string, runs: readonly RunRecord[]): Map<string, AcceptanceHistory> {
+    const histories = new Map<string, AcceptanceHistory>();
+    for (const run of runs) {
+      if (run.topicId !== topicId) continue;
+      histories.set(run.id, {
+        state: "missing", detail: "", additions: [],
+        original: run.acceptance.length ? {
+          criteria: run.acceptance, origin: "unknown", recordedAt: null, callerId: null, callerKind: null,
+        } : null,
+      });
+    }
+    const rows = this.db.prepare(`
+      SELECT action, caller_id, caller_kind, created_at, details_json
+      FROM audit_events WHERE topic_id = ? AND action IN ('RUN_CREATED', 'RUN_ACCEPTANCE_ADDED')
+        AND CASE WHEN json_valid(details_json) THEN json_extract(details_json, '$.runId') END
+          IN (SELECT value FROM json_each(?))
+      ORDER BY sequence
+    `).all(topicId, JSON.stringify([...histories.keys()])) as Array<{
+      action: string; caller_id: string; caller_kind: string; created_at: string; details_json: string;
+    }>;
+    for (const row of rows) {
+      const data = JSON.parse(row.details_json);
+      const history = histories.get(data.runId);
+      if (!history) continue;
+      const stamp = {
+        recordedAt: row.created_at || null,
+        callerId: row.caller_id.trim() || null,
+        callerKind: row.caller_kind.trim() || null,
+      };
+      // 旧镜像没有配对的创建审计时，绝不用文件时间、当前负责人或进展更新时间补齐。
+      if (row.action === "RUN_CREATED") {
+        const original = history.original;
+        if (original && original.origin === "unknown"
+            && JSON.stringify(data.acceptance) === JSON.stringify(original.criteria)) {
+          history.original = { ...original, ...stamp, origin: "creation" };
+        }
+      } else {
+        const addition = acceptanceAdditionSchema.safeParse(data.addition);
+        if (addition.success) history.additions.push({ ...addition.data, ...stamp });
+      }
+    }
+    for (const history of histories.values()) {
+      const { original, additions } = history;
+      history.state = original ? (additions.length ? "both" : "original") : (additions.length ? "supplemented" : "missing");
+      const parts = [];
+      if (original) parts.push(original.origin === "creation"
+        ? `创建时登记 ${original.criteria.length} 条` : `原记录 ${original.criteria.length} 条，登记来源和时间未知`);
+      if (additions.length) parts.push(`事后补记 ${additions.length} 条，不算预注册`);
+      history.detail = parts.join("，") || "未登记验收条件，不影响归档";
+    }
+    return histories;
   }
 
   /** 最近窗口内在该课题有活动的不同调用方数量：用于并发信号，不做任何授权判断。 */

@@ -25,7 +25,7 @@
 - `summary`：治理摘要（队列、关闭清单、`nextAction`）；
 - `warnings`（可选）：治理提示；
 - `workflowGuidance`：同 `research_create_run`，含 `runTypeChoice`、`patchFirst`、`lightPatch`（模板里是最新的 `expectedVersion`）与 `dailyReport`（纯建议，不构成门禁）。
-- `reportingGuidance`（可选）：同 `research_create_run`。拉起已有 Run 时通常为 `existing-run` 场景：`writeCount: 1`、`reportPhases` 只有「本轮收口（只写一次）」、`appendPolicy` 给出直改与追加口径；当任务报告（`README.md`）尚未完成、或本次从归档/挂起恢复时返回，提醒按节奏落笔、维护 `## 报告索引` 与 `## 一级资产`，并同步更新结构化标注（`progress.json`）。
+- `reportingGuidance` 按需给出写作建议与 `nextRead`，详见 [创建 Run](research_create_run.md)。路径重叠见 `summary.signals.overlappingPaths` 和 `warnings`。
 
 ## 调用示例
 
@@ -45,11 +45,10 @@
   "reportingGuidance": {
     "scenario": "existing-run",
     "writeCount": 1,
-    "reportPhases": [{ "phase": "本轮收口（只写一次）", "when": "本轮修改做完并验证后写一次；不重复写开局的规划。", "mustCover": ["本轮改了什么、为什么改、验证证据。", "按 appendPolicy 决定改写既有段落还是追加本轮小节。"] }],
-    "appendPolicy": ["破坏性/需全文一致 → 直接改写原段落并自查旧结论残留。", "追加性质 → 章节末尾追加带轮次的小节。", "同一轮只写一次。"],
+    "reportPhases": [{ "phase": "本轮收口（只写一次）", "when": "验证后" }],
     "readmePath": "runs/change/2026-12-10-09-night-temperature/README.md",
     "readmeStatus": "complete",
-    "hint": "本轮只写一次报告：做完并验证后按「破坏性→直接改写，追加性质→章节末尾追加」落笔……"
+    "hint": "本轮只写一次，核对结论、证据与链接。"
   }
 }
 ```

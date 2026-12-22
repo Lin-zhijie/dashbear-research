@@ -65,6 +65,7 @@ async function createFixture() {
     lastActivityAt: "2026-12-19T00:00:00.000Z",
     legacy: false,
     favorite: false,
+    keepOpen: false,
     createdAt: "2026-12-19T00:00:00.000Z",
     updatedAt: "2026-12-19T00:00:00.000Z",
   };
@@ -112,6 +113,7 @@ describe("自由叙事 Run README 客观事实检查", () => {
       readmePath,
       [
         "# 自由叙事演示",
+        "## 研究结果",
         "",
         "我们因为旧版检索召回偏低发起了本次调研，对比了 BM25 与向量重排两条路线，完整分析见 [专题报告](docs/%E4%B8%93%E9%A2%98%20%E6%8A%A5%E5%91%8A.md#核心结论 \"报告标题\") 与 [尖括号链接](<docs/专题 报告.md>)。",
         "",
@@ -160,7 +162,18 @@ describe("自由叙事 Run README 客观事实检查", () => {
 
     const all = await service.inspectRun(topic, run);
     expect(all.some(item => item.scope === "run-directory")).toBe(false);
-    expect(await service.pendingForClose(topic, run)).toEqual([]);
+    const pending = await service.pendingForClose(topic, run);
+    expect(pending).toHaveLength(1);
+    expect(pending[0]?.report).toMatchObject({ sectionCount: 0, linkedOutputs: 0 });
+    expect(pending[0]?.report?.findings.join()).toContain("尚未链接");
+
+    await fs.writeFile(path.join(runDir, "README.md"),
+      "# 计划\n<!-- dashbear-readme:pending -->\n打算做一次实验。\n```md\n## 假结果\n[示例](docs/sample.txt)\n```");
+    const draft = await service.inspectReport(topic, run);
+    expect(draft).toMatchObject({ status: "pending", requiredForApply: false,
+      report: { linkedOutputs: 0, sectionCount: 0, outputDirectories: ["artifacts", "docs", "evidence"] } });
+    const page = await service.inspectRun(topic, run, new Map());
+    expect(page.find(item => item.scope === "run")?.report).toBeUndefined();
 
     // 父级 runs/README.md 与 runs/explore/README.md 仍保留 advisory 行为，不阻塞收口
     const parents = all.filter(item => item.scope === "workspace" || item.scope === "run-type");

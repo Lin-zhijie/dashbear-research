@@ -35,7 +35,7 @@ interface ReportingGuidanceView {
   writeCount: number;
   narrativeFocus: string;
   recommendedGuidanceIds: string[];
-  nextRead?: Array<{ tool: "research_get_guidance"; arguments: { entryId: string }; reason: string }>;
+  nextRead?: Array<{ tool: "research_get_guidance"; arguments: { entryId: string } | { entryIds: string[] }; reason: string }>;
   reportPhases: Array<{ phase: string; when: string; mustCover: string[] }>;
   appendPolicy: string[];
   reportContentContract: string[];
@@ -100,12 +100,7 @@ describe("任务报告（README 化）与第四层 reportingGuidance 即时引�
     expect(guidance.nextRead).toEqual([
       {
         tool: "research_get_guidance",
-        arguments: { entryId: "gent_wf_code_change" },
-        reason: expect.any(String),
-      },
-      {
-        tool: "research_get_guidance",
-        arguments: { entryId: "gent_usage_narrative_report" },
+        arguments: { entryIds: ["gent_wf_code_change", "gent_usage_narrative_report"] },
         reason: expect.any(String),
       },
     ]);

@@ -95,7 +95,7 @@ export class SuspendService {
 
   private async suspendOne(runId: string, now: Date, suspendAfterHours: number): Promise<SuspendedRunReport | undefined> {
     const run = this.runs.findById(runId);
-    if (run === undefined || run.status === "archived" || run.suspendedAt !== undefined) return undefined;
+    if (run === undefined || run.status === "archived" || run.keepOpen || run.suspendedAt !== undefined) return undefined;
     // 仅同步导入且尚未在本机接手的活跃 Run 或磁盘缺失 Run 不得由本机挂起写盘。
     if (run.syncOrigin === "imported" || run.directoryMissing === true) return undefined;
     // 只有未落地会被挂起：它们满阈值后停在挂起等待处理，不归档。
@@ -118,7 +118,7 @@ export class SuspendService {
     if (run.candidateStatus === "prepared" && run.candidatePath !== undefined) {
       patchId = await this.createPreservationPatch(caller, run.id, trace);
       const refreshed = this.runs.findById(run.id);
-      if (refreshed !== undefined && refreshed.candidateStatus === "prepared") {
+      if (refreshed !== undefined && !refreshed.keepOpen && refreshed.candidateStatus === "prepared") {
         await this.governance.releaseWorkspace(caller, {
           runId: refreshed.id,
           expectedVersion: refreshed.version,

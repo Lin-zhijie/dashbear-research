@@ -34,7 +34,7 @@ function activeRecord(topic: TopicRecord, issuedAt = new Date().toISOString()): 
   };
 }
 
-function validForTopic(value: unknown, topic: TopicRecord): value is TopicAuthFile {
+export function validForTopic(value: unknown, topic: TopicRecord): value is TopicAuthFile {
   if (typeof value !== "object" || value === null) return false;
   const record = value as Partial<TopicAuthFile>;
   return record.protocol === TOPIC_AUTH_PROTOCOL

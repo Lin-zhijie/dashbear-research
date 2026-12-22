@@ -113,14 +113,14 @@ async function createTopic(k: TestKernel) {
   })).topic;
 }
 
-async function createRun(k: TestKernel, topicId: string, slug: string): Promise<CreateOutput> {
+async function createRun(k: TestKernel, topicId: string, slug: string, goal = `验证 Run 复用与归档可逆 ${slug}`): Promise<CreateOutput> {
   return structuredContent<CreateOutput>(await k.client.invoke({
     name: "research_create_run",
     arguments: {
       topicId,
       runType: "change",
       title: `复用测试 ${slug}`,
-      goal: `验证 Run 复用与归档可逆 ${slug}`,
+      goal,
       workspaceMode: "none",
       idempotencyKey: `reuse-${slug}`,
       acceptance: ["复用与归档可验证"],
@@ -148,14 +148,14 @@ describe("run reuse and reversible archive", { timeout: 60000 }, () => {
     const topic = await createTopic(kernel);
     const first = await createRun(kernel, topic.id, "first");
     expect(first.reuseCandidates).toEqual([]);
-    const second = await createRun(kernel, topic.id, "second");
+    const second = await createRun(kernel, topic.id, "second", "验证 Run 复用与归档可逆 first。");
     expect(second.reuseCandidates.map(candidate => candidate.runId)).toContain(first.run.id);
     const candidate = second.reuseCandidates.find(entry => entry.runId === first.run.id)!;
     expect(candidate.resume.tool).toBe("research_resume_run");
     expect(candidate.resume.arguments.runId).toBe(first.run.id);
     expect(second.backlog).toMatchObject({ active: 2, archived: 0, total: 2 });
-    // 活跃池里有可接手的 Run 时，创建返回会提示先接着做，而不是先新建。
-    expect(second.warnings.some(warning => warning.includes("可以接手的 Run"))).toBe(true);
+    // 只提醒同目标工作，已创建的事实不会被误报为预检。
+    expect(second.warnings.some(warning => warning.includes("相同目标"))).toBe(true);
 
     const resumed = structuredContent<ResumeOutput>(await kernel.client.invoke({
       name: candidate.resume.tool,
@@ -166,6 +166,26 @@ describe("run reuse and reversible archive", { timeout: 60000 }, () => {
     expect(resumed.restoredFromArchive).toBe(false);
     expect(resumed.claimed).toBe(true);
     expect(resumed.progress.decisions.some(decision => decision.includes(candidate.resume.arguments.note))).toBe(true);
+  });
+
+  it("同父同标签允许正交实验，归档交付键不返回冻结任务", async () => {
+    kernel = await startTestKernel();
+    const topic = await createTopic(kernel);
+    const parent = await createRun(kernel, topic.id, "parent");
+    const child = async (name: string, goal: string) => structuredContent<CreateOutput>(await kernel!.client.invoke({
+      name: "research_create_run", arguments: {
+        topicId: topic.id, title: name, goal, deliveryKey: "shared-experiment", parentRunId: parent.run.id,
+        tags: ["共享数据"], runType: "explore", workspaceMode: "none", idempotencyKey: "parallel-" + name,
+      },
+    }));
+    const a = await child("控制组", "测量 128 条规则");
+    const b = await child("实验组", "测量 256 条规则");
+    expect(b.reuseCandidates).toEqual([]);
+    expect(b.warnings).toEqual([]);
+    await archiveRun(kernel, a.run.id);
+    const next = await child("独立复测", "测量 128 条规则");
+    expect(next.run.id).not.toBe(a.run.id);
+    expect(next.reuseCandidates).toEqual([]);
   });
 
   it("已归档 Run 不再作为复用候选，但可以用 research_resume_run 显式拉起", async () => {

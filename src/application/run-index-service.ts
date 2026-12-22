@@ -107,14 +107,22 @@ export async function writeIndex(
  * 修复单个 README 的一级资产区：保留仍有效的链接和用途，删除悬空链接，
  * 为缺失的直接资产追加通用用途。不会删除 pending 标记或改写研究正文。
  */
-export async function repairAssetIndex(readmePath: string): Promise<boolean> {
-  let markdown: string;
+export async function repairAssetIndex(readmePath: string, scope: "index" | "report" = "index"): Promise<boolean> {
+  let original: string;
   try {
-    markdown = (await fs.readFile(readmePath, "utf8")).replaceAll("\r", "");
+    original = await fs.readFile(readmePath, "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
     throw error;
   }
+  // 同名标题不能授权写入。历史报告只允许刷新唯一、成对的受管表格，逐字保留其余正文。
+  const begin = original.indexOf(INDEX_START);
+  const finish = original.indexOf(INDEX_END);
+  if (scope === "report" && (begin < 0 || finish <= begin || begin !== original.lastIndexOf(INDEX_START)
+      || finish !== original.lastIndexOf(INDEX_END))) return false;
+  const markdown = (scope === "report"
+    ? "## 一级资产\n" + original.slice(begin + INDEX_START.length, finish)
+    : original).replaceAll("\r", "");
   const directory = path.dirname(readmePath);
   const assets = (await fs.readdir(directory, { withFileTypes: true }))
     .filter(entry => entry.name !== "README.md" && entry.name !== "topic-auth.json" && entry.name !== "progress.json" && !entry.isSymbolicLink())
@@ -166,8 +174,12 @@ export async function repairAssetIndex(readmePath: string): Promise<boolean> {
   const next = start === -1
     ? [...lines, "", "## 一级资产", "", normalizedSection, ""]
     : [...lines.slice(0, start + 1), "", normalizedSection, "", ...lines.slice(end)];
-  const output = next.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd() + "\n";
-  if (output === markdown) return false;
+  const newline = original.includes("\r\n") ? "\r\n" : "\n";
+  const output = scope === "report"
+    ? original.slice(0, begin + INDEX_START.length) + newline + normalizedSection.replaceAll("\n", newline)
+      + newline + original.slice(finish)
+    : next.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd() + "\n";
+  if (output === original || (scope === "report" && await fs.readFile(readmePath, "utf8") !== original)) return false;
   await writeTextAtomic(readmePath, output);
   return true;
 }

@@ -55,22 +55,10 @@ describe("Guidance Registry and handoff MCP", () => {
       // 提交已移出内核：引导层必须写清内核不执行提交，只能由用户或 Agent 用原生 git。
       expect(bootstrap.instructions.some(item => item.includes("提交不由内核执行"))).toBe(true);
       expect(bootstrap.instructions.some(item => item.includes("使用原生 git"))).toBe(true);
-      expect(bootstrap.instructions).toHaveLength(19);
-      // 新增 2 条质量与诚实性安全边界指令 + 3 条前沿借鉴、科研核实与通俗汇报指令。
-      expect(bootstrap.instructions.some(item => item.includes("不等于产物质量已验证"))).toBe(true);
-      expect(bootstrap.instructions.some(item => item.includes("编造证据、文献引用、实验数据或指标"))).toBe(true);
-      expect(bootstrap.instructions.some(item => item.includes("站在巨人的肩膀上"))).toBe(true);
-      expect(bootstrap.instructions.some(item => item.includes("核查该领域的已有工作与成熟方案"))).toBe(true);
-      expect(bootstrap.instructions.some(item => item.includes("从零讲清前因后果与整体全貌"))).toBe(true);
-      // 归档不需要用户确认：询问会把本可自动收口的 Run 推进待决策。
-      expect(bootstrap.instructions.some(item => item.includes("不要询问用户是否归档"))).toBe(true);
-      // 待决策状态已彻底删除：需要用户回答的问题直接在对话里问，引导层不得再提 awaitingKind。
-      expect(bootstrap.instructions.some(item => item.includes("awaitingKind"))).toBe(false);
-      expect(bootstrap.instructions.some(item => item.includes("直接在对话里问"))).toBe(true);
-      // 归档不再有交付门禁：交付冲突、验证失败或提交未生效都不再拒绝归档。
-      expect(bootstrap.instructions.some(item => item.includes("归档不再因交付冲突"))).toBe(true);
-      // 归档与提交是两条独立事实：不得把已归档说成已交付或已在主干生效。
-      expect(bootstrap.instructions.some(item => item.includes("不要把已归档说成已交付"))).toBe(true);
+      expect(bootstrap.instructions.join("")).toContain("不能证明科研质量达标");
+      expect(bootstrap.instructions.join("")).not.toMatch(/队列|通读完整正文|前沿调研|巨型 Run/);
+      expect(bootstrap.instructions.join("").length).toBeLessThan(650);
+      expect(bootstrap.philosophy).not.toContain("gent_usage_");
       // 提交与 Run 已解除绑定：除此之外的提交必须先由用户明确指定。
       expect(bootstrap.instructions.some(item => item.includes("提交与 Run 已解除绑定"))).toBe(true);
       expect(bootstrap.instructions.some(item => item.includes("必须先由用户明确指定"))).toBe(true);
@@ -247,6 +235,64 @@ describe("Guidance Registry and handoff MCP", () => {
     }
   });
 
+  it("批量请求跨类别保序去重，缺项或超预算也不退回启动目录，审计只记录实读", async () => {
+    kernel = await startTestKernel();
+    const ui = await connectTestClient(kernel.running.endpoint, TOKEN_UI);
+    try {
+      const batch = async (entryIds: string[], category?: string) => structuredContent<{
+        mode: string;
+        entries: Array<{ id: string; content?: string; contentOmitted?: string }>;
+        missingEntryIds: Array<{ entryId: string; reason: string }>;
+      }>(await kernel!.client.invoke({
+        name: "research_get_guidance", arguments: { entryIds, category, topicId: "batch-topic" },
+      }));
+      const ids = ["gent_wf_code_change", "gent_usage_narrative_report"];
+      for (const category of [undefined, "bootstrap", "workflow", "unknown"]) {
+        const result = await batch([...ids, ids[0]!, "unknown", "unknown"], category);
+        expect(result.mode).toBe("entries");
+        expect(result.entries.map(entry => entry.id)).toEqual(ids);
+        expect(result.entries.every(entry => entry.content)).toBe(true);
+        expect(result.missingEntryIds).toEqual([{ entryId: "unknown", reason: "not_found" }]);
+        expect(result).not.toHaveProperty("philosophy");
+      }
+      expect(await batch(["absent"])).toMatchObject({ mode: "entries", entries: [] });
+      const sixth = "gent_wf_architecture_plan";
+      const capped = await batch([...ids, "gent_work_philosophy", "gent_wf_experiment_study", "gent_wf_research_resume", sixth]);
+      expect(capped.entries.filter(entry => entry.content)).toHaveLength(5);
+      expect(capped.entries[5]).toMatchObject({ id: sixth, contentOmitted: "budget" });
+      expect(capped.missingEntryIds).toEqual([{ entryId: sixth, reason: "over_budget" }]);
+
+      const content = "甲".repeat(48_000);
+      const { entry } = structuredContent<{ entry: { id: string; contentPath: string } }>(await ui.invoke({
+        name: "research_upsert_guidance_entry",
+        arguments: { categoryId: "gcat_general", slug: "budget-test", title: "预算", summary: "完整正文", content },
+      }));
+      const limited = await batch([entry.id, ids[0]!]);
+      expect(limited.entries[0]?.content).toBe(content);
+      expect(limited.entries[1]?.contentOmitted).toBe("budget");
+      expect(limited.entries[1]).not.toHaveProperty("content");
+      expect(limited.missingEntryIds).toEqual([{ entryId: ids[0], reason: "over_budget" }]);
+      const flow = structuredContent<{ events: unknown[]; summary: { bootstrapCalls: number } }>(await ui.invoke({
+        name: "research_get_guidance_flow", arguments: { topicId: "batch-topic" },
+      }));
+      expect(flow.summary.bootstrapCalls).toBe(0);
+      expect(flow.events).toContainEqual(expect.objectContaining({
+        mode: "entries", returnedEntries: [expect.objectContaining({ id: entry.id })],
+      }));
+      const skipped = await batch([ids[0]!, entry.id, ids[1]!]);
+      expect(skipped.entries.map(item => item.contentOmitted)).toEqual([undefined, "budget", undefined]);
+      await fs.unlink(path.join(kernel.tempRoot, "guidance", entry.contentPath));
+      expect(await batch([entry.id, ids[1]!])).toMatchObject({
+        entries: [{ id: ids[1] }], missingEntryIds: [{ entryId: entry.id, reason: "not_found" }],
+      });
+      expect(structuredContent(await kernel.client.invoke({
+        name: "research_get_guidance", arguments: { entryId: ids[0], entryIds: [ids[1]] },
+      }))).toMatchObject({ mode: "entry", entry: { id: ids[0] } });
+    } finally {
+      await ui.close();
+    }
+  });
+
   it("refreshes the complete directory from registry changes without changing philosophy", async () => {
     kernel = await startTestKernel();
     const ui = await connectTestClient(kernel.running.endpoint, TOKEN_UI);
@@ -266,7 +312,7 @@ describe("Guidance Registry and handoff MCP", () => {
         name: "research_get_guidance",
         arguments: {
           category: "bootstrap", taskType: "paper_writing", stage: "draft",
-          artifactType: "docx", entryIds: ["unrelated-entry"],
+          artifactType: "docx", entryIds: [],
         },
       }));
       const before = await readDirectory();
@@ -303,6 +349,11 @@ describe("Guidance Registry and handoff MCP", () => {
       expect(added.categories.every(item => !("entries" in item))).toBe(true);
       expect(added.categories.find(item => item.id === category.id)?.useWhen).toBe(categoryInput.useWhen);
 
+      const expectInactive = async (entryId: string) => {
+        expect(structuredContent(await kernel!.client.invoke({
+          name: "research_get_guidance", arguments: { entryIds: [entryId] },
+        }))).toMatchObject({ mode: "entries", entries: [], missingEntryIds: [{ entryId, reason: "inactive" }] });
+      };
       let entryVersion = entry.version;
       for (const status of ["disabled", "active", "archived"]) {
         const updated = structuredContent<{ entry: { version: number } }>(await ui.invoke({
@@ -313,6 +364,7 @@ describe("Guidance Registry and handoff MCP", () => {
           },
         }));
         entryVersion = updated.entry.version;
+        if (status !== "active") await expectInactive(entry.id);
         const current = await readDirectory();
         expect(current.philosophy).toBe(before.philosophy);
         expect(current.entryIndex.some(item => item.id === entry.id)).toBe(status === "active");
@@ -333,6 +385,7 @@ describe("Guidance Registry and handoff MCP", () => {
           arguments: { ...categoryInput, categoryId: category.id, expectedVersion: categoryVersion, status },
         }));
         categoryVersion = updated.category.version;
+        if (status !== "active") await expectInactive(second.entry.id);
         const current = await readDirectory();
         expect(current.categories.some(item => item.id === category.id)).toBe(status === "active");
         expect(current.entryIndex.some(item => item.id === second.entry.id)).toBe(status === "active");

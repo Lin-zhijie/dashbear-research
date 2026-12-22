@@ -4,7 +4,7 @@ import path from "node:path";
 import type { CallerIdentity, TopicRecord, TopicTrace } from "../domain/types.js";
 import {
   visibleRun,
-  type ArchiveCategory,
+  type AcceptanceHistory,
   type PatchRecord,
   type RunHealth,
   type RunQueue,
@@ -21,7 +21,8 @@ import { RunGovernanceRepository } from "../storage/run-governance-repository.js
 import { RunProgressRepository } from "../storage/run-progress-repository.js";
 import { RunRepository } from "../storage/run-repository.js";
 import { TopicRepository } from "../storage/topic-repository.js";
-import { blocksClose, isAdvisoryReadme, ReadmeService, type ReadmeRequirement } from "./readme-service.js";
+import { inspectParentIndex, blocksClose, isAdvisoryReadme, ReadmeService, type ReadmeRequirement } from "./readme-service.js";
+import { inspectRegistrations, type UncheckedPath } from "./run-reconciliation.js";
 import { requireRun } from "./run-access.js";
 import { requireTopic } from "./research-access.js";
 import { repairAssetIndex, RunIndexService, writeIndex, type IndexAsset } from "./run-index-service.js";
@@ -30,13 +31,13 @@ import {
   AUTO_ARCHIVE_AFTER_HOURS,
   SUSPEND_AFTER_HOURS,
 } from "./governance-thresholds.js";
+import { inspectDirectoryLinks, type ArchiveLinkImpact } from "./archive-link-impact.js";
 import { writeRunMirror } from "./run-files.js";
 import { classifyRunQueue, hasUnlandedPatch, isSuspendableQueue } from "./run-queue.js";
 import {
-  inspectRunDirectory,
+  STANDARD_RUN_ROOTS,
   RunSyncService,
   stampRunDiskFingerprint,
-  type DuplicateRunIdReport,
   type SyncTopicResult,
 } from "./run-sync-service.js";
 
@@ -57,6 +58,7 @@ export interface RunChecklistItem {
 }
 
 interface PageFacts {
+  acceptance: Map<string, AcceptanceHistory>;
   paths: Map<string, Set<string>>;
   activeCallers: number;
   thresholds: Promise<GovernanceThresholds>;
@@ -64,6 +66,7 @@ interface PageFacts {
 }
 
 export interface RunSummary {
+  acceptanceHistory: AcceptanceHistory;
   run: ReturnType<typeof visibleRun>;
   queue: RunQueue;
   health: RunHealth;
@@ -103,6 +106,7 @@ export interface RunSummary {
     releaseReady: boolean;
   };
   readmes: {
+    reportScope: "body" | "full";
     total: number;
     incomplete: number;
     missingAssets: string[];
@@ -176,14 +180,6 @@ async function exists(target: string): Promise<boolean> {
   return fs.stat(target).then(() => true, () => false);
 }
 
-async function directDirectories(directory: string): Promise<string[]> {
-  if (!(await exists(directory))) return [];
-  return (await fs.readdir(directory, { withFileTypes: true }))
-    .filter(entry => entry.isDirectory() && !entry.isSymbolicLink())
-    .map(entry => entry.name)
-    .sort((left, right) => left.localeCompare(right));
-}
-
 function checklist(
   id: string,
   label: string,
@@ -226,11 +222,12 @@ export class RunGovernanceService {
   private readonly runs: RunRepository;
   private readonly progress: RunProgressRepository;
   private readonly governance: RunGovernanceRepository;
-  private readonly readmes = new ReadmeService();
+  private readonly readmes: ReadmeService;
   private readonly indexes = new RunIndexService();
   readonly sync: RunSyncService;
 
   constructor(private readonly database: KernelDatabase) {
+    this.readmes = new ReadmeService(database);
     this.topics = new TopicRepository(database.connection);
     this.runs = new RunRepository(database.connection);
     this.progress = new RunProgressRepository(database.connection);
@@ -255,6 +252,7 @@ export class RunGovernanceService {
       let page = facts.get(topic.id);
       if (!page) {
         page = {
+          acceptance: this.topics.acceptanceHistories(topic.id, rows),
           paths: this.runs.activePatchPaths(topic.id),
           activeCallers: this.topics.countActiveCallers(topic.id,
             new Date(now.getTime() - ACTIVE_CALLER_WINDOW_HOURS * 3_600_000).toISOString()),
@@ -280,7 +278,8 @@ export class RunGovernanceService {
       this.inspectWorkspace(run, topic, patches),
       options.page?.thresholds ?? loadGovernanceThresholds(topic.workspaceRoot),
     ]);
-    const checklist = this.buildChecklist(run, patches, readmes, workspace);
+    const acceptanceHistory = (options.page?.acceptance ?? this.topics.acceptanceHistories(topic.id, [run])).get(run.id)!;
+    const checklist = this.buildChecklist(run, patches, readmes, workspace, acceptanceHistory);
     // 队列只由 patch 状态与归档状态得出；AI 不声明任何队列状态。
     const queue = classifyRunQueue(run, patches);
     const { driftedPatchIds, checked } = options.drift === true
@@ -293,6 +292,7 @@ export class RunGovernanceService {
     const signals = await this.signals(run, topic, patches, workspace, now, options.baseDrift === true, options.page);
     return {
       run: visibleRun(run),
+      acceptanceHistory,
       queue,
       health,
       attentionReasons,
@@ -321,6 +321,7 @@ export class RunGovernanceService {
       },
       workspace,
       readmes: {
+        reportScope: options.page && !options.readmes ? "body" : "full",
         total: readmes.length,
         incomplete: readmes.filter(requirement => requirement.status !== "complete").length,
         missingAssets: readmes.flatMap(requirement => requirement.missingAssets.map(asset => `${requirement.scope}:${asset}`)),
@@ -337,6 +338,7 @@ export class RunGovernanceService {
   async reconcile(caller: CallerIdentity, command: ReconcileRunsCommand, trace: TopicTrace) {
     const topic = requireTopic(this.topics, command.topicId);
     const applied: string[] = [];
+    let linkImpact: ArchiveLinkImpact | undefined;
     let syncSummary: SyncTopicResult | undefined;
     if (!command.dryRun && command.syncFromDisk === true) {
       syncSummary = await this.sync.syncTopic(topic, {
@@ -347,26 +349,41 @@ export class RunGovernanceService {
       if (syncSummary.migrated > 0) applied.push(`sync:migrated=${syncSummary.migrated}`);
       if (syncSummary.updated > 0) applied.push(`sync:updated=${syncSummary.updated}`);
     }
-    const runs = this.runs.listByTopic(topic.id);
-    const { unregistered, importable } = await this.scanUnregistered(topic, runs);
-    const worktrees = await this.scanWorktrees(topic, runs);
-    const { indexIssues, readmeIssues } = await this.scanReadmeIssues(topic, runs);
+    // 显式对账仍需看见占位，避免把未完成的本机目录当作未登记资产。
+    const runs = this.runs.listByTopic(topic.id, "registered");
+    const pendingCreations = this.runs.pendingCreations(topic.id).map(({ runId, relativeDirectory }) =>
+      ({ runId, relativeDirectory, reason: "尚无完成确认，可能仍在写入或已经中断，不自动重放或补建" }));
+    const { otherDirectories, inspected, findings } = await inspectRegistrations(topic, runs);
+    const { missingDirectories, duplicateRunIds, inaccessible, identityConflicts, metadataIssues, nameIssues } = findings;
+    // 无 Git 或 Git 不可读时仍可核对登记。预演不把未检查的目录列为可隔离。
+    const paths = await this.worktreePaths(topic.workspaceRoot).catch(error => {
+      if (!command.dryRun) throw error;
+      inaccessible.push({ path: ".git", reason: String(error) });
+      return undefined;
+    });
+    const { unregistered, importable } = this.scanUnregistered(topic, otherDirectories, paths);
+    const worktrees = await this.scanWorktrees(topic, runs, paths ?? [], command.dryRun ? inaccessible : undefined);
+    const { indexIssues, readmeIssues } = await this.scanReadmeIssues(topic, runs, inaccessible, inspected);
     const tombstones = this.governance.listTombstones(topic.id);
-    const missingDirectories = runs
-      .filter(run => run.directoryMissing === true)
-      .map(run => ({
-        runId: run.id,
-        title: run.title,
-        status: run.status,
-        relativeDirectory: run.relativeDirectory,
-      }));
-    const duplicateRunIds: DuplicateRunIdReport[] = this.sync.duplicateRunIds(topic.id);
     if (!command.dryRun) {
       if (command.quarantineUnregistered) {
         // 严禁隔离带合法 run.json 的目录（importable）：只隔离真正无合法 run.json 且无 worktree 的目录。
+        const siblings = runs.filter(run => run.status === "active" && !run.directoryMissing)
+          .map(run => run.directoryPath);
         for (const item of unregistered.filter(entry => entry.worktreeFree)) {
-          const target = await this.quarantineDirectory(topic, item.path);
-          applied.push(`quarantine:${item.relativeDirectory}->${target}`);
+          const { target, impact } = await this.quarantineDirectory(topic, item.path, siblings);
+          const action = `quarantine:${item.relativeDirectory}->${target}`;
+          if (!impact) {
+            applied.push(action);
+            continue;
+          }
+          // 保留 applied 的字符串契约，按目录给出计数。完整清单同时进入响应和审计。
+          const { incoming, outgoing, unchecked = [] } = impact;
+          applied.push(`${action} linkImpact:incoming=${incoming.length},outgoing=${outgoing.length},unchecked=${unchecked.length}`);
+          linkImpact ??= { incoming: [], outgoing: [] };
+          for (const change of incoming) linkImpact.incoming.push(change);
+          for (const change of outgoing) linkImpact.outgoing.push(change);
+          if (unchecked.length) linkImpact.unchecked = [...new Set([...(linkImpact.unchecked ?? []), ...unchecked])];
         }
       }
       if (command.repairIndexes) {
@@ -375,7 +392,7 @@ export class RunGovernanceService {
         for (const run of runs) {
           if (run.directoryMissing === true) continue;
           for (const requirement of await this.readmes.inspectRun(topic, run)) {
-            if (await repairAssetIndex(requirement.path)) {
+            if (requirement.scope !== "run" && await repairAssetIndex(requirement.path)) {
               applied.push(`readme-index:${path.relative(topic.workspaceRoot, requirement.path).replaceAll("\\", "/")}`);
             }
           }
@@ -389,7 +406,7 @@ export class RunGovernanceService {
         action: "RUN_RECONCILE_APPLIED",
         topicId: topic.id,
         inputDigest: sha256(JSON.stringify(command)),
-        details: { applied },
+        details: { applied, ...(linkImpact ? { linkImpact } : {}) },
         createdAt: new Date().toISOString(),
       });
     }
@@ -408,10 +425,15 @@ export class RunGovernanceService {
       dryRun: command.dryRun,
       counts: {
         registeredRuns: runs.length,
+        pendingCreations: pendingCreations.length,
         unregisteredDirectories: unregistered.length,
         importableDirectories: importable.length,
         missingDirectories: missingDirectories.length,
         duplicateRunIds: duplicateRunIds.length,
+        inaccessible: inaccessible.length,
+        identityConflicts: identityConflicts.length,
+        metadataIssues: metadataIssues.length,
+        nameIssues: nameIssues.length,
         worktrees: worktrees.length,
         indexIssues: indexIssues.length,
         readmeIssues: readmeIssues.length,
@@ -419,14 +441,23 @@ export class RunGovernanceService {
       },
       unregistered,
       importable,
-      missingDirectories,
-      duplicateRunIds,
+      ...findings,
+      pendingCreations,
+      ...(command.dryRun ? { preview: {
+        missingDirectories: "核实挂载和备份，不补建、不改登记。",
+        inaccessible: "恢复访问后再次核对，不能据此判定丢失。",
+        identityConflicts: "逐条比对 ID、交付键与路径，保留所有记录，不关联或合并。",
+        indexIssues: "核实目录后可另行显式重建索引，重建不恢复目录或内容。",
+        requested: { syncFromDisk: command.syncFromDisk, repairIndexes: command.repairIndexes,
+          quarantine: command.quarantineUnregistered ? unregistered.filter(item => item.worktreeFree).map(item => item.relativeDirectory) : [] },
+      } } : {}),
       ...(syncSummary === undefined ? {} : { syncSummary }),
       worktrees,
       indexIssues,
       readmeIssues,
       tombstones,
       applied,
+      ...(linkImpact ? { linkImpact } : {}),
     };
   }
 
@@ -585,11 +616,10 @@ export class RunGovernanceService {
     patches: readonly PatchRecord[],
     readmes: readonly ReadmeRequirement[],
     workspace: RunSummary["workspace"],
+    acceptance: AcceptanceHistory,
   ): RunChecklistItem[] {
     const items: RunChecklistItem[] = [];
-    items.push(run.acceptance.length > 0
-      ? checklist("acceptance", "验收标准", "pass", `已登记 ${run.acceptance.length} 条验收标准`)
-      : checklist("acceptance", "验收标准", run.legacy ? "warning" : "fail", run.legacy ? "历史 Run 未登记验收标准" : "新 Run 必须登记验收标准"));
+    items.push(checklist("acceptance", "验收登记", acceptance.state === "missing" ? "warning" : "pass", acceptance.detail));
 
     // Run 自身不完整仍记为 fail（体检事实，不再拒绝收口与归档）；父级索引不完整只作说明，
     // 不把无关 Run 染黄，也不阻塞收口与归档。
@@ -603,7 +633,7 @@ export class RunGovernanceService {
         ? `${blocking.length} 个 Run 自身 README/索引不完整`
         : advisory.length > 0
           ? `${advisory.length} 个父级 README/索引不完整（不阻塞收口与归档）`
-          : "全部 README 和一级资产索引完整",
+          : "已检查的报告与索引未发现缺口",
     ));
     // 未落地是队列事实而不是收口条件：如实记录数量，归档时写入 manifest。
     const unlanded = patches.filter(patch => patch.status !== "applied");
@@ -655,8 +685,10 @@ export class RunGovernanceService {
     if (run.status !== "archived") {
       if (run.suspendedAt !== undefined) reasons.push("AUTO_SUSPENDED");
       // 未落地满挂起阈值只挂起、不归档；活跃池满自动归档阈值由内核归档。
-      else if (age >= thresholds.suspendAfterHours && isSuspendableQueue(queue)) reasons.push("SUSPEND_DUE");
-      else if (age >= thresholds.autoArchiveAfterHours && queue === "active") reasons.push("AUTO_ARCHIVE_DUE");
+      else if (!run.keepOpen) {
+        if (age >= thresholds.suspendAfterHours && isSuspendableQueue(queue)) reasons.push("SUSPEND_DUE");
+        else if (age >= thresholds.autoArchiveAfterHours && queue === "active") reasons.push("AUTO_ARCHIVE_DUE");
+      }
       if (hasUnlandedPatch(patches)) reasons.push("UNLANDED_PATCHES");
       if (driftedPatchIds.length > 0) reasons.push("PATCH_POSTIMAGE_DRIFT");
     }
@@ -829,8 +861,8 @@ export class RunGovernanceService {
       .map(line => line.slice("worktree ".length).trim());
   }
 
-  private async scanUnregistered(topic: TopicRecord, runs: readonly RunRecord[]) {
-    const registered = new Set(runs.map(run => path.resolve(run.directoryPath).toLowerCase()));
+  private scanUnregistered(topic: TopicRecord,
+    others: Awaited<ReturnType<typeof inspectRegistrations>>["otherDirectories"], paths: string[] | undefined) {
     const tombstoned = new Set(this.governance.listTombstones(topic.id).map(item => item.runId));
     const unregistered: Array<{ relativeDirectory: string; path: string; worktreeFree: boolean; reason: string }> = [];
     const importable: Array<{
@@ -842,67 +874,56 @@ export class RunGovernanceService {
       tombstoned: boolean;
       reason: string;
     }> = [];
-    const roots: Array<{ dir: string; archived: boolean; archiveCategory?: ArchiveCategory }> = [
-      { dir: path.join(topic.workspaceRoot, "runs", "change"), archived: false },
-      { dir: path.join(topic.workspaceRoot, "runs", "explore"), archived: false },
-      { dir: path.join(topic.workspaceRoot, "runs", "daily"), archived: false },
-      { dir: path.join(topic.workspaceRoot, "runs", "archive", "adopted"), archived: true, archiveCategory: "adopted" },
-      { dir: path.join(topic.workspaceRoot, "runs", "archive", "lessons"), archived: true, archiveCategory: "lessons" },
-      { dir: path.join(topic.workspaceRoot, "runs", "archive", "daily"), archived: true, archiveCategory: "daily" },
-    ];
-    const worktrees = new Set((await this.worktreePaths(topic.workspaceRoot)).map(worktree => path.resolve(worktree).toLowerCase()));
-    for (const root of roots) {
-      for (const name of await directDirectories(root.dir)) {
-        const directory = path.join(root.dir, name);
-        if (registered.has(path.resolve(directory).toLowerCase())) continue;
-        const relativeDirectory = path.relative(topic.workspaceRoot, directory).replaceAll("\\", "/");
-        const inspection = await inspectRunDirectory(directory, {
-          archived: root.archived,
-          ...(root.archiveCategory === undefined ? {} : { archiveCategory: root.archiveCategory }),
-        });
-        if (inspection.kind === "valid") {
-          const isTombstoned = tombstoned.has(inspection.run.id);
-          importable.push({
-            runId: inspection.run.id,
-            title: inspection.run.title,
-            status: inspection.run.status,
-            relativeDirectory,
-            path: directory,
-            tombstoned: isTombstoned,
-            reason: isTombstoned
-              ? "包含合法 run.json，但本机存在删除登记记录（tombstone）；可通过带 includeTombstoned 的对账重新导入"
-              : "包含内核签发的合法 run.json，可直接同步导入本机数据库（不会被隔离）",
-          });
-          continue;
-        }
-        const nestedWorktree = [...worktrees].some(worktree => worktree.startsWith(path.resolve(directory).toLowerCase() + path.sep));
-        const reason = nestedWorktree
-          ? "目录包含仍登记的 Git worktree，不能直接隔离"
-          : inspection.kind === "invalid-run-json"
-            ? inspection.reason
-            : "目录缺少 run.json，未登记为正式 Run";
-        unregistered.push({
+    const worktrees = new Set((paths ?? []).map(worktree => path.resolve(worktree).toLowerCase()));
+    for (const { directory, relativeDirectory, inspection } of others) {
+      if (inspection.kind === "valid") {
+        const isTombstoned = tombstoned.has(inspection.run.id);
+        importable.push({
+          runId: inspection.run.id,
+          title: inspection.run.title,
+          status: inspection.run.status,
           relativeDirectory,
           path: directory,
-          worktreeFree: !nestedWorktree,
-          reason,
+          tombstoned: isTombstoned,
+          reason: isTombstoned
+            ? "包含合法 run.json，但本机存在删除登记记录（tombstone）；可通过带 includeTombstoned 的对账重新导入"
+            : "包含内核签发的合法 run.json，可直接同步导入本机数据库（不会被隔离）",
         });
+        continue;
       }
+      const nestedWorktree = [...worktrees].some(worktree => worktree.startsWith(path.resolve(directory).toLowerCase() + path.sep));
+      const reason = !paths ? "Git worktree 未能核对" : nestedWorktree
+        ? "目录包含仍登记的 Git worktree，不能直接隔离"
+        : inspection.kind === "invalid-run-json"
+          ? inspection.reason
+          : "目录缺少 run.json，未登记为正式 Run";
+      unregistered.push({
+        relativeDirectory,
+        path: directory,
+        worktreeFree: !!paths && !nestedWorktree,
+        reason,
+      });
     }
     return { unregistered, importable };
   }
 
-  private async scanWorktrees(topic: TopicRecord, runs: readonly RunRecord[]) {
+  private async scanWorktrees(topic: TopicRecord, runs: readonly RunRecord[], paths: string[], inaccessible?: UncheckedPath[]) {
     const byPath = new Map(runs.filter(run => run.candidatePath !== undefined)
       .map(run => [path.resolve(run.candidatePath!).toLowerCase(), run]));
     const result = [];
-    for (const worktree of await this.worktreePaths(topic.workspaceRoot)) {
+    for (const worktree of paths) {
       const resolved = path.resolve(worktree);
       if (resolved.toLowerCase() === path.resolve(topic.workspaceRoot).toLowerCase()) continue;
       const run = byPath.get(resolved.toLowerCase());
       let dirtyPaths: string[] = [];
       if (await exists(resolved)) {
-        const status = await git(resolved, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+        const status = await git(resolved, ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all"])
+          .catch(error => {
+            if (!inaccessible) throw error;
+            inaccessible.push({ path: path.relative(topic.workspaceRoot, resolved), reason: String(error) });
+            return undefined;
+          });
+        if (!status) continue;
         dirtyPaths = [...new Set(parseStatusEntries(status.stdout).map(entry => entry.path))];
       }
       result.push({
@@ -917,44 +938,48 @@ export class RunGovernanceService {
     return result;
   }
 
-  private async scanReadmeIssues(topic: TopicRecord, runs: readonly RunRecord[]) {
-    const indexIssues: Array<{ runId: string; title: string; scope: string; path: string; status: string; missingAssets: string[]; danglingAssets: string[] }> = [];
-    const readmeIssues: Array<{ runId: string; title: string; scope: string; path: string; status: string }> = [];
+  private async scanReadmeIssues(topic: TopicRecord, runs: readonly RunRecord[], inaccessible: UncheckedPath[], inspected: Set<string>) {
+    const indexIssues = [];
+    const readmeIssues = [];
     for (const run of runs) {
-      for (const requirement of await this.readmes.inspectRun(topic, run)) {
+      if (!inspected.has(run.id)) continue;
+      const report = await this.readmes.inspectReport(topic, run);
+      if (report.readFailure) {
+        inaccessible.push({ path: path.relative(topic.workspaceRoot, report.readFailure.path).replaceAll("\\", "/"),
+          runId: run.id, reason: report.readFailure.reason });
+        continue;
+      }
+      if (report.status !== "complete") readmeIssues.push({ runId: run.id, title: run.title,
+        scope: report.scope, path: run.relativeDirectory + "/README.md", status: report.status });
+    }
+    // 父索引是共享资产，按路径各查一次，空分类与归档父级也不能漏查。
+    for (const parent of ["runs", "runs/archive", ...STANDARD_RUN_ROOTS.map(root => root.segments.join("/")), ".dashbear"]) {
+      const directory = path.join(topic.workspaceRoot, parent);
+      const run = runs.find(item => item.relativeDirectory.startsWith(parent + "/"));
+      const scope = parent === ".dashbear" ? "project-config" : parent === "runs" ? "workspace" : "run-type";
+      const relativePath = parent + "/README.md";
+      try {
+        if (!run && !(await fs.stat(directory).catch(error => {
+          if (error.code !== "ENOENT") throw error;
+          return undefined;
+        }))) continue;
+        const requirement = await inspectParentIndex(directory, scope);
         if (requirement.status === "complete") continue;
-        const relativePath = path.relative(topic.workspaceRoot, requirement.path).replaceAll("\\", "/");
-        const markdown = await fs.readFile(requirement.path, "utf8").catch(() => "");
-        const hasAssetSection = markdown.split("\n").some(line => line.trim() === "## 一级资产");
-        const emptyIndexMissing = requirement.assets.length === 0
-          && hasAssetSection
-          && !/当前无一级资产/.test(markdown);
-        const assetDrift = requirement.missingAssets.length > 0
-          || requirement.danglingAssets.length > 0
-          || !hasAssetSection
-          || emptyIndexMissing;
-        if (assetDrift) indexIssues.push({
-          runId: run.id,
-          title: run.title,
-          scope: requirement.scope,
-          path: relativePath,
-          status: requirement.status,
-          missingAssets: requirement.missingAssets,
-          danglingAssets: requirement.danglingAssets,
-        });
-        else readmeIssues.push({
-          runId: run.id,
-          title: run.title,
-          scope: requirement.scope,
-          path: relativePath,
-          status: requirement.status,
-        });
+        const { status, missingAssets, danglingAssets } = requirement;
+        const facts = { runId: run?.id, title: run?.title, scope, path: relativePath, status };
+        const markdown = status === "missing" ? "" : await fs.readFile(requirement.path, "utf8");
+        if (missingAssets.length || danglingAssets.length || !/^## 一级资产\s*$/m.test(markdown)
+            || (!requirement.assets.length && !markdown.includes("当前无一级资产"))) {
+          indexIssues.push({ ...facts, missingAssets, danglingAssets });
+        } else readmeIssues.push(facts);
+      } catch (error) {
+        inaccessible.push({ path: relativePath, reason: String(error) });
       }
     }
     return { indexIssues, readmeIssues };
   }
 
-  private async quarantineDirectory(topic: TopicRecord, source: string): Promise<string> {
+  private async quarantineDirectory(topic: TopicRecord, source: string, siblings: readonly string[]) {
     const root = path.join(topic.workspaceRoot, "runs", "unregistered");
     await fs.mkdir(root, { recursive: true });
     let name = path.basename(source);
@@ -964,8 +989,14 @@ export class RunGovernanceService {
       target = path.join(root, name);
     }
     assertInside(topic.workspaceRoot, target);
+    // 先确定同名避让后的真实目标。扫描失败只登记未核查范围，隔离本身的失败仍向上传递。
+    const impact = await inspectDirectoryLinks(topic.workspaceRoot, source, target, undefined, siblings)
+      .catch((): ArchiveLinkImpact => ({
+        incoming: [], outgoing: [],
+        unchecked: [path.relative(topic.workspaceRoot, source).replaceAll("\\", "/")],
+      }));
     await fs.rename(source, target);
-    return path.relative(topic.workspaceRoot, target).replaceAll("\\", "/");
+    return { target: path.relative(topic.workspaceRoot, target).replaceAll("\\", "/"), impact };
   }
 
   private async writeReleaseReadme(directory: string): Promise<void> {

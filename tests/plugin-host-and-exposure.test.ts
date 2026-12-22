@@ -119,12 +119,12 @@ describe("PluginHost 动态启停与对称式独立四层暴露", () => {
     );
 
     const agentsContent = await fs.readFile(path.join(kernel.workspaceA, "AGENTS.md"), "utf8");
-    expect(agentsContent).toContain("合计 15 个工具");
+    expect(agentsContent).toContain("MCP 工具清单");
     expect(agentsContent).not.toContain("已挂载能力插件");
     expect(agentsContent).not.toContain("fake_probe");
   });
 
-  it("配置路径下的假插件启用时暴露 16 个工具且 AGENTS.md 渲染紧凑独立插件指引", async () => {
+  it("配置路径下的假插件启用时向外部暴露 16 个工具，共享文件不展开专业指引", async () => {
     pluginRoot = await writeFakePlugin();
     kernel = await startTestKernel({ pluginPaths: [pluginRoot] });
 
@@ -150,13 +150,11 @@ describe("PluginHost 动态启停与对称式独立四层暴露", () => {
     );
 
     const agentsContent = await fs.readFile(path.join(kernel.workspaceA, "AGENTS.md"), "utf8");
-    expect(agentsContent).toContain("合计 16 个工具");
-    expect(agentsContent).toContain("主干启动入口（强制）");
+    expect(agentsContent).toContain("外部客户端");
+    expect(agentsContent).toContain("工作台已分配身份");
     expect(agentsContent).toContain("必须先调用一次");
-    expect(agentsContent).toContain("测试插件（Fake）");
-    expect(agentsContent).toContain("强制触发场景");
-    expect(agentsContent).toContain("假插件触发场景");
-    expect(agentsContent).toContain("独立启动入口（强制）");
-    expect(agentsContent).toContain('fake_get_guidance(category="bootstrap")');
+    expect(agentsContent).not.toContain("测试插件（Fake）");
+    expect(agentsContent).not.toContain("假插件触发场景");
+    expect(agentsContent).not.toContain("fake_get_guidance");
   });
 });

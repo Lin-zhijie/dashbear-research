@@ -174,12 +174,7 @@ describe("第四层改动引导与 Playbook 推荐", () => {
       expect(summaryOut.reportingGuidance.nextRead).toEqual([
         {
           tool: "research_get_guidance",
-          arguments: { entryId: "gent_wf_experiment_study" },
-          reason: expect.any(String),
-        },
-        {
-          tool: "research_get_guidance",
-          arguments: { entryId: "gent_usage_narrative_report" },
+          arguments: { entryIds: ["gent_wf_experiment_study", "gent_usage_narrative_report"] },
           reason: expect.any(String),
         },
       ]);
@@ -208,10 +203,8 @@ describe("第四层改动引导与 Playbook 推荐", () => {
         "gent_wf_research_resume",
         "gent_usage_narrative_report",
       ]);
-      expect(resumedOut.reportingGuidance.nextRead?.map(item => item.arguments.entryId)).toEqual([
-        "gent_wf_experiment_study",
-        "gent_wf_research_resume",
-        "gent_usage_narrative_report",
+      expect(resumedOut.reportingGuidance.nextRead?.map(item => item.arguments)).toEqual([
+        { entryIds: ["gent_wf_experiment_study", "gent_wf_research_resume", "gent_usage_narrative_report"] },
       ]);
     } finally {
       await mcp.close();
@@ -233,6 +226,11 @@ describe("第四层改动引导与 Playbook 推荐", () => {
     expect(resolveRecommendedGuidanceIds({ runType: "explore", action: "resume" }))
       .toEqual(["gent_wf_research_resume", "gent_usage_narrative_report"]);
 
+    expect(resolveRecommendedGuidanceIds({ runType: "explore", action: "resume", readmeStatus: "complete" }))
+      .toEqual(["gent_wf_research_resume"]);
+
+    expect(buildGuidanceNextRead(["a", "b", " a", "c", "d", "e", "f"]).map(call => call.arguments))
+      .toEqual([{ entryIds: ["a", "b", "c", "d", "e"] }, { entryId: "f" }]);
     const customHints: CustomL4Hint[] = [
       { id: "l4_1", title: "实验对照组必查", hint: "每次实验必须记录随机种子与对照组配置" },
     ];
@@ -240,9 +238,9 @@ describe("第四层改动引导与 Playbook 推荐", () => {
       ["gent_wf_experiment_study", "gent_usage_narrative_report", "gent_custom_seed"],
       [{ ...customHints[0]!, recommendedEntryIds: ["gent_custom_seed"] }],
     );
-    expect(nextRead[2]).toEqual({
+    expect(nextRead[0]).toEqual({
       tool: "research_get_guidance",
-      arguments: { entryId: "gent_custom_seed" },
+      arguments: { entryIds: ["gent_wf_experiment_study", "gent_usage_narrative_report", "gent_custom_seed"] },
       reason: expect.stringContaining("实验对照组必查"),
     });
 
@@ -360,7 +358,7 @@ describe("第四层改动引导与 Playbook 推荐", () => {
       expect(created.reportingGuidance.nextRead).toEqual(expect.arrayContaining([
         {
           tool: "research_get_guidance",
-          arguments: { entryId: "gent_user_metrics" },
+          arguments: { entryIds: created.reportingGuidance.recommendedGuidanceIds },
           reason: expect.stringContaining("先定评估指标"),
         },
       ]));
@@ -386,7 +384,7 @@ describe("第四层改动引导与 Playbook 推荐", () => {
       expect(resumed.reportingGuidance?.nextRead).toEqual(expect.arrayContaining([
         {
           tool: "research_get_guidance",
-          arguments: { entryId: "gent_user_resume_checklist" },
+          arguments: { entryIds: resumed.reportingGuidance?.recommendedGuidanceIds },
           reason: expect.stringContaining("恢复先看改动"),
         },
       ]));
@@ -449,5 +447,64 @@ describe("第四层改动引导与 Playbook 推荐", () => {
     await handlers.get("research_resume_run")!({ runId, claim: true });
     expect(onCallerTopic).toHaveBeenCalledTimes(4);
     expect(onCallerTopic.mock.calls.every(([c, t]) => c === "agent-trace-test" && t === topic.id)).toBe(true);
+  });
+
+  it("Run 根目录散文件或轮次过多时，get_run 与 resume_run 返回 L4 splitReminder 且 summary 模式完整透传", async () => {
+    kernel = await startTestKernel();
+    const topicRes = structuredContent<{ topic: { id: string } }>(await kernel.client.invoke({
+      name: "research_create_topic",
+      arguments: {
+        title: "膨胀提醒课题",
+        goal: "验证 L4 splitReminder 与 researchReminder",
+        workspaceRoot: kernel.workspaceA,
+        preferences: {},
+        idempotencyKey: "split-reminder-topic-0001",
+      },
+    }));
+    const topic = topicRes.topic;
+    const created = structuredContent<{
+      run: { id: string; directoryPath: string };
+      workflowGuidance?: { researchReminder?: string; splitReminder?: string };
+    }>(await kernel.client.invoke({
+      name: "research_create_run",
+      arguments: {
+        topicId: topic.id,
+        runType: "explore",
+        title: "膨胀提醒测试 Run",
+        goal: "验证干净 Run 不触发 splitReminder，散文件超阈值时触发",
+        workflow: "research-ideation",
+        idempotencyKey: "split-reminder-0001",
+      },
+    }));
+    expect(created.workflowGuidance?.researchReminder).toContain("最强基线");
+    expect(created.workflowGuidance?.splitReminder).toBeUndefined();
+
+    // 干净 Run：get_run 与 resume_run 均不触发 splitReminder。
+    const cleanGet = structuredContent<{ splitReminder?: string }>(await kernel.client.invoke({
+      name: "research_get_run",
+      arguments: { runId: created.run.id },
+    }));
+    expect(cleanGet.splitReminder).toBeUndefined();
+
+    // 往 Run 根目录写入 22 个非标准散文件，模拟把过程文件直接平铺在根目录的膨胀场景。
+    for (let i = 0; i < 22; i++) {
+      await fs.writeFile(path.join(created.run.directoryPath, `loose-${i}.csv`), "a,b\n1,2\n", "utf8");
+    }
+
+    const bloatedGet = structuredContent<{ splitReminder?: string }>(await kernel.client.invoke({
+      name: "research_get_run",
+      arguments: { runId: created.run.id },
+    }));
+    expect(bloatedGet.splitReminder).toContain("rootLooseEntries=22");
+    expect(bloatedGet.splitReminder).toContain("dashbear run archive");
+
+    const bloatedResume = structuredContent<{
+      workflowGuidance?: { researchReminder?: string; splitReminder?: string };
+    }>(await kernel.client.invoke({
+      name: "research_resume_run",
+      arguments: { runId: created.run.id, note: "检查膨胀提醒透传" },
+    }));
+    expect(bloatedResume.workflowGuidance?.researchReminder).toContain("最强基线");
+    expect(bloatedResume.workflowGuidance?.splitReminder).toContain("rootLooseEntries=22");
   });
 });

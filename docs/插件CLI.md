@@ -1,8 +1,10 @@
 # 插件 CLI 目录 v1
 
-一个插件拥有一个命令行入口 `dashbear-<插件 id>`。源码放在插件自己的 `src/cli/`，编译到 `dist/cli/`。安装器由插件维护，安装到用户 `~/.local/bin`，Windows 文件加 `.exe`。独立工作台的 `standalone.cliEntry` 继续用于启动小核。
+一个插件拥有一个命令行入口 `dashbear-<插件 id>`。源码放在插件自己的 `src/cli/`，编译到 `dist/cli/`。插件维护自己的安装器，在用户 `~/.local/bin` 中提供命令。Windows 原生程序使用 `.exe`，依赖 Node.js 的预编译发行包也可以提供 `.cmd` 启动器。独立工作台的 `standalone.cliEntry` 继续用于启动小核。
 
 ## 安装与独立启动
+
+通过主程序[选装发行包](手动安装.md#选装文献台)时，主程序先核对发行清单和包摘要，再检查运行产物。插件挂载成功后才安装用户命令。遇到同名程序或用户修改过的启动器时保留原文件，并提示如何直接运行包内命令。
 
 插件根目录的 `install.cmd` 和 `npm run setup` 都调用本包的 `node scripts/setup.mjs`。脚本以插件根目录为工作目录，负责本插件的依赖、构建、CLI 打包安装和独立启动快捷方式。成功返回 0，失败返回非零并打印原因。脚本应支持重复运行，保留已有配置和用户改过的文件。Windows 可通过 `start.cmd` 启动，跨平台用 `npm run desktop`。独立入口不依赖主干。
 
@@ -10,9 +12,30 @@
 
 主平台调用安装脚本时，通过子进程的 `DASHBEAR_HOST_PACKAGES` 提供本次构建的公共包目录。使用共享组件的插件在构建阶段解析这里的包，检查名称、兼容版本与实际打包来源。不要将本机绝对路径保存到依赖清单、锁文件或运行配置。独立安装没有这个变量，使用插件随附的版本化发行包。构建后两种模式均不从主平台目录加载源码。公共包有变更时同步更新独立发行包和锁文件，并在隔离目录分别构建两次。
 
+### 随插件交付专家
+
+插件可在 `dashbear-plugin.json` 顶层提供下列可选声明。路径均相对于本插件根目录。发行包应包含对应的头像和默认指令文件。
+
+```json
+{
+  "expert": {
+    "name": "领域专家",
+    "description": "用一句话说明适合委派的任务与交付物。",
+    "icon": "expert.png",
+    "instructions": "expert.md"
+  }
+}
+```
+
+角色沿用插件 ID，`core` 和 `general` 留给内置身份。建议透明 PNG 不超过 256 KiB，最大 1024 × 1024。默认指令为 UTF-8 文本。入口实例通过 SDK 的 `registerExpertTools` 和 `getExpertGuidanceSnapshot` 提供同一版本的工具和预览。按角色保存或恢复指导时，宿主向支持专家的插件传递 `expert: true`。旧的全局覆写保留给原入口。
+
+工作台给 `ExpertWorkspaceScope` 传入私有会话目录 `workspaceRoot`、课题目录 `topicRoot` 和真实常驻目录 `residentRoot`。专家直接使用常驻资料。独立运行和普通外部接入保留原入口。
+
+命令行可读取 `DASHBEAR_EXPERT_PLUGIN`、`DASHBEAR_EXPERT_ROOT`、`DASHBEAR_EXPERT_TOPIC_ROOT` 和 `DASHBEAR_EXPERT_RESIDENT_ROOT`。`DASHBEAR_EXPERT_RUN_ROOTS` 是本次连接可用的关联任务目录 JSON 数组。关联提供工作位置提示，CLI 的权限由客户端管理。
+
 ### 重启与文件预览
 
-「插件管理 → 重启内核和插件」和「内核服务 → 重启」使用同一个控制入口。嵌入版跟随内核暂停和重载，后台页面在返回后恢复。独立版由用户单独启动和管理。更新源代码后先构建，重启只加载已有产物。桌面主进程自身更新后仍需从托盘退出并重新启动管理台。
+「插件管理 → 重启内核和插件」和「内核服务 → 重启」使用同一个控制入口。嵌入版跟随内核暂停和重载，后台页面在返回后恢复。独立版由用户单独启动和管理。更新源代码后先构建。桌面端也有更新时，从托盘选择「重启 DashBear」可同时重启管理台与内核。
 
 文档使用工作区相对位置。插件可通过 `resolveWorkspaceImageUrl` 获取图片地址，通过 `host.openFile` 将其他文件交给当前课题的文件台。普通读写仍限制在插件目录。发送 `state-snapshot` 可以在同一管理台会话中恢复插件视图和草稿。
 

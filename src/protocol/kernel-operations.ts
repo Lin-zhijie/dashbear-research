@@ -34,6 +34,7 @@ export interface KernelOperations {
   patchService: PatchService;
   archiveService: ArchiveService;
   pluginHost?: PluginHost;
+  l1?: import("../application/agent-attachment-sync.js").L1Service;
   traceSink: TraceSink;
   onTopicCreated?: (topic: TopicRecord) => void | Promise<void>;
 }

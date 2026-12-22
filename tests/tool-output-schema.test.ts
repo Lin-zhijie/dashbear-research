@@ -82,6 +82,7 @@ describe("工具输出 schema 与实际返回一致", () => {
       deletedEphemeral: [{ path: "tmp/link", type: "symlink", size: 0, target: "C:/target" }],
       operationId: "op",
       checklist: {},
+      acceptanceHistory: { state: "missing", original: null, additions: [], detail: "未登记验收条件" },
       warnings: ["警告"],
       readmePending: [{}],
       alreadyArchived: false,

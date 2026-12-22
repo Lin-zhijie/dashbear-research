@@ -19,7 +19,7 @@ import {
 import { KernelDatabase } from "../storage/database.js";
 import { RunRepository } from "../storage/run-repository.js";
 import { TopicRepository } from "../storage/topic-repository.js";
-import { requireActiveRun, requireRun } from "./run-access.js";
+import { requireActiveRun, requireRun, type RunWithTopic } from "./run-access.js";
 import { ensureRunDirectory, removeRunTemporaryDirectoryIfEmpty, writeRunMirror } from "./run-files.js";
 import { stampRunDiskFingerprint } from "./run-sync-service.js";
 
@@ -103,8 +103,10 @@ export class WorkspaceService {
     caller: CallerIdentity,
     command: PrepareWorkspaceCommand,
     trace: TopicTrace,
+    // 仅创建者可传入自己刚预留的记录，外部命令始终查已发布集合。
+    reservation?: RunWithTopic,
   ): Promise<WorkspaceView> {
-    const { run, topic } = requireActiveRun(
+    const { run, topic } = reservation ?? requireActiveRun(
       this.runs,
       this.topics,
       command.runId,

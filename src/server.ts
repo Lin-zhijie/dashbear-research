@@ -9,7 +9,7 @@ import { setGovernanceDefaults } from "./application/governance-config.js";
 import { ArchiveService } from "./application/archive-service.js";
 import { AutoArchiveService } from "./application/auto-archive-service.js";
 import { registerBundledTopic } from "./application/bundled-topic.js";
-import { syncTopicAgentsBlocks } from "./application/agent-attachment-sync.js";
+import { L1Service } from "./application/agent-attachment-sync.js";
 import { ensureTopicAuthFile } from "./application/topic-auth-service.js";
 import { PatchService } from "./application/patch-service.js";
 import { createPluginPathsHotplug } from "./application/plugin-hotplug.js";
@@ -23,7 +23,7 @@ import { TopicHandoffService } from "./application/topic-handoff-service.js";
 import { TopicService } from "./application/topic-service.js";
 import { WorkspaceService } from "./application/workspace-service.js";
 import { loadKernelConfig, resolveKernelConfigPath } from "./config.js";
-import type { TopicRecord } from "./domain/types.js";
+import { realpathSync, lstatSync } from "node:fs";
 import { startKernelServer } from "./protocol/http-server.js";
 import { KernelDatabase } from "./storage/database.js";
 
@@ -67,25 +67,25 @@ async function main(): Promise<void> {
     pluginPaths: config.pluginPaths,
   });
   // 插件路径热拔插：每个 MCP 请求装配工具面前重读 plugins.paths；工具面变化后重渲染各课题受管区块。
-  const syncActiveTopicAgentsBlocks = async (): Promise<void> => {
-    const rows = database.connection.prepare("SELECT id FROM topics WHERE status = 'active'").all() as { id: string }[];
-    const current = rows
-      .map(row => topicRepository.findById(row.id))
-      .filter((topic): topic is TopicRecord => topic !== null && topic !== undefined);
-    await syncTopicAgentsBlocks(current, pluginHost);
-  };
+  const l1 = new L1Service(topics, pluginHost);
   const beforeMcpRequest = createPluginPathsHotplug({
     pluginHost,
     configPath,
-    onReloaded: syncActiveTopicAgentsBlocks,
+    onReloaded: () => l1.schedule(),
   });
   const workspaceService = new WorkspaceService(database);
   // 课题级能力暴露：内核维护课题工作区根目录 AGENTS.md 的受管区块（主干 + 已启用插件发现段）。
   // 注入失败只记录错误，不能让内核启动失败或让 MCP 服务不可用。
   for (const topic of activeTopics) {
-    ensureTopicAuthFile(topic);
-    await syncTopicAgentsBlocks([topic], pluginHost);
+    try {
+      if (realpathSync(topic.workspaceRoot).toLowerCase() !== topic.workspaceKey) throw Error("工作区路径已变化");
+      if (lstatSync(path.join(topic.workspaceRoot, ".dashbear"), { throwIfNoEntry: false })?.isSymbolicLink()) {
+        throw Error("课题认证目录不允许链接");
+      }
+      ensureTopicAuthFile(topic);
+    } catch (error) { console.error("课题认证检查失败", topic.id, error); }
   }
+  l1.start();
   const runGovernanceService = new RunGovernanceService(database);
   const suspendService = new SuspendService(database, runGovernanceService);
   const archiveService = new ArchiveService(
@@ -149,13 +149,14 @@ async function main(): Promise<void> {
     archiveService,
     pluginHost,
     beforeMcpRequest,
+    l1,
     traceSink,
     onTopicCreated: async topic => {
+      l1.schedule(topic.id);
       // 新登记课题立即同步工作区既有 Run（只读投影到本机 SQLite）并注入受管区块；失败不影响课题创建结果。
       await runGovernanceService.sync.syncTopic(topic).catch(error => {
         console.error(`Failed to sync runs for newly created topic: ${topic.id}`, error);
       });
-      void syncTopicAgentsBlocks([topic], pluginHost);
     },
   });
 
@@ -193,6 +194,7 @@ async function main(): Promise<void> {
     await pending;
     console.error(`Received ${signal}; shutting down`);
     await running.close();
+    await l1.stop();
     database.close();
     process.exit(0);
   };

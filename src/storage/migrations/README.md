@@ -25,3 +25,6 @@
 - [0026-drop-run-progress-status-and-blockers.sql](0026-drop-run-progress-status-and-blockers.sql)：删除进展的阻塞标记与阻塞项：重建 `run_progress` 去掉 `status`（被 CHECK 约束引用，不能直接删列）与 `blockers_json`，进展只剩描述性事实。
 - [0027-drop-run-integrity-status.sql](0027-drop-run-integrity-status.sql)：删除 `run_integrity_status`，内核不再核对归档 manifest 完整性，也不再向上暴露完整性状态。
 - [0028-unify-topic-catalog.sql](0028-unify-topic-catalog.sql) 让同一内核的客户端共用课题列表，保留课题和 Run，按更新时间和 ID 建立分页索引。
+- [0030-run-report-observations.sql](0030-run-report-observations.sql) 保存本机产出前正文摘要，供报告演化核对。
+- [0031-run-creation-intents.sql](0031-run-creation-intents.sql) 记录尚未确认的创建请求，保留中断依据，不回填历史。
+- [0032-run-keep-open.sql](0032-run-keep-open.sql) 保存单个 Run 的常驻设置，旧任务默认关闭。

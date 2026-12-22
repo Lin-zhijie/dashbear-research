@@ -60,6 +60,7 @@ export async function startKernelServer(options: {
   patchService: PatchService;
   archiveService: ArchiveService;
   pluginHost?: PluginHost;
+  l1?: import("../application/agent-attachment-sync.js").L1Service;
   /** 每个 MCP 请求装配工具面前调用一次（插件路径热拔插）；返回 true 表示工具面已变化，需要通知订阅方。 */
   beforeMcpRequest?: () => Promise<boolean>;
   traceSink: TraceSink;
@@ -105,7 +106,7 @@ export async function startKernelServer(options: {
         runGovernanceService,
         patchService,
         archiveService,
-        ...(pluginHost ? { pluginHost } : {}),
+        ...(pluginHost && !authInfo?.extra?.coreOnly ? { pluginHost } : {}),
         traceSink,
         ...(onTopicCreated ? { onTopicCreated } : {}),
       });
@@ -149,14 +150,21 @@ export async function startKernelServer(options: {
     }
 
     // The SDK adapter treats this pass-through field as verified authInfo.
+    // 工作台 Bot 只缩小本次请求的工具集合。凭证、调用身份与外部默认工具面保持不变。
+    if (request.url === "/mcp" && request.headers["x-dashbear-tools"] === "core") {
+      authInfo.extra = { ...authInfo.extra, coreOnly: true };
+      response.setHeader("x-dashbear-tools", "core");
+    }
     (request as AuthenticatedRequest).auth = authInfo;
     const startedAt = Date.now();
+    // L1 管理请求可能包含课题专属约定，不将正文复制进传输日志。
+    const privateDocument = request.url === "/desktop/guidance/l1";
     const requestChunks: Buffer[] = [];
     let requestBytes = 0;
     request.on("data", chunk => {
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       requestBytes += buffer.byteLength;
-      if (requestBytes <= 1_048_576) requestChunks.push(buffer);
+      if (!privateDocument && requestBytes <= 1_048_576) requestChunks.push(buffer);
     });
     const responseChunks: Buffer[] = [];
     let responseBytes = 0;
@@ -175,7 +183,7 @@ export async function startKernelServer(options: {
         ? Buffer.from(chunk, typeof args[1] === "string" ? args[1] as BufferEncoding : "utf8")
         : Buffer.from(chunk);
       responseBytes += buffer.byteLength;
-      if (responseBytes <= 1_048_576) responseChunks.push(buffer);
+      if (!privateDocument && responseBytes <= 1_048_576) responseChunks.push(buffer);
       return (originalWrite as (...writeArgs: any[]) => boolean).apply(this, args);
     } as typeof response.write;
     response.end = function (this: ServerResponse, ...args: any[]) {
@@ -185,7 +193,7 @@ export async function startKernelServer(options: {
           ? Buffer.from(chunk, typeof args[1] === "string" ? args[1] as BufferEncoding : "utf8")
           : Buffer.from(chunk);
         responseBytes += buffer.byteLength;
-        if (responseBytes <= 1_048_576) responseChunks.push(buffer);
+        if (!privateDocument && responseBytes <= 1_048_576) responseChunks.push(buffer);
       }
       return (originalEnd as (...endArgs: any[]) => ServerResponse).apply(this, args);
     } as typeof response.end;

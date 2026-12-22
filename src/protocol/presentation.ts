@@ -16,7 +16,7 @@ function preview(data: Data, key: string, max: number) {
   }
 }
 function runRow(item: Data) {
-  const run = pick(item.run, "id topicId title runType goal version status favorite lastActivityAt");
+  const run = pick(item.run, "id topicId title runType goal version status favorite keepOpen lastActivityAt");
   const row = { run, ...pick(item, "queue nextAction attentionReasons directoryMissing") };
   preview(run, "goal", 240);
   preview(row, "nextAction", 200);
@@ -55,13 +55,13 @@ export function present(name: string, data: Data, summary: boolean): Data {
   }
   if (!summary) return out;
   if (data.run) out.run = pick(data.run,
-    "id topicId runType title goal status version categories directoryPath relativeDirectory candidateStatus candidatePath baseCommit acceptance nonGoals disposition");
+    "id topicId runType title goal status keepOpen version categories tags parentRunId deliveryKey directoryPath relativeDirectory candidateStatus candidatePath baseCommit acceptance nonGoals disposition");
   if (data.summary) {
-    out.summary = pick(data.summary, "queue nextAction attentionReasons patches workspace signals directoryMissing");
+    out.summary = pick(data.summary, "queue nextAction attentionReasons patches workspace signals directoryMissing acceptanceHistory");
   }
   if (data.readmes) out.readmes = rows(data.readmes)
     .filter(item => item.scope === "run" || item.status !== "complete")
-    .map(item => pick(item, "scope path status missingAssets danglingAssets"));
+    .map(item => pick(item, "scope path status missingAssets danglingAssets report"));
   if (data.progress) {
     out.progress = pick(data.progress, "runId version summary nextSteps claims updatedAt");
     out.progressTool = "research_get_run_progress";
@@ -69,9 +69,11 @@ export function present(name: string, data: Data, summary: boolean): Data {
   if (data.workflowGuidance) {
     const workflow = object(data.workflowGuidance);
     out.workflowGuidance = {
-      hint: "小改动复用 daily，优先 patch。需要隔离时用 research_prepare_run_workspace。",
+      ...pick(workflow, "hint acceptanceReminder"),
       ...(workflow.recommendedGuidanceIds !== undefined ? { recommendedGuidanceIds: workflow.recommendedGuidanceIds } : {}),
       ...(workflow.customHints !== undefined ? { customHints: workflow.customHints } : {}),
+      ...(workflow.researchReminder !== undefined ? { researchReminder: workflow.researchReminder } : {}),
+      ...(workflow.splitReminder !== undefined ? { splitReminder: workflow.splitReminder } : {}),
       lightPatch: pick(workflow.lightPatch, "createPatch"),
       ...(object(data.run).runType === "daily" ? { dailyReport: workflow.dailyReport } : {}),
     };
@@ -83,7 +85,7 @@ export function present(name: string, data: Data, summary: boolean): Data {
     out.reportingGuidance = reporting;
   }
   if (data.reuseCandidates) out.reuseCandidates = rows(data.reuseCandidates).map(candidate => {
-    const brief = pick(candidate, "runId title goal runType lastActivityAt resume");
+    const brief = pick(candidate, "runId title goal runType lastActivityAt reason resume");
     preview(brief, "goal", 180);
     return brief;
   });

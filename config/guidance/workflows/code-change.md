@@ -14,7 +14,7 @@
 ## 2. 分步推进与执行约束
 
 ### 第一步：复用检查、建 Run 与选定隔离方式
-- **工具**：先看 `research_create_run(runType="change", workflow="code-change", acceptance=[...], deliveryKey=...)` 返回的 `reuseCandidates` 与 `backlog`；若活跃池已有匹配任务，直接 `research_resume_run` 接手。
+- **工具**：先按已有任务目标核对是否需要独立交付；若活跃池已有匹配任务，直接 `research_resume_run` 接手。
 - **隔离选择**（复杂场景补读 `gent_usage_patch_worktree`）：
   - **小范围清晰改动**：直接在正式工作区修改，完成后用 `research_create_patch(source="official-dirty")` 生成 patch；
   - **跨多文件、高风险或需干净基线验证的改动**：先用 `research_prepare_run_workspace`（需纳入未提交改动时传 `baselineMode="working"`）准备独享 worktree，改完验证后再生成 patch（生成后 worktree 自动销毁）。
@@ -45,5 +45,5 @@
 ## 3. 交付前核心自查 3 问
 
 1. **改动是否已按规范留痕且可核查？** 正式改动是否已生成并应用 patch（或属于四类明确例外并写清理由），且没有残留未处理的 worktree 或冲突？
-2. **验证是否为真实运行结果？** `README.md` 与 `progress.json` 的 `verification` 中记录的编译/测试/运行结果是否真实执行过，未测边界是否诚实标明？
+2. **验证是否为真实运行结果？** `README.md` 与 进展操作回执的 `verification` 中记录的编译/测试/运行结果是否真实执行过，未测边界是否诚实标明？
 3. **Git 与交付状态是否准确无误？** 我是否遵守了“未获指令不自提交”的红线，并清楚告知研究者当前处于“已应用 patch 待确认”还是“已按指令提交”？

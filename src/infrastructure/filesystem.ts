@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { ResearchError } from "../errors/research-error.js";
@@ -41,9 +42,22 @@ export async function writeJsonAtomic(filePath: string, value: unknown): Promise
 
 export async function writeTextAtomic(filePath: string, value: string): Promise<void> {
   await fs.mkdir(path.dirname(filePath), { recursive: true });
-  const temporaryPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  await fs.writeFile(temporaryPath, value, "utf8");
-  await fs.rename(temporaryPath, filePath);
+  // 独占创建，替换失败时只清理本次写入的文件，不扫描或删除同名历史临时文件。
+  const temporaryPath = `${filePath}.${randomUUID()}.tmp`;
+  const handle = await fs.open(temporaryPath, "wx");
+  const owned = await handle.stat({ bigint: true }).catch(() => undefined);
+  try {
+    await handle.writeFile(value, "utf8");
+    await handle.close();
+    await fs.rename(temporaryPath, filePath);
+  } catch (error) {
+    await handle.close().catch(() => undefined);
+    const current = await fs.lstat(temporaryPath, { bigint: true }).catch(() => undefined);
+    if (owned && current && owned.dev === current.dev && owned.ino === current.ino) {
+      await fs.unlink(temporaryPath).catch(() => undefined);
+    }
+    throw error;
+  }
 }
 
 export interface RemovedLink {
