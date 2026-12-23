@@ -57,15 +57,16 @@ const added: ChatFrame = { ...scope, seq: 5, type: "appended", message };
 
 function nav(rows?: ChatSession[], current?: string, annotations = 0) {
   const noop = () => {};
+  const bot = {
+    topicId: home.topicId,
+    title: "课题助手",
+    homeChatId: home.sessionId,
+    provider: home.provider,
+    selectedSessionId: "sub",
+  };
   return renderToStaticMarkup(
     React.createElement(ChatNavigation, {
-      bot: rows && {
-        topicId: home.topicId,
-        title: "课题助手",
-        homeChatId: "home",
-        provider: "codex",
-        selectedSessionId: "sub",
-      },
+      ...(rows && { bot }),
       current,
       rows: rows ?? [],
       legacy: false,
