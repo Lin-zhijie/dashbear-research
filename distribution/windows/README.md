@@ -53,3 +53,13 @@ node distribution/windows/test-plugin-upgrade.cjs <文献台0.1.0包路径> <当
 桌面、内核、CLI 变化需要递增主程序版本并构建新安装包。只有插件变化时，构建并验证新插件包，更新锁定目录，保留上次签名的 `release/windows/dashbear-win-x64.json`。使用相同发行密钥执行 `node distribution/windows/channel.cjs`（本地预览加 `--preview`，GitHub 测试版加 `--github-beta`），它先验证旧目录，沿用主程序元数据，只更新插件元数据并重签目录。核验插件仓下载后再发布新目录。不要替换同一版本号的制品。
 
 实际发布另行授权。先放置不可变制品，核对可读性，再切换元数据，最后更新签名目录。普通 Git 提交不会触发客户端更新。新安装的桌面端只会自动检查，首次安装插件和切换版本都需用户操作。
+
+## 发布后的清理
+
+主仓和各插件仓分别在 GitHub Release 发布后执行 [Release retention](../../.github/workflows/release-retention.yml)。按 `published_at` 排序，相同时取发行 ID 较大的版本在前。保留最近 10 个已发布的测试版，正式版、草稿不占名额。超出的测试版连同附件删除，保留提交和标签。不可变版本不会被删除。
+
+插件仓只清理自己的测试版。脚本核对主仓 `main`、全部版本标签中的官方插件目录和现有主程序 Release 的签名更新清单。这样旧安装包仍能安装当时指定的插件。命中引用的旧插件额外保留，可能超过 10 个。无法读全、验签失败或删除前版本状态变化时，停止清理并在 Actions 报错。轮换发行密钥时要保留旧版验签能力，并同步更新各插件所固定的工作流提交。
+
+- 在 GitHub Actions 手动运行 Release retention 只做预演。普通推送不会触发。插件仓通过固定提交复用主仓工作流，插件令牌只对自己的发行记录有写权限。
+- 通过 GitHub 网页或使用维护者凭据的 GitHub CLI 发布。若将来从另一个工作流发布，GitHub 默认的 `GITHUB_TOKEN` 不会触发新的 release 工作流，请使用可触发该事件的 GitHub App 安装令牌。见 [GitHub 的事件规则](https://docs.github.com/en/actions/concepts/security/github_token#when-github_token-triggers-workflow-runs)。
+- 在完整主仓检出中运行 `node --test distribution/release-retention.test.cjs` 验证策略。执行 `node distribution/release-retention.cjs` 预演主仓，设置 `GITHUB_REPOSITORY=Lin-zhijie/dashbear-plugin-literature` 可预演文献台。
