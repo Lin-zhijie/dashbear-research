@@ -55,35 +55,51 @@ const scope = scopeOf(home);
 const message: ChatMessage = { id: "msg", turnId: "turn", type: "assistant", text: "第一段", createdAt: 1 };
 const added: ChatFrame = { ...scope, seq: 5, type: "appended", message };
 
-it("一级导航仅一枚白熊，主入口和子行独立选中，空列表直接新建，归档可恢复", () => {
+function nav(rows?: ChatSession[], current?: string, annotations = 0) {
   const noop = () => {};
-  const nav = (rows: ChatSession[], current: string, annotations = 0) =>
-    renderToStaticMarkup(
-      React.createElement(ChatNavigation, {
-        bot: {
-          topicId: home.topicId,
-          title: "课题助手",
-          homeChatId: "home",
-          provider: "codex",
-          selectedSessionId: "sub",
-        },
-        current,
-        rows,
-        legacy: false,
-        annotations,
-        create: noop,
-        home: noop,
-        archive: noop,
-        open: noop,
-        fail: noop,
-      }),
-    );
+  return renderToStaticMarkup(
+    React.createElement(ChatNavigation, {
+      bot: rows && {
+        topicId: home.topicId,
+        title: "课题助手",
+        homeChatId: "home",
+        provider: "codex",
+        selectedSessionId: "sub",
+      },
+      current,
+      rows: rows ?? [],
+      legacy: false,
+      annotations,
+      create: noop,
+      home: noop,
+      archive: noop,
+      open: noop,
+      fail: noop,
+    }),
+  );
+}
+
+it("会话标题只保留一个新建加号，有子会话时才显示折叠和搜索", () => {
+  expect(nav()).not.toContain("新建子会话");
+  const empty = nav([home]);
+  const full = nav([home, session("sub")]);
+  for (const html of [empty, full]) {
+    const header = html.match(/bc-nav-head[^>]*>(.*?)<\/div>/s)?.[1];
+    expect(header).toContain('aria-label="新建子会话"');
+    expect(html.match(/aria-label="新建子会话"/g)).toHaveLength(1);
+    expect(html.replace(/<[^>]*>/g, "")).not.toContain("新建子会话");
+  }
+  expect(empty).not.toMatch(/收起子会话|展开子会话|搜索会话与归档/);
+  expect(full).toContain("收起子会话");
+  expect(full).toContain("搜索会话与归档");
+});
+
+it("一级导航仅一枚白熊，主入口和子行独立选中，归档可恢复", () => {
   const empty = nav([home], "home");
   expect(empty.match(/data-nav-module="sessions"/g)).toHaveLength(1);
   expect(empty).toContain("<img ");
   expect(empty).toContain("课题助手");
   expect(empty).toContain('aria-current="true"');
-  expect(empty).toContain("新建子会话");
   expect(empty).not.toContain("bc-tree");
   expect(empty).not.toContain("data-pending-annotations");
   const expert = session("custom", {

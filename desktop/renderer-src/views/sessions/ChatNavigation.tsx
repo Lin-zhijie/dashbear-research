@@ -309,12 +309,14 @@ export function ChatNavigation({ bot, rows, current, legacy, annotations, hidden
             >
               {search && !collapsed ? <CloseIcon size={14} /> : <SearchIcon size={14} />}
             </button>
-            <button className="db-icon-btn" title="新建子会话" aria-label="新建子会话" onClick={create}>
-              <PlusIcon />
-            </button>
           </>
         ) : (
           <span className="db-nav-group-label">会话</span>
+        )}
+        {bot && (
+          <button type="button" className="db-icon-btn" title="新建子会话" aria-label="新建子会话" onClick={create}>
+            <PlusIcon />
+          </button>
         )}
       </div>
       <button
@@ -334,28 +336,20 @@ export function ChatNavigation({ bot, rows, current, legacy, annotations, hidden
         </span>
         {(notice || annotations > 0) && <span className="db-nav-badge">{notice || annotations + " 条批注"}</span>}
       </button>
-      {bot && (
+      {hasChildren && !collapsed && (
         <div className="bc-nav">
-          {!hasChildren ? (
-            <button className="db-nav-item bc-first" aria-label="新建子会话" onClick={create}>
-              <span className="db-nav-item-left">
-                <span className="db-nav-icon"><PlusIcon /></span>新建子会话
-              </span>
-            </button>
-          ) : !collapsed && (
-            <Results
-              {...actions}
-              key={String(search)}
-              bot={bot}
-              rows={children}
-              current={current}
-              search={search}
-              closeSearch={() => {
-                toggle(false);
-                searchButton.current?.focus();
-              }}
-            />
-          )}
+          <Results
+            {...actions}
+            key={String(search)}
+            bot={bot}
+            rows={children}
+            current={current}
+            search={search}
+            closeSearch={() => {
+              toggle(false);
+              searchButton.current?.focus();
+            }}
+          />
         </div>
       )}
     </>

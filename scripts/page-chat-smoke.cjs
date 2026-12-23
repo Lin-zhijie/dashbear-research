@@ -145,7 +145,8 @@ async function exercise(step, topicId, pluginId) {
     await send("核对任务 · 代号甲");
     const rows = await sessions();
     check(rows.length === 2 && rows.some(s => s.residentPage === "tasks"), "未复用任务助手");
-    await wait(".bc-nav");
+    await wait('.bc-nav-head button[aria-label="新建子会话"]');
+    check(find(".db-topic-nav")?.firstElementChild?.matches('[data-nav-module="overview"]'), "课题导航应从概览开始");
     check(!find('.bc-row[data-role=subchat]'), "常驻会话泄漏到侧栏");
     const work = await wait(".pc-log .ct-work > button[aria-expanded=false]",
       el => el.title.includes("7 次调用") && el.title.includes("2 次失败"));

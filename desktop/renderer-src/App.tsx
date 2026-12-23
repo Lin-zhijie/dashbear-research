@@ -1490,9 +1490,6 @@ export const App: React.FC = () => {
             {!inGuidance && topicSearch}
             <div data-testid="sidebar-workspace-nav">
               <nav className="db-topic-nav" aria-label="课题导航">
-                <div className="db-nav-group-head db-topic-heading">
-                  <span className="db-nav-item-label" title={activeTopic?.title}>{activeTopic?.title ?? "全部课题"}</span>
-                </div>
                 {[
                   { id: "overview" as TopicModuleId, label: "概览", icon: <OverviewIcon size={15} /> },
                   { id: "tasks" as TopicModuleId, label: "任务", icon: <ListChecksIcon size={15} /> },

@@ -234,14 +234,8 @@
   font-weight: 500;
 }
 
-.db-topic-heading {
-  height: 30px;
-  margin: 17px 0 4px;
-  padding-inline: 9px;
-  font-size: 14px;
-  font-weight: 620;
-  letter-spacing: -.1px;
-  color: var(--db-ink);
+.db-topic-nav {
+  padding-top: 10px;
 }
 
 .db-nav-item {
