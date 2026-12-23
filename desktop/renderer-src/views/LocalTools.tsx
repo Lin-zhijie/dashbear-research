@@ -116,12 +116,12 @@ export function LocalTools({
     });
     checkVersion(tool);
   }
-  async function scan(resetNote = true) {
+  async function scan(resetNote = true, refresh = true) {
     const request = ++round.current;
     setBusy("正在检测…");
     if (resetNote) setNote("");
     try {
-      const rows = await window.dashbear.desk("tools", { refresh: true });
+      const rows = await window.dashbear.desk("tools", { refresh });
       if (request === round.current) checkVersions(rows);
     } catch (e) {
       if (request === round.current) {
@@ -165,7 +165,7 @@ export function LocalTools({
   useEffect(() => {
     if (provider || busy || installing()) return;
     if (running) void watchUpdate(running);
-    else void scan();
+    else if (!tools.length) void scan(true, false);
   }, [provider]);
   async function watchUpdate(job: Update) {
     const { tool } = job;

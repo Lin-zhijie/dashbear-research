@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerBundledTopic } from "../src/application/bundled-topic.js";
 import { GitService } from "../src/application/git-service.js";
 import { git } from "../src/infrastructure/git.js";
@@ -45,6 +45,23 @@ describe("内置示例课题", () => {
     await fs.mkdir(root, { recursive: true });
     await fs.copyFile(path.resolve("examples/seed-is-all-you-need/history.bundle"), path.join(root, "history.bundle"));
   }
+
+  it("安装版将内置课题恢复到用户目录，替换安装文件不会覆盖个人改动", async () => {
+    await supplyBundle();
+    await fs.mkdir(path.join(base, "runtime"));
+    await fs.writeFile(path.join(base, "runtime/node.exe"), "");
+    vi.stubEnv("LOCALAPPDATA", path.join(base, "home"));
+    try {
+      await start();
+      const topic = repository.list({ limit: 2 })[0]!;
+      const expected = path.join(base, "home", "DashBear", "examples", "seed-is-all-you-need");
+      expect(topic.workspaceRoot).toBe(expected);
+      expect(await fs.readdir(root)).toEqual(["history.bundle"]);
+      await fs.writeFile(path.join(expected, "README.md"), "我的研究");
+      await start();
+      expect(await fs.readFile(path.join(expected, "README.md"), "utf8")).toBe("我的研究");
+    } finally { vi.unstubAllEnvs(); }
+  });
 
   it("纯离线包在首次启动恢复六个版本，读回差异，不挂载远端", async () => {
     await supplyBundle();

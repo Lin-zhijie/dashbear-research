@@ -35,6 +35,15 @@ function registerChat({ app, ipcMain, shell }, window, lookup, { sources = async
     next = 0,
     closing = false;
   const pending = new Map();
+  // 只合并同时到达的只读请求。切换路径、身份变化、失败重试和真正的写入都重新核对登记。
+  const readingScopes = new Map();
+  function readScope(topicId) {
+    const current = readingScopes.get(topicId);
+    if (current) return current;
+    const task = chatScope(lookup, topicId).finally(() => readingScopes.delete(topicId));
+    readingScopes.set(topicId, task);
+    return task;
+  }
   function start() {
     const worker = fork(path.join(__dirname, "worker.cjs"), [path.join(app.getPath("userData"), "workbench")], {
       env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
@@ -114,7 +123,9 @@ function registerChat({ app, ipcMain, shell }, window, lookup, { sources = async
       "serviceStatus",
       "setOption",
     ].includes(op);
-    const scope = needsTopic ? await chatScope(lookup, typeof input === "string" ? input : input?.topicId) : undefined;
+    const topicId = typeof input === "string" ? input : input?.topicId;
+    const reading = op === "listBotSessions" || op === "getOptions" || (op === "pageChat" && input?.action === "read");
+    const scope = needsTopic ? await (reading ? readScope(topicId) : chatScope(lookup, topicId)) : undefined;
     if (op === "prepareRun") {
       const title = typeof input.title === "string" ? input.title.trim() : "";
       if (!title || title.length > 160 || !/^[\w:-]{1,160}$/.test(input.requestId || ""))
@@ -172,6 +183,22 @@ function registerChat({ app, ipcMain, shell }, window, lookup, { sources = async
       });
       if (worker.connected) worker.send({ op: "shutdown" }, () => {});
     });
+  };
+  shutdown.assertIdle = async () => {
+    if (!child) return;
+    if (pending.size) throw Error("聊天请求尚未完成，请稍后重试。");
+    const id = ++next;
+    let timer;
+    try {
+      await new Promise((resolve, reject) => {
+        timer = setTimeout(() => reject(Error("暂时无法确认聊天状态，请稍后重试。")), 4000);
+        pending.set(id, { resolve, reject });
+        child.send({ id, op: "updateIdle" }, error => { if (error) reject(error); });
+      });
+    } finally {
+      clearTimeout(timer);
+      pending.delete(id);
+    }
   };
   shutdown.refreshRoles = async () => {
     revision++;

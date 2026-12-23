@@ -16,8 +16,10 @@ import { SessionRoleSettings } from "../guidance/RoleRoot.js";
 import { RoleIcon } from "../RoleUI.js";
 import { RoleActions, workspaceLabel, type NewChat } from "./RoleActions.js";
 import { CreateChild, WorkspaceDialog } from "./RoleSessions.js";
+import { forgetHistory } from "./recentHistory.js";
 
-const Conversation = React.lazy(() => import("./Conversation.js"));
+const loadConversation = () => import("./Conversation.js");
+const Conversation = React.lazy(loadConversation);
 const chat = window.dashbear.chat;
 
 export type Actions = {
@@ -77,6 +79,10 @@ export default function Workbench({
   const dismiss = useCallback(() => show(undefined), []);
   const version = useRef(0);
   const visible = active && !legacy;
+  // 首次直接进入会话页时，正文模块和摘要并行加载。隐藏页不预取聊天。
+  useEffect(() => {
+    if (!bot && (visible || slot)) void loadConversation().catch(() => {});
+  }, [bot, visible, !!slot]);
   const reading = useReading();
   const fail = (e: unknown) => {
     const text = e instanceof Error ? e.message : String(e);
@@ -88,7 +94,9 @@ export default function Workbench({
   useEffect(() => {
     let live = true;
     const dispose = chat.onSessionChanged((s) => {
-      if (live && s.topicId === topicId && globalSession(s)) setItems((old) => upsert(old, s));
+      if (!live || s.topicId !== topicId || !globalSession(s)) return;
+      if (s.archived) forgetHistory(s);
+      setItems((old) => upsert(old, s));
     });
     void chat
       .listBotSessions(topicId)
@@ -149,7 +157,8 @@ export default function Workbench({
   const homeSession = rows.find((s) => s.sessionId === bot?.homeChatId);
 
   async function select(sessionId: string, at?: string, pending?: Target, fromLink = false) {
-    const archived = items.find((x) => x.sessionId === sessionId)?.archived;
+    const known = items.find((x) => x.sessionId === sessionId);
+    const archived = known?.archived;
     if (fromLink && archived) {
       ++version.current;
       pick("");
@@ -172,7 +181,7 @@ export default function Workbench({
       openTask(undefined);
       setError("");
       const s = await result;
-      if (ticket === version.current) setItems((old) => upsert(old, s));
+      if (ticket === version.current && s.seq !== known?.seq) setItems((old) => upsert(old, s));
     } catch (e) {
       if (ticket === version.current) {
         // 链接失效时不能把输入框悄悄交回上一位收件人。
@@ -402,13 +411,13 @@ export default function Workbench({
                     <ChatWorkspace.Provider value={topic.workspaceRoot}>
                       <React.Suspense fallback={<div className="bc-center">正在打开会话…</div>}>
                         <Conversation
-                          key={id}
+                          key={JSON.stringify([topicId, id])}
                           returned={id === bot.homeChatId ? returned : undefined}
                           consumed={() => deliver(undefined)}
                           material={slot?.material}
                           anchor={slot ? slot.messageId : anchor}
                           pendingJump={slot ? undefined : pendingJump}
-                          id={id}
+                          selected={selected}
                           topic={topic}
                           bot={bot}
                           fail={fail}

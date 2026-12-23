@@ -9,7 +9,7 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-node scripts\setup.mjs --select-plugins %*
+node scripts\setup.mjs %*
 set "result=%errorlevel%"
 popd
 if not "%result%"=="0" (

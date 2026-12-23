@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const require = createRequire(import.meta.url);
 const { latestTag, compare, createUpdater, gitFailure } = require("../desktop/lib/app-update.cjs");
-const { versionStore, electron } = require("../desktop/lib/version-store.cjs");
+const { versionStore, electron, cli } = require("../desktop/lib/version-store.cjs");
 const { installArgs, prepareRuntime } = require("../shared/install-dependencies.cjs");
 const { configure, sources, watchDownload } = require("../shared/install-electron.cjs");
 const installer = require.resolve("../shared/install-electron.cjs");
@@ -154,6 +154,7 @@ describe("DashBear updates", () => {
     const refs = [tag, tag.replace("0.3.0", "0.12.0"), "b".repeat(40) + "\trefs/tags/v0.12.0^{}",
       tag.replace("0.3.0", "1.0.0-beta.1"), tag + "/other", tag.replace("0.3.0", "01.0.0")];
     expect(latestTag(refs.join("\r\n"))).toEqual({ version: "0.12.0", sha: "b".repeat(40) });
+    expect(latestTag(refs.join("\n") + "\n" + tag.replace("0.3.0", "0.1.1"), "0.1.1")).toEqual({ version: "0.1.1", sha });
     expect(latestTag("")).toBeNull();
     expect(compare("1.0.0", "0.99.99")).toBeGreaterThan(0);
   });
@@ -235,9 +236,14 @@ describe("DashBear updates", () => {
     }
   });
 
-  it("preserves user files and stopped state, redirects original shortcuts and switches back", async () => {
+  it.each([false, true])("preserves files, stopped state and CLI choice through switch and rollback (standalone CLI: %s)", async withCli => {
     const log: number[] = [];
-    const updater = createUpdater(root, (s: any) => { if (s.progress?.step) log.push(s.progress.step); }, mockRun);
+    const command = vi.fn(mockRun);
+    if (withCli) {
+      await fs.mkdir(path.dirname(path.join(root, cli)), { recursive: true });
+      await fs.writeFile(path.join(root, cli), "standalone");
+    }
+    const updater = createUpdater(root, (s: any) => { if (s.progress?.step) log.push(s.progress.step); }, command);
     const store = versionStore(root);
     await fs.writeFile(path.join(root, "notes.txt"), "user");
     await updater.perform("check");
@@ -248,9 +254,11 @@ describe("DashBear updates", () => {
     const stopped = { refresh: async () => ({ state: "stopped" }), stop: vi.fn(), start: vi.fn() };
     const target = await updater.activate("activate", config, stopped, () => stopped);
     expect(store.selected()).toBe(target);
-    const updated = createUpdater(target, vi.fn(), mockRun);
+    const updated = createUpdater(target, vi.fn(), command);
     expect(updated.snapshot().previous).toBe("0.2.0");
     expect(await updated.activate("rollback", config, stopped, () => stopped)).toBe(root);
+    const installs = command.mock.calls.filter(([, , args]) => args[0] === "scripts/install-cli.mjs");
+    expect(installs.map(([cwd]) => cwd)).toEqual(withCli ? [target, root] : []);
     expect(store.selected()).toBe(root);
     expect(stopped.stop).not.toHaveBeenCalled();
     expect(stopped.start).not.toHaveBeenCalled();

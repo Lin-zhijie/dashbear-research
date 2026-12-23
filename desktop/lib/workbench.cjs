@@ -35,6 +35,7 @@ function registerWorkbench({ app, ipcMain, safeStorage }, window, lookup) {
     }
     if (op === "checkUpdate") return tools.checkUpdate(d.id, d.selected, d.version);
     if (op === "manage") {
+      if (process.env.DASHBEAR_DEV_PROFILE) throw Error("开发模式不修改系统工具的安装。");
       hosts.clear();
       return tools.change(d.id, d.action, d.value, (progress) => {
         if (valid(event)) event.sender.send("desk:install-progress", d.id, progress);

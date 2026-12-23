@@ -50,7 +50,7 @@ async function launch() {
   }
 }
 
-async function fixture(ipcMain, plugins) {
+async function fixture(ipcMain, plugins, counts) {
   const workspaceRoot = process.env.DASHBEAR_SMOKE_WORKSPACE;
   const id = "top_" + randomUUID();
   const topic = { id, workspaceRoot, title: "页面对话测试", status: "active", goal: "核对证据", version: 1 };
@@ -77,7 +77,10 @@ async function fixture(ipcMain, plugins) {
     "list-runs": { items: [{ run }], queueCounts: { active: 1 } }, "get-run": { run, patches: [] },
     "list-run-files": [{ title: report.relativePath, relativePath: report.relativePath, directory: false }],
     "read-run-document": report, "set-titlebar-theme": true,
-  })) ipcMain.handle("manager:" + op, () => data);
+  })) ipcMain.handle("manager:" + op, () => {
+    if (op === "list-run-files") counts.tree++;
+    return data;
+  });
   ipcMain.handle("manager:validate-link-file", async (_event,topicId,relative) => {
     if (topicId!==id || !(await fs.stat(path.join(workspaceRoot,relative))).isFile()) throw Error("文件不存在");
   });
@@ -132,12 +135,17 @@ async function exercise(step, topicId, pluginId) {
     check(!find(selector + " .ct-activities") && words.slice(0, -1).every(text => !feed.innerText.includes(text)),
       "收起后仍有中间回复或工具");
   };
-  if (step === "tasks") {
+  if (step === "before-tree") {
     await click("[data-open-topic]");
     await nav("tasks");
     await wait('.db-right-bar button:nth-child(2)', el=>el.innerText==="文件与大纲");
+    await wait(".pc-compose textarea");
+    check(!document.querySelector('[data-testid="run-files-tree"]'), "对话首屏提前挂载文件栏");
+    return;
+  }
+  if (step === "tasks") {
     await click('.db-right-bar button:nth-child(2)');
-    await wait('[data-testid="run-files-tree"]');
+    await wait('[data-testid="run-files-tree"] [data-run-tree-file="README.md"]');
     await wait('[data-testid="run-doc-outline"] .db-toc-link');
     await click('.db-right-bar button:first-child');
     await open("问这项任务");
@@ -161,6 +169,34 @@ async function exercise(step, topicId, pluginId) {
       el.innerText.includes("423 毫秒") && el.innerText.includes("未找到指定的文件或命令"));
     const log = find(".pc-log");
     check(log.scrollWidth <= log.clientWidth + 1, "工具详情超出窄栏");
+  }
+  if (step === "revisit") {
+    // 隐藏窗口可能把动画帧降到每秒一帧。检查点击提交后的 DOM，不把合成器节流算进响应时间。
+    const afterClick = () => new Promise(resolve => setTimeout(resolve, 0));
+    const timings = [];
+    for (let i = 0; i < 10; i++) {
+      await click('.db-right-bar button:nth-child(2)');
+      await afterClick();
+      check(find('[data-testid=run-files-tree]') && !find(".pc-compose"), "文件与大纲未单独显示");
+      const start = performance.now();
+      await click('.db-right-bar button:first-child');
+      await afterClick();
+      const log = find(".pc-log");
+      check(log?.innerText.includes("核对任务") && log.innerText.includes("已记录"), "点击后没有恢复任务对话");
+      timings.push(Math.round(performance.now()-start));
+    }
+    return timings;
+  }
+  if (step === "models") {
+    for (let i = 0; i < 4; i++) {
+      await click(".bc-model");
+      const list = await wait(".bc-model-list");
+      if (!i) await wait(".bc-model-list", el => el.innerText.includes("Research 1"));
+      check(list.innerText.includes("Research 1") && !list.innerText.includes("正在读取模型"), "模型菜单重复等待");
+      await click('.bc-model-list [role=option][aria-selected=true]');
+      await wait(".bc-model", () => !find(".bc-model-list"));
+    }
+    return true;
   }
   if (step === "main") {
     await click(".bc-home");
@@ -246,6 +282,30 @@ async function exercise(step, topicId, pluginId) {
       check(!find(".pc-compose textarea") && document.querySelectorAll(composer).length===1,"切换后输入目标不唯一");
     }
     return Math.round(performance.now()-start);
+  }
+  if (step === "session-ready") {
+    await click(".bc-home");
+    await wait(composer, el => el.value === "原会话草稿");
+    await wait(".bc-feed", el => el.innerText.includes("核对文件"));
+    await wait('.bc-row[data-role=subchat]', el => el.innerText.includes("方法复核"));
+    return;
+  }
+  if (step === "sessions") {
+    const timings = [];
+    for (let i = 0; i < 10; i++) {
+      const child = i % 2 === 0;
+      const start = performance.now();
+      await click(child ? ".bc-row[data-role=subchat]" : ".bc-home");
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const feed = find(".bc-feed");
+      check(feed?.innerText.includes(child ? "样本" : "核对文件") &&
+        !feed.innerText.includes(child ? "核对文件" : "样本"), "快速切换时未恢复对应会话 " + i + " " + feed?.innerText.slice(0,120));
+      check(feed.closest("[inert]") && !find(composer), "回包前出现可操作的历史或输入框");
+      timings.push(Math.round(performance.now() - start));
+    }
+    await wait(composer, el => el.value === "原会话草稿");
+    check(!find(".bc-feed").closest("[inert]") && find(".bc-feed").innerText.includes("核对文件"), "迟到的快照串入当前会话");
+    return timings;
   }
   if (step === "temporary") {
     await nav("files");
@@ -579,16 +639,24 @@ async function desktop() {
   const plugin = process.env.DASHBEAR_SMOKE_PLUGIN
     ? await require("./page-chat-plugins.cjs").prepare(process.env.DASHBEAR_SMOKE_PLUGIN) : null;
   const plugins = plugin ? [plugin.descriptor] : [];
-  const topic = await fixture(ipcMain,plugins);
+  const counts = { tree: 0, models: 0, reused: 0, discussion: 0 };
+  const topic = await fixture(ipcMain, plugins, counts);
   if (plugin) await plugin.start(topic);
   const win = new BrowserWindow({ show: false, width: 1440, height: 900, useContentSize: true, autoHideMenuBar: true,
     ...(process.platform === "win32" ? { titleBarStyle: "hidden",
       titleBarOverlay: { color: "#ffffff", symbolColor: "#18181b", height: 44 } } : {}),
     webPreferences: { preload: path.join(root, "desktop/preload.cjs"), backgroundThrottling: false } });
-  let reads=0;
-  const observed = {handle: (channel,handle)=>ipcMain.handle(channel,(e,op,...args)=>{
+  let reads=0, slow=false, slowSession=false, delayed;
+  const observed = {handle: (channel,handle)=>ipcMain.handle(channel,async (e,op,...args)=>{
     if (op==="getSnapshot") reads++;
-    return handle(e,op,...args);
+    if (op==="getOptions") counts.models++;
+    const delay = slow && op==="pageChat" && args[0]?.action==="read";
+    if (delay) counts.discussion++;
+    const result = await handle(e,op,...args);
+    if (delay) await (delayed = new Promise(resolve => setTimeout(resolve, 700)));
+    if (slowSession && op==="getSnapshot") await new Promise(resolve => setTimeout(resolve, 700));
+    if (op==="getSnapshot" && result.historyUnchanged) counts.reused++;
+    return result;
   })};
   const stop = require("../desktop/lib/chat/ipc.cjs").registerChat({ app, ipcMain:observed }, () => win.isDestroyed() ? null : win, async () => topic,
     { sources: async () => plugins });
@@ -614,7 +682,16 @@ async function desktop() {
   };
   try {
     await win.loadFile(path.join(user, "../ui/index.html"));
+    await run("before-tree");
+    if (counts.tree) throw Error("对话可见时提前扫描目录");
     const tasks = await run("tasks");
+    if (counts.tree !== 1) throw Error("首次打开文件与大纲的目录读取次数异常 " + counts.tree);
+    slow = true;
+    const revisitMs = await run("revisit");
+    await new Promise(resolve => setTimeout(resolve, 300));
+    slow = false;
+    if (counts.tree !== 1 || counts.discussion !== 1) throw Error("扫描目录或补读次数异常 " + JSON.stringify({ counts, revisitMs }));
+    await delayed;
     win.setContentSize(960, 690);
     const narrow = await run("narrow");
     win.setContentSize(1440, 900);
@@ -644,6 +721,9 @@ async function desktop() {
       await run("close-settings");
     }
     const main = await run("main");
+    const previous = counts.models;
+    await run("models");
+    if (counts.models - previous !== 1) throw Error("重复读取模型 " + (counts.models - previous));
     const receipt = await run("receipt");
     const commands = await run("commands");
     const collapsed = await run("collapsed");
@@ -651,18 +731,25 @@ async function desktop() {
     await run("temporary");
     const widths=await run("sidebar-width");
     const before=reads;
+    const reused=counts.reused;
     const switchMs=await run("switches");
     const snapshots=reads-before;
     if (snapshots>10) throw Error("十次返回会话发生重复订阅 "+snapshots);
+    const reusedOnSwitch = counts.reused - reused;
+    if (reusedOnSwitch < 9) throw Error("空闲会话重复读取历史 " + reusedOnSwitch);
     await run("back");
     await win.loadFile(path.join(user, "../ui/index.html"));
     await run("pin");
     await run("unpin");
+    await run("session-ready");
+    slowSession = true;
+    const sessionMs = await run("sessions");
+    slowSession = false;
     await run("archive-pin");
     if (win.isVisible()) throw Error("测试窗口不应可见");
     const log = await fs.readFile(path.join(user, "fixture-sends.log"), "utf8");
     if (log.trim() !== "subchat\nhome"+(plugin?"\nsubchat":"")+"\nsubchat") throw Error("页面投递目标或调用次数异常");
-    console.log(JSON.stringify({ tasks, narrow, files, group, main, widths, switches:20,switchMs,snapshots,archivePin:true, receipt, commands, collapsed, locate, restored: true, resumedAfterReload: true,
+    console.log(JSON.stringify({ tasks, narrow, files, group, main, widths, switches:20,switchMs,snapshots, reusedOnSwitch, counts, revisitMs, sessionMs, archivePin:true, receipt, commands, collapsed, locate, restored: true, resumedAfterReload: true,
       pluginId, taskInstructions, contexts, sends: plugin ? 4 : 3, temporary:true, back:true, pinnedAcrossReload:true, child:true, unpin:true }));
   } finally {
     // 先停止夹具窗口的轮询，再关闭 IPC，避免卸载期间迟到的已读请求。

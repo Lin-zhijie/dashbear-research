@@ -34,6 +34,7 @@ async function writePersistentToken(token) {
  * CLI 和各客户端共享该变量。断开任何单个客户端都不清除它。
  */
 async function ensurePersistentToken(token) {
+  if (process.env.DASHBEAR_DEV_PROFILE) throw Error("开发模式不写入系统用户令牌。");
   const alreadyPersisted = process.env[TOKEN_ENV] === token
     || await persistentTokenMatches(token);
   if (alreadyPersisted) {

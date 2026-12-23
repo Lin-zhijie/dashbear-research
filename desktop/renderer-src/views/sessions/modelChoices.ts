@@ -1,7 +1,8 @@
-import type { ChatModel, ChatOptions, ChatProvider, ChatSelection } from "../../chat-types.js";
+import type { ChatModel, ChatProvider, ChatSelection } from "../../chat-types.js";
+import type { ModelCatalog } from "./modelCatalog.js";
 import { providers } from "./logic.js";
 
-export type Catalogs = Partial<Record<ChatProvider, ChatOptions>>;
+export type Catalogs = Partial<Record<ChatProvider, ModelCatalog>>;
 export interface ModelChoice {
   provider: ChatProvider;
   model: ChatModel | undefined;

@@ -95,6 +95,13 @@ async function canonicalWorkspace(input: string): Promise<{
       { workspaceRoot: input },
     );
   }
+  if (process.env.DASHBEAR_DEV_PROFILE) {
+    const base = await fs.realpath(path.join(process.env.DASHBEAR_DEV_PROFILE, "topics"));
+    const relative = path.relative(base, realpath);
+    if (!relative || relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) {
+      throw new ResearchError("TOPIC_WORKSPACE_INVALID", "开发模式只使用测试课题，请在此目录下新建子目录：" + base);
+    }
+  }
   return {
     workspaceRoot: realpath,
     workspaceKey: realpath.toLowerCase(),

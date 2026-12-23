@@ -793,11 +793,16 @@ export class RunSyncService {
     const candidates: ScannedCandidate[] = [];
     for (const root of STANDARD_RUN_ROOTS) {
       const rootPath = path.join(topic.workspaceRoot, ...root.segments);
-      for (const name of await directDirectories(rootPath)) {
-        const directoryPath = path.join(rootPath, name);
-        const relativeDirectory = path.relative(topic.workspaceRoot, directoryPath).replaceAll("\\", "/");
-        const fingerprint = await computeRunDiskFingerprint(directoryPath, relativeDirectory);
-        candidates.push({ root, directoryPath, relativeDirectory, fingerprint });
+      const names = await directDirectories(rootPath);
+      // 只并行读取元数据。保持原有排序与写回次序，避免一次性排入全课题的文件请求。
+      const batch = 6;
+      for (let i = 0; i < names.length; i += batch) {
+        candidates.push(...await Promise.all(names.slice(i, i + batch).map(async name => {
+          const directoryPath = path.join(rootPath, name);
+          const relativeDirectory = path.relative(topic.workspaceRoot, directoryPath).replaceAll("\\", "/");
+          const fingerprint = await computeRunDiskFingerprint(directoryPath, relativeDirectory);
+          return { root, directoryPath, relativeDirectory, fingerprint };
+        })));
       }
     }
     return candidates;

@@ -14,6 +14,7 @@ import type {
 } from "../../chat-types.js";
 import { ToolIcon } from "../ToolIcon.js";
 import { ModelPicker } from "./ModelPicker.js";
+import { PermissionPicker } from "./PermissionPicker.js";
 import { effortLabel, reroutes } from "./modelChoices.js";
 import { builtin, matches, providers, scopeOf, usageInfo } from "./logic.js";
 import type { Insert } from "./MessageActions.js";
@@ -33,11 +34,12 @@ type Props = {
   material?: PageContext;
   branch: (id: string, slash: boolean) => void;
   path: string;
+  workspaceRoot: string;
   fail: (e: unknown) => void;
   select: (id: string) => Promise<void>;
   create: (s: Partial<ChatSelection>) => Promise<void>;
 };
-export function Composer({ snapshot, path, fail, select, create, insertion, branch, offline, material }: Props) {
+export function Composer({ snapshot, path, workspaceRoot, fail, select, create, insertion, branch, offline, material }: Props) {
   const s = snapshot.session,
     scope = scopeOf(s),
     idle = !offline && s.status === "idle";
@@ -83,14 +85,15 @@ export function Composer({ snapshot, path, fail, select, create, insertion, bran
     chosen = models.find((m) => m.id === s.model && m.profileId === s.profileId);
   const commands = matches(text, options?.commands || builtin);
   // 回到后台聊天时只恢复标签，不为展示标题启动 CLI；可选项始终取宿主当前目录。
-  const labelKey = JSON.stringify([
+  const modelLabelKey = (selection: ChatSelection) => JSON.stringify([
     "chat.modelLabel",
     s.topicId,
     s.sessionId,
-    s.provider,
-    s.profileId,
-    s.model,
+    selection.provider,
+    selection.profileId,
+    selection.model,
   ]);
+  const labelKey = modelLabelKey(s);
   useEffect(() => {
     if (chosen) sessionStorage.setItem(labelKey, chosen.label);
   }, [labelKey, chosen]);
@@ -120,7 +123,7 @@ export function Composer({ snapshot, path, fail, select, create, insertion, bran
       return;
     }
     if (
-      (["model", "effort", "slash", "context"].includes(next) && !options) ||
+      (["slash", "context"].includes(next) && (!options || options.error)) ||
       (next === "slash" && s.nativeId)
     )
       void discover();
@@ -149,7 +152,7 @@ export function Composer({ snapshot, path, fail, select, create, insertion, bran
       lock(false);
     }
   }
-  async function configure(next: Partial<ChatSelection>, group?: string) {
+  async function configure(next: Partial<ChatSelection>, group?: string, modelLabel?: string) {
     const reroute = reroutes(s, next);
     const fork = !!(s.nativeId || s.source) && reroute;
     if (
@@ -172,8 +175,8 @@ export function Composer({ snapshot, path, fail, select, create, insertion, bran
       else {
         await chat.setOption({ ...scope, ...next, confirmRoute: true });
         ticket.current++;
-        if (reroute) setOptions(undefined);
-        if (Object.hasOwn(next, "model")) void discover();
+        setOptions(undefined);
+        if (modelLabel) sessionStorage.setItem(modelLabelKey({ ...s, ...next }), modelLabel);
       }
     } catch (e) {
       fail(e);
@@ -816,10 +819,8 @@ export function Composer({ snapshot, path, fail, select, create, insertion, bran
           {picking && (
             <ModelPicker
               session={s}
-              options={options}
-              failed={discoveryFailed}
+              workspaceRoot={workspaceRoot}
               configure={configure}
-              refresh={() => void discover(true)}
               close={close}
               focusEffort={menu === "effort"}
             />
@@ -1058,6 +1059,14 @@ export function Composer({ snapshot, path, fail, select, create, insertion, bran
           >
             +
           </button>
+          {s.provider === "codex" && (
+            <PermissionPicker
+              value={s.permission}
+              disabled={!changeable}
+              onOpen={() => display("")}
+              onChange={(permission) => void configure({ permission })}
+            />
+          )}
           <button
             className="bc-model"
             ref={trigger}
@@ -1074,18 +1083,6 @@ export function Composer({ snapshot, path, fail, select, create, insertion, bran
             {s.effort && <small>{effortLabel(s.effort)}</small>}
             <ChevronDownIcon />
           </button>
-          {s.provider === "codex" && (
-            <select
-              aria-label="权限模式"
-              title="Codex 工作区权限"
-              value={s.permission || "default"}
-              disabled={!changeable}
-              onChange={(e) => void configure({ permission: e.target.value as ChatSelection["permission"] })}
-            >
-              <option value="default">默认权限</option>
-              <option value="readOnly">只读</option>
-            </select>
-          )}
           {idle && snapshot.messages.some((m) => m.type === "assistant" && !m.inherited) && (
             <button
               className="bc-aside"

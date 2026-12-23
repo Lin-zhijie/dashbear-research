@@ -4,10 +4,11 @@
     {
       "id": "literature",
       "displayName": "文献台",
-      "version": "0.2.0",
+      "version": "0.1.1",
+      "minHostVersion": "0.1.1",
       "manifestSchema": 1,
-      "source": "release/plugins/dashbear-plugin-literature-0.2.0.tar.gz",
-      "sha256": "ee69eb4facf608d097a506147ec11fffe263205383fd2f703f87df169fb90935",
+      "source": "https://github.com/Lin-zhijie/dashbear-plugin-literature/releases/download/v0.1.1/dashbear-plugin-literature-0.1.1.tar.gz",
+      "sha256": "6bb4732872dac3627f8b919448c4d46e7cd8294776386d1cd2edd5c06a8709ce",
       "cliInstaller": "./scripts/install-cli.mjs"
     }
   ]

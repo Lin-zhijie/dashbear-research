@@ -9,6 +9,7 @@ type Props = {
   reference?: string;
   state: PageState;
   busy: boolean;
+  preview?: boolean;
   loadEarlier?: () => Promise<void>;
   act: (change: Change) => void;
 };
@@ -72,6 +73,7 @@ export const Messages = React.memo(function Messages(props: Props) {
     return () => resize.disconnect();
   }, []);
   useLayoutEffect(() => {
+    if (props.preview) return;
     const node = log.current!;
     const pending = node.querySelectorAll<HTMLElement>("article[data-read]");
     if (!pending.length) return;
@@ -86,11 +88,12 @@ export const Messages = React.memo(function Messages(props: Props) {
     },{root:node});
     pending.forEach(item=>observer.observe(item));
     return ()=>observer.disconnect();
-  }, [topicId, state.messages]);
+  }, [topicId, state.messages, props.preview]);
   function decorate(m: PageMessage, _index: number, body: React.ReactNode) {
     const deliveryId = m.clientOperationId;
     return (
-      <article key={m.sessionId + ":" + m.id} data-kind={m.type} data-read={m.readSeq===undefined?undefined:m.id}>
+      <article key={m.sessionId + ":" + m.id} data-kind={m.type} data-read={m.readSeq===undefined?undefined:m.id}
+        inert={props.preview && m.request?.state === "pending"}>
         <div className="pc-meta">{m.type === "user" ? "你 · " + m.author : m.author}</div>
         {m.pageSource && <div className="pc-source">来自 · {m.pageSource}</div>}
         {m.type === "user" ? <div className="pc-text">{body}</div> : body}
@@ -113,7 +116,7 @@ export const Messages = React.memo(function Messages(props: Props) {
     }}>
       <div>
         {!state.messages.length && <p className="pc-hint">可以直接提问。发送时会附上输入框上方列出的引用。</p>}
-        {state.hasEarlier && props.loadEarlier && <button disabled={props.busy} onClick={() => {
+        {state.hasEarlier && props.loadEarlier && <button disabled={props.busy || props.preview} onClick={() => {
           follow.current = false;
           before.current = { height: log.current!.scrollHeight, top: log.current!.scrollTop, first: state.messages[0]?.id };
           void props.loadEarlier!();

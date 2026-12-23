@@ -93,6 +93,14 @@ class Journal {
     for (const frame of frames) this.publish(frame);
     return r;
   }
+  // 仅预取同一课题尚未载入的候选人。后续仍逐一通过 session 检查归属，保留活连接引用。
+  primeSessions(topicId, ids) {
+    const missing = ids.filter(id => !this.cache.has(id));
+    if (missing.length < 2) return;
+    const rows = this.db.prepare("SELECT id,data FROM sessions WHERE topic=? AND id IN (SELECT value FROM json_each(?))")
+      .all(topicId, JSON.stringify(missing));
+    for (const row of rows) this.cache.set(row.id, JSON.parse(row.data));
+  }
   session(scope) {
     const { sessionId, topicId } = scope;
     let s = this.cache.get(sessionId);
@@ -259,18 +267,20 @@ class Journal {
       .all(s.sessionId, query.toLowerCase())
       .map((row) => row.id);
   }
-  snapshot(s) {
+  snapshot(s, historySeq) {
     // 仅在重新打开时补齐草稿附件的展示信息，不把二进制数据放入事件流。
     const files = s.draft.attachmentIds.flatMap((id) => {
       const row = this.db.prepare("SELECT data FROM files WHERE session=? AND id=?").get(s.sessionId, id);
       return row ? [JSON.parse(row.data)] : [];
     });
     const draft = files.length ? { ...this.viewDraft(s), files } : this.viewDraft(s);
+    // 仅复用订阅者已经持有的同水位尾页。活跃轮和待答始终重新投影，草稿始终取当前值。
+    const unchanged = historySeq === s.seq && s.status === "idle" && !s.pendingCount;
     return {
       session: this.public(s),
       usage: s.usage,
       draft,
-      ...this.history(s),
+      ...(unchanged ? { historyUnchanged: true, messages: [] } : this.history(s)),
       pendingAnchor: s.pendingCount
         ? this.db
             .prepare(

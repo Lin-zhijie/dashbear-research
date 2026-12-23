@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import path from "node:path";
 
+if (process.env.DASHBEAR_DEV_PROFILE) throw Error("开发模式请使用 npm run dashbear:dev。");
 const file = process.platform === "win32" ? "dashbear.exe" : "dashbear";
 const target = path.join(homedir(), ".local", "bin", file);
 const receipt = target + ".dashbear-sha256";

@@ -45,6 +45,14 @@ class KernelProcess extends EventEmitter {
     // 健康内核运行时绝不构建/接管；仅在启动缺失或已停止的实例时检查产物。
     const serverPath = path.join(this.projectRoot, 'dist', 'server.js');
     let needsBuild = !fsSync.existsSync(serverPath);
+    if (process.env.DASHBEAR_DEV_PROFILE) {
+      if (needsBuild) throw Error('请在开发源码目录运行 npm run build。');
+      return;
+    }
+    if (fsSync.existsSync(path.join(this.projectRoot, 'runtime', 'node.exe'))) {
+      if (needsBuild) throw new Error('安装目录缺少内核，请重新安装 DashBear。');
+      return;
+    }
     if (!needsBuild) {
       const baseline = fsSync.statSync(serverPath).mtimeMs;
       const scan = directory => {
@@ -209,6 +217,7 @@ class KernelProcess extends EventEmitter {
       const runtime = await readJson(files.state);
       const supervised = runtime?.projectRoot === this.projectRoot && runtime?.configPath === config.configPath && processAlive(runtime.supervisorPid);
       if (!supervised && endpoint.open) {
+        if (process.env.DASHBEAR_DEV_PROFILE) throw Error('仅可停止当前开发目录的内核。');
         // 兼容升级前实例：认证端点之外，仍确认 Node 命令行属于内核，再执行停止。
         const existing = findProcessByPort(config.port);
         if (!(isProjectKernel(existing, this.projectRoot) || looksLikeKernelServer(existing))) {
@@ -232,6 +241,7 @@ class KernelProcess extends EventEmitter {
   }
 
   runTask(action, taskName) {
+    if (process.env.DASHBEAR_DEV_PROFILE) throw Error('开发模式不操作系统计划任务。');
     if (process.platform !== 'win32') throw new Error('Windows 任务模式仅支持 Windows');
     const result = spawnSync('schtasks.exe', [action, '/TN', taskName], { encoding: 'utf8', windowsHide: true });
     if (result.status !== 0) throw new Error(`系统内核任务操作失败：${result.stderr || result.stdout || result.error?.message}`);

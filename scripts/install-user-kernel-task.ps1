@@ -7,6 +7,7 @@ param(
 
 # 普通后台常驻只需要当前用户身份，不涉及系统任务，也不阻止任何写入。
 $ErrorActionPreference = "Stop"
+if ($env:DASHBEAR_DEV_PROFILE) { throw "Development mode does not manage Windows tasks." }
 if ($Uninstall) {
   $existingTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
   if ($existingTask) { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false }

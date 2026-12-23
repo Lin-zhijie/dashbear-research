@@ -95,14 +95,16 @@ export function reorderVisible<T>(
   return items.map(item => ids.has(key(item)) ? subset[index++]! : item);
 }
 
-/** 编辑时，撤选的原成员自然回到未分类。选中的其他成员同步离开原分类。 */
+/** 批量归类只接收未分类的课题。跨分类移动由课题自己的菜单显式完成。 */
 export function saveCategory(categories: TopicCategory[], next: TopicCategory): TopicCategory[] {
   const selected = new Set(next.topicIds);
+  for (const other of categories) {
+    if (other.id === next.id) continue;
+    for (const id of other.topicIds) selected.delete(id);
+  }
   const category = { ...next, name: next.name.trim(), topicIds: [...selected] };
-  const result = categories.map(c => c.id === next.id ? { ...c, ...category } :
-    { ...c, topicIds: c.topicIds.filter(id => !selected.has(id)) });
-  if (!categories.some(c => c.id === next.id)) result.push(category);
-  return result;
+  if (!categories.some(c => c.id === next.id)) return [...categories, category];
+  return categories.map(c => c.id === next.id ? { ...c, ...category } : c);
 }
 
 export function moveTopic(categories: TopicCategory[], topicId: string, categoryId: string): TopicCategory[] {
@@ -120,6 +122,10 @@ export interface TopicEntry {
   topic: TopicRecord;
   category: TopicCategory | undefined;
   search: string;
+}
+
+export function categoryCandidates(entries: TopicEntry[], editingId?: string): TopicEntry[] {
+  return entries.filter(entry => !entry.category || entry.category.id === editingId);
 }
 
 /** 目录、分类和置顶只算一次，页面与全局快捷切换器在同一份索引上各自搜索。 */

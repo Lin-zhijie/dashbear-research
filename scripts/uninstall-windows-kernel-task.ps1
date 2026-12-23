@@ -6,6 +6,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+if ($env:DASHBEAR_DEV_PROFILE) { throw "Development mode does not manage Windows tasks." }
 . (Join-Path $PSScriptRoot 'windows-acl-native.ps1')
 $configFull = [System.IO.Path]::GetFullPath($ConfigPath)
 # 先持久化停止意图并等待监督进程自行退出，避免它在 ACL 释放期间重启和重新加锁。

@@ -243,6 +243,12 @@ export const CloseIcon: React.FC<IconProps> = ({ size = 13, className }) => (
   </svg>
 );
 
+export const PencilIcon: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg {...base(size, className)}>
+    <path d="m15 5 4 4M3 21l5-1L21 7a2.83 2.83 0 0 0-4-4L4 16Z" />
+  </svg>
+);
+
 export const PinIcon: React.FC<IconProps> = ({ size = 14, className }) => (
   <svg {...base(size, className)}>
     <path d="M12 17v5" />

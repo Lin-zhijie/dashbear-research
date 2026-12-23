@@ -503,7 +503,10 @@ it("Codex 指定回复终点并拒绝服务忽略 lastTurnId 的副本", async (
   expect(await adapter.fork("first")).toBe("child");
   expect(call).toHaveBeenCalledWith(
     "thread/fork",
-    expect.objectContaining({ threadId: "source", lastTurnId: "first" }),
+    expect.objectContaining({
+      threadId: "source", lastTurnId: "first",
+      sandbox: "read-only", approvalPolicy: "on-request", approvalsReviewer: "user",
+    }),
   );
   await expect(adapter.fork("first")).rejects.toThrow("终点");
 });

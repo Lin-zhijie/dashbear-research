@@ -1,6 +1,7 @@
 // 协议与模型方言参考 stablyai/orca (MIT, Copyright (c) 2026 Lovecast Inc.)，见 THIRD_PARTY_NOTICES.md。
 const { connect, launch, timeout, additionalDirectories } = require("./transport.cjs");
 const { roleTools } = require("./role-tools.cjs");
+const { threadPolicy, turnPolicy } = require("./codex-permissions.cjs");
 const { instructions, contextBlocks } = require("./bot-context.cjs");
 const { acpTool, codexTool, argumentsSummary, clean } = require("./tool-activity.cjs");
 const ELICITATION = "mcpServer/elicitation/request";
@@ -263,6 +264,7 @@ class RpcAdapter {
       const developerInstructions = instructions({ ...this.session, role: "subchat" });
       const { thread } = await this.rpc.call("thread/fork", {
         threadId: nativeId,
+        ...threadPolicy(this.session.permission),
         developerInstructions,
         ...(this.threadConfig ? { config: this.threadConfig } : {}),
         lastTurnId: checkpoint,
@@ -348,16 +350,14 @@ class RpcAdapter {
         cwd: s.cwd,
         runtimeWorkspaceRoots: this.runtimeWorkspaceRoots,
         model: s.model,
-        approvalPolicy: "on-request",
-        sandbox: s.permission === "readOnly" ? "read-only" : "workspace-write",
+        ...threadPolicy(s.permission),
       });
+      this.turnPermissions = turnPolicy(s.permission, out);
       this.id = out.thread.id;
-      if (this.runtimeWorkspaceRoots) {
-        if (out.sandbox?.type === "readOnly" && s.permission !== "readOnly")
-          this.workspaceNotice = "Codex 返回了只读沙箱。原生文件操作将遵循本次会话的只读设置。";
-        else if (this.runtimeWorkspaceRoots.some((dir) => !out.runtimeWorkspaceRoots?.includes(dir)))
-          this.workspaceNotice = "Codex 未确认全部工作目录。访问会话目录外的文件时，可能需要另行授权。";
-      }
+      if (s.permission === "autoReview" && out.sandbox?.type === "readOnly")
+        this.workspaceNotice = "Codex 已启用自动审查，但当前沙箱只读。写入请求仍需通过审查。";
+      else if (this.runtimeWorkspaceRoots?.some((dir) => !out.runtimeWorkspaceRoots?.includes(dir)))
+        this.workspaceNotice = "Codex 未确认全部工作目录。访问会话目录外的文件时，可能需要另行授权。";
       if (this.threadConfig) await this.checkCodexTools();
       if (s.workMode) {
         this.checkMode(await this.codexModes());
@@ -486,6 +486,7 @@ class RpcAdapter {
             : {
                 threadId: this.id,
                 input,
+                ...this.turnPermissions,
                 model: s.model,
                 effort: s.effort,
                 ...(this.collaborationMode ? { collaborationMode: this.collaborationMode } : {}),

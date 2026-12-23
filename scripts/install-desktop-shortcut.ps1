@@ -7,6 +7,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+if ($env:DASHBEAR_DEV_PROFILE) { throw "Development mode does not install system shortcuts." }
 $project = (Resolve-Path -LiteralPath $ProjectRoot).Path
 $electron = Join-Path $project "node_modules\electron\dist\electron.exe"
 $iconPath = Join-Path $project "desktop\assets\dashbear.ico"

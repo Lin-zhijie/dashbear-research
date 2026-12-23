@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -134,6 +135,10 @@ export async function loadKernelConfig(configPath = resolveKernelConfigPath()): 
     raw = JSON.parse(text);
   } catch (error) {
     throw new Error(`Invalid JSON in kernel config: ${configPath}`, { cause: error });
+  }
+  if (process.env.DASHBEAR_DEV_PROFILE) {
+    const { validateDevelopmentConfig } = createRequire(import.meta.url)("../shared/development.cjs");
+    validateDevelopmentConfig(process.env.DASHBEAR_DEV_PROFILE, configPath, raw);
   }
   return resolveKernelConfig(raw, path.dirname(configPath));
 }

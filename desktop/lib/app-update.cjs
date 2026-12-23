@@ -17,10 +17,11 @@ function compare(a, b) {
 }
 
 // Annotated tags have an extra ^{} line with the underlying commit.
-function latestTag(output) {
+function latestTag(output, current = "") {
   const tags = new Map();
   for (const line of output.split(/\r?\n/)) {
     const m = line.match(/^([a-f0-9]{40})\s+refs\/tags\/v((?:0|[1-9]\d{0,7})\.(?:0|[1-9]\d{0,7})\.(?:0|[1-9]\d{0,7}))(\^\{\})?$/);
+    if (m && current.startsWith("0.1.") && !m[2].startsWith("0.1.")) continue;
     if (m && (m[3] || !tags.has(m[2]))) tags.set(m[2], m[1]);
   }
   const version = [...tags.keys()].sort(compare).at(-1);
@@ -83,7 +84,7 @@ function createUpdater(root, notify, command = run) {
   async function checkTags() {
     const list = url => command(root, "git", ["ls-remote", "--tags", url, "refs/tags/v*"], 30000);
     try {
-      return { tag: latestTag(await list(repository)), source: repository };
+      return { tag: latestTag(await list(repository), current), source: repository };
     } catch (httpsError) {
       // An updated copy is a detached checkout. Only consult the original installation.
       const original = store.resolve("original");
@@ -96,7 +97,7 @@ function createUpdater(root, notify, command = run) {
       if (normalized !== "git@github.com:" + slug && normalized !== "ssh://git@github.com/" + slug) throw httpsError;
       stage("正在通过 SSH 检查 GitHub 正式版本");
       try {
-        return { tag: latestTag(await list(sshRepository)), source: sshRepository };
+        return { tag: latestTag(await list(sshRepository), current), source: sshRepository };
       } catch (sshError) {
         throw Error(httpsError.message + " SSH 重试失败。" + sshError.message);
       }
@@ -174,6 +175,8 @@ function createUpdater(root, notify, command = run) {
         throw Error("准备好的版本已被修改，请重新下载。");
       }
     }
+    // A source-only checkout has no standalone CLI to install or restore on rollback.
+    const withCli = await exists(path.join(store.resolve("original"), cli));
     const files = runtimePaths(config.configPath);
     const status = await kernel.refresh(config, { force: true });
     const running = status.state === "running";
@@ -191,7 +194,7 @@ function createUpdater(root, notify, command = run) {
       await store.save({ active: id, previous: state.active });
       selected = true;
       if (running) await next.start(config);
-      await command(target, node, ["scripts/install-cli.mjs"]);
+      if (withCli) await command(target, node, ["scripts/install-cli.mjs"]);
       return target;
     } catch (e) {
       if (selected) await store.save(state);

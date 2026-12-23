@@ -114,6 +114,16 @@ it("同时到达的同键异参只成功一个，其他交付不受影响", asyn
   expect(facts().rows).toHaveLength(2);
 });
 
+it("同课题的并发列表只扫描一轮目录，下一次访问仍独立核对磁盘", async () => {
+  const scan = vi.spyOn(kernel.runGovernanceService.sync, "syncTopic");
+  const read = (search: string) => kernel.runService.list({ kind: "user-ui", id: "ui" },
+    { topicId, search, limit: 80, view: "navigation" }, { traceId: "list", step: () => {} });
+  await Promise.all(Array.from({ length: 10 }, (_, i) => read(String(i))));
+  expect(scan).toHaveBeenCalledTimes(1);
+  await read("再查");
+  expect(scan).toHaveBeenCalledTimes(2);
+});
+
 // 创建者与列表使用独立连接。故意让一轮空目录扫描晚于发布才返回。
 it("列表跨过发布不能写回旧的缺失结果，下一轮仍识别真实缺失和恢复", async () => {
   const owner = launch("mkdir", { workspaceMode: "none" });

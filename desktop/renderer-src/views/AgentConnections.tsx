@@ -74,6 +74,7 @@ export function AgentConnections({ state, onStateUpdated, onToast }: Props) {
   };
   const refresh = () => void act("scan", async () => onStateUpdated(await window.dashbear.detectAgents()));
   useEffect(() => {
+    if (window.dashbear.developmentRoot) return;
     refresh();
     window.addEventListener("focus", refresh);
     return () => window.removeEventListener("focus", refresh);
@@ -92,6 +93,15 @@ export function AgentConnections({ state, onStateUpdated, onToast }: Props) {
       onToast("已复制本机服务地址");
     }
   });
+
+  if (window.dashbear.developmentRoot) return <div className="ag-connections">
+    <div className="db-page-header"><div>
+      <h1>开发版连接</h1>
+      <p className="db-page-subtitle">保留日常客户端的 MCP 登记。在当前源码目录运行下方命令检查开发内核。</p>
+    </div></div>
+    <div className="ag-service"><strong>开发内核</strong><code>{endpoint}</code></div>
+    <code>npm run dashbear:dev -- doctor --json</code>
+  </div>;
 
   return <div className="ag-connections">
     <div className="db-page-header">

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { constants, lstatSync, promises as fs, readFileSync } from "node:fs";
 import path from "node:path";
+import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { git } from "../infrastructure/git.js";
@@ -63,8 +64,19 @@ export async function registerBundledTopic(
   repository: TopicRepository,
   projectRoot = fileURLToPath(new URL("../../", import.meta.url)),
 ): Promise<void> {
-  const examples = path.join(projectRoot, "examples");
+  // An NSIS upgrade replaces the installation directory. Keep editable research in local app data.
+  const installed = !!stat(path.join(projectRoot, "runtime", "node.exe"))?.isFile();
+  const development = process.env.DASHBEAR_DEV_PROFILE;
+  const examples = development ? path.join(development, "topics") : installed
+    ? path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), ".local", "share"), "DashBear", "examples")
+    : path.join(projectRoot, "examples");
   const root = path.join(examples, example);
+  if (installed || development) {
+    for (const folder of [examples, root]) {
+      await fs.mkdir(folder, { recursive: true });
+      if (!stat(folder)?.isDirectory()) return;
+    }
+  }
   if (!stat(examples)?.isDirectory() || !stat(root)?.isDirectory()) return;
   for (const name of [".dashbear", "runs", "diagrams", "experiment", "literature"]) {
     const dir = stat(path.join(root, name));
@@ -73,7 +85,7 @@ export async function registerBundledTopic(
 
   const current = repository.findActiveByWorkspaceKey((await fs.realpath(root)).toLowerCase());
   const auth = path.join(root, TOPIC_AUTH_RELATIVE_PATH);
-  const bundle = path.join(root, "history.bundle");
+  const bundle = path.join(projectRoot, "examples", example, "history.bundle");
   const repo = stat(path.join(root, ".git"));
   if (current) {
     if (repo || !stat(bundle)?.isFile() || !stat(auth)?.isFile() || !readDescriptor(root)) return;

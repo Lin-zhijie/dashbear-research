@@ -26,13 +26,16 @@ type Props = PageChatProps & {
   dismiss?: () => void;
   onOpenSession: (id: string, messageId?: string) => void;
   toolLabel: string;
-  setToolHost: (host: HTMLDivElement | null) => void;
+  setToolHost: (host: ToolHost | null) => void;
 };
+
+export type ToolHost = { element: HTMLDivElement; visible: boolean };
 
 export function RightSidebar({
   visitSeq, origin, originMessageId, locating, dismiss, toolLabel, setToolHost, ...page
 }: Props) {
   const root = useRef<HTMLElement>(null);
+  const tools = useRef<HTMLDivElement>(null);
   const [host, setHost] = useState<HTMLDivElement | null>(null);
   const [available, measure] = useState(0);
   const [preferred, resize] = useState(() => Number(preference("width")) || 388);
@@ -65,6 +68,15 @@ export function RightSidebar({
   const { id, temporary } = sessionChoice(pinned, visit.source);
   const open = !!visit.source || expanded === "true";
   const external = !!toolLabel && tool === "other" && !visit.forceChat;
+  const showTools = open && external;
+  // 工具首次打开后保留卷动与折叠位置。隐藏时只保留现场，不读取目录。
+  const openedTools = useRef(false);
+  useLayoutEffect(() => {
+    if (!showTools && !openedTools.current) return;
+    openedTools.current = true;
+    setToolHost({ element: tools.current!, visible: showTools });
+    return () => setToolHost(null);
+  }, [setToolHost, showTools]);
   const conversation = !!id && !visit.local && !external && open && !locating;
   function save(key: string, value?: string) {
     warn(savePreference(key, value) ? "" : "无法保存偏好，当前选择仅在本页有效。");
@@ -135,7 +147,7 @@ export function RightSidebar({
       <button className="db-right-close" title="收起右侧栏" aria-label="收起右侧栏" onClick={toggle}><CloseIcon /></button>
     </div>
     {issue && <div className="db-right-notice" role="alert">{issue}</div>}
-    <div className="db-right-body" ref={setToolHost} hidden={!external || !open} />
+    <div className="db-right-body" ref={tools} hidden={!showTools} />
     {open && !external && (locating ?
       <div className="db-right-notice" role="status">正在定位材料…</div> : <>
       {id && <div className="db-right-bar db-right-tabs">

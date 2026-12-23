@@ -6,6 +6,7 @@ const { Journal, emptyDraft } = require("./journal.cjs");
 const { Live, clean } = require("./live.cjs");
 const { providers, listProviders, profiles, timeout } = require("./transport.cjs");
 const { RpcAdapter } = require("./rpc-adapter.cjs");
+const { permissionsFor } = require("./codex-permissions.cjs");
 const { ClaudeAdapter } = require("./claude.cjs");
 const { checkedNotes } = require("./notes.cjs");
 const { composeMessage } = require("./message-format.cjs");
@@ -62,9 +63,10 @@ function selection(old, input) {
     ? input.profileId || undefined
     : get("profileId") || undefined;
   const effort = model !== base.model || profileId !== base.profileId ? input.effort : get("effort");
-  const permission = get("permission") || "default";
-  if (!["default", "readOnly"].includes(permission) || (permission === "readOnly" && provider !== "codex"))
-    throw Error("该权限模式不可用");
+  // 新供应商不继承上一路线的自动审查或完全访问。保留已选的只读限制。
+  const inherited = profileId === base.profileId || base.permission === "readOnly" ? base.permission : undefined;
+  const permission = (Object.hasOwn(input, "permission") ? input.permission : inherited) ?? "default";
+  if (!permissionsFor(provider).includes(permission)) throw Error("该权限模式不可用");
   if (profileId && (!["codex", "claude"].includes(provider) || !/^[\da-f-]{36}$/i.test(profileId)))
     throw Error("无效供应商");
   for (const v of [model, effort, profileId])
@@ -100,7 +102,7 @@ class Host {
     return this.pages.collaborate(s, request);
   }
   // 工具目录发现使用独立短连接，禁止为读取菜单恢复、抢占或改写正在运行的会话。
-  async options(s, refresh, target = s.provider) {
+  async options(s, refresh, target = s.provider, modelsOnly = false) {
     const selected = selection(s, { provider: target }),
       { provider } = selected,
       live = provider === s.provider ? this.live.get(s.sessionId)?.adapter.catalog : undefined,
@@ -110,14 +112,15 @@ class Host {
       supportsCompact: ["codex", "claude"].includes(provider),
       commands: [...commands],
       models: [],
-      permissions: provider === "codex" ? ["default", "readOnly"] : ["default"],
+      permissions: permissionsFor(provider),
     };
     let catalog = this.catalogs.get(key);
     if (refresh || catalog?.expires < Date.now()) {
       this.catalogs.delete(key);
       catalog = undefined;
     }
-    if (!catalog) {
+    // 只看模型时，当前连接已返回目录就不再启动第二个 CLI。显式刷新和能力核验仍独立探测。
+    if (!catalog && !(modelsOnly && !refresh && live?.models?.length)) {
       if (!this.fetching.has(key)) {
         // 目录只需工作区与目标线路。原生身份、草稿、分支和活连接都留在原会话。
         const probe = this.factory(
@@ -138,8 +141,8 @@ class Host {
               return entry;
             } finally {
               this.probes.delete(probe);
-              await probe.close();
-              this.fetching.delete(key);
+              try { await probe.close(); }
+              finally { this.fetching.delete(key); }
             }
           })(),
         );
@@ -156,7 +159,8 @@ class Host {
         ? "error"
         : (catalog?.modeStatus ?? (Array.isArray(catalog?.workModes) ? "known" : "unknown"));
     result.workModes = result.modeStatus === "known" ? catalog.workModes : [];
-    result.models = [...(live?.models?.length ? live.models : catalog?.models || [])];
+    result.models = [...(modelsOnly && catalog?.models ? catalog.models :
+      live?.models?.length ? live.models : catalog?.models || [])];
     const local = await profiles(this.dir);
     for (const p of local.filter((p) => p.urls[provider]))
       for (const id of p.models)
@@ -214,7 +218,7 @@ class Host {
       const s = j.session(d);
       if (s.role === "worker") throw Error("工作会话仅供回看");
       if (cwd && s.cwd !== cwd) throw Error("课题目录已变更，请核对原会话");
-      return this.options(s, d.refresh, d.provider);
+      return this.options(s, d.refresh, d.provider, d.modelsOnly === true);
     }
     if (cwd && typeof topicTitle === "string") this.topicTitles.set(topicId, topicTitle.slice(0, 256));
     if (op === "listBotSessions") {
@@ -259,7 +263,7 @@ class Host {
     if (s.role === "worker" && op !== "readHistory") throw Error("工作会话仅供回看");
     if (op === "readHistory") return j.history(s, d);
     if (op === "findMessages") return j.find(s, d.query);
-    if (op === "getSnapshot") return j.snapshot(s);
+    if (op === "getSnapshot") return j.snapshot(s, d.historySeq);
     if (op === "getContextUsage") return s.usage;
     const id = s.sessionId;
     if (op === "selectSession") this.selectionTickets.set(topicId, d);
@@ -324,10 +328,13 @@ class Host {
         return require("./branches.cjs").branch(this, s, d, selection);
       case "selectSession":
         if (s.residentPage) throw Error("请在所属页面打开常驻助手");
-        if (this.selectionTickets.get(s.topicId) !== d) return j.public(s);
-        bot.selectedSessionId = s.sessionId;
-        j.saveBot(bot);
-        break;
+        // 阅读位置属于课题。只有未读会话需要新序号，避免旧视图迟到的已读确认清掉提醒。
+        if (this.selectionTickets.get(s.topicId) === d && bot.selectedSessionId !== s.sessionId) {
+          bot.selectedSessionId = s.sessionId;
+          j.saveBot(bot);
+        }
+        if (s.unread) j.update(s);
+        return j.public(s);
       case "markRead":
         if (d.seq !== s.seq || !s.unread) return;
         s.unread = 0;
@@ -376,7 +383,9 @@ class Host {
           if (!workModes.includes(d.workMode)) throw Error("服务未声明该工作模式");
           next.workMode = d.workMode;
         }
-        if (next.effort !== undefined || next.model) {
+        const permissionOnly = Object.hasOwn(d, "permission") && !reroute && s.model === next.model &&
+          s.effort === next.effort && s.workMode === next.workMode;
+        if (!permissionOnly && (next.effort !== undefined || next.model)) {
           const catalog = await this.options({ ...s, ...next, sessionId: "" });
           const model = catalog.models.find((m) => m.id === next.model && m.profileId === next.profileId);
           if (!model || (next.effort !== undefined && !model.efforts.includes(next.effort)))
@@ -385,7 +394,7 @@ class Host {
         await live?.close();
         if (reroute || s.model !== next.model) delete s.serviceLimit;
         Object.assign(s, next);
-        s.usage = null;
+        if (!permissionOnly) s.usage = null;
         break;
       }
       case "uploadAttachment":

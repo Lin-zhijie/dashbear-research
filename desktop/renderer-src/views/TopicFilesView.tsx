@@ -10,6 +10,7 @@ import { clickedMarkdownHref } from "@dashbear/document-kit/markdown";
 import { requestLink } from "../links.js";
 import { copyObjectLink, revealAnchor } from "../document-link.js";
 import { usePageEvents } from "./PageWorkspace.js";
+import { readOnVisit } from "../task-requests.js";
 
 const CodeEditor = lazy(() => import("./CodeEditor.js"));
 
@@ -86,9 +87,13 @@ export function TopicFilesView({ side, topic, visible, refreshToken, path, onNav
     }
   };
 
+  const lastCheck = useRef("");
   useEffect(() => {
     if (!visible || !tab) return;
-    void group.read(topicId, tab);
+    const version = JSON.stringify([topicId, refreshToken, revision]);
+    const warm = lastCheck.current === version && !!tab.doc && !tab.error && !link;
+    lastCheck.current = version;
+    return readOnVisit(warm, () => void group.read(topicId, tab));
   }, [visible, topicId, tab, refreshToken, group, revision]);
 
   useEffect(() => {

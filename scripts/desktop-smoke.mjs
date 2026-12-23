@@ -6,8 +6,10 @@ import os from "node:os";
 import path from "node:path";
 
 const require = createRequire(import.meta.url);
-const electronPath = require("electron");
-const projectRoot = path.resolve(import.meta.dirname, "..");
+const installed = process.argv.find(arg => arg.startsWith("--installed="))?.slice("--installed=".length);
+const projectRoot = installed ? path.resolve(installed, "resources/app") : path.resolve(import.meta.dirname, "..");
+const electronPath = installed ? path.resolve(installed, "DashBear.exe") : require("electron");
+const expectedVersion = require(path.join(projectRoot, "package.json")).version;
 const chatOnly = process.argv.includes("--chat-only");
 const restartOnly = process.argv.includes("--restart-only");
 const reservation = createServer();
@@ -69,12 +71,14 @@ await fs.writeFile(
   { encoding: "utf8", mode: 0o600 },
 );
 
-const child = spawn(electronPath, [projectRoot], {
+const child = spawn(electronPath, installed ? [] : [projectRoot], {
   cwd: projectRoot,
   env: {
     ...process.env,
     DASHBEAR_KERNEL_CONFIG: configPath,
-    DASHBEAR_NODE_EXE: process.execPath,
+    DASHBEAR_NODE_EXE: installed ? path.join(projectRoot, "runtime/node.exe") : process.execPath,
+    ...(installed || process.env.DASHBEAR_DESKTOP_SMOKE_HIDDEN === "1"
+      ? { DASHBEAR_DESKTOP_SMOKE_HIDDEN: "1", LOCALAPPDATA: tempRoot, APPDATA: tempRoot, USERPROFILE: agentHome, HOME: agentHome } : {}),
     DASHBEAR_AUTO_REGISTER_CODEX: "0",
     DASHBEAR_SMOKE_AGENT_HOME: agentHome,
     DASHBEAR_SMOKE_WORKSPACE: workspace,
@@ -153,6 +157,9 @@ const pluginAudit = state?.pluginAudit ?? {
   plugins: [],
 };
 const expectedPluginModule = pluginAudit.pluginId ? "plugin:" + pluginAudit.pluginId : null;
+// The default topic policy stays portable across machines. Only legacy templates opt into a plugin list.
+const policy = await fs.readFile(path.join(projectRoot, "config/agent-policy.md"), "utf8");
+const expectPluginBlock = expectedPluginModule !== null && policy.includes("<!-- DASHBEAR:PLUGINS -->");
 const coreToolCount = pluginAudit.coreToolCount ?? 15;
 const expectedToolTotal = coreToolCount + (pluginAudit.enabledToolCount ?? 0);
 if (!chatOnly && !restartOnly && state?.pluginUi?.available !== true) {
@@ -175,6 +182,8 @@ const chatAssertions = [
   ["Electron 正常退出", exit.code === 0],
 ];
 const assertions = restartOnly ? [
+  ["启动入口及重启后的更新渠道正确", [state?.before, state?.after].every(
+    s => s?.packaged === Boolean(installed) && s?.version === expectedVersion)],
   ["托盘入口已替换", state?.before?.labels.includes("重启 DashBear") && !state.before.labels.includes("重启内核")],
   ["管理台进程已更换", state?.before?.desktop === child.pid && state?.after?.desktop && state.after.desktop !== child.pid],
   ["内核进程已更换", state?.after?.kernel && state.before.kernel !== state.after.kernel && !processAlive(state.before.kernel)],
@@ -244,15 +253,11 @@ const assertions = restartOnly ? [
     && state?.gitViewUi?.hasPatch === true,
   ],
   [
-    "概览页课题 AGENTS.md：受管区块含内核标记，保存后真实落盘（无插件时不含插件段）",
+    "概览页课题 AGENTS.md：受管区块含内核标记，草稿落盘，预览与文件均遵守模板的插件插槽",
     state?.agentsManagedCheck?.hasCoreMarker === true && state.agentsManagedCheck.quietDisclosure
     && state?.savedAgentsContainsDraft === true
-    && (expectedPluginModule === null
-      ? state?.agentsManagedCheck?.hasPluginBlock === false
-      : state?.agentsManagedCheck?.hasPluginBlock === true)
-    && (expectedPluginModule === null
-      ? state?.savedAgentsHasPluginBlock === false
-      : state?.savedAgentsHasPluginBlock === true),
+    && state?.agentsManagedCheck?.hasPluginBlock === expectPluginBlock
+    && state?.savedAgentsHasPluginBlock === expectPluginBlock,
   ],
   [
     "概览页课题 README.md：编辑保存后真实落盘",
@@ -430,5 +435,6 @@ if (failed.length > 0) {
   process.exit(1);
 }
 
+if (restartOnly) console.log("Desktop", installed ? "installed" : "source", expectedVersion, "started and restarted with separate kernel on the same endpoint.");
 if (!chatOnly && !restartOnly) console.log("All topics entry refresh (ms)", state.tabsAudit.entryRefreshMs);
 console.log(`Desktop smoke passed (${assertions.length}/${assertions.length} assertions). Evidence at: ${path.dirname(screenshotPath)}`);

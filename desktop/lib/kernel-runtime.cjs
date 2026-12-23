@@ -55,16 +55,26 @@ function portIsOpen(host, port) {
   });
 }
 
+async function ownsDevelopmentEndpoint(configPath, port) {
+  const files = runtimePaths(configPath);
+  const [state, lock] = await Promise.all([readJson(files.state), readJson(files.lock)]);
+  return state?.configPath === configPath && state.port === port && state.projectRoot === path.resolve(__dirname, "../..")
+    && lock?.pid === state.supervisorPid && processAlive(state.supervisorPid) && processAlive(state.kernelPid);
+}
+
 // 端口打开不等于内核就绪：使用真实 token 完成有界 MCP 握手并核对服务身份。
 async function inspectEndpoint(config) {
   if (!(await portIsOpen(config.host, config.port))) return { open: false, healthy: false };
   try {
+    if (process.env.DASHBEAR_DEV_PROFILE && !await ownsDevelopmentEndpoint(config.configPath, config.port)) {
+      return { open: true, healthy: false, error: "开发端口已占用，未连接或停止其他实例。" };
+    }
     const raw = await readJson(config.configPath);
     const response = await fetch(config.endpoint, {
       method: "POST",
       headers: { Authorization: `Bearer ${raw.callers[0].token}`, "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {
-        protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "dashbear-runtime-monitor", version: "0.2.0" },
+        protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "dashbear-runtime-monitor", version: require("../../package.json").version },
       } }),
       signal: AbortSignal.timeout(1500),
     });
@@ -84,4 +94,4 @@ async function inspectEndpoint(config) {
   }
 }
 
-module.exports = { delay, runtimePaths, readJson, writeJson, exists, processAlive, portIsOpen, inspectEndpoint };
+module.exports = { delay, runtimePaths, readJson, writeJson, exists, processAlive, portIsOpen, inspectEndpoint, ownsDevelopmentEndpoint };

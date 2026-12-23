@@ -35,6 +35,10 @@ process.on("message", async ({ id, op, input, cwd, topicTitle, registry, lookupI
   if (lookupId) return lookups.get(lookupId)?.(record);
   if (op === "shutdown") return finish();
   try {
+    if (op === "updateIdle") {
+      if ([...host.live.values()].some(live => live.active())) throw Error("请等聊天回复结束或停止当前轮次后再更新。");
+      return post({ id, value: true });
+    }
     if (registry) await host.syncRoles(registry);
     if (op === "refreshRoles") return;
     const value =

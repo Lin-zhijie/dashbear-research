@@ -1,20 +1,21 @@
 import React, { useEffect, useRef, useState } from "react";
-import type { BranchOffer, ChatBot, ChatFrame, ChatSnapshot } from "../../chat-types.js";
+import type { BranchOffer, ChatBot, ChatFrame, ChatSession, ChatSnapshot } from "../../chat-types.js";
 import type { TopicRecord } from "../../types.js";
-import { displaySession, project, providers } from "./logic.js";
+import { displaySession, providers } from "./logic.js";
 import { BranchDialog, type Insert } from "./MessageActions.js";
 import { workspaceLabel } from "./RoleActions.js";
 import { Timeline } from "./Timeline.js";
 import { Composer } from "./Composer.js";
 import type { Actions } from "./Workbench.js";
 import type { PageContext } from "../../page-chat-types.js";
-import { draftReady } from "./draftHandoff.js";
+import { previewSnapshot, recentHistory, watchConversation } from "./recentHistory.js";
+import { HistoryPreview } from "./useHistory.js";
 
 const chat = window.dashbear.chat;
 
 // 每次换会话即卸载旧订阅。只补读缺口，不自动重发消息或审批。
 export default function Conversation({
-  id,
+  selected,
   topic,
   bot,
   fail,
@@ -31,10 +32,12 @@ export default function Conversation({
   pendingJump?: object;
   material?: PageContext;
   anchor?: string;
-  id: string;
+  selected: ChatSession;
   topic: TopicRecord;
   bot: ChatBot;
 } & Actions) {
+  const id = selected.sessionId;
+  const [cached] = useState(() => recentHistory(selected));
   const historyListener = useRef<((frame: ChatFrame) => void) | null>(null);
   const [snapshot, render] = useState<ChatSnapshot>(),
     [disconnect, setDisconnect] = useState("");
@@ -57,52 +60,31 @@ export default function Conversation({
     }
   }, [returned, !!snapshot]);
   const [retry, refresh] = useState(0);
-  useEffect(() => {
-    let current: ChatSnapshot | undefined,
-      detached = false;
-    const scope = { topicId: topic.id, sessionId: id };
-    let dispose: (() => void) | undefined;
-    void draftReady(scope).then(() => {
-      if (detached) return;
-      dispose = chat.subscribe(
-        scope,
-        (frame) => {
-          if (detached || frame.sessionId !== id || frame.topicId !== topic.id) return;
-          current = project(current, frame);
-          if (!current) {
-            detached = true;
-            refresh((x) => x + 1);
-            return;
-          }
-          setDisconnect("");
-          historyListener.current?.(frame);
-          render(current);
-        },
-        (err) => {
-          if (detached) return;
-          detached = true;
-          setDisconnect(String(err));
-        },
-      );
-    }).catch(error => {
-      if (!detached) setDisconnect(String(error));
-    });
-    return () => {
-      detached = true;
-      dispose?.();
-    };
-  }, [id, topic.id, retry]);
+  useEffect(() => watchConversation(
+    chat,
+    { topicId: topic.id, sessionId: id },
+    retry ? undefined : cached,
+    (next, frame) => {
+      setDisconnect("");
+      historyListener.current?.(frame);
+      render(next);
+    },
+    () => refresh(x => x + 1),
+    setDisconnect,
+  ), [id, topic.id, retry, cached]);
   const reconnect = offline && (
     <button className="bc-center" title={disconnect} onClick={() => refresh((x) => x + 1)}>
       连接中断，重新读取会话
     </button>
   );
-  if (!snapshot) return reconnect || <div className="bc-center">正在读取会话…</div>;
-  if (snapshot.session.archived || snapshot.session.role === "worker" || snapshot.session.residentPage ||
-      snapshot.session.sessionId !== id || snapshot.session.topicId !== topic.id) {
+  const preview = !snapshot && !offline ? cached?.page : undefined;
+  const content = snapshot ?? (preview && previewSnapshot(selected, preview));
+  if (!content) return reconnect || <div className="bc-center">正在读取会话…</div>;
+  if (content.session.archived || content.session.role === "worker" || content.session.residentPage ||
+      content.session.sessionId !== id || content.session.topicId !== topic.id) {
     return <div className="bc-center" role="alert">会话已归档或无法访问。</div>;
   }
-  const view = { ...snapshot, session: displaySession(snapshot.session, bot) };
+  const view = { ...content, session: displaySession(content.session, bot) };
   return (
     <>
       {reconnect}
@@ -110,36 +92,41 @@ export default function Conversation({
         <BranchDialog
           scope={{ topicId: topic.id, sessionId: id }}
           offer={offer}
-          provider={providers[snapshot.session.provider]}
+          provider={providers[content.session.provider]}
           close={() => confirm(undefined)}
           select={select}
         />
       )}
-      <Timeline
-        listener={historyListener}
-        insert={insert}
-        branch={branch}
-        jump={select}
-        pendingJump={pendingJump}
-        anchor={anchor}
-        snapshot={view}
-        title={topic.title}
-        fail={fail}
-      />
+      <HistoryPreview.Provider value={preview}>
+        <div style={{ display: "contents" }} inert={!!preview}>
+          <Timeline
+            listener={historyListener}
+            insert={insert}
+            branch={branch}
+            jump={select}
+            pendingJump={preview ? undefined : pendingJump}
+            anchor={anchor}
+            snapshot={view}
+            title={topic.title}
+            fail={fail}
+          />
+        </div>
+      </HistoryPreview.Provider>
       <div className="bc-composer-area">
-        <Composer
-          material={material}
-          offline={offline}
-          insertion={insertion}
-          branch={branch}
-          snapshot={view}
-          path={
-            snapshot.session.role === "home" ? topic.workspaceRoot : workspaceLabel(snapshot.session)
-          }
-          select={select}
-          create={create}
-          fail={fail}
-        />
+        {snapshot && (
+          <Composer
+            workspaceRoot={topic.workspaceRoot}
+            material={material}
+            offline={offline}
+            insertion={insertion}
+            branch={branch}
+            snapshot={view}
+            path={snapshot.session.role === "home" ? topic.workspaceRoot : workspaceLabel(snapshot.session)}
+            select={select}
+            create={create}
+            fail={fail}
+          />
+        )}
       </div>
     </>
   );

@@ -28,6 +28,7 @@
 | [live.cjs](live.cjs) | 活连接的增量合并、请求去重、草稿之外的轮次状态和空闲回收。 |
 | [transport.cjs](transport.cjs) | 查找本机命令、启动和回收子进程、处理 JSON-RPC。 |
 | [rpc-adapter.cjs](rpc-adapter.cjs) | Codex app-server 与 Antigravity、DSH、OpenCode 的 ACP 协议。 |
+| [codex-permissions.cjs](codex-permissions.cjs) | 将会话选择映射到 Codex 线程和每轮请求，核对服务返回的沙箱与审批方式。 |
 | [claude.cjs](claude.cjs) | Claude Agent SDK 消息、模型和授权。 |
 
 本机历史与原生会话标识分开保存。只有当前连接仍在等待的请求可以回答。模型可见性由 CLI 与本地配置决定，目录存在不能保证调用成功。上游来源及许可见[第三方声明](../../../THIRD_PARTY_NOTICES.md)。

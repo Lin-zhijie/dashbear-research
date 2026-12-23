@@ -66,17 +66,10 @@ function ModelPreview({
   choose: (selection: Partial<ChatSelection>) => void;
   close: () => void;
 }) {
-  const options = useRead(
-    () => chat.getOptions({ ...scopeOf(session), provider: session.provider }),
-    session.provider,
-  );
   return (
     <div className="bc-popup" data-menu="model">
       <ModelPicker
         session={session}
-        {...(options.value && { options: options.value })}
-        failed={!!options.error}
-        refresh={options.reload}
         focusEffort={false}
         close={close}
         configure={async (selection) => {

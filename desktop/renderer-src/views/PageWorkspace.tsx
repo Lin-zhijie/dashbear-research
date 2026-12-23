@@ -3,14 +3,14 @@ import { watchDocumentSelection, type DocumentSelection } from "@dashbear/docume
 import type { PageContext } from "../page-chat-types.js";
 import type { TopicRecord } from "../types.js";
 
-import { RightSidebar } from "./page-chat/RightSidebar.js";
+import { RightSidebar, type ToolHost } from "./page-chat/RightSidebar.js";
 export { RightSidebarToggle } from "./page-chat/RightSidebar.js";
 type PageEvents = {
   report: (context: PageContext | null) => void;
   result: number;
   link?: { seq: number; path?: string; key?: string; kind?: string; page?: number; anchor?: string };
   onLocated?: (seq: number, key?: string, error?: string) => void;
-  toolHost: HTMLDivElement | null;
+  toolHost: ToolHost | null;
   setToolLabel: (label: string) => void;
 };
 const Page = createContext<PageEvents | null>(null);
@@ -54,7 +54,7 @@ export function PageWorkspace({topic,pageId,visible,enabled=true,label,title,ori
   visitSeq,originKey,originMessageId,onDismissOrigin,onLocated}:Props) {
   const [object,report] = useState<PageContext | null>(null);
   const [selection,select] = useState<string>();
-  const [toolHost,setToolHost] = useState<HTMLDivElement | null>(null);
+  const [toolHost,setToolHost] = useState<ToolHost | null>(null);
   const [toolLabel,setToolLabel] = useState("");
   const confirmed = useRef<{seq?:number; key:string; origin:string} | null>(null);
   const key = object?.key ?? "@page";

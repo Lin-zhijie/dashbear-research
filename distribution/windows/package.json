@@ -1,0 +1,12 @@
+{
+  "name": "dashbear-windows-distribution",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Isolated Windows packaging tools",
+  "dependencies": {
+    "electron-updater": "6.8.12"
+  },
+  "devDependencies": {
+    "electron-builder": "26.15.3"
+  }
+}

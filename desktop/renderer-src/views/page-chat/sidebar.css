@@ -80,7 +80,6 @@
   .db-right .bc-tools button { padding-inline: 3px; gap: 3px; }
   .db-right .bc-tools .bc-model { min-width: 44px; }
   .db-right .bc-tools .bc-model small { display: none; }
-  .db-right .bc-tools select { flex: none; padding-inline: 1px; }
   .db-right .bc-tools .bc-send { margin-inline-start: 0; }
 }
 @container conversation (width < 370px) {

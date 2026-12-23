@@ -117,10 +117,11 @@ class Discussions {
       json_extract(data,'$.role')='subchat' AND json_extract(data,'$.residentPage') IS NULL
       AND json_extract(data,'$.archived')=0 ORDER BY json_extract(data,'$.updatedAt') DESC LIMIT 32`).all(topic);
     for (const row of rows) if (!ids.has(row.id)) ids.set(row.id, undefined);
-    const list = [];
+    const list = [], j = this.host.j;
+    j.primeSessions(topic, [...ids.keys()].filter(id => !excluded.has(id)));
     for (const [sessionId,provenance] of ids) {
       if (excluded.has(sessionId)) continue;
-      const j = this.host.j, s = j.session({topicId:topic,sessionId});
+      const s = j.session({topicId:topic,sessionId});
       if (s.role !== "subchat" || s.residentPage || s.archived ||
           !j.roleDirectory?.get(s.roleId || "general")?.available) continue;
       const value = this.describe(s);

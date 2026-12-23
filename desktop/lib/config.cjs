@@ -48,6 +48,9 @@ async function readConfig() {
   if (!raw || typeof raw !== "object" || !Array.isArray(raw.callers) || raw.callers.length === 0) {
     throw new Error("内核配置缺少 callers");
   }
+  if (process.env.DASHBEAR_DEV_PROFILE) {
+    require("../../shared/development.cjs").validateDevelopmentConfig(process.env.DASHBEAR_DEV_PROFILE, target, raw);
+  }
   return raw;
 }
 
@@ -116,8 +119,16 @@ async function getConfigSummary() {
   return publicSummary(await readConfig());
 }
 
+async function checkDevelopmentEndpoint(port) {
+  if (process.env.DASHBEAR_DEV_PROFILE &&
+      !await require("./kernel-runtime.cjs").ownsDevelopmentEndpoint(configPath(), port)) {
+    throw Error("开发内核尚未就绪，请确认当前开发版的内核服务正在运行。");
+  }
+}
+
 async function getRuntimeCredentials({ agentOnly = false } = {}) {
   const raw = await readConfig();
+  await checkDevelopmentEndpoint(raw.port);
   const caller = agentOnly ? raw.callers.find(item => item.kind !== "user-ui") : raw.callers[0];
   if (typeof caller?.token !== "string") throw new Error(agentOnly ? "未配置 Agent 连接" : "内核配置缺少首个 caller token");
   return {
@@ -162,16 +173,12 @@ async function ensureUserUiCaller() {
 }
 
 async function getUserUiRuntimeCredentials() {
-  await ensureUserUiCaller();
-  const raw = await readConfig();
-  const caller = raw.callers.find(item => item.kind === "user-ui");
-  if (typeof caller?.token !== "string") {
+  const credentials = await ensureUserUiCaller();
+  if (process.env.DASHBEAR_DEV_PROFILE) await checkDevelopmentEndpoint(Number(new URL(credentials.endpoint).port));
+  if (typeof credentials.token !== "string") {
     throw new Error("内核配置缺少 user-ui caller token");
   }
-  return {
-    endpoint: endpointForConfig(raw),
-    token: caller.token,
-  };
+  return credentials;
 }
 
 // Installation may take a while. Merge into a fresh snapshot and commit both keys together.
@@ -234,6 +241,7 @@ module.exports = {
   getRuntimeCredentials,
   getUserUiRuntimeCredentials,
   runtimeSettings,
+  readPluginRegistration: async () => (await readConfig()).plugins ?? {},
   updatePluginRegistration,
   updateEnabledPlugins,
   updatePluginPaths,

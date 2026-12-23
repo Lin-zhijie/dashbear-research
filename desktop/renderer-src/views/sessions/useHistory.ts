@@ -1,8 +1,11 @@
 // 阅读窗口与输入区的实时尾页分离。每次定位只读目标两侧，按消息标识恢复屏幕位置。
 import { revealSelection } from "./Notes.js";
 import type { ChatNote } from "../../chat-types.js";
-import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
 import type { ChatFrame, ChatSnapshot, ChatScope, HistoryPage } from "../../chat-types.js";
+import { rememberHistory } from "./recentHistory.js";
+
+export const HistoryPreview = createContext<HistoryPage | undefined>(undefined);
 
 type Mark = { fold?: "work" | "group" | undefined; note?: ChatNote; id: string; top?: number; focusRequest?: boolean };
 type Move = "before" | "after" | "around";
@@ -42,12 +45,13 @@ export function useHistory(
     pending = useRef<Mark | null>(null);
   const [away, show] = useState(false);
   const [reveal, mount] = useState<{ id: string }>();
-  const [page, set] = useState<HistoryPage>(() => ({
+  const preview = useContext(HistoryPreview);
+  const [page, set] = useState<HistoryPage>(() => preview ?? {
     earlier: !!s.earlier,
     later: false,
     messages: s.messages,
     seq: s.session.seq,
-  }));
+  });
   const [busy, loading] = useState(false);
   const ticket = useRef(0),
     changes = useRef<Change[] | null>(null);
@@ -189,9 +193,11 @@ export function useHistory(
     else bottom();
   }
   useLayoutEffect(() => {
+    const saved = !anchor && localStorage.getItem(key);
     listener.current = (frame) => {
       if (frame.type === "snapshot") {
         cancel();
+        if (preview && frame.historyUnchanged && !anchor && saved && preview.seq <= frame.seq) return;
         set({ messages: frame.messages, earlier: !!frame.earlier, later: false, seq: frame.seq });
       } else if (frame.type === "appended" || frame.type === "replacement") {
         changes.current?.push(frame);
@@ -200,13 +206,23 @@ export function useHistory(
       }
     };
     const el = pane.current!;
+    // 先在上次窗口内定位。等实时快照就绪才按需查历史，避免两次定位互相取消。
+    if (preview) {
+      if (saved) {
+        try {
+          if (restore(JSON.parse(saved))) pin(false);
+        } catch {
+          localStorage.removeItem(key);
+        }
+      }
+      return () => { listener.current = null; };
+    }
     const observer = new ResizeObserver(() => {
       if (follow.current) el.scrollTop = el.scrollHeight;
     });
     observer.observe(el);
     observer.observe(body.current!);
-    const saved = localStorage.getItem(key);
-    if (!anchor && saved) {
+    if (saved) {
       try {
         void load("around", JSON.parse(saved));
       } catch {
@@ -236,7 +252,10 @@ export function useHistory(
       window.removeEventListener("pagehide", save);
       document.removeEventListener("keydown", open);
     };
-  }, []);
+  }, [preview]);
+  useLayoutEffect(() => {
+    if (!preview) rememberHistory(s, page);
+  }, [page, preview, s.session.seq]);
   useLayoutEffect(() => {
     if (pending.current) {
       const mark = pending.current;
@@ -245,8 +264,8 @@ export function useHistory(
     } else if (follow.current) pane.current!.scrollTop = pane.current!.scrollHeight;
   }, [page, reveal]);
   useEffect(() => {
-    if (anchor) void load("around", { id: anchor });
-  }, [anchor]);
+    if (!preview && anchor) void load("around", { id: anchor });
+  }, [anchor, preview]);
   useEffect(() => {
     found([]);
     wait(!!find);

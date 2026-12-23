@@ -3,7 +3,6 @@ import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
-import { createInterface } from "node:readline/promises";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import config from "../desktop/lib/config.cjs";
@@ -35,28 +34,13 @@ export async function selectPlugins(args) {
   const flags = args.filter(arg => arg.startsWith("--plugins="));
   if (flags.length > 1 || args.includes("--plugins")) throw Error("请用 --plugins=插件ID 或 --plugins=none。");
   const choice = flags[0]?.slice("--plugins=".length);
-  if (choice === "none") return [];
-  if (choice === undefined && (!args.includes("--select-plugins") || !process.stdin.isTTY)) return [];
+  if (choice === "none" || choice === undefined) return [];
   const catalog = await officialPlugins();
-  if (choice !== undefined) {
-    return [...new Set(choice.split(","))].map(id => {
-      const plugin = catalog.find(item => item.id === id);
-      if (!plugin) throw Error("未收录的插件 " + id + "。可选 " + catalog.map(item => item.id).join(", "));
-      return plugin;
-    });
-  }
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
-  const selected = [];
-  try {
-    console.log("\nDashBear 可选插件（回车跳过，保留已有配置）");
-    for (const plugin of catalog) {
-      const answer = await rl.question("安装并启用 " + plugin.displayName + " " + plugin.version + "？[y/N] ");
-      if (/^(?:y|yes|是)$/i.test(answer.trim())) selected.push(plugin);
-    }
-  } finally {
-    rl.close();
-  }
-  return selected;
+  return [...new Set(choice.split(","))].map(id => {
+    const plugin = catalog.find(item => item.id === id);
+    if (!plugin) throw Error("未收录的插件 " + id + "。可选 " + catalog.map(item => item.id).join(", "));
+    return plugin;
+  });
 }
 
 async function digest(file) {
@@ -70,7 +54,8 @@ async function unpack(plugin, source, archive, dir) {
   if (source) {
     await copyFile(path.resolve(source), archive);
   } else if (plugin.source.startsWith("https://")) {
-    const response = await fetch(plugin.source, { redirect: "error", signal: AbortSignal.timeout(120000) });
+    const response = await fetch(plugin.source, { signal: AbortSignal.timeout(120000) });
+    if (response.url && new URL(response.url).protocol !== "https:") throw Error("插件下载地址必须使用 HTTPS。");
     if (!response.ok || !response.body) throw Error("插件下载失败，HTTP " + response.status);
     await pipeline(response.body, createWriteStream(archive, { flags: "wx" }));
   } else {
@@ -92,7 +77,7 @@ async function unpack(plugin, source, archive, dir) {
 }
 
 // Reuse an existing version only if every file is still the verified distribution.
-async function fingerprint(dir) {
+export async function fingerprint(dir) {
   const hash = createHash("sha256");
   for (const name of (await readdir(dir)).sort()) {
     const file = path.join(dir, name);
@@ -159,12 +144,10 @@ async function directoryExists(dir) {
   }
 }
 
-export async function installOfficial(plugin, source) {
+export async function stageOfficial(plugin, source) {
   const store = path.resolve(config.dataDirectory(), "../plugins");
   const base = path.join(store, plugin.id);
   const target = path.join(base, plugin.version);
-  const current = await config.getConfigSummary();
-  checkPaths(current.plugins.paths ?? [], plugin.id, target);
   for (const dir of [store, base]) {
     if (!await directoryExists(dir)) await mkdir(dir, { recursive: true });
   }
@@ -182,12 +165,20 @@ export async function installOfficial(plugin, source) {
     } else {
       await rename(stage, target);
     }
-    await register(plugin, target);
+    return { target, fingerprint: expected };
   } finally {
     await rm(temp, { recursive: true, force: true, maxRetries: 2 });
   }
+}
+
+export async function installOfficial(plugin, source) {
+  const current = await config.getConfigSummary();
+  const destination = path.resolve(config.dataDirectory(), "../plugins", plugin.id, plugin.version);
+  checkPaths(current.plugins.paths ?? [], plugin.id, destination);
+  const { target } = await stageOfficial(plugin, source);
+  await register(plugin, target);
   console.log(plugin.displayName + " 已登记并启用 " + target);
-  if (plugin.cliInstaller) {
+  if (plugin.cliInstaller && !process.env.DASHBEAR_DEV_PROFILE) {
     try {
       const result = execFileSync(process.execPath, [path.join(target, plugin.cliInstaller)], {
         cwd: target, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"], windowsHide: true,

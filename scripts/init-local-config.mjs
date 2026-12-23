@@ -10,6 +10,14 @@ const dataDirectory = path.join(
 );
 const configPath = path.join(dataDirectory, "config.json");
 
+if (process.env.DASHBEAR_DEV_PROFILE) {
+  const { validateDevelopmentEnvironment } = await import("../shared/development.cjs");
+  validateDevelopmentEnvironment(process.env);
+  const port = Number(process.env.DASHBEAR_DEV_PORT);
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || port === 37621) {
+    throw Error("请通过 npm run desktop:dev 初始化开发配置。");
+  }
+}
 await fs.mkdir(dataDirectory, { recursive: true });
 const dataReadmePath = path.join(dataDirectory, "README.md");
 try {
@@ -33,7 +41,7 @@ try {
 
 const config = {
   host: "127.0.0.1",
-  port: 37621,
+  port: process.env.DASHBEAR_DEV_PROFILE ? Number(process.env.DASHBEAR_DEV_PORT) : 37621,
   databasePath: "",
   traceLogPath: "",
   runtime: {

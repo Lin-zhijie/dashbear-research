@@ -1,5 +1,5 @@
 import { globalViewTitles } from "../types.js";
-import { AppUpdateCard } from "./AppUpdateCard.js";
+import { AppUpdateCard, OptionalPluginCard } from "./AppUpdateCard.js";
 import { RunSettingsCard } from "./RunSettingsCard.js";
 import { AgentConnections } from "./AgentConnections.js";
 import React, { useEffect, useMemo, useState } from "react";
@@ -202,7 +202,8 @@ export const SettingsView: React.FC<Props> = ({
 
       {/* ===== 3. 命令与接口 ===== */}
       {section === "tools" && (
-        <ToolsView plugins={plugins} request={toolsNavRequest} onNavigate={onToolsNavChange} onToast={onToast} kernelState={kernelState} />
+        <ToolsView plugins={plugins} request={toolsNavRequest} onNavigate={onToolsNavChange} onToast={onToast}
+          runtimeKey={JSON.stringify([kernelState, state?.kernel?.pid, state?.kernel?.startedAt, state?.pluginGeneration, pluginPaths])} />
       )}
 
       {/* ===== 4. 插件管理 ===== */}
@@ -219,6 +220,8 @@ export const SettingsView: React.FC<Props> = ({
               {busyAction === "restart" ? "正在重启…" : "重启内核和插件"}
             </button>
           </div>
+
+          <OptionalPluginCard key={JSON.stringify([pluginPaths, state?.config?.plugins?.enabled])} />
 
           <div className="db-section-card" data-testid="settings-plugin-paths">
             <div className="db-section-head">

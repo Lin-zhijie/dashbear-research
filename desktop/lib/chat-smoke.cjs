@@ -312,6 +312,22 @@ async function gesture(step) {
       query('.bc-tools button:is([aria-label="选择 CLI"],[aria-label="推理强度"])')
     )
       throw Error("会话模型、助手和推理强度未合并到同一入口");
+    const permission = '.bc-tools button[aria-label="权限模式"]';
+    const choices = '.bc-permissions [role="menuitemradio"]';
+    await click(permission + ":enabled");
+    await wait(() => document.activeElement === query(choices + '[aria-checked="true"]'));
+    if (Array.from(document.querySelectorAll(choices), el => el.textContent).join("/") !== "请求批准/替我批准/完全访问/只读")
+      throw Error("Codex 权限选项不完整");
+    key("ArrowDown", document.activeElement);
+    if (document.activeElement.textContent !== "替我批准") throw Error("权限键盘选择未移动");
+    key("Escape", document.activeElement);
+    await wait(() => !query(choices) && document.activeElement === query(permission));
+    for (const mode of ["autoReview", "fullAccess", "readOnly", "default"]) {
+      await click(permission + ":enabled");
+      const choice = '[data-permission="' + mode + '"]';
+      await click(choices + choice);
+      await wait(() => !query(choices) && query(permission + choice + ":enabled"));
+    }
     const original = query(picker).textContent;
     await click(picker);
     await wait(() => query(search) && document.activeElement === query(search));
@@ -327,7 +343,7 @@ async function gesture(step) {
     await wait(() => options().some((el) => el.textContent.includes("Claude Lab")));
     key("Escape", document.activeElement);
     await wait(() => !query(menu) && document.activeElement === query(picker));
-    if (query(picker).textContent !== original || !query('.bc-tools select[aria-label="权限模式"]'))
+    if (query(picker).textContent !== original || !query(permission))
       throw Error("关闭助手预览后，原会话配置发生变化");
     await click(picker);
     await wait(pickerButtons("Codex") + "[aria-pressed=true]");
@@ -335,7 +351,7 @@ async function gesture(step) {
     await wait(() => options().length === 1 && options()[0].textContent.includes("Claude Lab"));
     options()[0].click();
     await wait(() => query(picker + ":enabled")?.textContent.includes("Claude Lab") && !query(menu));
-    if (query('.bc-tools select[aria-label="权限模式"]')) throw Error("跨助手选择保留了旧权限");
+    if (query(permission)) throw Error("跨助手选择保留了旧权限");
     await click(picker);
     await click(pickerButtons("Codex") + ":enabled");
     await wait(pickerButtons("Codex") + "[aria-pressed=true]");

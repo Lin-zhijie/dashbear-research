@@ -1,7 +1,7 @@
 import { globalViewTitles } from "../types.js";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRightIcon, BlocksIcon, BookOpenIcon, CopyIcon, RefreshIcon, SearchIcon, TerminalIcon } from "../icons.js";
-import { TaskRequests } from "../task-requests.js";
+import { readOnVisit, remember, TaskRequests } from "../task-requests.js";
 import { renderMarkdown } from "../markdown.js";
 import type { ToolsSubRoute } from "../navigation-history.js";
 import type { PluginDescriptor } from "../types.js";
@@ -14,9 +14,14 @@ type Props = {
   request?: { seq: number; sub?: ToolsSubRoute } | null;
   onNavigate?: (sub: ToolsSubRoute, mode: "push" | "replace") => void;
   onToast: (message: string, isError?: boolean) => void;
-  kernelState: string;
+  runtimeKey: string;
 };
 type Directory = { tools?: Tool[]; commands?: Catalog; docs?: Entry[]; error?: string };
+
+// 设置分区会卸载。只保留当前运行环境的只读目录预览，返回后再核对。
+const pending = new TaskRequests();
+const directories = new Map<string, Directory>();
+const documents = new Map<string, string>();
 
 async function loadDirectory(tab: NonNullable<ToolsSubRoute["subTab"]>): Promise<Directory> {
   if (tab === "docs") return { docs: (await window.dashbear.listDocs()).map(docEntry) };
@@ -40,14 +45,24 @@ function docEntry({ name, title }: { name: string; title: string }): Entry {
 }
 
 function DocReader({ name, openDoc, onToast }: { name: string; openDoc: (name: string) => void; onToast: Props["onToast"] }) {
-  const [html, setHtml] = useState("");
+  const [html, setHtml] = useState(() => documents.get(name) ?? "");
   const [error, setError] = useState("");
   useEffect(() => {
     let active = true;
-    window.dashbear.readDoc(name).then(doc => {
-      if (active) setHtml(renderMarkdown(doc.content));
-    }).catch(e => { if (active) setError(String(e)); });
-    return () => { active = false; };
+    const stop = readOnVisit(documents.has(name), () => {
+      void pending.read("doc/" + name, () => window.dashbear.readDoc(name)).then(doc => {
+        if (!active) return;
+        const content = renderMarkdown(doc.content);
+        remember(documents, name, content, 8);
+        setHtml(content);
+      }).catch(e => {
+        if (!active) return;
+        documents.delete(name);
+        setHtml("");
+        setError(String(e));
+      });
+    });
+    return () => { active = false; stop(); };
   }, [name]);
   if (!html) return <p>{error || "正在读取文档…"}</p>;
   return <div className="db-prose" onClick={e => {
@@ -60,11 +75,10 @@ function DocReader({ name, openDoc, onToast }: { name: string; openDoc: (name: s
   }} dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
-export function ToolsView({ plugins, request, onNavigate, kernelState, onToast }: Props) {
+export function ToolsView({ plugins, request, onNavigate, runtimeKey, onToast }: Props) {
   const [route, setRoute] = useState<ToolsSubRoute>(request?.sub ?? {});
   const [query, setQuery] = useState("");
   const [refresh, setRefresh] = useState(0);
-  const pending = useRef(new TaskRequests());
   const [catalogs, setCatalogs] = useState<Record<string, { key: string; data: Directory }>>({});
   const list = useRef<HTMLDivElement>(null);
   const lastEntry = useRef(new Map<string, string>());
@@ -72,23 +86,29 @@ export function ToolsView({ plugins, request, onNavigate, kernelState, onToast }
   const { subTab: tab = "tools", docName, toolName, command } = route;
   const mcp = tab === "tools";
   const cli = tab === "cli";
-  const key = [tab, mcp ? kernelState : "", refresh].join("/");
-  const current = catalogs[tab]?.key === key ? catalogs[tab].data : undefined;
+  const scope = JSON.stringify([tab, runtimeKey, plugins.map(p => [p.manifest.id, p.manifest.version, p.enabled, p.loadError])]);
+  const key = refresh + "/" + scope;
+  const checked = catalogs[tab]?.key === key;
+  const current = checked ? catalogs[tab].data : directories.get(scope);
 
   useEffect(() => {
     if (request) { setRoute(request.sub ?? {}); setQuery(""); }
   }, [request?.seq]);
   useEffect(() => {
     // 每个标签仅保留最近一份目录。快速切回时复用在途请求，过期结果不能覆盖当前页。
-    if (current) return;
+    if (checked) return;
     let active = true;
     const publish = (data: Directory) => {
-      if (active) setCatalogs(previous => ({ ...previous, [tab]: { key, data } }));
+      if (!active) return;
+      if (data.error) directories.delete(scope);
+      else remember(directories, scope, data, 3);
+      setCatalogs(previous => ({ ...previous, [tab]: { key, data } }));
     };
-    void pending.current.read(key, () => loadDirectory(tab))
-      .then(publish, error => publish({ error: String(error) }));
-    return () => { active = false; };
-  }, [key, tab, current]);
+    const stop = readOnVisit(!!current, () => {
+      void pending.read(scope, () => loadDirectory(tab)).then(publish, error => publish({ error: String(error) }));
+    });
+    return () => { active = false; stop(); };
+  }, [key, scope, tab, current, checked]);
 
   const navigate = (change: ToolsSubRoute, keepQuery = false) => {
     const next = { ...route, ...change };
@@ -160,7 +180,12 @@ export function ToolsView({ plugins, request, onNavigate, kernelState, onToast }
           : mcp ? "共 " + current.tools?.length + " 个工具" : "共 " + current.commands?.commands.length + " 条命令")}
       </span>}
       {cli && <button className="tc-action" onClick={() => openDoc("CLI.md")}>安装与接入 <ArrowRightIcon /></button>}
-      <button className="tc-refresh" title="刷新目录" aria-label="刷新目录" onClick={() => setRefresh(r => r + 1)}><RefreshIcon /></button>
+      <button className="tc-refresh" title="刷新目录" aria-label="刷新目录" onClick={() => {
+        pending.clear();
+        directories.clear();
+        documents.clear();
+        setRefresh(r => r + 1);
+      }}><RefreshIcon /></button>
     </div>
     <div className="tc-panel">
       <aside>

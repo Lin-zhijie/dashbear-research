@@ -522,8 +522,31 @@
   max-width: 48%;
   gap: 6px;
 }
-.bc-tools .bc-model[aria-expanded="true"] {
+.bc-tools button[aria-expanded="true"] {
   background: var(--pill-hover);
+}
+.bc-tools .bc-permission {
+  flex: none;
+  width: 28px;
+  height: 28px;
+}
+.wb-session-picker .bc-permissions button {
+  justify-content: flex-start;
+  padding: 5px 12px;
+  min-height: 29px;
+}
+.bc-permissions button::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.bc-permissions button[aria-checked="true"]::before {
+  background: var(--db-ink);
+}
+.bc-tools .bc-permission[data-permission="fullAccess"],
+.wb-pop .bc-permissions [data-permission="fullAccess"] {
+  color: var(--db-warning);
 }
 .bc-model small {
   flex: none;
@@ -1014,14 +1037,6 @@
 .bc-welcome {
   max-width: 400px;
 }
-.bc-tools select {
-  border: 0;
-  background: var(--card);
-  color: var(--ctl-fg);
-  font: inherit;
-  max-width: 24%;
-  padding: 4px;
-}
 .bc-popup[data-menu="slash"] {
   width: min(440px, 100%);
 }
@@ -1060,9 +1075,6 @@
   }
   .bc-tools .bc-model {
     max-width: 42%;
-  }
-  .bc-tools select {
-    max-width: 78px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -1183,9 +1195,6 @@
     padding: 3px;
     gap: 2px;
     min-width: 0;
-  }
-  .bc-tools select {
-    max-width: 68px;
   }
 }
 @container conversation (width < 420px) {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildTopicIndex, categoryNameError, moveTopic, parseTopicLibrary, pinnedFirst, reorderVisible,
+  buildTopicIndex, categoryCandidates, categoryNameError, moveTopic, parseTopicLibrary, pinnedFirst, reorderVisible,
   saveCategory, searchTopics, toggleCategoryPin, topicResults, UNCATEGORIZED, type TopicCategory,
 } from "../desktop/renderer-src/topic-library.js";
 
@@ -71,19 +71,31 @@ describe("personal topic library", () => {
     expect(categoryNameError(categories, "tools", "misc")).toBe("");
   });
 
-  it("moves members only once and leaves unchecked members uncategorized", () => {
+  it("limits bulk selection to unassigned topics and the category's own members", () => {
+    const entries = buildTopicIndex(topics, { categories, view: "list", sort: "default" }, ["b"]);
+    const candidates = categoryCandidates(entries);
+    expect(candidates.map(e => e.topic.id)).toEqual(["c"]);
+    expect(searchTopics(candidates, "Tools")).toEqual([]);
+    expect(searchTopics(candidates, "文献")).toEqual(candidates);
+    expect(categoryCandidates(entries, "work").map(e => e.topic.id)).toEqual(["a", "c"]);
+    const saved = saveCategory(categories, { id: "new", name: "新建", topicIds: ["a", "b", "c"] });
+    expect(saved).toEqual([...categories, { id: "new", name: "新建", topicIds: ["c"] }]);
+    expect(categoryCandidates(buildTopicIndex(topics, { ...parseTopicLibrary(null), categories: saved }, []))).toEqual([]);
+  });
+
+  it("does not take another category's members on save, but allows explicit single-topic moves", () => {
     const saved = saveCategory(categories, { id: "work", name: "  写作 ", topicIds: ["b", "c", "b"] });
     expect(saved).toEqual([
-      { id: "work", name: "写作", topicIds: ["b", "c"] },
-      { id: "misc", name: "Tools", topicIds: [] },
+      { id: "work", name: "写作", topicIds: ["c"] },
+      { id: "misc", name: "Tools", topicIds: ["b"] },
     ]);
     expect(categories[0]?.topicIds).toEqual(["a"]);
     const added = saveCategory(saved, { id: "new", name: "新建", topicIds: [] });
     const moved = moveTopic(added, "c", "new");
-    expect(moved.map(c => c.topicIds)).toEqual([["b"], [], ["c"]]);
+    expect(moved.map(c => c.topicIds)).toEqual([[], ["b"], ["c"]]);
     expect(moveTopic(moved, "c", "unknown")).toBe(moved);
     expect(moveTopic(moved, "c", UNCATEGORIZED)).toEqual(moveTopic(added, "c", UNCATEGORIZED));
-    const afterDelete = buildTopicIndex(topics, { ...parseTopicLibrary(null), categories: moved.slice(1) }, []);
+    const afterDelete = buildTopicIndex(topics, { ...parseTopicLibrary(null), categories: moved.slice(2) }, []);
     expect(topicResults(afterDelete, "", UNCATEGORIZED).visible.map(e => e.topic.id)).toEqual(["a", "b"]);
   });
 

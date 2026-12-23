@@ -300,6 +300,7 @@ export interface ListRunsResult {
 }
 
 export class RunService {
+  private readonly listScans = new Map<string, Promise<void>>();
   private readonly topics: TopicRepository;
   private readonly runs: RunRepository;
   private readonly progress: RunProgressRepository;
@@ -681,7 +682,7 @@ export class RunService {
       topicIds = this.topics.listIds();
     }
     // 读取前做一次轻量增量同步：git pull 带来的新增、更新或已归档 Run 立即投影到本机数据库，不改写工作区文件。
-    await this.syncTopicsBestEffort(topicIds);
+    await this.syncTopicsBestEffort(topicIds, true);
     // 读取时顺带补一次过期挂起：只碰超期且未挂起的行，失败绝不影响读取结果。
     if (this.suspend !== undefined) {
       try {
@@ -1096,16 +1097,26 @@ export class RunService {
     return this.governance;
   }
 
-  private async syncTopicsBestEffort(topicIds: readonly string[]): Promise<void> {
+  private async syncTopicsBestEffort(topicIds: readonly string[], listing = false): Promise<void> {
     for (const topicId of topicIds) {
       const topic = this.topics.findById(topicId);
       if (topic === undefined || topic.status !== "active") continue;
-      await this.governance.sync.syncTopic(topic).catch(error => {
+      // 不同队列与搜索可共享同一轮在途扫描。完成即释放，后续读取和缺失定位仍能发现外部变化。
+      const key = JSON.stringify([topicId, topic.workspaceRoot, topic.version]);
+      const pending = listing && this.listScans.get(key);
+      if (pending) {
+        await pending;
+        continue;
+      }
+      const scan = this.governance.sync.syncTopic(topic).then(() => {}, error => {
         logKernelEvent("run.workspace_sync_failed", {
           topicId,
           reason: error instanceof Error ? error.message : String(error),
         });
       });
+      if (listing) this.listScans.set(key, scan);
+      try { await scan; }
+      finally { if (listing) this.listScans.delete(key); }
     }
   }
 

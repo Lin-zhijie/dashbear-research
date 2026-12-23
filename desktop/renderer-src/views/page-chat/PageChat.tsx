@@ -6,26 +6,10 @@ import { RoleDialog, RoleIcon, useRead } from "../RoleUI.js";
 import { SessionRoleSettings } from "../guidance/RoleRoot.js";
 import { Messages } from "./Messages.js";
 import { ChatWorkspace } from "./MessageContent.js";
-import { useDiscussion, type Memory } from "./useDiscussion.js";
-import { Drafts, draftKey, entryLabel, route, scopeKey, type Change } from "./state.js";
+import { useDiscussion } from "./useDiscussion.js";
+import { remember } from "./memory.js";
+import { draftKey, entryLabel, route, scopeKey, type Change } from "./state.js";
 import "./page-chat.css";
-
-// 页面切换可能卸载插件视图，只保留本窗口最近使用的定位和未发文字。
-const places = new Map<string, Memory>();
-function remember(key: string): Memory {
-  const value = places.get(key) ?? { place: {}, drafts: new Drafts(), operations: new Map() };
-  places.delete(key);
-  places.set(key, value);
-  if (places.size > 80) {
-    for (const [scope, item] of places) {
-      if (!item.pending && !item.drafts.unsaved && !item.operations.size) {
-        places.delete(scope);
-        break;
-      }
-    }
-  }
-  return value;
-}
 
 // 只在用户打开设置后按用途定位。没有常驻会话时仍可检查配置，不新建会话。
 function PageSettings({ topicId, topicTitle, pageId, roleId, close }: PageChatProps & { close: () => void }) {
@@ -58,7 +42,7 @@ function Discussion({ scope, ...props }: PageChatProps & { scope: string }) {
   const { selection, ...object } = props.context;
   const quoted = !!selection && quote?.text === selection && quote.receiver === consult?.sessionId;
   const context = quoted ? props.context : object;
-  const { state, error, reload, change, busy, loadEarlier } = useDiscussion({ ...props, context }, memory);
+  const { state, preview, error, reload, change, busy, loadEarlier } = useDiscussion({ ...props, context }, memory);
   const action = useRef(act);
   action.current = act;
   const [run] = useState(() => (command: Change) => void action.current(command));
@@ -165,7 +149,7 @@ function Discussion({ scope, ...props }: PageChatProps & { scope: string }) {
         onClick={() => act({ action: "resume", discussionId: recent.discussionId })}>
         <span className="pc-clip">续聊 · {recent.title}</span>
       </button>}
-      <Messages key={state.discussionId} loadEarlier={loadEarlier} topicId={props.topicId} state={state} busy={busy}
+      <Messages key={state.discussionId} loadEarlier={loadEarlier} topicId={props.topicId} state={state} busy={busy} preview={preview}
         reference={context.path || context.title} act={run} />
     </>}
     {warning}

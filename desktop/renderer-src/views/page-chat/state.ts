@@ -81,7 +81,7 @@ export function finished(previous: ChatSession | undefined, next: ChatSession) {
 export function deferredReads(read: () => Promise<void>, delay = 180) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false, pending = false, reading = false;
-  function schedule() {
+  function schedule(immediate = false) {
     if (stopped) return;
     pending = true;
     if (reading || timer) return;
@@ -95,7 +95,7 @@ export function deferredReads(read: () => Promise<void>, delay = 180) {
         reading = false;
         if (pending) schedule();
       }
-    }, delay);
+    }, immediate ? 0 : delay);
   }
   return { schedule, stop() { stopped = true; clearTimeout(timer); } };
 }

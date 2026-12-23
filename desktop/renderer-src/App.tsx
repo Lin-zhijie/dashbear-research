@@ -1100,7 +1100,7 @@ export const App: React.FC = () => {
   const showingAll = !globalView && !activeTopicId;
   const stateReady = managerState !== null;
   useEffect(() => {
-    if (switcherOpen && !showingAll && stateReady) void refreshTopics();
+    if (switcherOpen && !showingAll && stateReady) void refreshTopics.forSwitcher();
   }, [switcherOpen, showingAll, stateReady, refreshTopics]);
   useEffect(() => {
     if (showingAll && stateReady) return watchAllTopics(refreshTopics);
@@ -1216,13 +1216,26 @@ export const App: React.FC = () => {
       if (!created.reused && categoryId) {
         setTopicLibrary(prev => ({ ...prev, categories: moveTopic(prev.categories, topic.id, categoryId) }));
       }
-      await refreshTopics(true);
+      void refreshTopics(true);
       showToast(created.reused ? `已打开已有课题「${topic.title}」，原有信息保持不变` : `已登记课题：${topic.title}`);
       selectTopic(topic.id);
       return topic;
     },
     [refreshTopics, selectTopic, showToast],
   );
+  const handleRenameTopic = async (topic: TopicRecord, title: string) => {
+    const { topic: updated } = await window.dashbear.renameTopic({
+      topicId: topic.id, expectedVersion: topic.version, title,
+    });
+    if (updated?.id !== topic.id || !Number.isSafeInteger(updated.version) || updated.version <= topic.version || !updated.title) {
+      void refreshTopics(true);
+      throw new Error("内核未返回更新后的课题，请刷新后核对名称。");
+    }
+    refreshTopics.invalidate();
+    setTopics(prev => prev.map(t => t.id === updated.id && t.version < updated.version ? updated : t));
+    showToast(`课题已重命名为「${updated.title}」`);
+  };
+
   const handleTopicDeleted = (deletedId: string) => {
     forgetEditors(deletedId);
     setTopicLibrary(prev => ({ ...prev, categories: moveTopic(prev.categories, deletedId, UNCATEGORIZED) }));
@@ -1414,6 +1427,8 @@ export const App: React.FC = () => {
 
   const globalTitle = globalView ? globalViewTitles[globalView] : null;
   const inGuidance = globalView === "guidance";
+  // 没有课题或指导目录时只留全局入口，不改用户在课题页选择的宽度与折叠状态。
+  const hasSidebar = !!activeTopic || inGuidance;
   const topicSearch = (
     <button type="button" className="db-quick-search" data-testid="topic-switcher-trigger"
       title="搜索切换课题 (Ctrl+K)" aria-keyshortcuts="Control+k"
@@ -1434,135 +1449,338 @@ export const App: React.FC = () => {
   const [showFeedback, setShowFeedback] = useState(false);
   return (
     <div className="db-shell">
-      <aside
-        className={`db-sidebar ${sidebarCollapsed ? "is-collapsed" : ""} ${isResizingSide ? "is-resizing" : ""}`}
-        style={{ width: sidebarWidth }}
-        data-testid="sidebar"
-      >
-        <div className="db-sidebar-brand">
-          <div className="db-brand-left">
-            <BrandMark size={27} />
-            <span>DashBear</span>
-          </div>
-          <div className="db-brand-actions">
+      <header className="db-topbar" data-testid="top-topic-bar">
+        <div className="db-brand-left">
+          <BrandMark size={27} />
+          <span>DashBear</span>
+          {window.dashbear.developmentRoot && (
+            <span className="db-dev-badge" title={window.dashbear.developmentRoot}>开发版</span>
+          )}
+        </div>
+        <div className="db-brand-actions">
+          {hasSidebar && (
             <button
               type="button"
               className="db-icon-btn"
               data-testid="toggle-sidebar-btn"
-              onClick={() => setSidebarCollapsed(true)}
-              title="折叠侧栏"
+              onClick={() => setSidebarCollapsed(value => !value)}
+              title={sidebarCollapsed ? "展开侧栏" : "折叠侧栏"}
+              aria-expanded={!sidebarCollapsed}
+              aria-controls="workspace-sidebar"
             >
               <SidebarToggleIcon size={15} />
             </button>
+          )}
+        </div>
+        <div className="db-topbar-left">
+          {/* Browser-style Back / Forward Navigation Controls */}
+          <div className="db-nav-history" data-testid="history-nav-controls">
+            <button
+              type="button"
+              className="db-icon-btn"
+              data-testid="nav-history-back"
+              disabled={!canHistoryBack}
+              onClick={() => navigateHistory("back", "button")}
+              title={isMacPlatform ? "后退（鼠标侧键 / Cmd+[）" : "后退（鼠标侧键 / Alt+←）"}
+              aria-label="后退"
+            >
+              <ArrowLeftIcon size={15} />
+            </button>
+            <button
+              type="button"
+              className="db-icon-btn"
+              data-testid="nav-history-forward"
+              disabled={!canHistoryForward}
+              onClick={() => navigateHistory("forward", "button")}
+              title={isMacPlatform ? "前进（鼠标侧键 / Cmd+]）" : "前进（鼠标侧键 / Alt+→）"}
+              aria-label="前进"
+            >
+              <ArrowRightIcon size={15} />
+            </button>
+          </div>
+
+          {/* 固定入口独立于可滚动的课题页签，切换课题不重置滚动位置。 */}
+          <button
+            type="button"
+            className={`db-tab db-tab-home ${showingAll ? "is-active" : ""}`}
+            data-testid="all-topics-entry"
+            onClick={openAllTopicsPage}
+            aria-current={showingAll ? "page" : undefined}
+            title="全部课题"
+          >
+            <GridIcon size={14} />
+            <span className="db-tab-label">全部课题</span>
+            <span className="db-tab-count">{topics.length}</span>
+          </button>
+          <div className="db-tabstrip" data-testid="topic-tabs-strip"
+            onWheel={event => {
+              if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.deltaX) {
+                event.currentTarget.scrollLeft += event.deltaY;
+              }
+            }}>
+            {openTabs.map((t, index) => {
+              const isActiveTab = !globalView && activeTopicId === t.id;
+              const isPinned = pinnedTopicIds.includes(t.id);
+              // 窄窗仅能显示一字时，优先保留同前缀、同尾课题中真正不同的字符。
+              const chars = Array.from(t.title.replace(/\s/g, ""));
+              const peers = openTabs.filter(other => other.id !== t.id)
+                .map(other => Array.from(other.title.replace(/\s/g, "")));
+              const distinct = peers.length ? chars.findIndex((c, i) => peers.every(other => other[i] !== c)) : -1;
+              const suffix = distinct >= 0 ? chars.slice(distinct, distinct + 3) : chars.slice(-3);
+              const short = peers.length && distinct < 0 ? String(index + 1) : distinct >= 0 ? chars[distinct] : chars.at(-1);
+              const pending = Object.values(pendingChats[t.id] || {}).reduce((n, v) => n + v, 0);
+              return (
+                <div
+                  key={t.id}
+                  className={`db-tab ${isActiveTab ? "is-active" : ""} ${dragOverIndex === index ? "is-drag-over" : ""}`}
+                  data-topic-tab={t.id}
+                  draggable
+                  onDragStart={e => {
+                    dragIndexRef.current = index;
+                    e.dataTransfer.effectAllowed = "move";
+                    e.dataTransfer.setData("text/plain", t.id);
+                  }}
+                  onDragOver={e => {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "move";
+                    if (dragOverIndex !== index) setDragOverIndex(index);
+                  }}
+                  onDragLeave={() => {
+                    if (dragOverIndex === index) setDragOverIndex(null);
+                  }}
+                  onDrop={e => {
+                    e.preventDefault();
+                    const from = dragIndexRef.current;
+                    dragIndexRef.current = null;
+                    setDragOverIndex(null);
+                    if (from !== null && from !== index) moveTopicTab(from, index);
+                  }}
+                  onDragEnd={() => {
+                    dragIndexRef.current = null;
+                    setDragOverIndex(null);
+                  }}
+                  onAuxClick={e => {
+                    if (e.button !== 1) return;
+                    e.preventDefault();
+                    closeTopicTab(t.id);
+                  }}
+                  title={t.title}
+                >
+                  <button
+                    type="button"
+                    className="db-tab-main"
+                    aria-label={t.title}
+                    aria-current={isActiveTab ? "page" : undefined}
+                    onClick={() => activateTopicTab(t.id)}
+                    title={`切换到课题：${t.title}`}
+                  >
+                    <FolderIcon size={14} />
+                    <span className="db-tab-label">{t.title}</span>
+                    <span className="db-tab-suffix" aria-hidden="true">
+                      <span>{suffix.join("")}</span><b>{short}</b>
+                    </span>
+                    {isPinned && <PinIcon size={11} className="db-tab-pin" />}
+                  </button>
+                  {pending > 0 && (
+                    <button type="button" className="db-chat-pending"
+                      title={t.title + " · " + pending + " 待答"}
+                      aria-label={t.title + " · " + pending + " 待答"}
+                      onClick={() => void answerTopic(t.id)}>
+                      {pending}<span> 待答</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="db-tab-close"
+                    data-testid={`topic-tab-close-${t.id}`}
+                    onClick={e => {
+                      e.stopPropagation();
+                      closeTopicTab(t.id);
+                    }}
+                    title="关闭页签"
+                    aria-label={`关闭 ${t.title}`}
+                  >
+                    <CloseIcon size={12} />
+                  </button>
+                </div>
+              );
+            })}
+
+            {globalTitle && (
+              <span className="db-tab is-active db-global-title" aria-current="page">
+                {inGuidance && <BookOpenIcon size={15} />}
+                {globalTitle}
+              </span>
+            )}
           </div>
         </div>
 
-        <div className="db-sidebar-panes">
-          <div className="db-rail">
-            <div data-testid="sidebar-global-nav" className="db-global-nav">
-              {globalNavGroups.map(group => (
-                <div key={group[0][0]} className="db-global-group">
-                  {group.map(([id, Icon]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      className={`db-nav-item ${globalView === id ? "is-active" : ""}`}
-                      data-nav-global={id}
-                      aria-current={globalView === id ? "page" : undefined}
-                      aria-label={globalViewTitles[id]}
-                      aria-description={id === "kernel" ? kernelDescription : undefined}
-                      onClick={() => {
-                        if (id === "agents") setAgentTarget("");
-                        openGlobalView(id);
-                      }}
-                    >
-                      <span className="db-nav-item-left">
-                        <span className="db-nav-icon"><Icon size={18} /></span>
-                        <span className="db-nav-item-label" data-description={id === "kernel" ? kernelDescription : undefined}>{globalViewTitles[id]}</span>
-                      </span>
-                      {id === "kernel" && <span aria-hidden="true" className={`db-dot is-${kernelState}`} />}
-                    </button>
-                  ))}
-                </div>
-              ))}
-            </div>
-
-            <div className="db-footer-actions">
+        <div className="db-topbar-right">
+          <div className="db-topbar-plugin">
+            {activeStandalonePlugin && (
               <button
                 type="button"
-                className="db-icon-btn"
-                data-testid="topbar-theme-toggle"
-                onClick={() => setTheme(resolvedDark ? "light" : "dark")}
-                title={resolvedDark ? "切换浅色主题" : "切换深色主题"}
+                className="db-btn"
+                data-testid={"topbar-open-standalone-" + activeStandalonePlugin.manifest.id}
+                aria-label={`打开 ${activeStandalonePlugin.manifest.standaloneName || activeStandalonePlugin.manifest.displayName} 主页`}
+                disabled={openingStandaloneId !== null}
+                onClick={() => void handleOpenPluginStandalone(activeStandalonePlugin.manifest.id)}
+                title={
+                  "在独立浏览器窗口打开 " +
+                  (activeStandalonePlugin.manifest.standaloneName ||
+                    activeStandalonePlugin.manifest.displayName) +
+                  " 主页"
+                }
               >
-                {resolvedDark ? <SunIcon size={15} /> : <MoonIcon size={15} />}
+                <ExternalLinkIcon size={13} />
+                <span>
+                  {openingStandaloneId === activeStandalonePlugin.manifest.id
+                    ? "启动中..."
+                    : "打开 " +
+                      (activeStandalonePlugin.manifest.standaloneName ||
+                        activeStandalonePlugin.manifest.displayName) +
+                      " 主页"}
+                </span>
               </button>
-              <button
-                type="button"
-                className={`db-icon-btn ${globalView === "appearance" ? "active" : ""}`}
-                data-nav-global="appearance"
-                onClick={() => openGlobalView("appearance")}
-                title="外观与通用设置"
-              >
-                <SettingsIcon size={15} />
-              </button>
-            </div>
+            )}
           </div>
-          <div className="db-sidebar-scroll" hidden={inGuidance}>
-            {!inGuidance && topicSearch}
-            <div data-testid="sidebar-workspace-nav">
-              <nav className="db-topic-nav" aria-label="课题导航">
-                {[
-                  { id: "overview" as TopicModuleId, label: "概览", icon: <OverviewIcon size={15} /> },
-                  { id: "tasks" as TopicModuleId, label: "任务", icon: <ListChecksIcon size={15} /> },
-                  { id: "files" as TopicModuleId, label: "文件", icon: <FolderIcon size={15} /> },
-                  { id: "git" as TopicModuleId, label: "Git", icon: <GitBranchIcon size={15} /> },
-                ].map(item => (
+          <button type="button" className="db-btn db-btn-ghost" title="问题反馈" aria-label="问题反馈"
+            data-testid="feedback-open" onClick={() => setShowFeedback(true)}>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              strokeWidth="1.7" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
+              <path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-9l-6 4v-4a2 2 0 0 1-1-2V6a2 2 0 0 1 2-2Z" />
+              <path d="M8 9h8m-8 4h5" />
+            </svg>
+            <span>问题反馈</span>
+          </button>
+          <button
+            type="button"
+            className="db-btn db-btn-ghost"
+            onClick={() => {
+              if (activeTopic && !globalView && activeSession) {
+                updateTopicSession(activeTopic.id, { refreshToken: activeSession.refreshToken + 1 });
+              }
+              void refreshTopicsAndPlugins();
+            }}
+            title="刷新数据" aria-label="刷新数据"
+          >
+            <RefreshIcon size={14} />
+            <span>刷新</span>
+          </button>
+          <RightSidebarToggle />
+        </div>
+      </header>
+
+      <aside
+        className={`db-sidebar ${sidebarCollapsed ? "is-collapsed" : ""} ${isResizingSide ? "is-resizing" : ""}`}
+        data-testid={hasSidebar ? "sidebar" : "global-rail"}
+      >
+        <div className="db-rail">
+          <div data-testid="sidebar-global-nav" className="db-global-nav">
+            {globalNavGroups.map(group => (
+              <div key={group[0][0]} className="db-global-group">
+                {group.map(([id, Icon]) => (
                   <button
-                    key={item.id}
+                    key={id}
                     type="button"
-                    className={`db-nav-item ${!globalView && activeSession?.activeModule === item.id ? "is-active" : ""}`}
-                    data-nav-module={item.id}
-                    aria-current={!globalView && activeSession?.activeModule === item.id ? "page" : undefined}
-                    disabled={!activeTopic}
-                    onClick={() => handleSelectModule(item.id)}
+                    className={`db-nav-item ${globalView === id ? "is-active" : ""}`}
+                    data-nav-global={id}
+                    aria-current={globalView === id ? "page" : undefined}
+                    aria-label={globalViewTitles[id]}
+                    aria-description={id === "kernel" ? kernelDescription : undefined}
+                    onClick={() => {
+                      if (id === "agents") setAgentTarget("");
+                      openGlobalView(id);
+                    }}
                   >
                     <span className="db-nav-item-left">
-                      <span className="db-nav-icon">{item.icon}</span>
-                      <span className="db-nav-item-label">{item.label}</span>
+                      <span className="db-nav-icon"><Icon size={18} /></span>
+                      <span className="db-nav-item-label" data-description={id === "kernel" ? kernelDescription : undefined}>{globalViewTitles[id]}</span>
                     </span>
+                    {id === "kernel" && <span aria-hidden="true" className={`db-dot is-${kernelState}`} />}
                   </button>
                 ))}
-                {enabledPlugins.length > 0 && (
-                  <div role="group" aria-label="研究工具">
-                    <div className="db-nav-group-head">
-                      <span className="db-nav-group-label">研究工具</span>
+              </div>
+            ))}
+          </div>
+
+          <div className="db-footer-actions">
+            <button
+              type="button"
+              className="db-icon-btn"
+              data-testid="topbar-theme-toggle"
+              onClick={() => setTheme(resolvedDark ? "light" : "dark")}
+              title={resolvedDark ? "切换浅色主题" : "切换深色主题"}
+            >
+              {resolvedDark ? <SunIcon size={15} /> : <MoonIcon size={15} />}
+            </button>
+            <button
+              type="button"
+              className={`db-icon-btn ${globalView === "appearance" ? "active" : ""}`}
+              data-nav-global="appearance"
+              onClick={() => openGlobalView("appearance")}
+              title="外观与通用设置"
+            >
+              <SettingsIcon size={15} />
+            </button>
+          </div>
+        </div>
+        {/* 课题切换时整块挂载到目标宽度。只有手动折叠同一块侧栏才改变其宽度。 */}
+        {hasSidebar && (
+          <div className="db-sidebar-panes" id="workspace-sidebar"
+            style={{ width: sidebarCollapsed ? 0 : `calc(${sidebarWidth}px - var(--rail-width))` }}>
+            {activeTopic && <div className="db-sidebar-scroll" hidden={inGuidance}>
+              {!inGuidance && topicSearch}
+              <div data-testid="sidebar-workspace-nav">
+                <nav className="db-topic-nav" aria-label="课题导航">
+                  {[
+                    { id: "overview" as TopicModuleId, label: "概览", icon: <OverviewIcon size={15} /> },
+                    { id: "tasks" as TopicModuleId, label: "任务", icon: <ListChecksIcon size={15} /> },
+                    { id: "files" as TopicModuleId, label: "文件", icon: <FolderIcon size={15} /> },
+                    { id: "git" as TopicModuleId, label: "Git", icon: <GitBranchIcon size={15} /> },
+                  ].map(item => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className={`db-nav-item ${!globalView && activeSession?.activeModule === item.id ? "is-active" : ""}`}
+                      data-nav-module={item.id}
+                      aria-current={!globalView && activeSession?.activeModule === item.id ? "page" : undefined}
+                      onClick={() => handleSelectModule(item.id)}
+                    >
+                      <span className="db-nav-item-left">
+                        <span className="db-nav-icon">{item.icon}</span>
+                        <span className="db-nav-item-label">{item.label}</span>
+                      </span>
+                    </button>
+                  ))}
+                  {enabledPlugins.length > 0 && (
+                    <div role="group" aria-label="研究工具">
+                      <div className="db-nav-group-head">
+                        <span className="db-nav-group-label">研究工具</span>
+                      </div>
+                      {enabledPlugins.map(p => {
+                        const modId: TopicModuleId = `plugin:${p.manifest.id}`;
+                        return (
+                          <button
+                            key={p.manifest.id}
+                            type="button"
+                            className={`db-nav-item ${!globalView && activeSession?.activeModule === modId ? "is-active" : ""}`}
+                            data-nav-module={modId}
+                            aria-current={!globalView && activeSession?.activeModule === modId ? "page" : undefined}
+                            title={p.manifest.displayName}
+                            onClick={() => handleSelectModule(modId)}
+                          >
+                            <span className="db-nav-item-left">
+                              <span className="db-nav-icon"><ModuleIcon name={p.manifest.uiIcon} /></span>
+                              <span className="db-nav-item-label">{p.manifest.displayName}</span>
+                            </span>
+                            {p.manifest.standaloneName !== p.manifest.displayName &&
+                              <span className="db-nav-badge">{p.manifest.standaloneName}</span>}
+                          </button>
+                        );
+                      })}
                     </div>
-                    {enabledPlugins.map(p => {
-                      const modId: TopicModuleId = `plugin:${p.manifest.id}`;
-                      return (
-                        <button
-                          key={p.manifest.id}
-                          type="button"
-                          className={`db-nav-item ${!globalView && activeSession?.activeModule === modId ? "is-active" : ""}`}
-                          data-nav-module={modId}
-                          aria-current={!globalView && activeSession?.activeModule === modId ? "page" : undefined}
-                          title={p.manifest.displayName}
-                          disabled={!activeTopic}
-                          onClick={() => handleSelectModule(modId)}
-                        >
-                          <span className="db-nav-item-left">
-                            <span className="db-nav-icon"><ModuleIcon name={p.manifest.uiIcon} /></span>
-                            <span className="db-nav-item-label">{p.manifest.displayName}</span>
-                          </span>
-                          {p.manifest.standaloneName !== p.manifest.displayName &&
-                            <span className="db-nav-badge">{p.manifest.standaloneName}</span>}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-                {activeTopic ? (
+                  )}
                   <React.Suspense fallback={pendingBot}>
                     <Sessions
                       key={activeTopic.id}
@@ -1595,237 +1813,33 @@ export const App: React.FC = () => {
                       notify={showToast}
                     />
                   </React.Suspense>
-                ) : pendingBot}
-              </nav>
-            </div>
+                </nav>
+              </div>
+            </div>}
+            {/* 保持课题和会话挂载，两个目录分别保留自己的滚动位置。 */}
+            {inGuidance && (
+              <div className="db-sidebar-scroll db-guidance-nav" data-testid="guidance-sidebar">
+                {topicSearch}
+                <button type="button" className="db-nav-item db-guidance-return" data-testid="guidance-return"
+                  title={activeTopic ? `返回 ${activeTopic.title}` : "返回全部课题"}
+                  onClick={() => activeTopic ? activateTopicTab(activeTopic.id) : openAllTopicsPage()}>
+                  <ArrowLeftIcon />
+                  <span className="db-nav-item-label">返回 {activeTopic?.title ?? "全部课题"}</span>
+                </button>
+                <div ref={setGuidanceSidebar} />
+              </div>
+            )}
           </div>
-          {/* 保持课题和会话挂载，两个目录分别保留自己的滚动位置。 */}
-          {inGuidance && (
-            <div className="db-sidebar-scroll db-guidance-nav" data-testid="guidance-sidebar">
-              {topicSearch}
-              <button type="button" className="db-nav-item db-guidance-return" data-testid="guidance-return"
-                title={activeTopic ? `返回 ${activeTopic.title}` : "返回全部课题"}
-                onClick={() => activeTopic ? activateTopicTab(activeTopic.id) : openAllTopicsPage()}>
-                <ArrowLeftIcon />
-                <span className="db-nav-item-label">返回 {activeTopic?.title ?? "全部课题"}</span>
-              </button>
-              <div ref={setGuidanceSidebar} />
-            </div>
-          )}
-        </div>
-
-        <div
+        )}
+        {hasSidebar && <div
           className={`db-side-edge ${isResizingSide ? "is-dragging" : ""}`}
           data-testid="sidebar-resizer"
           onMouseDown={beginSideResize}
           title="拖拽调整侧栏宽度"
-        />
+        />}
       </aside>
 
-      {/* ===== Right Pure-White Content Canvas with Top Topic Tab Strip ===== */}
       <main className="db-main">
-        <header className="db-topbar" data-testid="top-topic-bar">
-          <div className="db-topbar-left" style={{ flex: 1 }}>
-            {sidebarCollapsed && (
-              <button
-                type="button"
-                className="db-icon-btn"
-                onClick={() => setSidebarCollapsed(false)}
-                title="展开侧栏"
-              >
-                <SidebarToggleIcon size={15} />
-              </button>
-            )}
-
-            {/* Browser-style Back / Forward Navigation Controls */}
-            <div className="db-nav-history" data-testid="history-nav-controls">
-              <button
-                type="button"
-                className="db-icon-btn"
-                data-testid="nav-history-back"
-                disabled={!canHistoryBack}
-                onClick={() => navigateHistory("back", "button")}
-                title={isMacPlatform ? "后退（鼠标侧键 / Cmd+[）" : "后退（鼠标侧键 / Alt+←）"}
-                aria-label="后退"
-              >
-                <ArrowLeftIcon size={15} />
-              </button>
-              <button
-                type="button"
-                className="db-icon-btn"
-                data-testid="nav-history-forward"
-                disabled={!canHistoryForward}
-                onClick={() => navigateHistory("forward", "button")}
-                title={isMacPlatform ? "前进（鼠标侧键 / Cmd+]）" : "前进（鼠标侧键 / Alt+→）"}
-                aria-label="前进"
-              >
-                <ArrowRightIcon size={15} />
-              </button>
-            </div>
-
-            {/* VSCode 式课题页签栏：固定「全部课题」入口 + 已打开课题页签（可关闭、可拖拽排序） */}
-            <div className="db-tabstrip" data-testid="topic-tabs-strip">
-              <button
-                type="button"
-                className={`db-tab db-tab-home ${!globalView && !activeTopicId ? "is-active" : ""}`}
-                data-testid="all-topics-entry"
-                onClick={openAllTopicsPage}
-                title="全部课题"
-              >
-                <GridIcon size={14} />
-                <span className="db-tab-label">全部课题</span>
-                <span className="db-tab-count">{topics.length}</span>
-              </button>
-
-              {openTabs.map((t, index) => {
-                const isActiveTab = !globalView && activeTopicId === t.id;
-                const isPinned = pinnedTopicIds.includes(t.id);
-                // 窄窗仅能显示一字时，优先保留同前缀、同尾课题中真正不同的字符。
-                const chars = Array.from(t.title.replace(/\s/g, ""));
-                const peers = openTabs.filter(other => other.id !== t.id)
-                  .map(other => Array.from(other.title.replace(/\s/g, "")));
-                const distinct = peers.length ? chars.findIndex((c, i) => peers.every(other => other[i] !== c)) : -1;
-                const suffix = distinct >= 0 ? chars.slice(distinct, distinct + 3) : chars.slice(-3);
-                const short = peers.length && distinct < 0 ? String(index + 1) : distinct >= 0 ? chars[distinct] : chars.at(-1);
-                const pending = Object.values(pendingChats[t.id] || {}).reduce((n, v) => n + v, 0);
-                return (
-                  <div
-                    key={t.id}
-                    className={`db-tab ${isActiveTab ? "is-active" : ""} ${dragOverIndex === index ? "is-drag-over" : ""}`}
-                    data-topic-tab={t.id}
-                    draggable
-                    onDragStart={e => {
-                      dragIndexRef.current = index;
-                      e.dataTransfer.effectAllowed = "move";
-                      e.dataTransfer.setData("text/plain", t.id);
-                    }}
-                    onDragOver={e => {
-                      e.preventDefault();
-                      e.dataTransfer.dropEffect = "move";
-                      if (dragOverIndex !== index) setDragOverIndex(index);
-                    }}
-                    onDragLeave={() => {
-                      if (dragOverIndex === index) setDragOverIndex(null);
-                    }}
-                    onDrop={e => {
-                      e.preventDefault();
-                      const from = dragIndexRef.current;
-                      dragIndexRef.current = null;
-                      setDragOverIndex(null);
-                      if (from !== null && from !== index) moveTopicTab(from, index);
-                    }}
-                    onDragEnd={() => {
-                      dragIndexRef.current = null;
-                      setDragOverIndex(null);
-                    }}
-                    onAuxClick={e => {
-                      if (e.button !== 1) return;
-                      e.preventDefault();
-                      closeTopicTab(t.id);
-                    }}
-                    title={t.title}
-                  >
-                    <button
-                      type="button"
-                      className="db-tab-main"
-                      aria-label={t.title}
-                      onClick={() => activateTopicTab(t.id)}
-                      title={`切换到课题：${t.title}`}
-                    >
-                      <FolderIcon size={14} />
-                      <span className="db-tab-label">{t.title}</span>
-                      <span className="db-tab-suffix" aria-hidden="true">
-                        <span>{suffix.join("")}</span><b>{short}</b>
-                      </span>
-                      {isPinned && <PinIcon size={11} className="db-tab-pin" />}
-                    </button>
-                    {pending > 0 && (
-                      <button type="button" className="db-chat-pending"
-                        title={t.title + " · " + pending + " 待答"}
-                        aria-label={t.title + " · " + pending + " 待答"}
-                        onClick={() => void answerTopic(t.id)}>
-                        {pending}<span> 待答</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="db-tab-close"
-                      data-testid={`topic-tab-close-${t.id}`}
-                      onClick={e => {
-                        e.stopPropagation();
-                        closeTopicTab(t.id);
-                      }}
-                      title="关闭页签"
-                      aria-label={`关闭 ${t.title}`}
-                    >
-                      <CloseIcon size={12} />
-                    </button>
-                  </div>
-                );
-              })}
-
-              {globalTitle && (
-                <span className="db-tab is-active db-global-title" aria-current="page">
-                  {inGuidance && <BookOpenIcon size={15} />}
-                  {globalTitle}
-                </span>
-              )}
-            </div>
-          </div>
-
-          <div className="db-topbar-right">
-            <button type="button" className="db-btn db-btn-ghost" title="问题反馈"
-              data-testid="feedback-open" onClick={() => setShowFeedback(true)}>
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                strokeWidth="1.7" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
-                <path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-9l-6 4v-4a2 2 0 0 1-1-2V6a2 2 0 0 1 2-2Z" />
-                <path d="M8 9h8m-8 4h5" />
-              </svg>
-              <span>问题反馈</span>
-            </button>
-            {!globalView && activeStandalonePlugin && (
-              <button
-                type="button"
-                className="db-btn"
-                data-testid={"topbar-open-standalone-" + activeStandalonePlugin.manifest.id}
-                disabled={openingStandaloneId !== null}
-                onClick={() => void handleOpenPluginStandalone(activeStandalonePlugin.manifest.id)}
-                title={
-                  "在独立浏览器窗口打开 " +
-                  (activeStandalonePlugin.manifest.standaloneName ||
-                    activeStandalonePlugin.manifest.displayName) +
-                  " 主页"
-                }
-              >
-                <ExternalLinkIcon size={13} />
-                <span>
-                  {openingStandaloneId === activeStandalonePlugin.manifest.id
-                    ? "启动中..."
-                    : "打开 " +
-                      (activeStandalonePlugin.manifest.standaloneName ||
-                        activeStandalonePlugin.manifest.displayName) +
-                      " 主页"}
-                </span>
-              </button>
-            )}
-            <button
-              type="button"
-              className="db-btn db-btn-ghost"
-              onClick={() => {
-                if (activeTopic && !globalView && activeSession) {
-                  updateTopicSession(activeTopic.id, { refreshToken: activeSession.refreshToken + 1 });
-                }
-                void refreshTopicsAndPlugins();
-              }}
-              title="刷新数据"
-            >
-              <RefreshIcon size={14} />
-              <span>刷新</span>
-            </button>
-            <RightSidebarToggle />
-          </div>
-        </header>
-
         <div className="db-stage">
           <RenderErrorBoundary>
             {/* Keep-Alive LRU Topic Workspace Pool */}
@@ -1870,7 +1884,7 @@ export const App: React.FC = () => {
               );
             })}
 
-            {!globalView && !activeTopicId && (
+            {showingAll && (
               <AllTopicsView
                 entries={topicIndex}
                 library={topicLibrary}
@@ -1884,6 +1898,7 @@ export const App: React.FC = () => {
                 onRefresh={() => void refreshTopics(true)}
                 onOpenMcp={() => openGlobalView("mcp")}
                 onCreateTopic={handleCreateTopic}
+                onRenameTopic={handleRenameTopic}
               />
             )}
 

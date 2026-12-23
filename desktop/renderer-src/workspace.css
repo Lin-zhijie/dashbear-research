@@ -1,5 +1,4 @@
 /* The global rail stays put as the project and session list scroll. */
-.db-sidebar-panes { display: flex; flex: 1; min-height: 0; padding: 1px 0 10px; }
 .db-rail {
   display: flex;
   flex-direction: column;
@@ -98,7 +97,8 @@
 .db-sidebar .wb-page-row.is-selected .wb-chat span { font-weight: 500; }
 .db-sidebar .wb-page-row:not(:hover,:focus-within) .wb-more[aria-expanded=false] { opacity: 0; }
 .db-sidebar .wb-nav .db-icon-btn { width: 24px; height: 26px; }
-@container sidebar (width < 260px) {
+/* 侧栏容器已扣除 45px 全局工具栏。 */
+@container sidebar (width < 215px) {
   .db-quick-search kbd { display: none; }
   .db-sidebar-scroll { padding-inline: 6px; }
   .db-sidebar-scroll .db-nav-item-left { gap: 8px; }
@@ -273,32 +273,37 @@
 
 .db-chat-pending { color:var(--amber);background:var(--amber-soft);border:0;border-radius:var(--r-sm);padding:2px 5px;white-space:nowrap;font-size:12px;cursor:pointer }
 
-/* 以扣除窗口系统按钮后的可用空间决定密度。先让标题省略，双课题的待答入口不随之滚出视口。 */
+/* 只随窗口可用宽度改变页签尺寸，激活、待答和左右侧栏都不挤动其他页签。 */
+.db-tab[data-topic-tab] { min-width: 0; flex: 0 0 clamp(144px, 15cqi, 208px); }
 .db-tab-suffix, .db-tab-suffix b { display: none; }
-.db-topbar { container: topicbar / inline-size; }
-@media (max-width: 1100px) {
-  .db-topbar:has(.db-chat-pending) { gap: 4px; padding-left: 6px; }
+@container topicbar (max-width: 1120px) {
+  .db-topbar-right { grid-template-columns: 28px auto auto 28px; }
+  .db-topbar-plugin .db-btn { width: 28px; padding: 0; }
+  .db-topbar-plugin span, .db-chat-pending span { display: none; }
+}
+@container topicbar (max-width: 900px) {
+  .db-topbar-right .db-btn { width: 28px; padding: 0; }
+  .db-topbar-right .db-btn span { display: none; }
 }
 @container topicbar (max-width: 720px) {
-  .db-tabstrip .db-tab[data-topic-tab] { flex: 0 1 auto; min-width: 90px; }
+  .db-tabstrip .db-tab[data-topic-tab] { flex-basis: 124px; }
   .db-chat-pending { flex: none; }
-  .db-tabstrip .db-tab-home { padding: 0 6px; }
+  .db-tab-home { width: 30px; }
   .db-tab-home span { display: none; }
 }
 @container topicbar (max-width: 540px) {
   .db-topbar-left, .db-topbar-right { gap: 2px; }
-  .db-topbar-right .db-btn { min-width: 24px; padding: 0 4px; gap: 0; }
-  .db-topbar-right .db-btn span { display: none; }
+  .db-brand-left span { display: none; }
   .db-nav-history { padding-right: 2px; }
   .db-nav-history .db-icon-btn { width: 23px; padding: 0; }
   .db-tab-main { padding: 0 3px; gap: 3px; }
 }
 @container topicbar (max-width: 365px) {
-  .db-tabstrip .db-tab[data-topic-tab] { min-width: 60px; gap: 1px; padding: 0 1px; }
+  .db-tabstrip .db-tab[data-topic-tab] { flex-basis: 84px; gap: 1px; padding: 0 1px; }
   .db-tab-main svg, .db-tab-main .db-tab-label { display: none; }
   .db-tab-main .db-tab-suffix { display: inline; font-size: 12px; overflow: hidden; }
   .db-chat-pending { min-width: 21px; padding: 2px 4px; }
-  .db-tabstrip .db-tab-home { padding: 0 3px; }
+  .db-tab-home { padding: 0 3px; }
 }
 @container topicbar (max-width: 295px) {
   .db-tab-main { padding: 0; justify-content: center; flex: 1; }

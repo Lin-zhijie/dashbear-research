@@ -45,6 +45,7 @@ chat.onSessionChanged = callback => {
   return () => ipcRenderer.removeListener("chat:frame", listener);
 };
 contextBridge.exposeInMainWorld("dashbear", {
+  developmentRoot: globalThis.process?.env?.DASHBEAR_DEV_PROFILE,
   chat,
   desk: (op, data) => ipcRenderer.invoke("desk:request", op, data),
   terminal: (token, data) => ipcRenderer.send("desk:terminal", token, data),
@@ -87,6 +88,7 @@ contextBridge.exposeInMainWorld("dashbear", {
   getTopicReadme: topicId => ipcRenderer.invoke("manager:get-topic-readme", topicId),
   saveTopicReadme: request => ipcRenderer.invoke("manager:save-topic-readme", request),
   createTopic: request => ipcRenderer.invoke("manager:create-topic", request),
+  renameTopic: request => ipcRenderer.invoke("manager:rename-topic", request),
   deleteTopic: topic => ipcRenderer.invoke("manager:delete-topic", topic),
   listCommits: request => ipcRenderer.invoke("manager:list-commits", request),
   getCommit: request => ipcRenderer.invoke("manager:get-commit", request),

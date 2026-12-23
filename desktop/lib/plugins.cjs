@@ -356,6 +356,7 @@ async function switchStandaloneWorkspace(standalone, workspaceRoot) {
  * 端口、健康路径、工作区切换路径与 CLI 入口全部来自 manifest.standalone。
  */
 async function ensurePluginStandaloneRunning(pluginId, options = {}) {
+  if (process.env.DASHBEAR_DEV_PROFILE) throw Error("开发模式只运行嵌入式插件。");
   const descriptor = await findDescriptor(pluginId, options);
   const standalone = descriptor?.manifest?.standalone;
   if (!descriptor || !standalone) {

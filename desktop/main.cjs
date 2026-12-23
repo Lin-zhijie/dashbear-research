@@ -1,6 +1,13 @@
 const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, dialog, shell, clipboard, protocol, net } = require("electron");
 const { promises: fs } = require("node:fs");
 const path = require("node:path");
+const windowsInstall = app.isPackaged && process.platform === "win32";
+const development = process.env.DASHBEAR_DEV_PROFILE;
+const appName = development ? "DashBear 开发版" : "DashBear Kernel Manager";
+const appId = "com.dashbear.research-kernel.manager" + (development ? ".dev." + path.basename(development) : "");
+if (windowsInstall) {
+  process.env.DASHBEAR_NODE_EXE = path.resolve(__dirname, "../runtime/node.exe");
+}
 const { pathToFileURL } = require("node:url");
 const {
   configPath,
@@ -42,7 +49,7 @@ const {
 } = require("./lib/plugins.cjs");
 const embeddedPlugins = require("./lib/embedded-plugins.cjs").createEmbeddedPlugins();
 const { getPluginGuidanceSnapshots, invokePluginAction, listPlugins, reloadPlugins } = embeddedPlugins;
-let refreshChatRoles;
+let refreshChatRoles, closeChatHost;
 async function chatSources() {
   const options = await pluginOptions();
   return embeddedPlugins.expertSources(configSummary?.plugins?.enabled,options);
@@ -84,15 +91,24 @@ const desktopIconPath = path.join(__dirname, "assets", "dashbear.png");
 const smokeScreenshot = process.env.DASHBEAR_DESKTOP_SMOKE_SCREENSHOT;
 if (smokeScreenshot && process.env.DASHBEAR_DESKTOP_SMOKE_HIDDEN === "1") app.disableHardwareAcceleration();
 
-if (process.env.DASHBEAR_USER_DATA_DIR) {
+if (development) {
+  require("../shared/development.cjs").validateDevelopmentEnvironment(process.env);
+  app.setPath("home", process.env.USERPROFILE);
+  app.setPath("appData", process.env.APPDATA);
+  app.setPath("userData", path.join(development, "desktop"));
+  app.setPath("sessionData", app.getPath("userData"));
+  app.setAppLogsPath(path.join(development, "logs"));
+} else if (process.env.DASHBEAR_USER_DATA_DIR) {
   app.setPath("userData", path.resolve(process.env.DASHBEAR_USER_DATA_DIR));
+} else if (windowsInstall) {
+  app.setPath("userData", path.join(app.getPath("appData"), "DashBear Kernel Manager"));
 }
 
 // Windows uses the application identity, not the BrowserWindow title, for
 // taskbar grouping and pinned shortcuts. Set it before any window exists.
-app.setName("DashBear Kernel Manager");
+app.setName(appName);
 if (process.platform === "win32") {
-  app.setAppUserModelId("com.dashbear.research-kernel.manager");
+  app.setAppUserModelId(appId);
 }
 
 let mainWindow;
@@ -119,9 +135,22 @@ let agentQueue = Promise.resolve();
 let isQuitting = false;
 let relaunchOnQuit;
 let relaunching = false;
-const updater = require("./lib/app-update.cjs").createUpdater(projectRoot, state => {
+function publishUpdate(state) {
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("manager:update-state", state);
-});
+}
+const updater = development
+  ? { snapshot: () => ({ current: app.getVersion(), available: false, development: true }) }
+  : windowsInstall
+  ? require("./lib/windows-update.cjs").createWindowsUpdater(projectRoot, {
+      directory: app.getPath("userData"), publish: publishUpdate, kernel: () => kernelProcess,
+      notify: version => tray?.displayBalloon?.({ title: "DashBear 有更新", content: version + " 已就绪，请到设置中更新。" }),
+      idle: async () => {
+        await closeChatHost?.assertIdle();
+        if (isQuitting || embeddedPlugins.busy) throw Error("工作台仍有操作进行中，请稍后重试。");
+      },
+      quit: quitApplication, relaunch: () => app.relaunch(),
+    })
+  : require("./lib/app-update.cjs").createUpdater(projectRoot, publishUpdate);
 let closeHintShown = false;
 let smokeRunning = false;
 
@@ -214,7 +243,7 @@ function publishState() {
   }
   if (tray) {
     const state = snapshot().kernel.state;
-    tray.setToolTip(`DashBear 内核：${state}`);
+    tray.setToolTip(`${development ? appName : "DashBear"} 内核：${state}`);
   }
 }
 
@@ -278,14 +307,20 @@ function createWindow() {
       plugins: true,
     },
   });
+  if (development) {
+    mainWindow.setTitle(appName);
+    mainWindow.on("page-title-updated", event => event.preventDefault());
+  }
   if (process.platform === "win32") {
     // Keep the project argument when Windows rebuilds a shortcut from the running window.
     mainWindow.setAppDetails({
-      appId: "com.dashbear.research-kernel.manager",
+      appId,
       appIconPath: path.join(__dirname, "assets", "dashbear.ico"),
       appIconIndex: 0,
-      relaunchCommand: '"' + process.execPath + '" "' + projectRoot + '"',
-      relaunchDisplayName: "DashBear Kernel Manager",
+      relaunchCommand: development
+        ? '"' + process.env.DASHBEAR_NODE_EXE + '" "' + path.join(projectRoot, "scripts/development.cjs") + '" desktop'
+        : '"' + process.execPath + '" "' + projectRoot + '"',
+      relaunchDisplayName: appName,
     });
   }
   mainWindow.loadFile(path.join(__dirname, "renderer-dist", "index.html"));
@@ -361,6 +396,7 @@ function createWindow() {
     if (discard === 1) event.preventDefault();
     else {
       isQuitting = false;
+      if (relaunchOnQuit === "windows-install") updater.cancel();
       relaunchOnQuit = undefined;
       showWindow();
     }
@@ -372,7 +408,7 @@ function createWindow() {
     if (!closeHintShown && tray) {
       closeHintShown = true;
       tray.displayBalloon?.({
-        title: "DashBear 管理台已隐藏",
+        title: development ? "DashBear 开发版已隐藏" : "DashBear 管理台已隐藏",
         content: "右键托盘可退出管理台，内核运行状态不受影响。",
         iconType: "info",
       });
@@ -383,9 +419,9 @@ function createWindow() {
 
 function createTray() {
   tray = new Tray(appIcon(32));
-  tray.setToolTip("DashBear 内核：启动中");
+  tray.setToolTip((development ? appName : "DashBear") + " 内核：启动中");
   const menu = Menu.buildFromTemplate([
-    { label: "显示管理窗口", click: showWindow },
+    { label: development ? "显示 DashBear 开发版" : "显示管理窗口", click: showWindow },
     { label: "启动内核", click: () => void startKernel().catch(showControlError) },
     { label: "停止内核", click: () => void stopKernel().catch(showControlError) },
     { label: "重启 DashBear", click: () => void quitApplication("restart") },
@@ -405,6 +441,12 @@ function createTray() {
 // Serialize detection and writes so a slower scan cannot undo a switch in the UI.
 function inspectAgentLinks(change) {
   const task = agentQueue.then(async () => {
+    if (development) {
+      if (change) throw Error("开发模式不修改日常客户端的 MCP 登记。");
+      agentStatus = { agents: [] };
+      publishState();
+      return { state: snapshot() };
+    }
     let message;
     let failure;
     if (change) {
@@ -603,11 +645,33 @@ async function removeArchivedRunDirectory(topicId, directoryPath) {
 }
 
 function registerIpc() {
+  let installing = false;
+  const managed = require("./lib/managed-plugins.cjs");
+  async function sourcePlugin(state, install) {
+    const plan = await managed.plan(undefined, state.current);
+    if (!install || !plan) return { ...state, plugin: plan?.view };
+    if (installing) throw Error("已有插件正在安装。");
+    installing = true;
+    try {
+      const change = await managed.stage(plan);
+      await managed.switchRegistration(change);
+      const cli = await managed.installCommand(change);
+      configSummary = await getConfigSummary();
+      await reloadPlugins(await pluginOptions());
+      await refreshChatRoles?.();
+      publishState();
+      const result = await managed.plan(undefined, state.current);
+      return { ...state, plugin: { ...result.view, cli }, message: "已安装。请保存工作并重启内核和插件。" };
+    } finally { installing = false; }
+  }
   ipcMain.handle("manager:app-update", async (event, action) => {
     if (!mainWindow || event.sender !== mainWindow.webContents ||
         event.senderFrame !== mainWindow.webContents.mainFrame) throw Error("请从工作台操作。");
     const state = updater.snapshot();
-    if (action === "status" || state.progress || isQuitting) return state;
+    if (state.progress || isQuitting) return state;
+    if (windowsInstall) return updater.perform(action);
+    if (action === "status" || action === "install-plugin") return sourcePlugin(state, action === "install-plugin");
+    if (development) throw Error("开发版始终运行当前源码，请在源码目录更新并构建。");
     if (action === "check") return updater.perform(action);
     if (!["prepare", "activate", "rollback"].includes(action)) throw Error("未知更新操作。");
     if ((await getConfigSummary()).runtime.mode === "windows-task") {
@@ -747,6 +811,17 @@ function registerIpc() {
       workspaceRoot: requiredText(input.workspaceRoot, "工作区目录", 2048),
       preferences: {},
       idempotencyKey: requiredText(input.idempotencyKey, "创建幂等键", 200),
+    });
+  });
+  ipcMain.handle("manager:rename-topic", async (_event, request) => {
+    const input = plainObject(request, "重命名课题参数无效");
+    const topicId = optionalTopicId(input.topicId);
+    if (!topicId) throw new Error("缺少课题 ID");
+    if (!Number.isSafeInteger(input.expectedVersion) || input.expectedVersion < 1) throw new Error("课题版本无效");
+    const title = requiredText(input.title, "课题名称", 120);
+    const credentials = await getUserUiRuntimeCredentials();
+    return callTool(credentials.endpoint, credentials.token, "research_update_topic", {
+      topicId, expectedVersion: input.expectedVersion, patch: { title },
     });
   });
   ipcMain.handle("manager:delete-topic", async (_event, topic) => {
@@ -1149,6 +1224,7 @@ function registerIpc() {
     return { ok: true };
   });
   ipcMain.handle("manager:open-plugin-standalone", async (_event, request) => {
+    if (development) throw Error("开发模式只运行嵌入式插件，避免切换日常独立服务的工作区。");
     const input = plainObject(request, "独立小核启动参数无效");
     const pluginId = typeof input.pluginId === "string" ? input.pluginId.trim() : "";
     if (!pluginId) throw new Error("缺少 pluginId");
@@ -1349,17 +1425,18 @@ function registerIpc() {
   ipcMain.handle("manager:choose-root", async (_event, title) => {
     const result = await dialog.showOpenDialog(mainWindow, {
       title: typeof title === "string" && title.trim() ? title.trim() : "选择目录",
+      ...(development ? { defaultPath: path.join(development, "topics") } : {}),
       properties: ["openDirectory", "createDirectory"],
     });
     return result.canceled ? undefined : result.filePaths[0];
   });
-  let installing = false;
   ipcMain.handle("manager:add-plugin", async event => {
     if (event.senderFrame !== mainWindow.webContents.mainFrame || installing) throw Error("无法开始安装");
     installing = true;
     try {
       const result = await dialog.showOpenDialog(mainWindow, {
-        title: "选择可信插件目录或插件集合",
+        title: development ? "选择开发目录内的插件副本" : "选择可信插件目录或插件集合",
+        ...(development ? { defaultPath: path.join(development, "DashBear/plugins") } : {}),
         buttonLabel: "安装并添加",
         properties: ["openDirectory"],
       });
@@ -1523,7 +1600,7 @@ function registerPluginUiProtocol() {
 }
 
 // Existing shortcuts and run.cmd keep pointing at the original installation.
-const selectedRoot = smokeScreenshot ? projectRoot : versionStore(projectRoot).selected();
+const selectedRoot = windowsInstall || development || smokeScreenshot ? projectRoot : versionStore(projectRoot).selected();
 if (selectedRoot !== projectRoot) {
   app.relaunch({ execPath: path.join(selectedRoot, electronPath), args: [selectedRoot] });
   app.quit();
@@ -1542,8 +1619,15 @@ if (selectedRoot !== projectRoot) {
     closeChatHost = require("./lib/chat/ipc.cjs").registerChat({app, ipcMain, shell}, () => mainWindow,
       managerTopic, { sources:chatSources, runTool:chatRunTool });
     refreshChatRoles = closeChatHost.refreshRoles;
+    if (windowsInstall && !smokeScreenshot) {
+      await ensureLocalConfig(projectRoot).catch(showControlError);
+      await updater.resume();
+      require("electron").powerMonitor.on("resume", updater.wake);
+      app.on("browser-window-focus", updater.wake);
+    }
     createWindow();
     const trayMenu = createTray();
+    if (windowsInstall && !smokeScreenshot) await updater.start();
     try {
       await startKernel({ automatic: true });
     } catch (error) {
@@ -1557,7 +1641,7 @@ if (selectedRoot !== projectRoot) {
     // The process remains alive in the system tray.
   });
   // 编辑器可以取消退出，等窗口确认关闭后再清理托盘。
-  let closeChatHost, closingChat = false;
+  let closingChat = false;
   app.on("will-quit", event => {
     if (closingChat) { event.preventDefault(); return; }
     const stopping = closeChatHost?.();
@@ -1584,6 +1668,12 @@ if (selectedRoot !== projectRoot) {
         let root = projectRoot;
         try {
           const config = await getConfigSummary();
+          if (action === "windows-install") {
+            await updater.activate();
+            relaunching = false;
+            app.quit();
+            return;
+          }
           if (action === "restart") {
             // 托盘重启当前安装。复用内核控制队列，等待握手后再交给新管理台。
             await kernelProcess.restart(config);
@@ -1594,7 +1684,8 @@ if (selectedRoot !== projectRoot) {
           // 即使内核启动失败，也重开管理台，保留查看日志和重试的入口。
           dialog.showErrorBox(action === "restart" ? "DashBear 内核重启未完成" : "DashBear 更新未完成", error.message);
         }
-        app.relaunch({ execPath: path.join(root, electronPath), args: [root] });
+        if (windowsInstall || development) app.relaunch();
+        else app.relaunch({ execPath: path.join(root, electronPath), args: [root] });
         relaunching = false;
         app.quit();
       })();

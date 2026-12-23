@@ -86,6 +86,8 @@ export const PluginHostView: React.FC<Props> = ({
   const alive = retained && (visible || visited);
   const pluginId = plugin.manifest.id;
   const page = usePageEvents();
+  const version = refreshToken + (page?.result ?? 0);
+  const sentVersion = useRef<number | undefined>(undefined);
   const report = page?.report;
   useEffect(() => () => report?.(null), [report, alive]);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
@@ -123,18 +125,19 @@ export const PluginHostView: React.FC<Props> = ({
     [pluginId, topic.id],
   );
 
+  // 地址只携带初始配色，之后走桥接事件。更换主题不应重新加载全部驻留的 iframe。
+  const [initialColors] = useState(() => ({ theme, accent }));
   const embedUrl = useMemo(() => {
     if (!hasIframeUi || !ui) return "";
     return buildPluginEmbedUrl({
       pluginId,
       entryHtml: ui.entryHtml,
       instanceId,
-      theme,
-      accent,
+      ...initialColors,
       embedQuery: ui.embedQuery,
       reloadToken: pluginsRevision,
     });
-  }, [hasIframeUi, ui, pluginId, instanceId, theme, accent, pluginsRevision]);
+  }, [hasIframeUi, ui, pluginId, instanceId, initialColors, pluginsRevision]);
 
   const postToPlugin = useCallback(
     (message: Record<string, unknown>) => {
@@ -152,7 +155,7 @@ export const PluginHostView: React.FC<Props> = ({
       theme,
       accent,
       title: topic.title,
-      refreshToken,
+      refreshToken: version,
       assetUrlBase,
     };
     // The iframe can reload independently between host renders. Read the
@@ -161,13 +164,14 @@ export const PluginHostView: React.FC<Props> = ({
     if (state !== undefined) {
       payload.navRequest = { seq: navRequest?.seq ?? 0, state };
     }
+    sentVersion.current = version;
     postToPlugin({ type: "init", payload });
   }, [
     scope,
     theme,
     accent,
     topic.title,
-    refreshToken,
+    version,
     assetUrlBase,
     readCachedState,
     page?.link,
@@ -379,9 +383,11 @@ export const PluginHostView: React.FC<Props> = ({
   }, [alive, ready, theme, accent, postToPlugin]);
 
   useEffect(() => {
-    if (!alive || !ready) return;
-    postToPlugin({ type: "event", event: "refresh", payload: { refreshToken: refreshToken + (page?.result ?? 0) } });
-  }, [alive, ready, refreshToken, postToPlugin, page?.result]);
+    // init 已包含当前版本。后台的多次更新合并到下次显示时交付。
+    if (!alive || !ready || !visible || sentVersion.current === version) return;
+    sentVersion.current = version;
+    postToPlugin({ type: "event", event: "refresh", payload: { refreshToken: version } });
+  }, [alive, ready, visible, version, postToPlugin]);
   useEffect(() => {
     if (!alive || !ready || !visible || !page?.link) {
       opening.current = null;

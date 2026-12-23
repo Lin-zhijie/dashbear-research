@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { clickedMarkdownHref } from "@dashbear/document-kit/markdown";
 import { requestLink } from "../links.js";
 import { copyObjectLink, revealAnchor } from "../document-link.js";
-import { TaskRequests, queueKey, remember } from "../task-requests.js";
+import { TaskRequests, queueKey, readOnVisit, remember } from "../task-requests.js";
 import { usePageEvents } from "./PageWorkspace.js";
 import {
   OutlineIcon,
@@ -427,7 +427,7 @@ export const TasksView: React.FC<Props> = ({
   const selectedVersion = selectedListRun?.version;
   const listedPatchCount = selectedListRun?.patchCount;
   const readDocument = (id: string, dir: string, relativePath: string) =>
-    requests.current.read(JSON.stringify(["doc", id, dir, relativePath]), () =>
+    requests.current.read(JSON.stringify(["doc", id, dir, relativePath, selectedVersion, refreshToken, revision]), () =>
       window.dashbear.readRunDocument({ runId: id, relativePath, directoryPath: dir }));
 
   // 任务、文档、目录各自取消过期结果。切换正文不重新扫描目录。
@@ -482,6 +482,7 @@ export const TasksView: React.FC<Props> = ({
   const docKey = JSON.stringify([selectedRunId, docPath]);
   const docObj = loaded?.key === docKey ? loaded.doc : null;
   const docLoading = loaded?.key !== docKey;
+  const lastCheck = useRef("");
 
   useLayoutEffect(() => {
     if (!readerDir || !selectedRunId) return;
@@ -490,17 +491,22 @@ export const TasksView: React.FC<Props> = ({
     let alive = true;
     const cached = bundle.docs.get(docPath);
     setLoaded(cached ? { key: docKey, doc: cached } : null);
-    void readDocument(selectedRunId, readerDir, docPath).then(doc => {
-      if (!alive) return;
-      remember(bundle.docs, docPath, doc, 16);
-      setLoaded({ key: docKey, doc });
-    }).catch(error => {
-      if (!alive) return;
-      bundle.docs.delete(docPath);
-      setLoaded({ key: docKey, doc: null });
-      onToast(String(error), true);
+    const version = JSON.stringify([refreshToken, revision]);
+    const warm = lastCheck.current === version && !!cached && !link;
+    lastCheck.current = version;
+    const stop = readOnVisit(warm, () => {
+      void readDocument(selectedRunId, readerDir, docPath).then(doc => {
+        if (!alive) return;
+        remember(bundle.docs, docPath, doc, 16);
+        setLoaded({ key: docKey, doc });
+      }).catch(error => {
+        if (!alive) return;
+        bundle.docs.delete(docPath);
+        setLoaded({ key: docKey, doc: null });
+        onToast(String(error), true);
+      });
     });
-    return () => { alive = false; };
+    return () => { alive = false; stop(); };
   }, [readerDir, docKey, selectedVersion, refreshToken, revision]);
 
   const openRunFile = (path: string) => {
@@ -1272,7 +1278,7 @@ export const TasksView: React.FC<Props> = ({
                           <FileFolder key={treeQuery.trim() ? "search" : "root"} folder="" depth={0}
                             query={treeQuery.trim().toLowerCase()} current={docObj?.relativePath ?? docPath} onOpen={openRunFile}
                             runId={detail.run.id} directoryPath={detail.run.directoryPath}
-                            token={JSON.stringify([refreshToken, selectedVersion, revision])} visible={visible}
+                            token={JSON.stringify([refreshToken, selectedVersion, revision])} visible={visible && page.toolHost.visible}
                             cache={fileCache.current} requests={requests.current} />
                         </nav>
                       </section>
@@ -1288,7 +1294,7 @@ export const TasksView: React.FC<Props> = ({
                             ? "请在 PDF 阅读器中查看书签" : "当前文件暂无标题"}</div>}
                         </nav>
                       </section>
-                    </ReportRail>,page.toolHost
+                    </ReportRail>,page.toolHost.element
                   )}
                 </div>
               ) : (

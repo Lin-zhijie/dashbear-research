@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { CloseIcon } from "../icons.js";
 import {
-  CATEGORY_NAME_LIMIT, categoryNameError, searchTopics, type TopicCategory, type TopicEntry,
+  CATEGORY_NAME_LIMIT, categoryCandidates, categoryNameError, searchTopics, type TopicCategory, type TopicEntry,
 } from "../topic-library.js";
 
 export interface CategoryDraft {
@@ -20,12 +20,14 @@ interface Props extends CategoryDraft {
 export function TopicCategoryDialog({ entries, categories, category, initialTopicId, onSave, onDelete, onClose }: Props) {
   const [name, setName] = useState(category?.name ?? "");
   const [query, setQuery] = useState("");
-  const [selected, setSelected] = useState(() => new Set(category?.topicIds ?? (initialTopicId ? [initialTopicId] : [])));
+  const candidates = useMemo(() => categoryCandidates(entries, category?.id), [entries, category?.id]);
+  const [selected, setSelected] = useState(() => new Set(category?.topicIds ??
+    (initialTopicId && candidates.some(e => e.topic.id === initialTopicId) ? [initialTopicId] : [])));
   const [error, setError] = useState("");
   const [deleting, setDeleting] = useState(false);
-  const matches = useMemo(() => searchTopics(entries, query), [entries, query]);
+  const matches = useMemo(() => searchTopics(candidates, query), [candidates, query]);
   const allSelected = matches.length > 0 && matches.every(({ topic }) => selected.has(topic.id));
-  const moved = entries.filter(e => selected.has(e.topic.id) && e.category && e.category.id !== category?.id).length;
+  const selectedCount = useMemo(() => candidates.filter(e => selected.has(e.topic.id)).length, [candidates, selected]);
 
   function select(ids: string[], checked: boolean) {
     setSelected(previous => {
@@ -41,7 +43,11 @@ export function TopicCategoryDialog({ entries, categories, category, initialTopi
     event.preventDefault();
     const reason = categoryNameError(categories, name, category?.id);
     if (reason) return setError(reason);
-    onSave({ id: category?.id ?? crypto.randomUUID(), name: name.trim(), topicIds: [...selected] });
+    // 保留本组暂时不可见的原成员，但不写入已从候选列表消失的新选择。
+    const allowed = new Set(category?.topicIds);
+    for (const entry of candidates) allowed.add(entry.topic.id);
+    const topicIds = [...selected].filter(id => allowed.has(id));
+    onSave({ id: category?.id ?? crypto.randomUUID(), name: name.trim(), topicIds });
   }
 
   return (
@@ -69,15 +75,17 @@ export function TopicCategoryDialog({ entries, categories, category, initialTopi
           </div>
           <div className="db-section-head">
             <h3>包含课题</h3>
-            <span aria-live="polite">已选 {selected.size} 个{moved > 0 && ` · 从其他分类移入 ${moved} 个`}</span>
+            <span aria-live="polite">已选 {selectedCount} 个</span>
           </div>
           <p className="db-category-note">
-            {category ? "取消勾选的原成员将回到「未分类」。" : "可同时选入多个课题，也可以先创建空分类。"}
+            {!candidates.length ? (category ? "暂无可添加的未分类课题。" : "暂无未分类课题，可以先创建空分类。")
+              : category ? "可以添加未分类课题。取消勾选后，课题将回到「未分类」。"
+              : "这里只列出未分类课题，可以多选，也可以先创建空分类。"}
           </p>
-          {entries.length > 0 && <>
+          {candidates.length > 0 && <>
             <div className="db-category-find">
               <input type="search" className="db-input" value={query} aria-label="搜索待归类课题"
-                placeholder="搜索名称、分类、目标或路径…" onChange={e => setQuery(e.target.value)}
+                placeholder="搜索名称、目标或路径…" onChange={e => setQuery(e.target.value)}
                 onKeyDown={e => { if (e.key === "Enter") e.preventDefault(); }} />
               <button type="button" className="db-btn db-btn-ghost" disabled={!matches.length}
                 onClick={() => select(matches.map(e => e.topic.id), !allSelected)}>
@@ -91,7 +99,7 @@ export function TopicCategoryDialog({ entries, categories, category, initialTopi
                   <input type="checkbox" checked={selected.has(topic.id)}
                     onChange={event => select([topic.id], event.target.checked)} />
                   <span>{topic.title}</span>
-                  <small>{current?.name ?? "未分类"}</small>
+                  {category && <small>{current ? "本分类" : "未分类"}</small>}
                 </label>
               ))}
             </div>

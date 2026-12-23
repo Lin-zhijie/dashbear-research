@@ -150,6 +150,52 @@ it("一次选择助手、模型和强度，同线路恢复默认保留工作模�
   expect(await call("setOption", { provider: "codex", ...defaults })).toMatchObject(defaults);
 });
 
+it("Codex 的四种权限可切换保存，非法值和非 Codex 非默认权限被拒绝", async () => {
+  const permissions = ["default", "autoReview", "fullAccess", "readOnly"];
+  expect(await call("getOptions")).toMatchObject({
+    provider: "codex",
+    permission: "default",
+    permissions,
+  });
+  expect((await call("getOptions", { provider: "claude" })).permissions).toEqual(["default"]);
+  for (const permission of permissions) {
+    expect(await call("setOption", { permission })).toMatchObject({ permission });
+    expect((await call("getSnapshot")).session.permission).toBe(permission);
+  }
+  await expect(call("setOption", { permission: "unrestricted" })).rejects.toThrow();
+  for (const permission of permissions.slice(1))
+    await expect(call("setOption", { provider: "claude", permission })).rejects.toThrow();
+  expect((await call("getSnapshot")).session).toMatchObject({
+    provider: "codex",
+    permission: "readOnly",
+  });
+});
+
+it("仅更改权限不探测模型目录，新供应商和其他助手不继承完全访问", async () => {
+  await call("setOption", { model: "shared", profileId: codex, confirmRoute: true });
+  discover.mockClear();
+  expect(await call("setOption", { permission: "fullAccess" })).toMatchObject({
+    model: "shared",
+    profileId: codex,
+    permission: "fullAccess",
+  });
+  expect(discover).not.toHaveBeenCalled();
+  expect(await call("setOption", defaults)).toMatchObject({ permission: "default" });
+  await call("setOption", { permission: "readOnly" });
+  expect(await call("setOption", { model: "shared", profileId: codex, confirmRoute: true }))
+    .toMatchObject({ permission: "readOnly" });
+  await call("setOption", { permission: "fullAccess" });
+  expect(await call("setOption", { provider: "claude" })).toMatchObject({
+    provider: "claude",
+    permission: "default",
+  });
+  expect(await call("getOptions")).toMatchObject({
+    provider: "claude",
+    permission: "default",
+    permissions: ["default"],
+  });
+});
+
 it("已有原生历史时改走独立子会话，显式默认值覆盖 Bot 预设", async () => {
   await call("sendMessage", { text: "原消息", clientOperationId: randomUUID() });
   const before = await call("getSnapshot");

@@ -8,6 +8,7 @@ import { installArgs, prepareRuntime } from "../shared/install-dependencies.cjs"
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const win = process.platform === "win32";
+const sourceOnly = process.argv.includes("--source-only");
 const shortcuts = win && !process.argv.includes("--no-shortcuts");
 process.chdir(root);
 
@@ -44,7 +45,7 @@ async function setup() {
   try { npm("--version"); }
   catch { throw Error("无法运行 npm。请检查 Node.js 安装和 PATH，Windows 可运行 npm.cmd -v 验证。"); }
 
-  const plugins = await selectPlugins(process.argv.slice(2));
+  const plugins = sourceOnly ? [] : await selectPlugins(process.argv.slice(2));
 
   // npm ci removes node_modules. Never discard an existing installation on retry.
   const existing = existsSync("node_modules");
@@ -58,12 +59,18 @@ async function setup() {
     throw Error("本地 Electron 启动文件不完整。请检查下载结果、目录权限和安全软件的隔离记录。");
   }
 
-  report("初始化本机配置");
-  node(["scripts/init-local-config.mjs"]);
+  if (!sourceOnly) {
+    report("初始化本机配置");
+    node(["scripts/init-local-config.mjs"]);
+  }
   report("构建内核和桌面工作台");
   npm("run", "build");
   for (const file of ["dist/server.js", "desktop/renderer-dist/index.html"]) {
     if (!existsSync(file)) throw Error("构建未生成 " + file);
+  }
+  if (sourceOnly) {
+    console.log("源码构建完成。运行 npm run desktop 启动工作台。");
+    return;
   }
   report("打包并验证命令行工具");
   node(["scripts/pack-cli.mjs"]);

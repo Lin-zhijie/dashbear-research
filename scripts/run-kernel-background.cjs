@@ -53,6 +53,10 @@ async function run() {
   try {
     while (!terminate && !(await exists(files.stopped))) {
       const config = await readJson(configPath);
+      if (process.env.DASHBEAR_DEV_PROFILE) {
+        require("../shared/development.cjs").validateDevelopmentConfig(process.env.DASHBEAR_DEV_PROFILE, configPath, config);
+        state.port = config.port;
+      }
       // 后台进程绝不清理占用端口的其他实例；控制器必须先完成身份验证和显式停止。
       if (await portIsOpen(config.host ?? "127.0.0.1", config.port ?? 37621)) {
         await persist({ phase: "error", kernelPid: null, error: "端口已有监听，后台内核没有接管或终止该进程" });
@@ -100,7 +104,7 @@ async function run() {
 
 // A previously registered login task keeps its original path after a desktop update.
 const root = path.resolve(__dirname, "..");
-const selected = process.env.DASHBEAR_KERNEL_TASK_RUNNER === "1"
+const selected = process.env.DASHBEAR_DEV_PROFILE || process.env.DASHBEAR_KERNEL_TASK_RUNNER === "1"
   ? root : require("../desktop/lib/version-store.cjs").versionStore(root).selected();
 if (selected !== root) {
   process.chdir(selected);

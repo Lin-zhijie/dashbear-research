@@ -140,13 +140,38 @@ export interface AppUpdateState {
   available: boolean;
   ready?: string;
   previous?: string;
+  packaged?: boolean;
+  gitMissing?: boolean;
+  downloadBytes?: number;
+  autoCheck?: boolean;
+  lastChecked?: string;
+  plugin?: {
+    id: string;
+    displayName: string;
+    current?: string;
+    latest?: string;
+    action: "install" | "update" | "none";
+    cli?: string;
+    note?: string;
+  };
   progress?: { label: string; step?: number; total?: number };
   message: string;
   error: string;
 }
+export type AppUpdateAction =
+  | "status"
+  | "check"
+  | "prepare"
+  | "activate"
+  | "rollback"
+  | "install"
+  | "install-plugin"
+  | "auto-on"
+  | "auto-off";
 export interface DashBearBridge {
+  developmentRoot?: string;
   chat: import("./chat-types.js").ChatBridge;
-  appUpdate: (action: "status" | "check" | "prepare" | "activate" | "rollback") => Promise<AppUpdateState>;
+  appUpdate: (action: AppUpdateAction) => Promise<AppUpdateState>;
   onAppUpdate: (callback: (state: AppUpdateState) => void) => () => void;
   listTopicFiles: (request: TopicFileRequest) => Promise<TopicFileEntry[]>;
   saveTopicFile: (request: TopicFileRequest & { expectedHash: string; content: string }) => Promise<{ hash: string; size: number }>;
@@ -184,6 +209,7 @@ export interface DashBearBridge {
     workspaceRoot: string;
     idempotencyKey: string;
   }) => Promise<{ traceId?: string; topic: TopicRecord; reused?: boolean }>;
+  renameTopic: (request: { topicId: string; expectedVersion: number; title: string }) => Promise<{ topic: TopicRecord }>;
   deleteTopic: (topic: { topicId: string; version: number; reason: string }) => Promise<any>;
   listCommits: (request: { topicId?: string; limit?: number; search?: string }) => Promise<any>;
   getCommit: (request: { topicId: string; commit: string }) => Promise<any>;

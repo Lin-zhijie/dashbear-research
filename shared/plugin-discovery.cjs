@@ -188,6 +188,13 @@ function discoverPlugins(options = {}) {
     const manifestPath = path.join(pluginDir, MANIFEST_FILE_NAME);
     let raw;
     try {
+      if (process.env.DASHBEAR_DEV_PROFILE) {
+        const root = path.join(process.env.DASHBEAR_DEV_PROFILE, "DashBear/plugins");
+        if (!require("./development.cjs").inDevelopmentFolder(root, pluginDir)) {
+          diagnostics.push({ level: "error", pluginDir, message: "开发模式请使用独立插件副本，放在 " + root });
+          continue;
+        }
+      }
       raw = JSON.parse(readFileSync(manifestPath, "utf8"));
     } catch (error) {
       diagnostics.push({ level: "error", pluginDir, message: `dashbear-plugin.json 解析失败：${error.message}` });

@@ -1,7 +1,25 @@
 import { describe, expect, it, vi } from "vitest";
-import { queueKey, remember, TaskRequests } from "../desktop/renderer-src/task-requests.js";
+import { queueKey, readOnVisit, remember, TaskRequests } from "../desktop/renderer-src/task-requests.js";
 
 describe("管理台任务浏览", () => {
+  it("首读立即发出，反复经过已有内容只在最后停留的标签上核对", () => {
+    vi.useFakeTimers();
+    try {
+      const read = vi.fn();
+      readOnVisit(false, read);
+      expect(read).toHaveBeenCalledTimes(1);
+      for (let i = 0; i < 10; i++) {
+        const stop = readOnVisit(true, read);
+        vi.advanceTimersByTime(80);
+        stop();
+      }
+      readOnVisit(true, read);
+      expect(read).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(200);
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("同一请求合并，刷新后迟到的响应不淘汰新的在途请求", async () => {
     const pool = new TaskRequests();
     let finish!: (value: number) => void;

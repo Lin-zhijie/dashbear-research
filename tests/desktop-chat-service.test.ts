@@ -12,6 +12,7 @@ const { Host } = req("../desktop/lib/chat/host.cjs"),
 describe("服务状态和原连接子任务", () => {
   let dir: string, host: any, scope: any, a: any, packets: any[], responses: any[], goal: any;
   let directory: () => unknown;
+  let policyReply: Record<string, unknown>;
   function open() {
     host = new Host(
       dir,
@@ -27,7 +28,14 @@ describe("服务状态和原连接子任务", () => {
                 return { data: [{ name: "dashbear_role", tools: { research_get_guidance: {} } }] };
               case "thread/start":
               case "thread/resume":
-                return { thread: { id: "main", cwd: s.cwd }, model: "original" };
+                return {
+                  thread: { id: "main", cwd: s.cwd }, model: "original",
+                  sandbox: { type: p.sandbox === "workspace-write" ? "workspaceWrite" :
+                    p.sandbox === "danger-full-access" ? "dangerFullAccess" : "readOnly" },
+                  approvalPolicy: p.approvalPolicy,
+                  approvalsReviewer: p.approvalsReviewer ?? "user",
+                  ...policyReply,
+                };
               case "turn/start":
                 return { turn: { id: "native-turn" } };
               case "collaborationMode/list":
@@ -75,12 +83,69 @@ describe("服务状态和原连接子任务", () => {
     directory = () => ({ data: [{ mode: "default" }, { mode: "plan" }] });
     packets = [];
     responses = [];
+    policyReply = {};
     open();
     scope = { topicId: "a", sessionId: (await host.call("listBotSessions", "a", dir)).bot.homeChatId };
   });
   afterEach(async () => {
     await host.close();
     rmSync(dir, { recursive: true, force: true });
+  });
+  it("恢复同一线程时重新指定审批和沙箱，从完全访问切回询问或只读不沿用旧授权", async () => {
+    const submit = async (permission: string, threadMethod = "thread/resume") => {
+      await call("setOption", { permission });
+      packets = [];
+      await send();
+      const [, thread] = packets.find(([method]) => method === threadMethod);
+      const [, turn] = packets.find(([method]) => method === "turn/start");
+      frame("turn/completed", { threadId: "main", turn: { id: "native-turn", status: "completed" } });
+      await idle();
+      return { thread, turn };
+    };
+    const auto = await submit("autoReview", "thread/start");
+    const review = { approvalPolicy: "on-request", approvalsReviewer: "auto_review" };
+    expect(auto.thread).toMatchObject({ sandbox: "workspace-write", ...review });
+    expect(auto.turn).toMatchObject(review);
+    expect(auto.turn).not.toHaveProperty("sandboxPolicy");
+    const full = await submit("fullAccess");
+    expect(full.thread).toMatchObject({ threadId: "main", sandbox: "danger-full-access", approvalPolicy: "never" });
+    expect(full.turn).toMatchObject({ approvalPolicy: "never", sandboxPolicy: { type: "dangerFullAccess" } });
+    expect(full.turn).not.toHaveProperty("approvalsReviewer");
+    for (const permission of ["default", "readOnly"]) {
+      const { thread, turn } = await submit(permission);
+      const ask = { approvalPolicy: "on-request", approvalsReviewer: "user" };
+      expect(thread).toMatchObject({ threadId: "main", sandbox: "read-only", ...ask });
+      expect(turn).toMatchObject({ sandboxPolicy: { type: "readOnly", networkAccess: false }, ...ask });
+    }
+  });
+  it.each([
+    ["autoReview", { approvalsReviewer: "user" }],
+    ["fullAccess", { sandbox: { type: "workspaceWrite" } }],
+    ["default", { approvalsReviewer: "auto_review" }],
+    ["readOnly", { sandbox: { type: "dangerFullAccess" } }],
+  ] as const)("服务回执与 %s 冲突时不发送正文", async (permission, reply) => {
+    policyReply = reply;
+    await call("setOption", { permission });
+    await expect(send()).rejects.toThrow("未发送消息");
+    expect(packets.some(([method]) => method === "turn/start")).toBe(false);
+  });
+  it("主机将自动审查限制为只读时保留实际沙箱并告知用户", async () => {
+    policyReply = { sandbox: { type: "readOnly" } };
+    await call("setOption", { permission: "autoReview" });
+    await send();
+    const [, turn] = packets.find(([method]) => method === "turn/start");
+    expect(turn).not.toHaveProperty("sandboxPolicy");
+    expect((await snap()).messages.some((m: any) => m.text?.includes("当前沙箱只读"))).toBe(true);
+  });
+  it("请求批准仅允许用户确认本次变更，等待期间不能自行改成完全访问", async () => {
+    await send();
+    frame("item/fileChange/requestApproval", { threadId: "main", turnId: "native-turn" }, 8);
+    const { request } = (await snap()).messages.at(-1);
+    expect(request.options.map((o: any) => o.id)).toEqual(["decline", "accept"]);
+    expect(responses).toHaveLength(0);
+    await expect(call("setOption", { permission: "fullAccess" })).rejects.toThrow();
+    await call("respond", { requestId: request.requestId, optionId: "accept" });
+    expect(responses).toEqual([[8, { decision: "accept" }]]);
   });
   it("临时错误、能力未知和明确失效分开呈现，直到用户清除才允许默认发送", async () => {
     await call("setOption", { workMode: "plan", permission: "readOnly" });

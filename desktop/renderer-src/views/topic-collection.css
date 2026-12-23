@@ -98,7 +98,7 @@
 .db-library-search svg { position: absolute; top: 50%; left: 10px; transform: translateY(-50%); color: var(--db-ink-muted); }
 .db-library-search .db-input { padding-left: 32px; width: 100%; height: 32px; }
 
-/* 两种视图共用打开、归类、目录和置顶控件。 */
+/* 两种视图共用打开、归类、目录、改名和置顶控件。 */
 .db-topic-card {
   background: var(--db-bg-elevated);
   min-width: 0;
@@ -154,16 +154,16 @@
   color: var(--db-ink-muted);
   height: 100%;
 }
-.db-topic-card .db-topic-card-pin {
+.db-topic-card-actions { display: flex; justify-self: end; }
+.db-topic-card-actions button {
   width: 28px;
   height: 28px;
-  justify-self: end;
   border-radius: 6px;
   display: grid;
   place-items: center;
   color: var(--db-ink-muted);
 }
-.db-topic-card-pin:hover { background: var(--db-bg-active); color: var(--db-ink); }
+.db-topic-card-actions button:is(:hover, :focus-visible) { background: var(--db-bg-active); color: var(--db-ink); }
 .db-topic-card-pin[aria-pressed=true] svg { fill: currentColor; color: var(--db-accent); }
 .db-topic-assignment {
   position: relative;
@@ -184,7 +184,7 @@
 
 .db-all-topics-list :is(.db-topic-columns,.db-topic-card) {
   display: grid;
-  grid-template-columns: minmax(0, 1.4fr) clamp(120px, 19%, 230px) minmax(0, 1fr) 28px;
+  grid-template-columns: minmax(0, 1.4fr) clamp(120px, 19%, 230px) minmax(0, 1fr) 56px;
   align-items: center;
   gap: 14px;
   padding: 0 8px 0 12px;
@@ -225,7 +225,7 @@
 }
 .db-all-topics-grid .db-topic-card-main::after { position: absolute; inset: 0; content: ""; border-radius: 12px; }
 .db-all-topics-grid .db-topic-card-title {
-  padding-right: 24px;
+  padding-right: 52px;
   align-items: flex-start;
   font-size: 14px;
   line-height: 20px;
@@ -243,11 +243,12 @@
 .db-topic-card-goal { font-size: 12.5px; line-height: 19px; color: var(--db-ink-secondary); }
 .db-all-topics-grid .db-topic-directory { text-align: right; font-size: 11.5px; }
 .db-all-topics-grid :is(.db-topic-directory, .db-topic-assignment) { z-index: 1; }
-.db-all-topics-grid .db-topic-card-pin { position: absolute; top: 8px; right: 7px; }
+.db-all-topics-grid .db-topic-card-actions { position: absolute; top: 8px; right: 7px; z-index: 1; }
 
 .db-category-dialog { width: min(680px, 92vw); }
-.db-category-dialog::backdrop { background: rgb(15 16 22 / 42%); }
-.db-category-dialog .db-section-head { margin-bottom: 6px; }
+.db-rename-dialog { width: min(440px, 92vw); overflow-wrap: anywhere; }
+:is(.db-category-dialog, .db-rename-dialog)::backdrop { background: rgb(15 16 22 / 42%); }
+:is(.db-category-dialog, .db-rename-dialog) .db-section-head { margin-bottom: 6px; }
 .db-category-dialog .db-section-head > span, .db-category-note { font-size: 12px; color: var(--db-ink-muted); }
 .db-category-note { margin: 4px 0 10px; }
 .db-category-error { color: var(--db-danger); font-size: 12px; }
@@ -281,7 +282,7 @@
   .db-library-title { flex-wrap: wrap; }
   .db-category-tabs { column-gap: 12px; }
   .db-all-topics-list :is(.db-topic-columns, .db-topic-card) {
-    grid-template-columns: minmax(0, 1fr) clamp(84px, 24%, 130px) 28px;
+    grid-template-columns: minmax(0, 1fr) clamp(84px, 24%, 130px) 56px;
     gap: 8px;
     padding: 0 4px;
   }

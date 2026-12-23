@@ -28,6 +28,7 @@ function runInstaller(cwd, entry, args) {
 
 // Called only by explicit local addition or a selected, verified distribution package.
 async function installSelectedPlugins(selected, configured = [], installerArgs = []) {
+  if (process.env.DASHBEAR_DEV_PROFILE) installerArgs = ["--embedded", "--no-shortcuts"];
   const root = await realpath(selected);
   const scan = () => discoverPlugins({ pluginPaths: [root] });
   const found = scan();

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
 import { ChevronDownIcon, SearchIcon } from "../icons.js";
+import { invalidateModels } from "./sessions/modelCatalog.js";
 type Routes = Partial<Record<"codex" | "claude", string>>;
 type Preset = Routes & { name: string };
 type Profile = { id: string; name: string; urls: Routes; models: string[] };
@@ -15,7 +16,11 @@ type Config = {
 };
 type Ticket = { ticket: string; warning: string; current: string; path: string };
 const label = (agent: string) => (agent === "codex" ? "Codex CLI" : "Claude Code");
-const call = (action: string, d: object = {}) => window.dashbear.desk("provider", { action, ...d });
+async function call(action: string, d: object = {}) {
+  const result = await window.dashbear.desk("provider", { action, ...d });
+  if (["save", "edit", "delete", "apply"].includes(action)) invalidateModels();
+  return result;
+}
 const errorText = (e: unknown) => String(e).replace(/^.*?Error: (?:Error: )?/, "");
 const routesLabel = (urls: Routes) =>
   [urls.codex && "Codex CLI", urls.claude && "Claude Code"].filter(Boolean).join(" · ");

@@ -48,6 +48,21 @@ afterEach(async()=>{
   await rm(dir,{recursive:true,force:true});
 });
 
+it("冷读候选会话只批量补齐当前课题，已加载对象保留原引用",async()=>{
+  const sessions = [];
+  for (let i = 0; i < 12; i++) sessions.push(await call("createSession", { title: "助手 " + i }));
+  const first = host.j.session(sessions[0]);
+  for (const s of sessions.slice(1)) host.j.cache.delete(s.sessionId);
+  const prepare = vi.spyOn(host.j.db, "prepare");
+  const result = await page("read");
+  expect(result.candidates.filter(s => s.role === "subchat")).toHaveLength(12);
+  expect(host.j.session(sessions[0])).toBe(first);
+  await page("read");
+  const queries = prepare.mock.calls.map(([sql]) => String(sql));
+  expect(queries.filter(sql => sql.includes("FROM sessions WHERE topic=? AND id IN"))).toHaveLength(1);
+  expect(queries.filter(sql => sql.includes("SELECT data FROM sessions WHERE id=? AND topic=?"))).toHaveLength(0);
+});
+
 it("页面阅读不创建常驻会话，按对象续聊，任务与文件互不污染",async()=>{
   const initial=await page("read");
   expect(initial.members).toHaveLength(0);

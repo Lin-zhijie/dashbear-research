@@ -20,7 +20,7 @@ async function getClient(endpoint, token) {
   const connecting = (async () => {
     const { Client, StreamableHTTPClientTransport } = await loadSdk();
     const client = new Client(
-      { name: "dashbear-kernel-manager", version: "0.2.0" },
+      { name: "dashbear-kernel-manager", version: require("../../package.json").version },
       // 优先协商新版，并允许 SDK 回退到旧版服务端，避免管理台绑定单一协议。
       { versionNegotiation: { mode: "auto" } },
     );

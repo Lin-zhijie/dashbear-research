@@ -1,15 +1,16 @@
 // 交互参考 Orca AgentLaunchSetupPanel 与 AgentLaunchSetupFooter。来源见 THIRD_PARTY_NOTICES.md。
-import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ChatBridge, ChatOptions, ChatProvider, ChatSelection, ChatSession } from "../../chat-types.js";
+import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { ChatBridge, ChatProvider, ChatSelection, ChatSession } from "../../chat-types.js";
 import { RefreshIcon, SearchIcon } from "../../icons.js";
 import { ToolIcon } from "../ToolIcon.js";
 import { providers, scopeOf } from "./logic.js";
 import { effortLabel, modelChoices, type Catalogs, type ModelChoice } from "./modelChoices.js";
+import { cachedModels, catalogScope, modelRevision, readModels, watchModelSettings } from "./modelCatalog.js";
 
 const chat = window.dashbear.chat;
 type Tools = Awaited<ReturnType<ChatBridge["listProviders"]>>;
 const names = Object.keys(providers) as ChatProvider[];
-// 检查可执行文件会启动 --version，复用短期结果。模型与凭据从不跨会话缓存。
+// 检查可执行文件会启动 --version，复用短期结果。
 let detection: { expires: number; result: Promise<Tools> } | undefined;
 function detect(refresh: boolean) {
   if (!detection || refresh || detection.expires < Date.now()) {
@@ -24,25 +25,31 @@ function detect(refresh: boolean) {
 
 type Props = {
   session: ChatSession;
-  options?: ChatOptions;
-  failed: boolean;
-  refresh: () => void;
-  configure: (selection: Partial<ChatSelection>, group?: string) => Promise<void>;
+  workspaceRoot?: string;
+  configure: (selection: Partial<ChatSelection>, group?: string, label?: string) => Promise<void>;
   close: () => void;
   focusEffort: boolean;
 };
 
-export function ModelPicker({ session: s, options, failed, refresh, configure, close, focusEffort }: Props) {
+export function ModelPicker(props: Props) {
+  const revision = useSyncExternalStore(watchModelSettings, modelRevision);
+  const scope = catalogScope(props.session, props.workspaceRoot);
+  return <Picker key={revision + scope} {...props} scope={scope} />;
+}
+
+function Picker({ session: s, scope, configure, close, focusEffort }: Props & { scope: string }) {
   const [tools, setTools] = useState<Tools>();
   const [detectionError, setDetectionError] = useState(false);
   const [preview, show] = useState(s.provider);
-  const [other, setOther] = useState<Catalogs>({});
+  const [catalogs, setCatalogs] = useState<Catalogs>(() =>
+    Object.fromEntries(names.map((provider) => [provider, cachedModels(scope, provider, true)])),
+  );
   const [query, search] = useState("");
   const [highlight, mark] = useState<string>();
   const [limit, setLimit] = useState(100);
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
-  const calls = useRef(new Map<ChatProvider, number>());
+  const calls = useRef(new Map<ChatProvider, symbol>());
   const scan = useRef(0);
   const listId = useId();
   const searching = !!query.trim();
@@ -54,7 +61,6 @@ export function ModelPicker({ session: s, options, failed, refresh, configure, c
     [s.provider, tools],
   );
   const visible = useMemo(() => (searching ? available : [preview]), [available, preview, searching]);
-  const catalogs = useMemo(() => ({ ...other, [s.provider]: options }), [other, options, s.provider]);
   const rows = useMemo(
     () => modelChoices(visible, catalogs, s, query),
     [visible, catalogs, s.provider, s.profileId, s.model, query],
@@ -63,9 +69,9 @@ export function ModelPicker({ session: s, options, failed, refresh, configure, c
   const position = highlight ? rows.findIndex((row) => row.key === highlight) : -1;
   const cursor = position >= 0 ? position : searching ? 0 : Math.max(0, selected);
   const active = rows[cursor];
-  const current = options?.models.find((m) => m.id === s.model && m.profileId === s.profileId);
-  const loading = visible.some((p) => !catalogs[p] && !(p === s.provider && failed)) || (searching && !tools);
-  const issue = visible.find((p) => catalogs[p]?.error || (p === s.provider && failed));
+  const current = catalogs[s.provider]?.models.find((m) => m.id === s.model && m.profileId === s.profileId);
+  const loading = visible.some((p) => !catalogs[p]) || (searching && !tools);
+  const issue = visible.find((p) => catalogs[p]?.error);
 
   function scanTools(force = false) {
     const n = ++scan.current;
@@ -91,26 +97,17 @@ export function ModelPicker({ session: s, options, failed, refresh, configure, c
   }, []);
 
   function load(p: ChatProvider, force = false) {
-    if (p === s.provider) {
-      if (force) refresh();
-      return;
-    }
     const pending = calls.current;
-    if (!force && pending.has(p)) return;
-    const n = (pending.get(p) || 0) + 1;
+    if (!force && (pending.has(p) || (catalogs[p] && catalogs[p] === cachedModels(scope, p)))) return;
+    const n = Symbol();
     pending.set(p, n);
-    void chat.getOptions({ ...scopeOf(s), provider: p, refresh: force }).then(
-      (result) => {
-        if (pending.get(p) === n && result.provider === p) setOther((prev) => ({ ...prev, [p]: result }));
-      },
-      () => {
-        if (pending.get(p) === n)
-          setOther((prev) => ({
-            ...prev,
-            [p]: { provider: p, models: [], permissions: [], commands: [], error: "读取模型失败" },
-          }));
-      },
-    );
+    void readModels(scope, p, () => chat.getOptions({ ...scopeOf(s), provider: p, refresh: force, modelsOnly: true }), force)
+      .catch(() => ({ models: [], error: "读取模型失败，请刷新" }))
+      .then((result) => {
+        if (pending.get(p) !== n) return;
+        pending.delete(p);
+        setCatalogs((prev) => ({ ...prev, [p]: result }));
+      });
   }
   // 只有主动预览和持续搜索才探测其他客户端。一个目录响应慢，不挡住其余结果。
   useEffect(() => {
@@ -135,6 +132,7 @@ export function ModelPicker({ session: s, options, failed, refresh, configure, c
     void configure(
       { provider, model: model?.id, profileId: model?.profileId, effort: undefined },
       [providers[provider], model?.group].filter(Boolean).join(" · "),
+      model?.label,
     );
   }
   const showEffort =

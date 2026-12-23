@@ -1,11 +1,12 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ChevronDownIcon, FolderIcon, GridIcon, OutlineIcon, PinIcon, RefreshIcon, SearchIcon } from "../icons.js";
-import { globalViewTitles } from "../types.js";
+import { ChevronDownIcon, FolderIcon, GridIcon, OutlineIcon, PencilIcon, PinIcon, RefreshIcon, SearchIcon } from "../icons.js";
+import { globalViewTitles, type TopicRecord } from "../types.js";
 import {
   moveTopic, pinnedFirst, reorderVisible, saveCategory, toggleCategoryPin, topicResults, UNCATEGORIZED,
   type TopicBrowseSession, type TopicCategory, type TopicEntry, type TopicLibrary,
 } from "../topic-library.js";
 import { TopicCategoryDialog, type CategoryDraft } from "./TopicCategoryDialog.js";
+import { TopicRenameDialog } from "./TopicRenameDialog.js";
 import { useTopicReorder } from "./useTopicReorder.js";
 import "./topic-collection.css";
 
@@ -18,6 +19,7 @@ export interface TopicCollectionProps {
   openTabIds: string[];
   onLibraryChange: (library: TopicLibrary) => void;
   onOpenTopic: (topicId: string) => void;
+  onRenameTopic: (topic: TopicRecord, title: string) => Promise<void>;
   onTogglePin: (topicId: string) => void;
   onRefresh: () => void;
   onOpenMcp: () => void;
@@ -30,13 +32,14 @@ const reorderHint = "拖动排序，或按 Alt + ↑ / ↓。置顶项单独排�
 
 export function TopicCollection({
   entries, library, session, readFailed, pinnedTopicIds, openTabIds, onLibraryChange, onOpenTopic,
-  onTogglePin, onRefresh, onOpenMcp, onCreate,
+  onTogglePin, onRefresh, onOpenMcp, onCreate, onRenameTopic,
 }: TopicCollectionProps & { onCreate: (categoryId: string) => void }) {
   const { categories, sort, view } = library;
   const page = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState(session.query);
   const [filter, setFilter] = useState(session.filter);
   const [editing, setEditing] = useState<CategoryDraft | null>(null);
+  const [renaming, setRenaming] = useState<TopicRecord | null>(null);
   const current = categories.find(c => c.id === filter);
   const { counts, total, visible } = useMemo(() => topicResults(entries, query, filter), [entries, query, filter]);
   const opened = useMemo(() => new Set(openTabIds), [openTabIds]);
@@ -216,6 +219,9 @@ export function TopicCollection({
               <div key={id} className="db-topic-card" data-topic-card={id} {...topicDrag.dropZone(id)}>
                 <button type="button" className="db-topic-card-main" data-open-topic={id}
                   {...topicDrag.handle(id)} onClick={() => onOpenTopic(id)}
+                  onKeyDownCapture={e => {
+                    if (e.key === "F2") { e.preventDefault(); setRenaming(topic); }
+                  }}
                   title={[title, goal, reorderHint].filter(Boolean).join("\n")}>
                   <span className="db-topic-card-title">
                     <svg className="db-topic-grip" width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
@@ -231,20 +237,26 @@ export function TopicCollection({
                   <select value={categoryId} aria-label={"更改分类 · " + title} onChange={e => assign(id, e.target.value)}>
                     {categoryOptions}
                     <option value={UNCATEGORIZED}>未分类</option>
-                    <option value={NEW_CATEGORY}>＋ 新建分类</option>
+                    {!category && <option value={NEW_CATEGORY}>＋ 新建分类</option>}
                   </select>
                 </label>
                 <button type="button" className="db-topic-directory" title={workspaceRoot} onClick={() => onOpenTopic(id)}>
                   <bdi dir="ltr">{isList ? workspaceRoot : folder}</bdi>
                 </button>
-                <button type="button" className="db-topic-card-pin" data-pin-topic={id} aria-pressed={isPinned}
-                  title={isPinned ? "取消置顶" : "置顶课题"} aria-label={(isPinned ? "取消置顶 " : "置顶 ") + title}
-                  onClick={() => onTogglePin(id)}><PinIcon /></button>
+                <div className="db-topic-card-actions">
+                  <button type="button" data-rename-topic={id} aria-label={"重命名课题 " + title}
+                    title="重命名课题 (F2)" aria-keyshortcuts="F2" onClick={() => setRenaming(topic)}><PencilIcon /></button>
+                  <button type="button" className="db-topic-card-pin" data-pin-topic={id} aria-pressed={isPinned}
+                    title={isPinned ? "取消置顶" : "置顶课题"} aria-label={(isPinned ? "取消置顶 " : "置顶 ") + title}
+                    onClick={() => onTogglePin(id)}><PinIcon /></button>
+                </div>
               </div>
             );
           })}
         </div>
       )}
+      {renaming && <TopicRenameDialog topic={renaming} latest={entries.find(e => e.topic.id === renaming.id)?.topic}
+        onReview={setRenaming} onClose={() => setRenaming(null)} onRename={onRenameTopic} onRefresh={onRefresh} />}
       {editing && <TopicCategoryDialog {...editing} entries={entries} categories={categories}
         onClose={() => setEditing(null)}
         onSave={category => finishEdit(saveCategory(categories, category), category.id)}

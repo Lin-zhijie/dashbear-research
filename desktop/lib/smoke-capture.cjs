@@ -851,6 +851,33 @@ async function openSmokeTopic(mainWindow, topicId) {
   })()`);
 }
 
+// 在渲染进程中逐帧检查，避免起止位置相同却在切换途中推移页签。
+async function assertStableTopicBar() {
+  const bar = document.querySelector('[data-testid="top-topic-bar"]');
+  const home = bar.querySelector('[data-testid="all-topics-entry"]');
+  const tabs = [...bar.querySelectorAll('[data-topic-tab] .db-tab-main')];
+  if (tabs.length < 2 || home.getAttribute("aria-current") !== "page") {
+    throw new Error("顶栏检查需要从全部课题进入两个已打开的课题");
+  }
+  const geometry = () => JSON.stringify([bar, ...bar.querySelectorAll(
+    ".db-brand-left, .db-nav-history button, .db-tab-home, .db-tabstrip, [data-topic-tab], [data-testid=feedback-open], [title=刷新数据]"
+  )].map(el => {
+    const { x, y, width, height } = el.getBoundingClientRect();
+    return [x, y, width, height];
+  }));
+  const initial = geometry();
+  for (const target of [tabs[0], tabs[1], home]) {
+    target.click();
+    const start = performance.now();
+    do {
+      await new Promise(requestAnimationFrame);
+      const current = geometry();
+      if (current !== initial) throw new Error("课题切换时顶栏发生位移 " + initial + " → " + current);
+    } while (performance.now() - start < 200);
+    if (target.getAttribute("aria-current") !== "page") throw new Error("课题页签没有激活");
+  }
+}
+
 async function runDesktopSmoke({
   trayMenu,
   mainWindow,
@@ -893,7 +920,9 @@ async function runDesktopSmoke({
       if (!restart || labels.includes("重启内核")) throw Error("托盘重启入口不符合预期");
       const { pid, state, endpoint } = snapshot().kernel;
       if (!pid || state !== "running") throw Error("测试内核未就绪");
-      const current = { desktop: process.pid, kernel: pid, endpoint, labels };
+      const update = await mainWindow.webContents.executeJavaScript('window.dashbear.appUpdate("status")');
+      const current = { desktop: process.pid, kernel: pid, endpoint, labels,
+        packaged: !!update.packaged, version: update.current };
       if (!before) {
         await writeJson(file, current);
         // 调用实际菜单项。第二次点击不得再排入一个重启请求。
@@ -2173,6 +2202,7 @@ async function runDesktopSmoke({
       await wait(200);
       const cardOrder = [...document.querySelectorAll('[data-topic-card]')].map(el => el.dataset.topicCard);
       const pinnedFirst = cardOrder[0] === "${topicB.topic.id}";
+      await (${assertStableTopicBar.toString()})();
 
       const tabs = [...document.querySelectorAll('[data-topic-tab]')];
       const from = tabs.find(el => el.dataset.topicTab === "${topicB.topic.id}");

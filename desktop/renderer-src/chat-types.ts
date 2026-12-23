@@ -10,7 +10,7 @@ export interface ChatSelection {
   model?: string | undefined;
   effort?: string | undefined;
   profileId?: string | undefined;
-  permission?: "default" | "readOnly";
+  permission?: "default" | "autoReview" | "fullAccess" | "readOnly";
   workMode?: "plan" | "default" | "build";
 }
 export interface ChatBot extends ChatSelection {
@@ -278,7 +278,7 @@ export interface ChatSnapshot {
   draft: ChatDraft;
 }
 export type ChatFrame = ChatScope & { seq: number } & (
-    | ({ type: "snapshot" } & ChatSnapshot)
+    | ({ type: "snapshot"; historyUnchanged?: boolean } & ChatSnapshot)
     | { type: "appended" | "replacement"; message: ChatMessage }
     | { type: "updated"; session: ChatSession; usage: ChatUsage | null; draft: ChatDraft }
   );
@@ -299,7 +299,7 @@ export interface ChatOptions extends ChatSelection {
   workModes?: NonNullable<ChatSelection["workMode"]>[];
   models: ChatModel[];
   commands: ChatCommand[];
-  permissions: string[];
+  permissions: NonNullable<ChatSelection["permission"]>[];
   supportsCompact?: boolean;
   error?: string;
 }
@@ -386,7 +386,7 @@ export interface ChatBridge {
   findMessages(input: ChatScope & { query: string }): Promise<string[]>;
   getSnapshot(input: ChatScope): Promise<ChatSnapshot>;
   subscribe(
-    input: ChatScope,
+    input: ChatScope & { historySeq?: number },
     onFrame: (frame: ChatFrame) => void,
     onError?: (message: string) => void,
   ): () => void;
@@ -415,7 +415,7 @@ export interface ChatBridge {
     input: ChatScope & ({ action: "refresh" } | { action: "pauseGoal"; updatedAt: number }),
   ): Promise<ServiceLimit | undefined>;
   /** 只读预览其他助手的默认目录。省略 provider 时读取当前会话的目录。 */
-  getOptions(input: ChatScope & { provider?: ChatProvider; refresh?: boolean }): Promise<ChatOptions>;
+  getOptions(input: ChatScope & { provider?: ChatProvider; refresh?: boolean; modelsOnly?: boolean }): Promise<ChatOptions>;
   setOption(
     input: ChatScope &
       Partial<ChatSelection> & {

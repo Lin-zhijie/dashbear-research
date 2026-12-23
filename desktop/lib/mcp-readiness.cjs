@@ -39,7 +39,7 @@ async function probeMcpReadiness(endpoint, token, { timeoutMs = 5_000 } = {}) {
   try {
     const init = await request("initialize", {
       protocolVersion: "2025-06-18", capabilities: {},
-      clientInfo: { name: "dashbear-codex-compatibility-probe", version: "0.2.0" },
+      clientInfo: { name: "dashbear-codex-compatibility-probe", version: require("../../package.json").version },
     });
     protocolVersion = init.protocolVersion;
     if (typeof protocolVersion !== "string") throw new Error("握手未返回协议版本");

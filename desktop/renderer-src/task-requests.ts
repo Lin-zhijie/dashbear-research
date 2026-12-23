@@ -24,3 +24,13 @@ export function remember<T>(cache: Map<string, T>, key: string, value: T, limit:
   cache.set(key, value);
   if (cache.size > limit) cache.delete(cache.keys().next().value!);
 }
+
+// 重访先显示原内容，停留后才核对磁盘。首次打开或用户主动刷新时立即读。
+export function readOnVisit(warm: boolean, start: () => void) {
+  if (!warm) {
+    start();
+    return () => {};
+  }
+  const timer = setTimeout(start, 180);
+  return () => clearTimeout(timer);
+}
