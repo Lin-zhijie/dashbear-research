@@ -22,6 +22,7 @@ __pycache__/
 
 # 本机运行数据和验收时生成的临时轨迹。
 data/
+/guidance/
 tmp/
 *.sqlite
 *.sqlite3
