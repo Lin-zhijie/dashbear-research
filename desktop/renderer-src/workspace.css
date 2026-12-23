@@ -121,9 +121,6 @@
 }
 .db-page-header h1 { font-size: 22px; letter-spacing: -.025em; }
 .db-page-subtitle { line-height: 1.65; }
-.db-topic-card { border-color: var(--line); border-radius: 13px; }
-.db-topic-card-title { font-size: 15px; }
-.db-topic-card-goal { font-size: 13px; }
 .db-list-row { border-radius: 10px; gap: 5px; padding: 10px 11px; }
 .db-list-row-title { font-size: 14px; }
 .db-list-row-meta { font-size: 12px; }

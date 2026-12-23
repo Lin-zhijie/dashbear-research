@@ -18,6 +18,7 @@ const { prepareMcodeRegistration } = require("./lib/mcode-registration.cjs");
 const { installSelectedPlugins } = require("./lib/plugin-install.cjs");
 const { KernelProcess } = require("./lib/kernel-process.cjs");
 const { callTool, listTools, resetClients } = require("./lib/mcp-client.cjs");
+const { listActiveTopics } = require("./lib/topic-list.cjs");
 const { readInteractionHistory } = require("./lib/interactions.cjs");
 const {
   readTopicReadme,
@@ -709,10 +710,7 @@ function registerIpc() {
   });
   ipcMain.handle("manager:list-topics", async () => {
     const credentials = await getRuntimeCredentials();
-    return callTool(credentials.endpoint, credentials.token, "research_list_topics", {
-      limit: 100,
-      status: "active",
-    });
+    return listActiveTopics(input => callTool(credentials.endpoint, credentials.token, "research_list_topics", input));
   });
   // 管理端不传路径、模板或插件清单，内核以运行态快照核对课题身份。
   async function l1(request) {

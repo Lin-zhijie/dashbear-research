@@ -1,6 +1,5 @@
-import { globalViewTitles } from "../types.js";
-import React, { useMemo, useState } from "react";
-import { FolderIcon, PinIcon, RefreshIcon, SearchIcon } from "../icons.js";
+import React, { useState } from "react";
+import { TopicCollection, type TopicCollectionProps } from "./TopicCollection.js";
 import {
   TOPIC_GOAL_MAX,
   TOPIC_TITLE_MAX,
@@ -12,46 +11,23 @@ import {
   type TopicDraft,
   type TopicDraftError,
 } from "../topic-create.js";
-import { orderTopicsForList } from "../topic-tabs.js";
+import { UNCATEGORIZED } from "../topic-library.js";
 import type { TopicRecord } from "../types.js";
 
-interface Props {
-  topics: TopicRecord[];
-  pinnedTopicIds: string[];
-  openTabIds: string[];
-  activeTopicId: string | null;
-  onOpenTopic: (topicId: string) => void;
-  onTogglePin: (topicId: string) => void;
-  onRefresh: () => void;
-  onOpenMcp: () => void;
+interface Props extends TopicCollectionProps {
   /** 通过内核 research_create_topic 登记课题；成功后返回内核给出的课题记录。 */
   onCreateTopic: (request: {
     title: string;
     goal: string;
     workspaceRoot: string;
     idempotencyKey: string;
-  }) => Promise<TopicRecord>;
+  }, categoryId: string) => Promise<TopicRecord>;
 }
 
 const EMPTY_DRAFT: TopicDraft = { title: "", goal: "", workspaceRoot: "" };
 
-/**
- * 「全部课题」页面：没有打开任何课题页签时的默认页面。
- * 点击课题卡片即打开（或激活）它的页签；置顶课题始终排在最前。
- * 页头与空状态都提供「新建课题」：只登记已有目录，创建经内核 research_create_topic。
- */
-export const AllTopicsView: React.FC<Props> = ({
-  topics,
-  pinnedTopicIds,
-  openTabIds,
-  activeTopicId,
-  onOpenTopic,
-  onTogglePin,
-  onRefresh,
-  onOpenMcp,
-  onCreateTopic,
-}) => {
-  const [query, setQuery] = useState("");
+export const AllTopicsView: React.FC<Props> = ({ onCreateTopic, ...collection }) => {
+  const [categoryId, setCategoryId] = useState(UNCATEGORIZED);
   const [createOpen, setCreateOpen] = useState(false);
   const [draft, setDraft] = useState<TopicDraft>(EMPTY_DRAFT);
   const [idempotencyKey, setIdempotencyKey] = useState("");
@@ -60,25 +36,8 @@ export const AllTopicsView: React.FC<Props> = ({
   const [picking, setPicking] = useState(false);
   const [creating, setCreating] = useState(false);
 
-  const ordered = useMemo(() => orderTopicsForList(topics, pinnedTopicIds), [topics, pinnedTopicIds]);
-
-  const visible = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return ordered;
-    return ordered.filter(
-      t =>
-        t.title.toLowerCase().includes(q) ||
-        t.goal.toLowerCase().includes(q) ||
-        t.workspaceRoot.toLowerCase().includes(q),
-    );
-  }, [ordered, query]);
-
-  const pinnedCount = useMemo(
-    () => topics.filter(t => pinnedTopicIds.includes(t.id)).length,
-    [topics, pinnedTopicIds],
-  );
-
-  const openCreateDialog = () => {
+  const openCreateDialog = (category: string) => {
+    setCategoryId(category);
     setDraft(EMPTY_DRAFT);
     setFieldError(null);
     setSubmitError(null);
@@ -122,7 +81,7 @@ export const AllTopicsView: React.FC<Props> = ({
         goal: draft.goal.trim(),
         workspaceRoot: draft.workspaceRoot.trim(),
         idempotencyKey,
-      });
+      }, categoryId);
       // 刷新列表与打开页签由上层负责；这里只关闭对话框并清空草稿。
       setCreateOpen(false);
       setDraft(EMPTY_DRAFT);
@@ -174,6 +133,16 @@ export const AllTopicsView: React.FC<Props> = ({
             留空时采用工作区文件夹名。
           </span>
         </div>
+        {collection.library.categories.length > 0 && (
+          <div className="db-field">
+            <label htmlFor="create-topic-category">分类</label>
+            <select id="create-topic-category" className="db-select" value={categoryId} disabled={creating}
+              onChange={event => setCategoryId(event.target.value)}>
+              <option value={UNCATEGORIZED}>未分类</option>
+              {collection.library.categories.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+          </div>
+        )}
         <div className="db-field">
           <label>研究目标（可留空）</label>
           <textarea
@@ -251,120 +220,10 @@ export const AllTopicsView: React.FC<Props> = ({
     </div>
   ) : null;
 
-  if (topics.length === 0) {
-    return (
-      <div className="db-page-scroll" data-testid="all-topics-page">
-        <div className="db-empty" style={{ marginTop: 96 }} data-testid="empty-no-topics">
-          <strong>欢迎使用 DashBear 科研工作台</strong>
-          <span>
-            选择已有项目文件夹新建课题，或先在「{globalViewTitles.mcp}」连接客户端。重启客户端后，在项目中新建会话，告诉 AI「把这个项目注册成课题」。
-          </span>
-          <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
-            <button
-              type="button"
-              className="db-btn db-btn-primary"
-              data-testid="empty-create-topic"
-              onClick={openCreateDialog}
-            >
-              新建课题
-            </button>
-            <button type="button" className="db-btn" onClick={onOpenMcp}>
-              连接 AI
-            </button>
-            <button type="button" className="db-btn db-btn-ghost" onClick={onRefresh}>
-              <RefreshIcon size={14} /> 刷新课题列表
-            </button>
-          </div>
-        </div>
-        {createDialog}
-      </div>
-    );
-  }
-
   return (
-    <div className="db-page-scroll" data-testid="all-topics-page">
-      <div className="db-page-header">
-        <div>
-          <h1>全部课题</h1>
-          <p className="db-page-subtitle">
-            共 {topics.length} 个课题 · 已打开 {openTabIds.length} 个页签 · 已置顶 {pinnedCount} 个。点击课题打开页签，页签可拖拽排序、可关闭。
-          </p>
-        </div>
-        <div style={{ display: "flex", gap: 8 }}>
-          <button type="button" className="db-btn db-btn-primary" data-testid="all-topics-create" onClick={openCreateDialog}>
-            新建课题
-          </button>
-          <button type="button" className="db-btn db-btn-ghost" onClick={onRefresh} title="刷新课题列表">
-            <RefreshIcon size={14} />
-            <span>刷新</span>
-          </button>
-        </div>
-      </div>
-
-      <div className="db-all-topics-search">
-        <SearchIcon size={14} />
-        <input
-          className="db-input"
-          data-testid="all-topics-search"
-          value={query}
-          onChange={e => setQuery(e.target.value)}
-          placeholder="搜索课题名称、目标或路径..."
-        />
-      </div>
-
-      {visible.length === 0 ? (
-        <div className="db-empty" data-testid="all-topics-no-match">
-          <span>没有匹配的课题。</span>
-        </div>
-      ) : (
-        <div className="db-all-topics-grid" data-testid="all-topics-list">
-          {visible.map(topic => {
-            const pinned = pinnedTopicIds.includes(topic.id);
-            const opened = openTabIds.includes(topic.id);
-            const active = activeTopicId === topic.id;
-            return (
-              <div
-                key={topic.id}
-                className={`db-topic-card ${pinned ? "is-pinned" : ""} ${active ? "is-active" : ""}`}
-                data-topic-card={topic.id}
-              >
-                <button
-                  type="button"
-                  className="db-topic-card-main"
-                  data-open-topic={topic.id}
-                  onClick={() => onOpenTopic(topic.id)}
-                  title={opened ? `切换到已打开的页签：${topic.title}` : `打开课题页签：${topic.title}`}
-                >
-                  <span className="db-topic-card-title">
-                    <FolderIcon size={15} />
-                    <span>{topic.title}</span>
-                  </span>
-                  {topic.goal ? <span className="db-topic-card-goal">{topic.goal}</span> : null}
-                  <span className="db-topic-card-path">{topic.workspaceRoot}</span>
-                  <span className="db-topic-card-badges">
-                    {pinned && <span className="db-pill">已置顶</span>}
-                    {opened && <span className="db-pill">已打开</span>}
-                    {active && <span className="db-pill">当前</span>}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  className={`db-topic-card-pin ${pinned ? "is-pinned" : ""}`}
-                  data-pin-topic={topic.id}
-                  aria-pressed={pinned}
-                  onClick={() => onTogglePin(topic.id)}
-                  title={pinned ? "取消置顶" : "置顶该课题"}
-                  aria-label={pinned ? `取消置顶 ${topic.title}` : `置顶 ${topic.title}`}
-                >
-                  <PinIcon size={14} />
-                </button>
-              </div>
-            );
-          })}
-        </div>
-      )}
-
+    <>
+      <TopicCollection {...collection} onCreate={openCreateDialog} />
       {createDialog}
-    </div>
+    </>
   );
 };

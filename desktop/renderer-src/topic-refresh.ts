@@ -2,7 +2,11 @@ import type { TopicRecord } from "./types.js";
 
 type TopicPage = { items?: TopicRecord[]; topics?: TopicRecord[] };
 
-export function createTopicRefresh(read: () => Promise<TopicPage>, apply: (list: TopicRecord[]) => void) {
+export function createTopicRefresh(
+  read: () => Promise<TopicPage>,
+  apply: (list: TopicRecord[]) => void,
+  onFailure?: () => void,
+) {
   let pending: Promise<void> | undefined;
   let generation = 0;
 
@@ -12,9 +16,12 @@ export function createTopicRefresh(read: () => Promise<TopicPage>, apply: (list:
     const request = ++generation;
     pending = read().then(page => {
       const items = Array.isArray(page?.items) ? page.items : page?.topics;
-      if (request === generation && Array.isArray(items)) apply(items);
+      if (request !== generation) return;
+      if (Array.isArray(items)) apply(items);
+      else onFailure?.();
     }, () => {
       // A temporarily unavailable kernel must not clear open tabs or pins.
+      if (request === generation) onFailure?.();
     }).finally(() => {
       if (request === generation) pending = undefined;
     });

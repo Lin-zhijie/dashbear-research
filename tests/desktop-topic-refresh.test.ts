@@ -1,4 +1,11 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { createRequire } from "node:module";
+import { randomUUID } from "node:crypto";
+import path from "node:path";
+import { TopicRepository } from "../src/storage/topic-repository.js";
+import { startTestKernel, structuredContent } from "./helpers.js";
+import { buildTopicIndex, parseTopicLibrary, searchTopics } from "../desktop/renderer-src/topic-library.js";
+import { parseTabsState, parsePinnedTopics } from "../desktop/renderer-src/topic-tabs.js";
 import { createTopicRefresh, watchAllTopics } from "../desktop/renderer-src/topic-refresh.js";
 
 const topics = Array.from({ length: 100 }, (_, n) => ({
@@ -6,6 +13,89 @@ const topics = Array.from({ length: 100 }, (_, n) => ({
 }));
 
 afterEach(() => vi.useRealTimers());
+
+const { listActiveTopics } = createRequire(import.meta.url)("../desktop/lib/topic-list.cjs") as {
+  listActiveTopics: (read: (input: { cursor?: string; status: string; limit: number }) => Promise<unknown>) =>
+    Promise<{ items: typeof topics }>;
+};
+
+it("follows real kernel cursors across 201 active topics with identical update timestamps", async () => {
+  const kernel = await startTestKernel();
+  try {
+    const repo = new TopicRepository(kernel.database.connection);
+    const createdAt = new Date().toISOString();
+    const ids = Array.from({ length: 201 }, () => "top_" + randomUUID());
+    kernel.database.immediate(() => {
+      for (const id of ids) {
+        const root = path.join(kernel.tempRoot, id);
+        repo.insert({ id, title: id, goal: "", workspaceRoot: root, workspaceRealpath: root, workspaceKey: root,
+          ownerId: "test", ownerKind: "external-agent", preferences: {}, createdAt });
+      }
+    });
+    const sizes: number[] = [];
+    const { items } = await listActiveTopics(async input => {
+      const page = structuredContent<{ items: typeof topics; nextCursor?: string }>(
+        await kernel.client.invoke({ name: "research_list_topics", arguments: input }),
+      );
+      sizes.push(page.items.length);
+      return page;
+    });
+    expect(sizes).toEqual([100, 100, 1]);
+    expect(items.map(t => t.id)).toEqual(ids.sort().reverse());
+  } finally {
+    await kernel.close();
+  }
+});
+
+it("reads every cursor in order before restoring tabs, pins and search, including records past 200", async () => {
+  const rows = Array.from({ length: 231 }, (_, i) => ({ ...topics[0], id: String(i), title: "项目 " + i }));
+  const read = vi.fn()
+    .mockResolvedValueOnce({ items: rows.slice(0, 100), nextCursor: "one" })
+    .mockResolvedValueOnce({ items: rows.slice(99, 199), nextCursor: "two" })
+    .mockResolvedValueOnce({ items: rows.slice(199) });
+  const { items } = await listActiveTopics(read);
+  const first = { status: "active", limit: 100 };
+  expect(read.mock.calls).toEqual([[first], [{ ...first, cursor: "one" }], [{ ...first, cursor: "two" }]]);
+  expect(items).toEqual(rows);
+  const ids = items.map(t => t.id);
+  const tabs = { open: ["1", "230"], active: "230" };
+  expect(parseTabsState(tabs, ids)).toEqual(tabs);
+  const pinned = parsePinnedTopics(["230"], ids);
+  const index = buildTopicIndex(items, parseTopicLibrary(null), pinned);
+  expect(index[0]?.topic.id).toBe("230");
+  expect(searchTopics(index, "项目 230")).toEqual([index[0]]);
+});
+
+it("fails closed on incomplete page data and looping cursors, and allows an empty final page", async () => {
+  await expect(listActiveTopics(async () => ({ items: topics, nextCursor: "loop" }))).rejects.toThrow(/游标/);
+  await expect(listActiveTopics(async () => ({ items: [], nextCursor: "next" }))).rejects.toThrow(/游标/);
+  await expect(listActiveTopics(async () => ({}))).rejects.toThrow(/不完整/);
+  await expect(listActiveTopics(async () => ({ items: [{}] }))).rejects.toThrow(/标识/);
+  expect(await listActiveTopics(async () => ({ topics: [] }))).toEqual({ items: [] });
+});
+
+it("never reconciles a partial list or surfaces a superseded pagination error", async () => {
+  let reject!: (error: Error) => void;
+  const slow = new Promise<never>((_, fail) => { reject = fail; });
+  const read = vi.fn()
+    .mockResolvedValueOnce({ items: topics, nextCursor: "later" })
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce({ items: topics, nextCursor: "stale" })
+    .mockReturnValueOnce(slow)
+    .mockResolvedValueOnce({ items: topics.slice(0, 5) });
+  const apply = vi.fn(), failure = vi.fn();
+  const refresh = createTopicRefresh(() => listActiveTopics(read), apply, failure);
+  await refresh();
+  expect(apply).not.toHaveBeenCalled();
+  expect(failure).toHaveBeenCalledOnce();
+  const stale = refresh(true);
+  await Promise.resolve();
+  await refresh(true);
+  reject(new Error("old response"));
+  await stale;
+  expect(failure).toHaveBeenCalledOnce();
+  expect(apply).toHaveBeenCalledExactlyOnceWith(topics.slice(0, 5));
+});
 
 it("reads on every entry and visible interval, without polling after leaving", async () => {
   vi.useFakeTimers();

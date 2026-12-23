@@ -78,6 +78,10 @@ import {
   type TopicTabsState,
 } from "./topic-tabs.js";
 import { createTopicRefresh, watchAllTopics } from "./topic-refresh.js";
+import {
+  TOPIC_LIBRARY_KEY, buildTopicIndex, moveTopic, parseTopicLibrary, searchTopics, UNCATEGORIZED,
+  type TopicBrowseSession,
+} from "./topic-library.js";
 import { AllTopicsView } from "./views/AllTopicsView.js";
 import { canCloseEditors, forgetEditors } from "./views/file-editors.js";
 import { TopicFilesView } from "./views/TopicFilesView.js";
@@ -445,6 +449,11 @@ export const App: React.FC = () => {
   // VSCode 式课题页签：已打开页签的顺序、当前页签（null = 全部课题页面）与置顶课题
   const [openTabIds, setOpenTabIds] = useState<string[]>([]);
   const [pinnedTopicIds, setPinnedTopicIds] = useState<string[]>([]);
+  const [topicLibrary, setTopicLibrary] = useState(() => parseTopicLibrary(localStorage.getItem(TOPIC_LIBRARY_KEY)));
+  const topicBrowse = useRef<TopicBrowseSession>({ query: "", filter: null, scrollTop: 0 });
+  const [topicReadFailed, setTopicReadFailed] = useState(false);
+  const topicIndex = useMemo(() => buildTopicIndex(topics, topicLibrary, pinnedTopicIds),
+    [topics, topicLibrary, pinnedTopicIds]);
   /** 页签状态只在首次拿到真实课题列表后恢复一次；之后的刷新只剔除已不存在的课题。 */
   const tabsRestoredRef = useRef(false);
   const openTabIdsRef = useRef<string[]>([]);
@@ -1006,6 +1015,7 @@ export const App: React.FC = () => {
   );
 
   const applyTopics = useCallback((list: TopicRecord[]) => {
+    setTopicReadFailed(false);
     setTopics(list);
 
     const validIds: string[] = list.map((t: TopicRecord) => t.id);
@@ -1072,7 +1082,7 @@ export const App: React.FC = () => {
   }, [buildTopicLocation, commitHistory]);
 
   const refreshTopics = useMemo(
-    () => createTopicRefresh(() => window.dashbear.listTopics(), applyTopics),
+    () => createTopicRefresh(() => window.dashbear.listTopics(), applyTopics, () => setTopicReadFailed(true)),
     [applyTopics],
   );
   const pluginRequest = useRef(0);
@@ -1089,6 +1099,9 @@ export const App: React.FC = () => {
 
   const showingAll = !globalView && !activeTopicId;
   const stateReady = managerState !== null;
+  useEffect(() => {
+    if (switcherOpen && !showingAll && stateReady) void refreshTopics();
+  }, [switcherOpen, showingAll, stateReady, refreshTopics]);
   useEffect(() => {
     if (showingAll && stateReady) return watchAllTopics(refreshTopics);
   }, [showingAll, stateReady, refreshTopics]);
@@ -1193,10 +1206,16 @@ export const App: React.FC = () => {
       goal: string;
       workspaceRoot: string;
       idempotencyKey: string;
-    }) => {
+    }, categoryId: string) => {
       const created = await window.dashbear.createTopic(request);
       const topic = created?.topic;
       if (topic === undefined) throw new Error("内核未返回课题记录");
+      // 新登记的课题已有权威记录。即使随后的分页刷新中断，也能正常打开它。
+      setTopics(prev => prev.some(t => t.id === topic.id) ? prev : [topic, ...prev]);
+      // 已登记目录只打开原有课题，不因从其他分类进入而改变归属。
+      if (!created.reused && categoryId) {
+        setTopicLibrary(prev => ({ ...prev, categories: moveTopic(prev.categories, topic.id, categoryId) }));
+      }
       await refreshTopics(true);
       showToast(created.reused ? `已打开已有课题「${topic.title}」，原有信息保持不变` : `已登记课题：${topic.title}`);
       selectTopic(topic.id);
@@ -1206,6 +1225,7 @@ export const App: React.FC = () => {
   );
   const handleTopicDeleted = (deletedId: string) => {
     forgetEditors(deletedId);
+    setTopicLibrary(prev => ({ ...prev, categories: moveTopic(prev.categories, deletedId, UNCATEGORIZED) }));
     setOpenTabIds(prev => prev.filter(id => id !== deletedId));
     setPinnedTopicIds(prev => prev.filter(id => id !== deletedId));
     setAliveTopicIds(prev => prev.filter(id => id !== deletedId));
@@ -1307,6 +1327,17 @@ export const App: React.FC = () => {
     window.localStorage.setItem(PINNED_TOPICS_STORAGE_KEY, JSON.stringify(pinnedTopicIds));
   }, [pinnedTopicIds]);
 
+  const savedLibrary = useRef(topicLibrary);
+  useEffect(() => {
+    if (savedLibrary.current === topicLibrary) return;
+    try {
+      localStorage.setItem(TOPIC_LIBRARY_KEY, JSON.stringify(topicLibrary));
+      savedLibrary.current = topicLibrary;
+    } catch {
+      showToast("课题分类和显示偏好未能保存到本机。", true);
+    }
+  }, [topicLibrary, showToast]);
+
   const canHistoryBack = useMemo(
     () => canGoBack(historyState, isLocationValid),
     [historyState, topics, plugins, isLocationValid],
@@ -1371,16 +1402,7 @@ export const App: React.FC = () => {
     [openTabIds, topics],
   );
 
-  const filteredSwitcherTopics = useMemo(() => {
-    const q = switcherQuery.trim().toLowerCase();
-    if (!q) return topics;
-    return topics.filter(
-      t =>
-        t.title.toLowerCase().includes(q) ||
-        t.goal.toLowerCase().includes(q) ||
-        t.workspaceRoot.toLowerCase().includes(q),
-    );
-  }, [topics, switcherQuery]);
+  const filteredSwitcherTopics = useMemo(() => searchTopics(topicIndex, switcherQuery), [topicIndex, switcherQuery]);
 
   const kernelState = managerState?.kernel?.state ?? "stopped";
   const kernelDescription = kernelState === "running" ? "运行中" :
@@ -1850,10 +1872,13 @@ export const App: React.FC = () => {
 
             {!globalView && !activeTopicId && (
               <AllTopicsView
-                topics={topics}
+                entries={topicIndex}
+                library={topicLibrary}
+                onLibraryChange={setTopicLibrary}
+                session={topicBrowse.current}
+                readFailed={topicReadFailed}
                 pinnedTopicIds={pinnedTopicIds}
                 openTabIds={openTabIds}
-                activeTopicId={activeTopicId}
                 onOpenTopic={topicId => selectTopic(topicId)}
                 onTogglePin={toggleTopicPin}
                 onRefresh={() => void refreshTopics(true)}
@@ -1929,19 +1954,20 @@ export const App: React.FC = () => {
               data-testid="topic-switcher-search"
               value={switcherQuery}
               onChange={e => setSwitcherQuery(e.target.value)}
-              placeholder="搜索课题名称、目标或路径..."
+              placeholder="搜索全部课题的名称、分类、目标或路径…"
               onKeyDown={e => {
-                if (e.key === "Enter" && filteredSwitcherTopics[0]) {
-                  selectTopic(filteredSwitcherTopics[0].id);
+                if (e.key === "Enter" && !e.nativeEvent.isComposing && filteredSwitcherTopics[0]) {
+                  selectTopic(filteredSwitcherTopics[0].topic.id);
                   setSwitcherOpen(false);
                 }
               }}
             />
+            {topicReadFailed && <p role="status">未能刷新完整课题列表，请稍后重试。</p>}
             <div className="db-switcher-list">
               {filteredSwitcherTopics.length === 0 ? (
                 <div className="db-empty"><span>没有匹配的课题。</span></div>
               ) : (
-                filteredSwitcherTopics.map(t => (
+                filteredSwitcherTopics.map(({ topic: t, category }) => (
                   <button
                     key={t.id}
                     type="button"
@@ -1954,6 +1980,7 @@ export const App: React.FC = () => {
                   >
                     <div style={{ minWidth: 0 }}>
                       <div style={{ fontWeight: 600, fontSize: 13 }}>{t.title}</div>
+                      {category && <span className="db-topic-switcher-category">{category.name}</span>}
                       <div style={{ fontSize: 11.5, fontFamily: "var(--db-font-mono)", color: "var(--db-ink-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                         {t.workspaceRoot}
                       </div>
