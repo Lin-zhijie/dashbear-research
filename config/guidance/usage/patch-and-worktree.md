@@ -27,19 +27,19 @@ Run 默认直接在正式工作区工作；**独享 worktree 的唯一目的是�
 | 符号 | 含义 | 说明 |
 |---|---|---|
 | **H** | 正式 HEAD | 正式工作区当前指向的 Git 提交 |
-| **B** | 实际输入快照 | 可包含未提交改动；需要真实工作区输入时，在 `prepare_run_workspace` 指定 `baselineMode="working"`，未跟踪输入文件须明确列出；快照保留于专用引用，不改动正式分支与暂存区 |
+| **B** | 实际输入快照 | 可包含未提交改动；需要真实工作区输入时，在 `research_prepare_run_workspace` 指定 `baselineMode="working"`，未跟踪输入文件须明确列出；快照保留于专用引用，不改动正式分支与暂存区 |
 | **F** | 候选结果 | 在 worktree 或工作区中修改验证后的目标状态 |
 | **C** | 正式提交 | 由原生 Git 产生，内核不建模、不记录、不管理 |
 
 ## 4. 前像校验、两层放宽与三方合并
 
-- **按受影响文件检查前像**：`validate_patch` / `apply_patch` 只核对受影响文件的前像；仓库中与这些文件无关的 HEAD 变化不会自动阻止应用。
+- **按受影响文件检查前像**：`research_validate_patch` / `research_apply_patch` 只核对受影响文件的前像；仓库中与这些文件无关的 HEAD 变化不会自动阻止应用。
 - **两层放宽（仅限正向应用）**：当前像不再逐字匹配时，允许按顺序尝试两层放宽：
   1. `git apply` 自带的上下文匹配 + 行号偏移；
   2. 只接受**干净结果**的三方合并（3-way merge）。
 - **明确红线**：
   - **禁止模糊匹配（fuzz）**；
-  - **禁止将冲突标记（`<<<<<<<`）写进正式工作区**；发生冲突时以结构化明细返回，由你在本轮现场解决；
+  - **禁止将冲突标记（`<<<<<<<`）写进正式工作区**；发生冲突时以结构化明细返回。执行者应先自行核对当前文件差异，尝试在最新基线上消解冲突、重新生成 Patch 并跑通验证；若实在无法独立解决或涉及多 Agent 并行任务的方案取舍，不要强行覆盖他人改动，保留清晰冲突说明并交由管理者（课题 Bot / 页面常驻 Bot / 研究者）统筹处理；
   - **反向撤销（`research_reverse_patch`）不做任何放宽**。
 - **二次核对与语义区分**：内核在正式写入前会再次核对工作区当前状态。`research_validate_patch` 返回 `baseline` 有效性与 `targetApplicable` 两个独立结论——**文本可应用不代表功能测试通过或用户已接受**。
 
@@ -51,6 +51,7 @@ Run 默认直接在正式工作区工作；**独享 worktree 的唯一目的是�
   - **替换原 patch**：调用 `research_reverse_patch` 回退旧 patch → 在正式工作区调整 → 用 `research_create_patch(source="official-dirty")` 重新生成并 `research_apply_patch` 应用。**严禁手工编辑 `.patch` 文件**（会破坏 SHA-256 校验）。
 - **严格逆序回退**：当存在更晚落地且路径重叠的 patch 时，必须按**相反顺序**先回退较晚的 patch，再回退较早的 patch。已回退的 patch 重新计入未落地（`unlanded`）。
 - **后像漂移（Post-image Drift）**：已经落地的 patch 其后像若被后续修改覆盖，**不算未落地**（不会触发挂起），仅在显式核对（`research_get_run(checkDrift=true)`）或归档时作为体检事实出现在 `patches.drifted` 与 `attentionReasons` 中；代价是该 patch 从此无法再回退。
+- **外部手工落地后的核账**：若用户已在 DashBear 之外手工把某条 patch 的改动落入正式工作区，不要强行重复 `research_apply_patch`，改为运行 `dashbear patch reconcile --run-id <runId> --patch-id <patchId> --evidence-path <证据路径> --reason "<原因>" --json`，凭完整后像与授权证据完成核账。
 
 ## 6. 原生 Git 提交与 Run 对齐原则
 

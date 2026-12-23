@@ -64,7 +64,7 @@ async function configure(host, op, d, cwd) {
   }
   const view = {
     role, roleId, residentPage: identity.residentPage,
-    topicId: topicId ?? "top_current", provider, cwd: sessionRoot, guidance,
+    topicId, provider, cwd: sessionRoot ?? (role === "home" ? root : undefined), guidance,
   };
   const result = composeInstructions(view);
   if (warning) result.warning = warning;
@@ -143,18 +143,24 @@ async function connection(host, s, live) {
   const { global, topic } = g.souls;
   g.roleVersion = g.version;
   // 常驻专属知识改动不能让独立执行会话断线或补发无关指令。
+  // 可委派角色目录（experts）走 Append-Only 增量上下文块，不计入系统前缀版本以保护 KV 缓存。
   if (!receiver(s))
     g.version = digest([g.id, g.pluginVersion, g.instructions, g.bootstrapTool,
       g.common, global.version, topic.version]).slice(0, 16);
-  else if (global.exists || topic.exists || g.experts)
-    g.version = digest([g.roleVersion, global.version, topic.version, s.residentPage, g.experts]).slice(0, 16);
+  else if (global.exists || topic.exists || s.residentPage)
+    g.version = digest([g.roleVersion, global.version, topic.version, s.residentPage]).slice(0, 16);
   if (signature !== host.roles.signature || host.closed) throw Error("插件或聊天宿主已变化，请重试");
   if (live && !live.closed && !live.reconnect) {
     const current = live.connection.guidance;
-    if (current.version === g.version) return live.connection;
+    if (current.version === g.version) {
+      if (receiver(s)) current.experts = g.experts;
+      if (s.role === "subchat") assignment.syncGuidance(s, current);
+      return live.connection;
+    }
     // ACP 不一定支持恢复会话。沿用压缩后的补发通道，只刷新角色，保留当前工作区。
     if (s.provider !== "codex" && s.provider !== "claude") {
       Object.assign(current, g);
+      if (s.role === "subchat") assignment.syncGuidance(s, current);
       live.adapter.roleSent = false;
       return live.connection;
     }
@@ -215,13 +221,21 @@ async function sync(host, { revision, sources, force }) {
   if (force) host.roles.signature = undefined;
   if (!host.roles.setSources(sources) && !force) return;
   const roles = await host.roles.list(true);
+  const experts = roles
+    .filter((r) => r.available && (r.pluginRoot || r.id === "general"))
+    .map(({ id, name, description }) => ({ id, name, description }));
   for (const live of [...host.live.values()]) {
     const g = live.connection?.guidance;
     if (!g || (g.id === "general" && !receiver(live.s))) continue;
     const active = roles.find((r) => r.id === g.id);
     if (g.id === "core" || g.id === "general") {
-      if (live.active()) live.reconnect = true;
-      else await live.close();
+      if (force || active?.version !== g.roleVersion) {
+        if (live.active()) live.reconnect = true;
+        else await live.close();
+      } else if (!live.active()) {
+        // 仅其他插件变更时热更新目录，不重连、不破坏系统前缀缓存。
+        g.experts = experts;
+      }
     } else if (
       !active?.available ||
       g.pluginRoot !== active.pluginRoot ||
@@ -231,9 +245,11 @@ async function sync(host, { revision, sources, force }) {
       if (live.active())
         host.j.message(live.s, { type: "notice", text: "专家已停用或版本已变化，已停止当前连接。" });
       await live.close("stopped");
-    } else if (receiver(live.s) || force || active.version !== g.roleVersion) {
+    } else if (force || active.version !== g.roleVersion) {
       if (live.active()) live.reconnect = true;
       else await live.close();
+    } else if (receiver(live.s) && !live.active()) {
+      g.experts = experts;
     }
   }
 }

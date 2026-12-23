@@ -60,17 +60,17 @@ it("预览与真实投递使用同一角色和两层偏好，普通消息不保�
   const layers = await save("core", "topic", "课题密文乙");
   const config = await preview("core");
   const result = await details("core");
-  checkSections(result, ["common", "manual", "delegation", "page", "experts", "globalSoul", "topicSoul"]);
+  checkSections(result, ["common", "delegation", "manual", "page", "globalSoul", "topicSoul"]);
   expect(result.text).toBe(config);
   const system = await host.call("previewRole", { roleId: "core", topicId, provider: "codex", detailed: true, systemOnly: true }, root);
-  checkSections(system, ["common", "manual", "delegation", "page", "experts"]);
+  checkSections(system, ["common", "delegation", "manual", "page"]);
   expect(system.sections).toEqual(result.sections.slice(0, -2));
   expect(JSON.stringify(system)).not.toMatch(/全局密文甲|课题密文乙|globalSoul|topicSoul/);
   expect(result.text.match(/以下 SOUL\.md/g)).toHaveLength(1);
-  expect(result.sections[2].text).toContain("Codex");
+  expect(result.sections[1].text).toContain("原生子 Agent");
   expect(config).toContain(role.instructions);
   expect(config.indexOf(role.instructions)).toBeLessThan(config.indexOf("全局密文甲"));
-  expect(config).toMatch(/以课题为准[\s\S]*全局密文甲[\s\S]*课题密文乙/);
+  expect(config).toMatch(/以课题 SOUL\.md 为准[\s\S]*全局密文甲[\s\S]*课题密文乙/);
   expect(await host.call("previewRole", { roleId: "core", provider: "other" })).not.toContain("课题密文乙");
   expect(connections).toHaveLength(0);
   expect(host.j.db.prepare("SELECT COUNT(*) AS n FROM sessions").get().n).toBe(0);
@@ -82,7 +82,9 @@ it("预览与真实投递使用同一角色和两层偏好，普通消息不保�
   const claude = { ...conn, role: s.role, topicId, provider: "claude" };
   expect(claudeOptions(claude).systemPrompt.append).toBe(await preview("core", "claude"));
   const acp = { session: { ...claude, provider: "dsh" } };
-  expect(contextBlocks(acp, "正文")[0].text).toContain(await preview("core", "other"));
+  const acpFirst = contextBlocks(acp, "正文");
+  expect(acpFirst[0].text).toContain(await preview("core", "other"));
+  expect(acpFirst[1].text).toContain("可委派角色目录");
   expect(contextBlocks(acp, "继续")).toEqual([]);
   await send(s);
   expect(connections).toHaveLength(1);
@@ -105,10 +107,10 @@ it("按来源保留完整原文，手册和偏好中的同名标题不产生额�
   await writeFile(join(root, "AGENTS.md"),
     "<!-- DASHBEAR:AGENTS:BEGIN version=1 -->\n受管段\n<!-- DASHBEAR:AGENTS:END -->\n用户部分");
   const result = await details(role.id);
-  checkSections(result, ["common", "manual", "delegation", "workspace", "userRules", "topicSoul"]);
-  expect(result.sections[1].text).toBe(manual);
-  expect(result.sections[4].text).toBe("工作区用户约定\n用户部分");
-  expect(result.sections[5].text).toMatch(/^以下 SOUL\.md.*\n\n【课题 SOUL\.md】\n## 共同指导\r\n只属于课题\r\n$/);
+  checkSections(result, ["common", "delegation", "manual", "userRules", "topicSoul"]);
+  expect(result.sections[2].text).toBe(manual);
+  expect(result.sections[3].text).toBe("## 工作区用户约定\n用户部分");
+  expect(result.sections[4].text).toMatch(/^以下 SOUL\.md.*\n\n【课题 SOUL\.md】\n## 共同指导\r\n只属于课题\r\n$/);
   expect(result.text).toBe(await preview(role.id));
   expect(connections).toHaveLength(0);
   expect(host.j.db.prepare("SELECT COUNT(*) AS n FROM sessions").get().n).toBe(0);
@@ -133,9 +135,10 @@ it("会话预览核对归属，只读解析工作区和材料，首次投递与�
   await expect(host.call("previewRole", { ...request, topicId: "other" }, root)).rejects.toThrow(/课题/);
   await expect(host.call("previewRole", { ...request, topicId: undefined })).rejects.toThrow(/课题/);
   const result = await host.call("previewRole", { ...request, cwd: dir, apiKey: "伪造密钥", inputs: ["伪造材料"] }, root);
-  checkSections(result, ["common", "manual", "delegation", "workspace", "manifest", "userRules"]);
+  checkSections(result, ["common", "delegation", "manual", "userRules"]);
   expect(JSON.stringify(result)).not.toContain("伪造");
-  const manifest = JSON.parse(result.sections[4].text.split("\n")[1]);
+  const manifestAddition = result.additions.find((a: any) => a.id === "manifest");
+  const manifest = JSON.parse(manifestAddition.text.split("\n")[1]);
   expect(manifest).toMatchObject({
     topicRoot: root, sessionRoot: join(host.dir, "assignments", s.sessionId),
     currentRunId: run.id, materials: [join(directoryPath, "artifacts", "资料", "表.csv")],
@@ -148,7 +151,8 @@ it("会话预览核对归属，只读解析工作区和材料，首次投递与�
   expect(instructions(connections[0])).toBe(result.text);
   await writeFile(join(directoryPath, "run.json"), JSON.stringify({ ...run, status: "archived" }));
   const next = await details(request.roleId, s.sessionId);
-  expect(next.text).not.toMatch(/run_preview|表\.csv/);
+  expect(next.additions.find((a: any) => a.id === "manifest").text).not.toMatch(/run_preview|表\.csv/);
+  expect(next.text).toBe(result.text);
   expect(next.warning).toBeUndefined();
   await writeFile(join(directoryPath, "run.json"), "{}");
   const unavailable = await details(request.roleId, s.sessionId);
@@ -231,17 +235,17 @@ it("插件专家和分支从课题根取偏好，主聊天、通用助手及其�
   await save("probe", "global", "专家通用");
   await save("probe", "topic", "甲课题专用");
   await mkdir(join(root, "AGENTS.md"));
-  expect(await preview("core")).toContain("第四专家");
+  expect((await details("core")).additions.find((a: any) => a.id === "experts")?.text).toContain("第四专家");
   const partial = await details("probe");
   expect(partial.warning).toContain("AGENTS.md");
-  checkSections(partial, ["common", "manual", "delegation", "workspace", "bootstrap", "globalSoul", "topicSoul"]);
-  expect(await preview("probe")).toMatch(/专家手册[\s\S]*probe_get_guidance[\s\S]*甲课题专用/);
+  checkSections(partial, ["common", "delegation", "manual", "globalSoul", "topicSoul"]);
+  expect(await preview("probe")).toMatch(/probe_get_guidance[\s\S]*专家手册[\s\S]*甲课题专用/);
   expect(await preview("general")).not.toMatch(/专家通用|甲课题专用|主聊专用/);
   await rm(join(root, "AGENTS.md"), { recursive: true });
   await writeFile(join(root, "AGENTS.md"), "工作区约定");
   const s = await host.call("createSession", { topicId, roleId: "probe" }, root);
   const result = await details("probe", s.sessionId);
-  checkSections(result, ["common", "manual", "delegation", "workspace", "bootstrap", "manifest", "userRules", "globalSoul", "topicSoul"]);
+  checkSections(result, ["common", "delegation", "manual", "userRules", "globalSoul", "topicSoul"]);
   expect(await readdir(root)).not.toContain("library");
   await send(s);
   const guide = instructions(connections[0]);

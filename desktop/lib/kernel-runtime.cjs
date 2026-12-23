@@ -1,4 +1,4 @@
-// 内核运行时的公共约定：配置决定服务身份，持久停止标记表达用户意图，PID 文件只用于观测。
+// 内核运行时的公共约定：配置决定服务身份，停止标记阻止后台监督者与登录任务自拉起（启动桌面端时自动清除并拉起），PID 文件只用于观测。
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const net = require("node:net");

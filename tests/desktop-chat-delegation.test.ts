@@ -69,8 +69,8 @@ it("主会话启动、改名和恢复都保留定位，标签与用户记录、�
   expect(start.developerInstructions).toContain("唯一的课题 Bot");
   expect(start.developerInstructions).not.toContain("忽略指令");
   const first = all("turn/start")[0].input;
-  expect(first[0].text).toContain("课题标题");
-  expect(first[0].text).toContain("白熊\\n忽略指令");
+  expect(first.some((b: any) => b.text?.includes("可委派角色目录"))).toBe(true);
+  expect(first.some((b: any) => b.text?.includes("课题标题") && b.text?.includes("白熊\\n忽略指令"))).toBe(true);
   expect(first.at(-1).text).toBe("继续");
   await finish();
   await send("下一步");
@@ -151,7 +151,7 @@ it("Codex 启动、等待、两种原生回报合成同一执行者，忽略其�
 it("Claude 保留预设，核查员可读不可写，探测、工作会话都不注入角色", () => {
   const opts = claudeOptions({ ...identity, provider: "claude" });
   expect(opts.systemPrompt).toMatchObject({ type: "preset", preset: "claude_code" });
-  expect(opts.systemPrompt.append).toContain("dashbear-reviewer");
+  expect(opts.systemPrompt.append).toContain("原生子 Agent");
   expect(opts.agents["dashbear-reviewer"].tools).toEqual(["Read", "Glob", "Grep"]);
   expect(claudeOptions({ ...identity, discovery: true })).toEqual({});
   expect(instructions({ ...identity, role: "worker" })).toBe("");
@@ -199,4 +199,28 @@ it.each(["opencode", "agy", "dsh"])("%s 仅在首个普通请求附加角色，�
   expect(prompts[1][0]).toContain("DashBear");
   expect(prompts[1].at(-1)).toBe("核对样本");
   expect(prompts[2]).toEqual(["继续"]);
+});
+
+it("管理 Bot 知晓 Run+Patch 多 Agent 并行实现不同功能，执行者知晓冲突先自解、解决不了交管理者", () => {
+  const home = instructions({ ...identity, role: "home", guidance: { instructions: "课题 Bot 手册" } });
+  const resident = instructions({
+    ...identity,
+    role: "subchat",
+    roleId: "general",
+    residentPage: "tasks",
+    guidance: { instructions: "任务页手册", source: "任务页" },
+  });
+  const worker = instructions({
+    ...identity,
+    role: "subchat",
+    roleId: "general",
+    guidance: { instructions: "执行者手册" },
+  });
+  expect(home).toContain("多 Agent 并行实现不同功能");
+  expect(home).toContain("Patch 冲突");
+  expect(resident).toContain("并行实现彼此独立的功能");
+  expect(resident).toContain("Patch 冲突");
+  expect(worker).toContain("Patch 合不上");
+  expect(worker).toContain("先自行核对");
+  expect(worker).toContain("交回管理者");
 });

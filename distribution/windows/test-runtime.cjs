@@ -105,9 +105,10 @@ async function main() {
     const transition = load("./desktop/lib/windows-lifecycle.cjs").transition(root, prefs, version);
     await transition.handoff(kernel, { desktop: { version: "999.0.0" }, launch() {} });
     await assert.rejects(transition.resume(kernel), /版本未切换/);
-    assert.equal((await kernel.initialize(summary)).state, "stopped");
+    assert.equal(kernel.state, "stopped");
     assert.ok(await runtime.exists(runtime.runtimePaths(summary.configPath).stopped));
-    console.log("Disabled and manual plugin paths protected, failed upgrade preserves manual stop OK");
+    assert.equal((await kernel.initialize(summary)).state, "running");
+    console.log("Disabled and manual plugin paths protected, app launch auto-starts stopped kernel OK");
   } catch (error) {
     console.error(error.message, kernel.lastLogs.slice(-35).join("\n"));
     throw error;

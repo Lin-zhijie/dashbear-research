@@ -98,7 +98,7 @@ export function InstructionList({ data, selected, select, ...editor }: Editor & 
     </select>
     {examples && extra ? <section key="additions" className="db-injection-part">
       <strong>按需附加示例</strong>
-      <p>这些内容随具体操作附加。尖括号标出示例数据。</p>
+      <p>这些内容随首轮、状态变化或具体操作增量附加，不改写系统前缀以保护上下文缓存。尖括号标出示例数据。</p>
       <div className="db-injection-examples">
         {additions.map(s => <button key={s.id} type="button" className="db-btn" data-example={s.id}
           aria-pressed={extra.id === s.id} onClick={() => chooseExample(s.id)}>{s.title}</button>)}

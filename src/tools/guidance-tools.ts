@@ -1,3 +1,4 @@
+import type { PluginManifest } from "@dashbear/plugin-sdk";
 import type { CoreRegistry } from "../protocol/core-registry.js";
 import { z } from "zod";
 import type { GuidanceService } from "../application/guidance-service.js";
@@ -90,8 +91,16 @@ const getOutputSchema = z.object({
   mode: z.enum(["bootstrap", "category", "entry", "entries", "admin"]),
   access: z.object({
     endpoint: z.string().optional(), channel: z.literal("internal").optional(),
-    cli: z.record(z.string(), z.string()), commands: z.array(z.string()), help: z.string(), hint: z.string(),
+    cli: z.record(z.string(), z.string()), commands: z.array(z.string()),
+    help: z.string(), doctor: z.string().optional(), hint: z.string(),
   }).optional(),
+  plugins: z.array(z.object({
+    id: z.string(),
+    displayName: z.string(),
+    bootstrapTool: z.string(),
+    assetLocation: z.string(),
+    cliExecutable: z.string().optional(),
+  })).optional(),
   philosophy: z.string().optional(),
   philosophyEntryId: z.string().optional(),
   entry: entrySchema.optional(),
@@ -294,6 +303,7 @@ function visibleEntry(entry: GuidanceEntryView): GuidanceEntryView {
 export interface GuidanceToolDependencies {
   caller: CallerIdentity;
   service: GuidanceService;
+  enabledPlugins?: () => readonly PluginManifest[];
   traceSink: TraceSink;
 }
 
@@ -301,7 +311,7 @@ export function registerGuidanceTools(
   server: CoreRegistry,
   dependencies: GuidanceToolDependencies,
 ): void {
-  const { caller, service, traceSink } = dependencies;
+  const { caller, service, enabledPlugins, traceSink } = dependencies;
 
   server.registerTool(
     "research_get_guidance",
@@ -330,7 +340,16 @@ export function registerGuidanceTools(
           ...(input.query === undefined ? {} : { query: input.query }),
           entryIds: input.entryIds,
         }, trace);
-        const output = result;
+        const plugins = result.mode === "bootstrap" && enabledPlugins
+          ? enabledPlugins().map(manifest => ({
+              id: manifest.id,
+              displayName: manifest.displayName,
+              bootstrapTool: manifest.layer1.bootstrapTool,
+              assetLocation: manifest.layer1.assetLocation,
+              ...(manifest.cli?.executable ? { cliExecutable: manifest.cli.executable } : {}),
+            }))
+          : undefined;
+        const output = plugins === undefined ? result : { ...result, plugins };
         await safelyWriteTrace(() => trace.success(output));
         return toolResult(output, trace.traceId);
       } catch (error) {

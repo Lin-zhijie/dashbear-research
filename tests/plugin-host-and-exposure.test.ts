@@ -150,11 +150,26 @@ describe("PluginHost 动态启停与对称式独立四层暴露", () => {
     );
 
     const agentsContent = await fs.readFile(path.join(kernel.workspaceA, "AGENTS.md"), "utf8");
-    expect(agentsContent).toContain("外部客户端");
-    expect(agentsContent).toContain("工作台已分配身份");
-    expect(agentsContent).toContain("必须先调用一次");
+    expect(agentsContent).toContain("外部 AI 客户端");
+    expect(agentsContent).toContain("已为你分配席位与工具");
+    expect(agentsContent).toContain("请先调用一次");
     expect(agentsContent).not.toContain("测试插件（Fake）");
     expect(agentsContent).not.toContain("假插件触发场景");
     expect(agentsContent).not.toContain("fake_get_guidance");
+
+    // 验证主干 bootstrap 返回体动态包含轻量 plugins 发现清单（不写死在哲学正文或共享 AGENTS.md 中）
+    const bootRes = await kernel.client.callTool({
+      name: "research_get_guidance",
+      arguments: { category: "bootstrap" },
+    });
+    const bootData = JSON.parse((bootRes.content as Array<{ text: string }>)[0]!.text);
+    expect(bootData.plugins).toEqual([
+      expect.objectContaining({
+        id: "fake",
+        displayName: "测试插件",
+        bootstrapTool: 'fake_get_guidance(category="bootstrap")',
+      }),
+    ]);
+    expect(bootData.access?.doctor).toBe("dashbear doctor --json");
   });
 });

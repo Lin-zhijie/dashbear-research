@@ -78,11 +78,10 @@ describe("课题级 AGENTS.md 受管区块", () => {
     const content = await fs.readFile(path.join(root, "AGENTS.md"), "utf8");
     expect(content).toContain("<!-- DASHBEAR:AGENTS:BEGIN version=1 -->");
     expect(content).toContain("<!-- DASHBEAR:AGENTS:END -->");
-    expect(content).toContain("DashBear 协作入口");
-    expect(content).toContain("本次会话的角色入口");
-    expect(content).toContain("所有关联 Run 均可直接工作");
-    expect(content).toContain("其他位置建议使用 Patch");
-    expect(content).toContain("外部客户端");
+    expect(content).toContain("DashBear 课题协作入口");
+    expect(content).toContain("默认采用 **Run + Patch** 模式");
+    expect(content).toContain("会话指令中的入口");
+    expect(content).toContain("外部 AI 客户端");
 
     const after = await attachments.getTopicAgentsState(root);
     expect(after.exists).toBe(true);
@@ -183,13 +182,12 @@ describe("课题级 AGENTS.md 受管区块", () => {
 
     expect(content).toContain("research_get_guidance(");
     expect(content).toContain('category="bootstrap"');
-    expect(content).toContain("没有角色分配");
+    expect(content).toContain("外部 AI 客户端");
     expect(content).toContain("首次实质工作前");
-    expect(content).toContain("上下文失效");
-    expect(content).toContain("必须先调用一次");
-    expect(content).toContain("已有有效指导时复用");
+    expect(content).toContain("上下文压缩");
+    expect(content).toContain("请先调用一次");
+    expect(content).toContain("直接复用");
     expect(content).not.toMatch(/plugins\.paths|gent_usage_|dashbear-plugin\.json/);
-    expect(content).toContain("用户约定");
 
     // 共享文件保留外部启动指引，工具由当前连接发现。
     expect(CORE_TOOL_NAMES).toHaveLength(15);
@@ -229,7 +227,7 @@ describe("课题级 AGENTS.md 受管区块", () => {
     });
     const content = await fs.readFile(path.join(root, "AGENTS.md"), "utf8");
     expect(content).toBe(before);
-    expect(content).toContain("对应插件的启动指导");
+    expect(content).toContain("对应插件的 `<plugin>_get_guidance(category=\"bootstrap\")`");
     for (const tool of PLUGIN_TOOL_NAMES) expect(content).not.toContain(tool);
   });
 

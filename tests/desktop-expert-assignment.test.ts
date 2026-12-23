@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 
 const local = createRequire(import.meta.url);
 const { Host } = local("../desktop/lib/chat/host.cjs");
-const { instructions } = local("../desktop/lib/chat/bot-context.cjs");
+const { instructions, canonicalManifest } = local("../desktop/lib/chat/bot-context.cjs");
 let dir: string, cwd: string, host: any, home: any, sources: any[], run: any;
 const topicId = "top_test_private";
 const connections: any[] = [];
@@ -161,11 +161,11 @@ it("无需任务即可共享真实常驻目录，两个会话私有成果互不�
   await expect(open(general, "resident")).rejects.toThrow();
   await send(general);
   expect(connections[2].guidance.residentRoot).toBeUndefined();
-  expect(instructions(connections[2])).toContain("专业工作无需层层请示");
+  expect(instructions(connections[2])).toContain("无需层层请示");
   expect(host.lookupRun).not.toHaveBeenCalled();
 });
 
-it("多个任务直接工作，切换下一轮重连，解除后保留文件，不自动复制到任务", async () => {
+it("多个任务直接工作，切换默认落点不重连不改系统前缀，增删插件专家路径才重连，解除后保留文件", async () => {
   const other = await secondRun();
   const runIds = [run.id, other.id];
   const a = await sub({ runIds: [...runIds, other.id], currentRunId: other.id });
@@ -176,25 +176,30 @@ it("多个任务直接工作，切换下一轮重连，解除后保留文件，�
   const first = connections[0];
   expect(first.guidance.runs.map((r: any) => r.id)).toEqual(runIds);
   expect(first.guidance.currentRunId).toBe(other.id);
-  expect(instructions(first)).toContain(JSON.stringify(other.directoryPath));
+  expect(canonicalManifest(first)).toContain(JSON.stringify(other.directoryPath));
   expect(instructions(first)).not.toContain("研究二");
   expect(await host.call("openOutput", { ...a, folder: "run", runId: run.id }, cwd)).toBe(run.directoryPath);
   await fs.writeFile(path.join(first.guidance.runs[1].directoryPath, "notes.md"), "research");
   await setLinks(a, runIds, run.id);
   await send(a);
-  expect(connections[1].guidance.currentRunId).toBe(run.id);
+  // 仅切换 currentRunId 时活跃路径集合未变，不重连且系统前缀逐字节不变。
+  expect(connections).toHaveLength(1);
+  expect(connections[0].guidance.currentRunId).toBe(run.id);
   expect(host.lookupRun).toHaveBeenCalledTimes(2);
   const detached = await setLinks(a, []);
   expect(detached.runIds).toEqual([]);
   expect(detached.currentRunId).toBeUndefined();
   await send(a);
-  expect(instructions(connections[2])).not.toContain(other.id);
+  // 插件专家移除了活跃 Run 路径，重连刷新子进程环境变量，但系统前缀依旧逐字节一致。
+  expect(connections).toHaveLength(2);
+  expect(instructions(connections[1])).toBe(instructions(first));
+  expect(canonicalManifest(connections[1])).not.toContain(other.id);
   expect(await fs.readFile(path.join(other.directoryPath, "notes.md"), "utf8")).toBe("research");
   expect(await fs.readdir(run.directoryPath)).toEqual(["run.json"]);
   expect(await fs.readdir(output)).toEqual(["personal.md"]);
 });
 
-it("运行中切换不打断当前轮，下一轮重连后仅投递新的工作区", async () => {
+it("运行中切换不打断当前轮，下一轮才生效且系统前缀保持不变", async () => {
   let finish!: () => void;
   const blocked = new Promise<void>((resolve) => { finish = resolve; });
   const factory = host.factory;
@@ -211,16 +216,17 @@ it("运行中切换不打断当前轮，下一轮重连后仅投递新的工作�
     await setLinks(a, [other.id], other.id);
     const old = host.live.get(a.sessionId);
     expect(old.active()).toBe(true);
-    expect(instructions(old.connection)).toContain(run.id);
-    expect(instructions(old.connection)).not.toContain(other.id);
+    expect(canonicalManifest(old.connection)).toContain(run.id);
+    expect(canonicalManifest(old.connection)).not.toContain(other.id);
   } finally {
     finish();
   }
   await vi.waitFor(() => expect(host.j.session(a).status).toBe("idle"));
   await send(a);
   expect(connections).toHaveLength(2);
-  expect(instructions(connections[1])).not.toContain(run.id);
-  expect(instructions(connections[1])).toContain(other.id);
+  expect(instructions(connections[1])).toBe(instructions(connections[0]));
+  expect(canonicalManifest(connections[1])).not.toContain(run.id);
+  expect(canonicalManifest(connections[1])).toContain(other.id);
   expect(connections[1].guidance.currentRunId).toBe(other.id);
 });
 
@@ -240,7 +246,7 @@ it("归档与登记变化在投递前剔除失效路径，同一目录可重新�
   await fs.writeFile(path.join(run.directoryPath, "run.json"), JSON.stringify(run));
   await send(a);
   expect(connections[1].guidance.runs.map((r: any) => r.id)).toEqual([other.id]);
-  expect(instructions(connections[1])).not.toContain(run.id);
+  expect(canonicalManifest(connections[1])).not.toContain(run.id);
   const snap = (await host.call("getSnapshot", a)).session;
   expect(snap.linkedRuns[0].status).toBe("archived");
   expect(snap.currentRunId).toBe(other.id);
@@ -283,7 +289,7 @@ it("派工材料指向来源任务，即使切换默认任务也不复制，解�
   await send(a);
   expect(connections[0].guidance.materials).toEqual([path.join(from, "table.csv")]);
   expect(await fs.readdir(await open(a, "input"))).toEqual([]);
-  expect(instructions(connections[0])).toContain("table.csv");
+  expect(canonicalManifest(connections[0])).toContain("table.csv");
   expect((await setLinks(a, [other.id])).inputs).toBeUndefined();
   await send(a);
   expect(connections[1].guidance.materials).toBeUndefined();

@@ -3,7 +3,7 @@ const { connect, launch, timeout, additionalDirectories } = require("./transport
 const { roleTools } = require("./role-tools.cjs");
 const { threadPolicy, turnPolicy } = require("./codex-permissions.cjs");
 const { routeKey, connectHome } = require("./codex-recovery.cjs");
-const { instructions, contextBlocks } = require("./bot-context.cjs");
+const { instructions, contextBlocks, resetDeltaState } = require("./bot-context.cjs");
 const { acpTool, codexTool, argumentsSummary, clean } = require("./tool-activity.cjs");
 const ELICITATION = "mcpServer/elicitation/request";
 const DYNAMIC_CALL = "item/tool/call";
@@ -650,7 +650,7 @@ class RpcAdapter {
           return this.emit({ type: "usage", used: u.used, limit: u.size });
         case "compaction_update":
           this.roleSent = false;
-          this.lastLabels = undefined;
+          resetDeltaState(this);
           return this.emit({ type: "notice", text: "上下文压缩 " + (u.status || "") });
       }
       return;
@@ -721,7 +721,7 @@ class RpcAdapter {
         if (i.type === "imageGeneration" && method === "item/completed" && i.result)
           this.emit({ type: "media", mime: "image/png", data: i.result });
         if (i.type === "contextCompaction") {
-          this.lastLabels = undefined;
+          resetDeltaState(this);
           return this.emit({ type: "notice", text: "上下文压缩" });
         }
         if (!["userMessage", "agentMessage", "reasoning", "plan"].includes(i.type)) {

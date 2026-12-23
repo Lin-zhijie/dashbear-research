@@ -59,6 +59,7 @@ export function registerOperations(registry: CoreRegistry, options: KernelOperat
   registerGuidanceTools(registry, {
     caller: options.caller,
     service: options.guidanceService,
+    enabledPlugins: () => options.pluginHost?.enabledManifests() ?? [],
     traceSink: options.traceSink,
   });
   registerTopicHandoffTools(registry, {

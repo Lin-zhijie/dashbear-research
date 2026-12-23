@@ -11,7 +11,7 @@ const { receiver } = require("./residents.cjs");
 const { assertInside, discoverPlugins, loadDiscoveredPlugin } = require("../../../shared/plugin-discovery.cjs");
 const proposal = {
   name: "dashbear_propose_expert",
-  description: "建议派给独立执行会话，等待用户确认。可关联本课题的任务并标出重点文件。",
+  description: "向研究者提交一条独立执行派工建议（须研究者点击确认后才会启动执行者）。适用于专业领域工作、长耗时或可并行交付；可关联本课题已有 Run 并指定 artifacts/ 下的重点输入文件。",
   inputSchema: {
     type: "object",
     properties: {
@@ -31,7 +31,7 @@ const proposal = {
 };
 const collaboration = {
   name: "dashbear_collaborate",
-  description: "查找执行会话，或在本次页面讨论中提议咨询、邀请。普通主聊天仅可查询。",
+  description: "跨会话协作：action=\"lookup\" 查找处理过当前材料的历史执行会话（主聊天与页面讨论均可用）；action=\"consult\"（私询单个事实）与 action=\"invite\"（邀请对方接话）仅在页面讨论中可用，且须研究者确认后才会发出。",
   inputSchema: {
     type: "object",
     properties: {

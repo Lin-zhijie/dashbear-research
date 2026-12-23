@@ -1,7 +1,7 @@
 // Claude Agent SDK 的输入流跨轮保留。模型目录查询不向队列投递提示词。
 // 设计参考 stablyai/orca (MIT, Copyright (c) 2026 Lovecast Inc.)，见 THIRD_PARTY_NOTICES.md。
 const { claudeChild, claudeBlock } = require("./playback.cjs");
-const { claudeOptions, contextBlocks } = require("./bot-context.cjs");
+const { claudeOptions, contextBlocks, resetDeltaState } = require("./bot-context.cjs");
 const { spawn } = require("node:child_process");
 const { launch, timeout, terminate, additionalDirectories } = require("./transport.cjs");
 const { roleTools } = require("./role-tools.cjs");
@@ -294,7 +294,7 @@ class ClaudeAdapter {
         });
     }
     if (f.type === "system" && f.subtype === "compact_boundary") {
-      this.lastLabels = undefined;
+      resetDeltaState(this);
       this.emit({ type: "notice", text: "已压缩上下文" });
     }
     if (f.type === "result") {

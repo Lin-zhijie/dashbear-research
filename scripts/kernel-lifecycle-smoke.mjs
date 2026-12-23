@@ -75,10 +75,11 @@ try {
   await controller.stop(config);
   await delay(900);
   check("显式停止后后台不自动恢复", !(await portIsOpen(config.host, config.port)));
-  const stopped = await anotherManager({ forbidBuild: true });
-  check("退出再打开管理台仍尊重用户停止意图", stopped.state === "stopped" && !(await inspectEndpoint(config)).healthy);
+  const reopenedAfterStop = await anotherManager();
+  check("退出再打开管理台自动拉起已停止的内核", reopenedAfterStop.state === "running" && (await inspectEndpoint(config)).healthy);
+  await controller.stop(config);
   const started = await controller.start(config);
-  check("停止后可以手动启动", started.state === "running");
+  check("停止后也可以手动启动", started.state === "running");
   const restarted = await controller.restart(config);
   check("显式重启产生新实例", restarted.state === "running" && restarted.pid !== started.pid);
   const topics = await callTool(config.endpoint, token, "research_list_topics", {});

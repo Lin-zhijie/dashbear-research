@@ -102,4 +102,43 @@ describe("kernel stop intent", { timeout: 20000 }, () => {
     // 标记本来就不存在时重复清理不应报错。
     await kernel.clearStopIntent({ configPath });
   });
+
+  it("initialize auto-starts kernel even when a prior stopped marker exists", async () => {
+    temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), "dashbear-autostart-"));
+    const configPath = path.join(temporaryRoot, "config.json");
+    await fs.writeFile(configPath, "{}\n", "utf8");
+    const files = runtimePaths(configPath);
+    await fs.mkdir(files.directory, { recursive: true });
+    await fs.writeFile(files.stopped, new Date().toISOString(), "utf8");
+
+    const kernel = new KernelProcess(temporaryRoot) as unknown as {
+      state: string;
+      refresh: () => Promise<{ state: string }>;
+      startInternal: (config: { configPath: string }) => Promise<{ state: string }>;
+      initialize: (config: { configPath: string }) => Promise<{ state: string }>;
+    };
+    let started = 0;
+    kernel.refresh = async () => {
+      kernel.state = "stopped";
+      return { state: "stopped" };
+    };
+    kernel.startInternal = async () => {
+      started += 1;
+      kernel.state = "running";
+      return { state: "running" };
+    };
+
+    const result = await kernel.initialize({ configPath });
+    expect(result.state).toBe("running");
+    expect(started).toBe(1);
+
+    // 内核已运行时幂等复用，不重复启动。
+    kernel.refresh = async () => {
+      kernel.state = "running";
+      return { state: "running" };
+    };
+    const reused = await kernel.initialize({ configPath });
+    expect(reused.state).toBe("running");
+    expect(started).toBe(1);
+  });
 });

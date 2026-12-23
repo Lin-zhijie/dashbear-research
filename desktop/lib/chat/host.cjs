@@ -594,12 +594,9 @@ class Host {
       j.update(s);
     });
     try {
-      live.adapter.labels = s.role==="subchat" ? { 子会话:s.title } : {
-        课题: this.topicTitles.get(s.topicId),
-        助手: bot.title,
-        子会话: s.role === "subchat" ? s.title : undefined,
-        关联任务: s.linkedRunId,
-      };
+      live.adapter.labels = s.role === "subchat"
+        ? { 子会话: s.title }
+        : { 课题: this.topicTitles.get(s.topicId), 助手: bot.title };
       return live.start(
         composeMessage({seed,notes,citation,reading,delegation,text}),
         files,

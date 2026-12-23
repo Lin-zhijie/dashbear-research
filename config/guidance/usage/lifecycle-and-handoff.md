@@ -26,7 +26,13 @@ Run 只有两个正式状态，不再设「已关闭 / 已完成 / 已取消」�
 
 ## 2. 挂起保全与自动归档原则
 
-单个 Run 的 `keepOpen=true` 表示用户选择了常驻。内核跳过下述两种超时处理，保留原队列和补丁提示。取消常驻后从本次更新重新计时。手动归档会清除常驻设置。
+单个 Run 的 `keepOpen=true` 表示用户选择了常驻。内核跳过下述两种超时处理，保留原队列和补丁提示。取消常驻后从本次更新重新计时。手动归档会清除常驻设置。需要开关常驻或补记验收条件时，使用：
+
+```text
+dashbear run update --run-id <runId> --expected-version <ver> --patch '{"keepOpen":true}' --json
+```
+
+（补验收项在 `--patch` 中使用 `appendAcceptance`。）
 
 - **挂起自动保全**：`unlanded` Run 超阈值被标记 `suspended`（写入 `suspendedAt`，Run 状态仍为 `active`）前，若还留着独享 worktree，内核会自动生成一份标题为「挂起前自动保全」的正式 patch 再释放 worktree，确保净变化不丢失。
 - **挂起不是门禁**：更新进展、创建/应用 patch 或调用 `research_resume_run` 都会立即解除 `suspended` 标记（注意：原生 Git 提交内核不再观测，不会自动解除挂起）。看到 `suspended` 时用 `research_resume_run` 拉起并处理未落地 patch，落地后自动回到 `active`。
@@ -53,6 +59,7 @@ Run 只有两个正式状态，不再设「已关闭 / 已完成 / 已取消」�
   ```text
   dashbear run reconcile --topic-id <top_...> --json
   ```
+  > **注意与归档的默认行为相反**：`dashbear run archive` **默认直接执行**（加 `--dry-run` 才预演）；`dashbear run reconcile` **默认仅预演**（加 `--apply` 才真正修复，跨机同步后可加 `--sync-from-disk`）。怀疑 CLI 与内核版本不一致时，运行 `dashbear doctor --json` 自检。
 
 ## 5. 跨端与多人 Git 只读同步
 
@@ -74,4 +81,5 @@ Run 只有两个正式状态，不再设「已关闭 / 已完成 / 已取消」�
   ```text
   dashbear handoff in --topic-id <top_...> --handoff-id <...> --json
   ```
+  仅预览交接快照而不抢认负责人时，加 `--no-claim`。
 - **权威层级**：交接只是创建时点的静态快照，**绝不是实时状态源**。当前 MCP 状态与磁盘可核验证据永远优先于历史交接；发现交接记录与实时事实冲突时，以当前事实为准并如实记录冲突。接手后按信息缺口定向核对 Topic、目标 Run、进展与证据，不要机械重跑全套查询。交接与进展均不能替代 Run 验收、patch 应用、Git 提交或归档。

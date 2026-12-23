@@ -171,9 +171,33 @@ function activeRun(runs, wanted) {
   return active.find((r) => r.id === wanted) ?? active[0];
 }
 
+function activeRunRootsKey(runs) {
+  return JSON.stringify(
+    runs
+      .filter((r) => r.status === "active" && r.directoryPath)
+      .map((r) => r.directoryPath)
+      .sort(),
+  );
+}
+
+function syncGuidance(s, g) {
+  if (!g) return;
+  const runs = links(s).filter((run) => run.status === "active" && run.directoryPath);
+  g.runs = runs;
+  const selected = runs.find((run) => run.id === current(s));
+  g.currentRunId = selected?.id;
+  const source = runs.find((run) => run.id === s.inputRunId);
+  if (source && s.inputs?.length) {
+    g.materials = s.inputs.map((file) => path.join(source.directoryPath, "artifacts", ...parts(file)));
+  } else {
+    delete g.materials;
+  }
+}
+
 async function update(host, s, d, refresh = false) {
   if (s.role !== "subchat") throw Error("仅子会话可关联任务");
   const before = project(s);
+  const prevRoots = activeRunRootsKey(before.linkedRuns);
   if (!d && !before.runIds.length) return;
   if (d && ((d.expectedRunIds && JSON.stringify(d.expectedRunIds) !== JSON.stringify(before.runIds)) ||
       (d.expectedCurrentRunId !== undefined && d.expectedCurrentRunId !== (before.currentRunId ?? null))))
@@ -196,9 +220,17 @@ async function update(host, s, d, refresh = false) {
     delete s.inputs;
     delete s.inputRunId;
   }
-  // 已经投递的轮次继续使用本轮的工作区。下一轮重建连接，含队列自动发送。
+  // 工作区清单走增量上下文块，不改写系统前缀。
+  // 仅插件专家因活跃 Run 路径集合变化、需刷新子进程 DASHBEAR_EXPERT_RUN_ROOTS 环境变量时才重连；
+  // 切换默认任务、更新材料或通用会话变更均不重连，下一轮自动增量下发最新清单。
   const live = host.live.get(s.sessionId);
-  if (live) live.reconnect = true;
+  if (live && !live.closed) {
+    const g = live.connection?.guidance;
+    const isPluginExpert = g && !["core", "general"].includes(g.id);
+    if (isPluginExpert && prevRoots !== activeRunRootsKey(runs)) {
+      live.reconnect = true;
+    }
+  }
   host.j.update(s);
 }
 
@@ -239,4 +271,4 @@ async function prepare(dir, s, g, { preview = false } = {}) {
   return root;
 }
 
-module.exports = { initial, project, update, open, prepare, inputList, userRules };
+module.exports = { initial, project, update, syncGuidance, open, prepare, inputList, userRules };

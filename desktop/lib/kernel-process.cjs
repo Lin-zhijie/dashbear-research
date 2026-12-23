@@ -125,7 +125,7 @@ class KernelProcess extends EventEmitter {
   initialize(config) {
     return this.enqueue(async () => {
       await this.refresh(config, { force: true });
-      if (this.state === 'running' || await exists(runtimePaths(config.configPath).stopped)) return this.snapshot(config);
+      if (this.state === 'running') return this.snapshot(config);
       return this.startInternal(config);
     });
   }
