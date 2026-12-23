@@ -25,7 +25,8 @@ function lookupRun(topicId, runId) {
     post({ id, lookupRun: { topicId, runId } });
   });
 }
-const host = new Host(process.argv[2], (frame) => post({ frame }), fixture?.fixture, lookupRun);
+const { readTopic } = require("./home-memory.cjs");
+const host = new Host(process.argv[2], (frame) => post({ frame }), fixture?.fixture, lookupRun, readTopic);
 let ending;
 function finish() {
   return (ending ??= host.close().finally(() => process.exit(0)));

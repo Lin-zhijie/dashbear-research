@@ -2,6 +2,7 @@
 const { connect, launch, timeout, additionalDirectories } = require("./transport.cjs");
 const { roleTools } = require("./role-tools.cjs");
 const { threadPolicy, turnPolicy } = require("./codex-permissions.cjs");
+const { routeKey, connectHome } = require("./codex-recovery.cjs");
 const { instructions, contextBlocks } = require("./bot-context.cjs");
 const { acpTool, codexTool, argumentsSummary, clean } = require("./tool-activity.cjs");
 const ELICITATION = "mcpServer/elicitation/request";
@@ -147,6 +148,7 @@ class RpcAdapter {
   async init() {
     const s = this.session,
       spec = await this.resolve(s, this.dir);
+    const homeRoute = this.codex && s.role === "home" && { args: spec.args, env: spec.env };
     if (s.provider === "opencode")
       Object.assign(spec.env, { OPENCODE_CLIENT: "acp", OPENCODE_ENABLE_QUESTION_TOOL: "false" });
     this.roleTools = await roleTools(s, { deferTransport: this.codex });
@@ -204,6 +206,7 @@ class RpcAdapter {
         // Codex 对配置做深合并。只传新表不会清空全局或项目级配置，逐项关停后再按线程注入。
         const { config } = await this.rpc.call("config/read", { cwd: s.cwd, includeLayers: false });
         if (!config || config.mcp_servers?.dashbear_role) throw Error("无法确认 Codex 的会话工具配置。");
+        if (homeRoute) this.route = routeKey(s, homeRoute, config);
         // Dynamic tools are a thread/start property, persisted by app-server.
         // An existing thread created with stdio cannot be upgraded on resume.
         const version = hello?.userAgent?.match(/\/(\d+)\.(\d+)\.\d+/);
@@ -335,23 +338,29 @@ class RpcAdapter {
     if (reply.goal?.status !== "paused") throw Error("服务尚未确认目标暂停");
     this.emit({ type: "goal", goal: reply.goal });
   }
-  async start() {
+  async start(home) {
     if (!this.rpc) await this.init();
     const s = this.session;
+    let recovery, binding;
     if (this.codex) {
-      const method = s.nativeId ? "thread/resume" : "thread/start";
-      const developerInstructions = instructions(s) || undefined;
-      const dynamicTools = this.nativeTools && !s.nativeId ? await this.roleTools.native() : undefined;
-      const out = await this.rpc.call(method, {
-        ...(dynamicTools ? { dynamicTools } : {}),
-        threadId: s.nativeId,
-        developerInstructions,
+      const options = {
+        developerInstructions: instructions(s) || undefined,
         ...(this.threadConfig ? { config: this.threadConfig } : {}),
         cwd: s.cwd,
         runtimeWorkspaceRoots: this.runtimeWorkspaceRoots,
         model: s.model,
         ...threadPolicy(s.permission),
+      };
+      const threadId = s.nativeId;
+      const { out, ...context } = await connectHome({
+        home, rpc: this.rpc, route: this.route, id: threadId, cwd: s.cwd,
+        resume: () => this.rpc.call("thread/resume", { ...options, threadId }),
+        start: async () => {
+          const dynamicTools = this.nativeTools ? await this.roleTools.native() : undefined;
+          return this.rpc.call("thread/start", { ...options, ...(dynamicTools && { dynamicTools }) });
+        },
       });
+      ({ recovery, binding } = context);
       this.turnPermissions = turnPolicy(s.permission, out);
       this.id = out.thread.id;
       if (s.permission === "autoReview" && out.sandbox?.type === "readOnly")
@@ -371,7 +380,7 @@ class RpcAdapter {
           },
         };
       }
-      if (out.thread.cwd && require("node:path").relative(s.cwd, out.thread.cwd))
+      if (out.thread.cwd && path.relative(path.toNamespacedPath(s.cwd), path.toNamespacedPath(out.thread.cwd)))
         throw Error("原生线程目录不匹配");
     } else {
       const caps = this.caps.sessionCapabilities;
@@ -415,9 +424,12 @@ class RpcAdapter {
         else throw Error("不支持此推理强度");
       }
     }
-    if (!this.id || (s.nativeId && this.id !== s.nativeId)) throw Error("原生会话身份不匹配");
+    if (!this.id || (s.nativeId && this.id !== s.nativeId && recovery !== "missing"))
+      throw Error("原生会话身份不匹配");
+    if (recovery || home?.pending) home.check(this.id);
     this.emit({
       type: "native",
+      ...(binding && { binding, recovery }),
       id: this.id,
       ...(this.nativeTools ? { nativeTools: true } : {}),
       fork: this.codex
@@ -452,8 +464,8 @@ class RpcAdapter {
     this.config = acpOptions(data);
     this.catalog.models = this.config.models;
   }
-  async prepare() {
-    if (!this.id) await this.start();
+  async prepare(home) {
+    if (!this.id) await this.start(home);
   }
   async send(text, files) {
     this.children.clear();

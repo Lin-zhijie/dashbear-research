@@ -78,11 +78,19 @@ function topicLink(topicId: string, input: z.infer<typeof linkInput>, manifests:
 }
 
 const getInputSchema = z.object({
+  includeContinuity: z.boolean().optional().describe("按需附带课题交接与最近三份进展摘要，不触发任务同步。"),
   link: linkInput.optional().describe("type=catalog 查询工作台链接类型，其他类型按稳定 ID 或相对路径生成链接。"),
   topicId: z.string().regex(/^top_[0-9a-f-]{36}$/i).describe("稳定课题 ID"),
 });
 
 const getOutputSchema = z.object({
+  continuity: z.object({
+    handoff: z.object({ summary: z.string(), createdAt: z.string() }).optional(),
+    runs: z.array(z.object({
+      id: z.string(), title: z.string(), status: z.string(), updatedAt: z.string(),
+      summary: z.string(), decision: z.string().nullable(), nextStep: z.string().nullable(),
+    })),
+  }).optional(),
   link: z.object({ label: z.string(), href: z.string() }).optional(),
   linkCatalog: z.object({
     types: z.array(z.string()),
@@ -220,6 +228,7 @@ export function registerTopicTools(
         const output = {
           traceId: trace.traceId,
           topic: visibleTopic(topic),
+          ...(input.includeContinuity && topic.status === "active" && { continuity: service.continuity(topic.id) }),
           ...(input.link ? topicLink(topic.id, input.link, dependencies.linkManifests?.() ?? []) : {}),
           allowedActions: topic.status === "active" ? ["research_update_topic"] : [],
         };

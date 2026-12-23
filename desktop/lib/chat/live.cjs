@@ -27,7 +27,8 @@ class Live {
       (request) => this.ask(request),
     );
   }
-  start(text, files, delegated = false) {
+  start(text, files, delegated = false, sentMemory = false) {
+    this.sentMemory = sentMemory;
     this.items.clear();
     this.startedAt = Date.now();
     this.turnDurationMs = undefined;
@@ -81,6 +82,9 @@ class Live {
       s.unread++;
       // 仅成功结束的轮次带原生检查点。
       if (s.nativeId) delete s.seed;
+      // 重建后若先执行了压缩等命令，下一次普通发送仍应核对连接并补齐摘录。
+      if (this.sentMemory) delete s.needsMemory;
+      else if (s.needsMemory) this.reconnect = true;
       const turnDurationMs = this.turnDurationMs ?? Math.max(0, Date.now() - this.startedAt);
       if (this.lastAnswer)
         this.j.message(s, { settled: true, checkpoint: s.checkpoint, turnDurationMs }, this.lastAnswer);
@@ -269,10 +273,23 @@ class Live {
         e.id === this.j.session({ topicId: s.topicId, sessionId: s.parentSessionId }).nativeId
       )
         throw Error("子会话不能复用父会话");
-      s.nativeFork = e.fork;
-      s.nativeId = e.id;
-      if (e.nativeTools !== undefined) s.nativeTools = e.nativeTools;
-      this.j.update(s);
+      this.j.transaction(() => {
+        s.nativeFork = e.fork;
+        s.nativeId = e.id;
+        if (e.nativeTools !== undefined) s.nativeTools = e.nativeTools;
+        if (e.binding) s.codexBinding = e.binding;
+        if (e.recovery === "missing") {
+          // 首轮确认完成前保留接续意图，宿主中途退出时也不会丢失。
+          s.needsMemory = true;
+          s.usage = null;
+          delete s.goal;
+          delete s.checkpoint;
+          this.j.message(s, { type: "notice", text: "原 Codex 线程已找不到。课题 Bot 将在新线程接续，历史仍可在此查阅。" });
+        } else if (e.recovery === "archived") {
+          this.j.message(s, { type: "notice", text: "课题 Bot 已自动恢复原 Codex 会话。" });
+        }
+        this.j.update(s);
+      });
       return;
     }
     if (e.type === "usage") {

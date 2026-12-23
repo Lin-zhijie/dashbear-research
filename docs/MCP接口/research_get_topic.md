@@ -23,6 +23,14 @@
 
 `topicId` 必须来自 `dashbear topic create` 或 `research_list_topics`。
 
+## 接续课题上下文
+
+传入 `includeContinuity: true` 时，活动课题额外返回 `continuity`。省略时保持原有响应。只读内核已有登记，不扫描文件、不认领交接、不触发 Run 同步或归档。
+
+- 最新交接未指定接收角色时，`handoff` 包含 `createdAt` 和最多 800 字的 `summary`。无可用交接时省略。
+- `runs` 按进展更新时间倒序，最多三项。每项包含 `id`、`title`、`status`、`updatedAt`、摘要 `summary`（最多 640 字）、最后一条决策 `decision` 和首条下一步 `nextStep`（各最多 300 字，缺失为 `null`）。
+- 聊天记录、草稿和附件不在此接口返回。桌面端只在主聊天重建原生线程后按需组合本地问答和课题摘要。
+
 ## 引用工作台材料
 
 可选的 `link` 让 AI 按需查找可用类型或生成链接。省略时与原调用相同。

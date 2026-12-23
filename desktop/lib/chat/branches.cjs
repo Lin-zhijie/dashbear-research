@@ -7,14 +7,7 @@ function plan(j, s, d, copying = false) {
   // 先定位原消息。边界和尾部资格留在 SQLite 中核验，不把锚点之后的正文传回宿主。
   const id = s.sessionId;
   const row = j.db.prepare("SELECT rowid,data FROM messages WHERE session=? AND id=?").get(id, d.messageId);
-  const floor =
-    j.db
-      .prepare(
-        `SELECT rowid FROM messages WHERE session=? AND
-    (json_extract(data,'$.boundary')=1 OR (json_extract(data,'$.type')='notice' AND
-    json_extract(data,'$.text')='已清空模型上下文，以上记录仅供查阅')) ORDER BY rowid DESC LIMIT 1`,
-      )
-      .get(id)?.rowid || 0;
+  const floor = j.contextFloor(id);
   if (!row || row.rowid <= floor) throw Error("消息不存在或在清空边界之前");
   const anchor = JSON.parse(row.data),
     rewind = anchor.type === "user";

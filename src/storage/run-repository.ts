@@ -252,6 +252,22 @@ type Visibility = "published" | "registered";
 export class RunRepository {
   constructor(private readonly db: Database.Database) {}
 
+  // 课题接续只读已发布的进展投影，不同步目录、不触发治理或归档。
+  recentProgress(topicId: string) {
+    return this.db.prepare(`
+      SELECT runs.id, runs.title, runs.status, p.updated_at AS updatedAt,
+        substr(p.summary, 1, 640) AS summary,
+        substr(json_extract(p.decisions_json, '$[#-1]'), 1, 300) AS decision,
+        substr(json_extract(p.next_steps_json, '$[0]'), 1, 300) AS nextStep
+      FROM run_progress p JOIN runs ON runs.id = p.run_id AND runs.topic_id = p.topic_id
+      WHERE p.topic_id = ? AND ${published}
+      ORDER BY p.updated_at DESC, p.run_id DESC LIMIT 3
+    `).all(topicId) as Array<{
+      id: string; title: string; status: string; updatedAt: string;
+      summary: string; decision: string | null; nextStep: string | null;
+    }>;
+  }
+
   // 与 Run 同一事务写入。成功确认和失败回滚都必须匹配预留的原始身份。
   reserveCreation(run: RunRecord, key: string, hash: string) {
     this.db.prepare("INSERT INTO run_creation_intents(topic_id, request_key, request_hash, run_id) VALUES (?, ?, ?, ?)")

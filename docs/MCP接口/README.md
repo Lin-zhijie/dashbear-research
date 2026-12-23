@@ -6,7 +6,7 @@
 
 | 工具 | 用途 | 输入摘要 | 输出摘要 | 详细说明 |
 |---|---|---|---|---|
-| `research_get_topic` | 读取课题、按需生成工作台链接 | `topicId`、可选 `link` | `traceId`、`topic`、`allowedActions`、可选 `linkCatalog` 或 `link` | [research_get_topic.md](research_get_topic.md) |
+| `research_get_topic` | 读取课题、按需生成工作台链接 | `topicId`、可选 `link` 和 `includeContinuity` | `traceId`、`topic`、`allowedActions`、可选 `continuity`、`linkCatalog` 或 `link` | [research_get_topic.md](research_get_topic.md) |
 | `research_list_topics` | 分页列出已登记课题 | `cursor?`、`limit?`、`status?` | `traceId`、`items`、`nextCursor?` | [research_list_topics.md](research_list_topics.md) |
 | `research_create_run` | 预览、创建或复用 Run | `topicId`、`runType`、目标、验收、交付键、工作区模式、课题内幂等键、`previewOnly?` | 预览返回 `preview`、`reused`、`warnings`，创建返回 `run`、`reused`、`workspace?`、`readmes`、`warnings`、`reuseCandidates`、`backlog`、`workflowGuidance`、`reportingGuidance?` | [research_create_run.md](research_create_run.md) |
 | `research_resume_run` | 拉起已有 Run（含归档回退） | `runId`、`note?`、`claim?` | `run`、`progress`、`reopened`、`restoredFromArchive`、`claimed`、`allowedActions`、`summary`、`warnings?`、`reportingGuidance?` | [research_resume_run.md](research_resume_run.md) |

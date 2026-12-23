@@ -12,6 +12,8 @@ import type {
 import { ResearchError } from "../errors/research-error.js";
 import { KernelDatabase } from "../storage/database.js";
 import { TopicRepository } from "../storage/topic-repository.js";
+import { RunRepository } from "../storage/run-repository.js";
+import { TopicHandoffRepository } from "../storage/topic-handoff-repository.js";
 import { removeTopicAgentsBlock } from "./agent-attachment-sync.js";
 import { ensureTopicAuthFile, revokeTopicAuthFile } from "./topic-auth-service.js";
 
@@ -232,6 +234,18 @@ export class TopicService {
     }
     trace.step("read_topic", { topicId, version: topic.version });
     return topic;
+  }
+
+  // 不认领交接，也不把报告正文、附件路径或内部操作记录复制到聊天中。
+  continuity(topicId: string) {
+    const db = this.database.connection;
+    const latest = new TopicHandoffRepository(db).findLatestForTopic(topicId);
+    return {
+      ...(latest && !latest.targetRole && {
+        handoff: { summary: latest.summary.slice(0, 800), createdAt: latest.createdAt },
+      }),
+      runs: new RunRepository(db).recentProgress(topicId),
+    };
   }
 
   listTopics(

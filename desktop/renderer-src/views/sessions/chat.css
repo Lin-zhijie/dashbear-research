@@ -1015,14 +1015,24 @@
   flex: none;
 }
 .bc-quote span,
-.bc-quote b,
-.bc-delivery span {
+.bc-quote b {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .bc-quote button {
   margin-left: auto;
+}
+.bc-delivery {
+  flex-wrap: wrap;
+}
+.bc-delivery span {
+  min-width: 0;
+  flex: 1 1 13em;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  max-height: 6em;
+  overflow-y: auto;
 }
 .bc-delivery button {
   flex: none;

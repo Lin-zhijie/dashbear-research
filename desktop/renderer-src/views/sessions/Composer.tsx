@@ -16,7 +16,7 @@ import { ToolIcon } from "../ToolIcon.js";
 import { ModelPicker } from "./ModelPicker.js";
 import { PermissionPicker } from "./PermissionPicker.js";
 import { effortLabel, reroutes } from "./modelChoices.js";
-import { builtin, matches, providers, scopeOf, usageInfo } from "./logic.js";
+import { builtin, deliveryError, matches, providers, scopeOf, usageInfo } from "./logic.js";
 import type { Insert } from "./MessageActions.js";
 import { Aside, Queue, Mentions } from "./DraftTools.js";
 import { ServiceControls, modeLabel } from "./ServiceControls.js";
@@ -785,7 +785,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
       )}
       {failed && !pending && (
         <div className="bc-delivery" role="alert">
-          <span title={error}>{error || "上次投递未确认"}</span>
+          <span title={error}>{deliveryError(error)}</span>
           <button disabled={!idle || busy} onClick={() => void send()}>
             核对并重试
           </button>

@@ -9,6 +9,15 @@ import type {
   ChatUsage,
   ChatProvider,
 } from "../../chat-types.js";
+export function deliveryError(error: string) {
+  const detail = error.replace(/^(?:Error:\s*)?(?:Error invoking remote method 'chat:request':\s*)?(?:Error:\s*)?/, "");
+  if (/^session [\da-f-]{36} is archived\b/i.test(detail))
+    return "Codex 会话已归档。原消息未发送，请先在 Codex 中恢复该会话。";
+  if (/^no rollout found for thread id [\da-f-]{36}$/i.test(detail))
+    return "找不到原 Codex 会话。请核对账号和工作目录，草稿已保留。";
+  return detail || "上次投递未确认";
+}
+
 export function scopeOf(s: ChatSession) {
   return { topicId: s.topicId, sessionId: s.sessionId };
 }

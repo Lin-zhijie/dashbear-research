@@ -4,6 +4,8 @@ const crypto = require("node:crypto"),
   fs = require("node:fs/promises");
 const { Journal, emptyDraft } = require("./journal.cjs");
 const { Live, clean } = require("./live.cjs");
+const { homeBinding } = require("./codex-recovery.cjs");
+const { memory } = require("./home-memory.cjs");
 const { providers, listProviders, profiles, timeout } = require("./transport.cjs");
 const { RpcAdapter } = require("./rpc-adapter.cjs");
 const { permissionsFor } = require("./codex-permissions.cjs");
@@ -76,7 +78,8 @@ function selection(old, input) {
   return { provider, model, profileId, effort, permission, workMode };
 }
 class Host {
-  constructor(dir, publish = () => {}, factory = adapter, lookupRun) {
+  constructor(dir, publish = () => {}, factory = adapter, lookupRun, readTopic) {
+    this.readTopic = readTopic;
     this.dir = dir;
     this.lookupRun = lookupRun;
     this.factory = factory;
@@ -487,6 +490,8 @@ class Host {
         if (action === "/new") result.sessionId = this.create(bot, {}, roles).sessionId;
         if (action === "/clear") {
           delete s.seed;
+          delete s.codexBinding;
+          delete s.needsMemory;
           delete s.goal;
           s.nativeId = undefined;
           delete s.nativeTools;
@@ -526,8 +531,11 @@ class Host {
     }
     clearTimeout(live.timer);
     // 只在 CLI 尚未收到提示词时允许按原操作号重试。启动和恢复失败不产生接收回执。
+    const home = !command ? homeBinding(this, live, s, bot) : undefined;
+    let seed = s.seed;
     try {
-      await live.adapter.prepare?.();
+      await live.adapter.prepare?.(home);
+      if (home && s.needsMemory) seed = await memory(this, s);
       // 等待连接期间也可能更换缓存，交付前再检查来源与附图。
       if (marked.length) {
         checkedNotes(j, s, notes, ids, true);
@@ -593,9 +601,10 @@ class Host {
         关联任务: s.linkedRunId,
       };
       return live.start(
-        composeMessage({seed:s.seed,notes,citation,reading,delegation,text}),
+        composeMessage({seed,notes,citation,reading,delegation,text}),
         files,
         !!delegation,
+        !!(home && s.needsMemory),
       );
     } catch (error) {
       await live.close();
