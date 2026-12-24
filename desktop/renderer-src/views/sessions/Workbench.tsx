@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { CloseIcon, SettingsIcon, TerminalIcon } from "../../icons.js";
+import { CloseIcon, SettingsIcon, SidebarToggleIcon, TerminalIcon } from "../../icons.js";
 import type { ChatSession, ChatBot, ChatSelection } from "../../chat-types.js";
 import type { TopicRecord } from "../../types.js";
 import { status, displaySession, sortedSessions, mergeSessions, upsert, scopeOf, globalSession } from "./logic.js";
@@ -11,6 +11,8 @@ import { SessionMenu } from "../SessionMenu.js";
 import { ChatWorkspace } from "../page-chat/MessageContent.js";
 import { stillOpen, useSidebar } from "../page-chat/sidebar.js";
 import { SessionCaption } from "./SessionCaption.js";
+import { SessionRightPane } from "./SessionRightPane.js";
+import type { ArtifactTabItem } from "./session-pane-bus.js";
 import "./chat.css";
 import { SessionRoleSettings } from "../guidance/RoleRoot.js";
 import { RoleIcon } from "../RoleUI.js";
@@ -36,6 +38,9 @@ export default function Workbench({
   terminal,
   target,
   openRun,
+  openFile,
+  openPlugin,
+  refreshToken = 0,
   stage,
   sidebarCollapsed,
   active,
@@ -45,7 +50,10 @@ export default function Workbench({
   syncPending,
 }: {
   openHomeRequest: number;
-  openRun: (id: string) => void;
+  openRun: (id: string, docPath?: string) => void;
+  openFile?: (path: string) => void;
+  openPlugin?: (item: ArtifactTabItem, sessionId?: string) => void;
+  refreshToken?: number;
   target?: Target;
   topic: TopicRecord;
   stage: HTMLDivElement | null;
@@ -61,6 +69,7 @@ export default function Workbench({
   const [targetTask, openTask] = useState<{ sessionId: string; card?: string }>();
   const [bot, setBot] = useState<ChatBot>();
   const [items, setItems] = useState<ChatSession[]>([]);
+  const [dispatchers, setDispatchers] = useState<Record<string, { name: string; icon?: string }>>({});
   const sidebar = useSidebar();
   // 全屏和右栏复用唯一的正文挂载点。借用侧栏不改变主导航的选中记录。
   const slot = !active && sidebar?.slot?.topicId === topicId ? sidebar.slot : undefined;
@@ -74,8 +83,34 @@ export default function Workbench({
   const [settings, manage] = useState(false);
   const [creating, begin] = useState<NewChat>();
   const [workspace, manageFiles] = useState("");
-  const [returned, deliver] = useState<string>();
+  const [returned, deliver] = useState<{ sessionId: string; text: string }>();
+  const [contextTrigger, setContextTrigger] = useState(0);
   const [menu, show] = useState<HTMLButtonElement>();
+  const [paneOpen, setPaneOpen] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem("dashbear.sessionPane.open");
+      if (saved === "true") return true;
+      if (saved === "false") return false;
+    } catch {}
+    return typeof window !== "undefined" ? window.innerWidth >= 1200 : false;
+  });
+  const [boardCounts, setBoardCounts] = useState({ attention: 0, active: 0 });
+  const togglePane = useCallback((next: boolean, persist = true) => {
+    setPaneOpen(next);
+    if (persist) {
+      try { localStorage.setItem("dashbear.sessionPane.open", String(next)); } catch {}
+    }
+  }, []);
+  useEffect(() => {
+    const onResize = () => {
+      try {
+        if (localStorage.getItem("dashbear.sessionPane.open") !== null) return;
+      } catch {}
+      setPaneOpen(window.innerWidth >= 1200);
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
   const dismiss = useCallback(() => show(undefined), []);
   const version = useRef(0);
   const visible = active && !legacy;
@@ -94,7 +129,15 @@ export default function Workbench({
   useEffect(() => {
     let live = true;
     const dispose = chat.onSessionChanged((s) => {
-      if (!live || s.topicId !== topicId || !globalSession(s)) return;
+      if (!live || s.topicId !== topicId) return;
+      if (s.residentPage) {
+        setDispatchers((old) => ({
+          ...old,
+          [s.sessionId]: { name: s.roleName || s.title || "专家助手", icon: s.roleIcon },
+        }));
+        return;
+      }
+      if (!globalSession(s)) return;
       if (s.archived) forgetHistory(s);
       setItems((old) => upsert(old, s));
     });
@@ -102,6 +145,15 @@ export default function Workbench({
       .listBotSessions(topicId)
       .then(({ bot, sessions: all }) => {
         if (!live) return;
+        const map: Record<string, { name: string; icon?: string }> = {
+          [bot.homeChatId]: { name: bot.title || "课题 Bot" },
+        };
+        for (const item of all) {
+          if (item.residentPage) {
+            map[item.sessionId] = { name: item.roleName || item.title || "专家助手", icon: item.roleIcon };
+          }
+        }
+        setDispatchers(map);
         const sessions = all.filter(globalSession);
         setBot(bot);
         setItems((old) => mergeSessions(sessions, old));
@@ -242,6 +294,24 @@ export default function Workbench({
     }
   }
 
+  async function archiveMany(targets: ChatSession[]) {
+    const idleTargets = targets.filter((s) => !s.archived && s.role !== "home" && s.status === "idle" && !s.queuedCount);
+    if (!idleTargets.length) return;
+    const ticket = version.current;
+    let failed = 0;
+    for (const s of idleTargets) {
+      try {
+        await chat.archiveSession(scopeOf(s));
+      } catch {
+        failed++;
+      }
+    }
+    if (visible && ticket === version.current && bot && idleTargets.some((s) => s.sessionId === selectedId)) {
+      await select(bot.homeChatId);
+    }
+    if (failed) fail(`有 ${failed} 条派工未能归档，请核对是否仍在运行或存在待发队列。`);
+  }
+
   function open(s: ChatSession) {
     if (s.archived && !visible) pick("");
     void select(s.sessionId, undefined, s.pendingCount ? { sessionId: s.sessionId } : undefined);
@@ -256,6 +326,7 @@ export default function Workbench({
       <ChatNavigation
         bot={bot}
         rows={rows}
+        dispatchers={dispatchers}
         current={visible ? id : undefined}
         legacy={legacy}
         annotations={reading.notes.length}
@@ -264,6 +335,7 @@ export default function Workbench({
         open={open}
         create={() => void create()}
         archive={archive}
+        archiveMany={archiveMany}
         fail={fail}
       />
       {destination &&
@@ -306,7 +378,7 @@ export default function Workbench({
             <div className="bc-main">
               {slot ? selected && <SessionCaption slot={slot} session={selected}
                 previous={rows.find(s => s.sessionId === slot.pinned)} settings={() => manage(true)} />
-              : <div className="bc-head">
+              : <div className={`bc-head ${!paneOpen ? "has-pane-pin" : ""}`}>
                 {selected && <RoleIcon icon={selected.roleIcon} name={selected.roleName} size={26} />}
                 <strong title={title}>{title || topic.title}</strong>
                 {selected && selected.role !== "worker" && (
@@ -342,12 +414,8 @@ export default function Workbench({
                     工作区
                   </button>
                 )}
-                {selected && (
-                  <button aria-label="查看子任务记录" onClick={() => openTask({ sessionId: id })}>
-                    子任务
-                  </button>
-                )}
                 <button
+                  className="bc-more"
                   aria-label="更多会话操作"
                   title="更多会话操作"
                   aria-expanded={!!menu}
@@ -359,6 +427,12 @@ export default function Workbench({
                   <SessionMenu anchor={menu} close={dismiss}>
                     {selected?.role === "home" && (
                       <button onClick={() => start({ task: "" })}>委派专家…</button>
+                    )}
+                    {selected && (
+                      <button onClick={() => openTask({ sessionId: id })}>客户端子代理记录</button>
+                    )}
+                    {selected && (
+                      <button onClick={() => setContextTrigger((n) => n + 1)}>上下文与服务状态</button>
                     )}
                     <button className="bc-legacy" title="独立终端，不接续本次对话" onClick={terminal}>
                       <TerminalIcon /> 传统终端
@@ -403,7 +477,7 @@ export default function Workbench({
                       },
                       create: start,
                       bringBack: (text) => {
-                        deliver("来自「" + (selected.roleName || selected.title) + "」的回复\n" + text);
+                        deliver({ sessionId: bot.homeChatId, text: "来自「" + (selected.roleName || selected.title) + "」的回复\n" + text });
                         void navigate(bot.homeChatId);
                       },
                     }}
@@ -412,8 +486,9 @@ export default function Workbench({
                       <React.Suspense fallback={<div className="bc-center">正在打开会话…</div>}>
                         <Conversation
                           key={JSON.stringify([topicId, id])}
-                          returned={id === bot.homeChatId ? returned : undefined}
+                          returned={returned?.sessionId === id ? returned.text : undefined}
                           consumed={() => deliver(undefined)}
+                          openContextSeq={contextTrigger}
                           material={slot?.material}
                           anchor={slot ? slot.messageId : anchor}
                           pendingJump={slot ? undefined : pendingJump}
@@ -430,6 +505,40 @@ export default function Workbench({
                 </TaskContext.Provider>
               )}
             </div>
+            {!slot && selected && (
+              <>
+                <SessionRightPane
+                  topic={topic}
+                  session={selected}
+                  sessions={rows}
+                  open={paneOpen}
+                  onToggleOpen={(next) => togglePane(next, true)}
+                  refreshToken={refreshToken}
+                  onSelectSession={(sessionId) => void navigate(sessionId)}
+                  onOpenRunPage={(runId, docPath) => openRun(runId, docPath)}
+                  onOpenFilePage={(filePath) => openFile?.(filePath)}
+                  onOpenPluginPage={(item) => openPlugin?.(item, selected.sessionId)}
+                  onNotify={notify}
+                  onBoardCount={setBoardCounts}
+                />
+                <div className="bc-pane-pin">
+                  <button
+                    type="button"
+                    className={`bc-pane-pin-btn ${paneOpen ? "is-open" : ""}`}
+                    data-testid="session-pane-toggle"
+                    aria-label={paneOpen ? "收起右侧栏" : "展开右侧栏"}
+                    aria-expanded={paneOpen}
+                    title={paneOpen ? "收起右侧栏" : "展开右侧栏"}
+                    onClick={() => togglePane(!paneOpen)}
+                  >
+                    <SidebarToggleIcon />
+                    {!paneOpen && (boardCounts.attention > 0 || boardCounts.active > 0) && (
+                      <span className={`bc-pane-pin-dot ${boardCounts.attention > 0 ? "is-warn" : ""}`} />
+                    )}
+                  </button>
+                </div>
+              </>
+            )}
           </section>,
           destination,
         )}

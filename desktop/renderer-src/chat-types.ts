@@ -13,6 +13,54 @@ export interface ChatSelection {
   permission?: "default" | "autoReview" | "fullAccess" | "readOnly";
   workMode?: "plan" | "default" | "build";
 }
+export interface ModelRoute {
+  provider: ChatProvider;
+  model?: string;
+  profileId?: string;
+  effort?: string;
+  autoSwitch?: boolean;
+}
+export interface ModelPolicy {
+  version: 1;
+  dispatch: {
+    autoStart: boolean;
+    wakeupParent: boolean;
+    workerPermission?: "inherit" | "autoReview" | "fullAccess" | "default";
+    botApproval?: boolean;
+  };
+  routing?: {
+    enabled: boolean;
+    instructions: string;
+  };
+  agentDefaults: Partial<Record<ChatProvider, {
+    model?: string;
+    profileId?: string;
+    effort?: string;
+    effortByModel?: Record<string, string>;
+  }>>;
+  rolePolicies: Record<string, ModelRoute>;
+  fallback: {
+    mode: "prompt" | "auto";
+    order: ModelRoute[];
+  };
+}
+export interface CachedCatalogModel {
+  id: string;
+  label: string;
+  group?: string;
+  profileId?: string;
+  efforts?: string[];
+}
+export interface ModelCatalogSnapshot {
+  byProvider: Partial<Record<ChatProvider, CachedCatalogModel[]>>;
+  profiles: {
+    id: string;
+    name: string;
+    urls: Partial<Record<ChatProvider, string>>;
+    models: string[];
+  }[];
+  error?: string;
+}
 export interface ChatBot extends ChatSelection {
   topicId: string;
   title: string;
@@ -96,6 +144,10 @@ export interface ChatSession extends ChatScope, ChatSelection {
   pendingCount?: number;
   activeTurnId?: string;
   source?: BranchOffer & { title: string; aside?: boolean };
+  pendingHandoff?: boolean;
+  reportToParent?: boolean;
+  workerState?: "running" | "asking_bot" | "needs_you" | "settled" | "failed";
+  reportedAt?: number;
   parentSessionId?: string;
   linkedRunId?: string;
   nativeId?: string;
@@ -184,6 +236,26 @@ export type ChildPage = {
 };
 export interface ChatMessage {
   expertProposal?: { roleId: string; task: string; runId?: string; inputs?: string[] };
+  dispatchedSessionId?: string;
+  dispatchedRoute?: {
+    provider: ChatProvider;
+    profileId?: string;
+    model?: string;
+    effort?: string;
+    label: string;
+    fallbackReason?: string;
+  };
+  switchDivider?: {
+    fromProvider: ChatProvider;
+    fromProfileId?: string;
+    fromModel?: string;
+    fromLabel: string;
+    toProvider: ChatProvider;
+    toProfileId?: string;
+    toModel?: string;
+    toLabel: string;
+    restored?: boolean;
+  };
   /** 仅主聊天普通消息携带，保留已确认的课题阅读批注原文。 */
   reading?: string;
   recovery?: "billing" | "output" | "stopped" | "quota" | "disconnect" | "auth" | "context" | "restart";
@@ -339,6 +411,7 @@ export interface ChatBridge {
     requestId: string;
   }): Promise<{ id: string; title: string }>;
   listBotSessions(topicId: string): Promise<{ bot: ChatBot; sessions: ChatSession[] }>;
+  openResident(input: { topicId: string; pageId: string }): Promise<ChatSession>;
   searchSessions(input: { topicId: string; query: string }): Promise<string[]>;
   configureBot(input: { topicId: string; title?: string } & Partial<ChatSelection>): Promise<ChatBot>;
   createSession(
@@ -355,6 +428,9 @@ export interface ChatBridge {
       currentRunId?: string;
       runId?: string;
       parentSessionId?: string;
+      autoSend?: boolean;
+      reportToParent?: boolean;
+      tier?: "flagship" | "balanced" | "fast";
     } & Partial<ChatSelection>,
   ): Promise<ChatSession>;
   selectSession(input: ChatScope): Promise<ChatSession>;
@@ -407,7 +483,11 @@ export interface ChatBridge {
   respond(
     input: ChatScope & { requestId: string; optionId?: string; answers?: Record<string, string[]> },
   ): Promise<void>;
-  listProviders(): Promise<{ provider: ChatProvider; available: boolean; version?: string }[]>;
+  listProviders(input?: { refresh?: boolean }): Promise<{ provider: ChatProvider; available: boolean; version?: string }[]>;
+  listModelCatalog(input?: { provider?: ChatProvider; refresh?: boolean }): Promise<ModelCatalogSnapshot>;
+  getModelPolicy(): Promise<ModelPolicy>;
+  saveModelPolicy(policy: ModelPolicy): Promise<ModelPolicy>;
+  switchToFallback(input: ChatScope): Promise<ChatSession>;
   stopAgent(
     input: ChatScope & { turnId: string; agentID: string; taskId: string; runId: string },
   ): Promise<void>;
@@ -420,6 +500,8 @@ export interface ChatBridge {
     input: ChatScope &
       Partial<ChatSelection> & {
         confirmRoute?: boolean;
+        handoff?: boolean;
+        approvePending?: boolean;
         clearWorkMode?: NonNullable<ChatSelection["workMode"]>;
       },
   ): Promise<ChatSession>;

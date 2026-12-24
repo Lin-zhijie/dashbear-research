@@ -251,6 +251,7 @@ class RpcAdapter {
       cursor = page.nextCursor;
     } while (cursor && models.length < 2000);
     this.catalog.models = models;
+    if (this.session.modelsOnly) return this.catalog;
     this.catalog.workModes = await this.codexModes();
     const skills = await this.rpc.call("skills/list", { cwds: [this.session.cwd] }, 4000).catch(() => null);
     this.catalog.commands = (skills?.data || [])
@@ -343,8 +344,14 @@ class RpcAdapter {
     const s = this.session;
     let recovery, binding;
     if (this.codex) {
-      const options = {
-        developerInstructions: instructions(s) || undefined,
+      const sysVer = s.guidance?.systemVersion || "";
+      const sysText = instructions(s) || undefined;
+      // 系统规则升级后的普通恢复：保留底层原前缀不炸 KV 缓存，由本轮 contextBlocks 做一次热注入；
+      // 仅新建线程或压缩后（pendingPrefixRefresh）才写入最新 developerInstructions 替换底层。
+      const keepOldPrefix = Boolean(
+        s.nativeId && !s.pendingPrefixRefresh && sysVer && s.nativePrefixVersion !== sysVer,
+      );
+      const baseOptions = {
         ...(this.threadConfig ? { config: this.threadConfig } : {}),
         cwd: s.cwd,
         runtimeWorkspaceRoots: this.runtimeWorkspaceRoots,
@@ -352,14 +359,31 @@ class RpcAdapter {
         ...threadPolicy(s.permission),
       };
       const threadId = s.nativeId;
+      let wrotePrefix = false;
       const { out, ...context } = await connectHome({
         home, rpc: this.rpc, route: this.route, id: threadId, cwd: s.cwd,
-        resume: () => this.rpc.call("thread/resume", { ...options, threadId }),
+        resume: () => {
+          const resumeOptions = keepOldPrefix
+            ? baseOptions
+            : { ...baseOptions, developerInstructions: sysText };
+          wrotePrefix = !keepOldPrefix;
+          return this.rpc.call("thread/resume", { ...resumeOptions, threadId });
+        },
         start: async () => {
+          wrotePrefix = true;
           const dynamicTools = this.nativeTools ? await this.roleTools.native() : undefined;
-          return this.rpc.call("thread/start", { ...options, ...(dynamicTools && { dynamicTools }) });
+          return this.rpc.call("thread/start", {
+            ...baseOptions,
+            developerInstructions: sysText,
+            ...(dynamicTools && { dynamicTools }),
+          });
         },
       });
+      if (wrotePrefix && sysVer) {
+        this.prefixWrittenVersion = sysVer;
+        this.lastSystemVersion = sysVer;
+        this.emit({ type: "prefixSync", version: sysVer });
+      }
       ({ recovery, binding } = context);
       this.turnPermissions = turnPolicy(s.permission, out);
       this.id = out.thread.id;
@@ -466,6 +490,44 @@ class RpcAdapter {
   }
   async prepare(home) {
     if (!this.id) await this.start(home);
+  }
+  async setLiveOption(next) {
+    if (!this.id || this.closed) return false;
+    if (this.codex) {
+      // Codex 每轮 turn/start 动态携带 s.model 与 s.effort，无需重连进程。
+      return true;
+    }
+    try {
+      if (next.model !== undefined) {
+        if (this.config?.model) {
+          const updated = await this.rpc.call(
+            "session/set_config_option",
+            { sessionId: this.id, configId: this.config.model.id, value: next.model || "" },
+            6000,
+          );
+          this.configure(updated);
+        } else if (next.model) {
+          await this.rpc.call("session/set_model", { sessionId: this.id, modelId: next.model }, 6000);
+        } else {
+          return false;
+        }
+      }
+      if (next.effort !== undefined) {
+        if (this.config?.effort) {
+          const updated = await this.rpc.call(
+            "session/set_config_option",
+            { sessionId: this.id, configId: this.config.effort.id, value: next.effort || "" },
+            6000,
+          );
+          this.configure(updated);
+        } else {
+          return false;
+        }
+      }
+      return true;
+    } catch {
+      return false;
+    }
   }
   async send(text, files) {
     this.children.clear();
@@ -651,7 +713,7 @@ class RpcAdapter {
         case "compaction_update":
           this.roleSent = false;
           resetDeltaState(this);
-          return this.emit({ type: "notice", text: "上下文压缩 " + (u.status || "") });
+          return this.emit({ type: "compacted", text: "上下文压缩 " + (u.status || "") });
       }
       return;
     }
@@ -722,7 +784,7 @@ class RpcAdapter {
           this.emit({ type: "media", mime: "image/png", data: i.result });
         if (i.type === "contextCompaction") {
           resetDeltaState(this);
-          return this.emit({ type: "notice", text: "上下文压缩" });
+          return this.emit({ type: "compacted", text: "上下文压缩" });
         }
         if (!["userMessage", "agentMessage", "reasoning", "plan"].includes(i.type)) {
           const files = i.type === "fileChange" ? fileChanges(this.session, i.changes) : undefined;

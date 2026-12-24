@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
-import { writeFile } from "node:fs/promises";
+import { mkdir, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { agentNames } from "../src/protocol/core-commands.js";
 import { startTestKernel, structuredContent, TOKEN_A, TOKEN_UI, type TestKernel } from "./helpers.js";
@@ -51,13 +51,47 @@ it.each(["home", "resident", "executor"])("%s 原生回调使用同一内部服�
     name: "research_create_topic",
     arguments: { workspaceRoot: kernel.workspaceA, title: "测试", goal: "内部调用", preferences: {}, idempotencyKey: randomUUID() },
   }));
+  let residentGuidance: Record<string, unknown> = {};
+  let residentCwd = kernel.workspaceA;
+  if (role === "resident") {
+    const pluginDir = join(kernel.tempRoot, "probe-plugin");
+    await mkdir(pluginDir, { recursive: true });
+    const manifest = {
+      schemaVersion: 1, id: "probe", version: "1.0.0", entry: "./entry.mjs", workspaceDir: "assets",
+      displayName: "测试台", standaloneName: "Probe", uiIcon: "x", description: "模拟专业工具",
+      layer1: { title: "测试台", coverage: "测试", assetLocation: "assets/",
+        bootstrapTool: 'probe_get_guidance(category="bootstrap")', tools: ["probe_get_guidance"] },
+      expert: { name: "测试专家", description: "核查材料", instructions: "probe.md" },
+    };
+    await writeFile(join(pluginDir, "dashbear-plugin.json"), JSON.stringify(manifest));
+    await writeFile(join(pluginDir, "probe.md"), "测试专家手册");
+    await writeFile(join(pluginDir, "entry.mjs"), [
+      `export function createDashBearPlugin(){ return { manifest: ${JSON.stringify(manifest)},`,
+      'registerMcpTools(){}, async getExpertGuidanceSnapshot(){ return { entries: [] }; },',
+      'registerExpertTools(server){ server.registerTool("probe_get_guidance",{description:"测试入口"},',
+      'async () => ({content:[{type:"text",text:"ok"}]})); } }; }',
+    ].join("\n"));
+    const realPluginDir = await realpath(pluginDir);
+    residentCwd = await realpath(kernel.workspaceA);
+    await writeFile(join(kernel.tempRoot, "kernel.json"), JSON.stringify({
+      port: kernel.running.port,
+      callers: [{ token: TOKEN_UI, kind: "user-ui" }, { token: TOKEN_A, kind: "external-agent" }],
+      plugins: { paths: [realPluginDir] },
+    }));
+    residentGuidance = {
+      id: "probe", pluginRoot: realPluginDir, pluginVersion: "1.0.0", entry: "./entry.mjs",
+      topicRoot: residentCwd, residentRoot: join(residentCwd, "assets"),
+    };
+  }
   const fetchSpy = vi.spyOn(globalThis, "fetch");
   const onProposeExpert = vi.fn();
   const session = {
-    role: role === "home" ? "home" : "subchat", roleId: role === "home" ? "core" : "general",
-    topicId: topic.id, sessionId: "session", turnId: "turn", status: "running",
-    ...(role === "resident" ? { residentPage: "tasks" } : {}),
-    guidance: { id: role === "home" ? "core" : "general" }, onProposeExpert,
+    role: role === "home" ? "home" : "subchat",
+    roleId: role === "home" ? "core" : role === "resident" ? "probe" : "general",
+    topicId: topic.id, sessionId: "session", turnId: "turn", status: "running", cwd: residentCwd,
+    ...(role === "resident" ? { residentPage: "plugin:probe" } : {}),
+    guidance: role === "resident" ? residentGuidance : { id: role === "home" ? "core" : "general" },
+    onProposeExpert,
   };
   const binding = await roleTools(session, { deferTransport: true });
   const invoke = async (tool: string, args: object = {}) => {
@@ -69,7 +103,11 @@ it.each(["home", "resident", "executor"])("%s 原生回调使用同一内部服�
     const definitions = await binding.native();
     expect(binding.servers).toBeUndefined();
     expect(definitions.map((t: {name: string}) => t.name).sort()).toEqual(
-      [...agentNames, ...(role === "executor" ? [] : ["dashbear_propose_expert"])].sort());
+      [
+        ...agentNames,
+        ...(role === "executor" ? [] : ["dashbear_propose_expert"]),
+        ...(role === "resident" ? ["probe_get_guidance"] : []),
+      ].sort());
     expect(JSON.stringify(definitions)).not.toContain(TOKEN_A);
     const guide = await invoke("research_get_guidance", { category: "bootstrap" });
     expect(guide.access.channel).toBe("internal");

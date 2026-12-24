@@ -18,6 +18,10 @@
   background: var(--db-bg-sidebar);
   border-right: 1px solid var(--db-border);
 }
+.db-files.is-tree-right > .db-files-list {
+  border-right: 0;
+  border-left: 1px solid var(--db-border);
+}
 
 .db-files :is(.db-editor-label, .db-editor-close, .db-open-heading, .db-explorer-heading button) {
   font: inherit;
@@ -73,6 +77,43 @@
 }
 
 .db-files-workspace, .db-files-pane, .db-file-code { flex-direction: column; }
+.db-editor-tabs-bar {
+  display: flex;
+  align-items: center;
+  min-height: 37px;
+  flex: none;
+  background: var(--db-bg-sidebar);
+  border-bottom: 1px solid var(--db-border-subtle);
+}
+.db-editor-tabs-bar > .db-editor-tabs {
+  flex: 1;
+  min-width: 0;
+  border-bottom: 0;
+}
+.db-tree-fab {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin: 0 7px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--db-ink-muted);
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.db-tree-fab:hover {
+  background: var(--db-bg-hover);
+  color: var(--db-ink);
+}
+.db-tree-fab.is-active {
+  background: color-mix(in srgb, #3585dd 14%, transparent);
+  color: #3585dd;
+  border-color: color-mix(in srgb, #3585dd 28%, transparent);
+}
 .db-editor-tabs {
   display: flex;
   min-height: 37px;

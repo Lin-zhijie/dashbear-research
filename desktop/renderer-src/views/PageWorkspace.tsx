@@ -56,18 +56,9 @@ export function PageWorkspace({topic,pageId,visible,enabled=true,label,title,ori
   const [selection,select] = useState<string>();
   const [toolHost,setToolHost] = useState<ToolHost | null>(null);
   const [toolLabel,setToolLabel] = useState("");
-  const confirmed = useRef<{seq?:number; key:string; origin:string} | null>(null);
   const key = object?.key ?? "@page";
-  const matches = visible && enabled && !!origin && !!object && originKey === key;
-  useLayoutEffect(()=>{
-    const last = confirmed.current;
-    if (last && last.origin === origin && last.seq === visitSeq && last.key !== key) {
-      confirmed.current = null;
-      onDismissOrigin?.();
-    } else if (matches && origin) {
-      confirmed.current = {seq:visitSeq, key, origin};
-    } else confirmed.current = null;
-  },[key,origin,visitSeq,matches,onDismissOrigin]);
+  // 从会话携带进入插件页时保持原会话稳定陪伴，不因用户在同一插件页内切换论文或图示而自动消失。
+  const matches = visible && enabled && !!origin;
   const [result,refresh] = useState(0);
   const events = useMemo(()=>({report,result,link,onLocated,toolHost,setToolLabel}),[result,link,onLocated,toolHost]);
   const surface = useRef<HTMLDivElement>(null);

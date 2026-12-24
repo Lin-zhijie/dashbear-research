@@ -115,3 +115,167 @@
   margin-top: 6px;
 }
 .ct-work .ct-info pre { background: transparent; padding: 0; }
+
+/* 已处理/已失效的审批请求：对齐 Orca NativeChatApprovalRecord，坍缩为安静的单行可展开记录。 */
+:is(.bc-feed, .pc-log) .bc-request-record {
+  align-self: stretch;
+  min-width: 0;
+  margin: 2px 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.bc-request-record > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 6px 3px 2px;
+  border-radius: 7px;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.bc-request-record > summary::-webkit-details-marker,
+.bc-request-record > summary::marker {
+  display: none;
+  content: "";
+}
+.bc-request-record > summary:hover {
+  background: var(--pill-hover);
+  color: var(--fg);
+}
+.bc-request-record > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.bc-request-record .bc-req-icon {
+  flex: none;
+  opacity: 0.78;
+}
+.bc-request-record[data-state="answered"] .bc-req-icon {
+  color: var(--green, var(--accent));
+}
+.bc-request-record .bc-req-status {
+  flex: none;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.bc-request-record .bc-req-agent {
+  flex: none;
+  font-size: 11.5px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--card-2);
+  border: 1px solid var(--line-2);
+}
+.bc-request-record .bc-req-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 0 1 auto;
+  max-width: 100%;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--fg) 4%, transparent);
+  color: var(--fg-2);
+  font-size: 12px;
+}
+.bc-request-record .bc-req-chip.is-mono {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+.bc-request-record .bc-req-chip > svg {
+  flex: none;
+  opacity: 0.72;
+}
+.bc-request-record .bc-req-chip > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bc-request-record > summary > .ct-chevron {
+  flex: none;
+  margin-left: auto;
+  opacity: 0.55;
+  transition: transform 0.14s ease, opacity 0.14s ease;
+}
+.bc-request-record > summary:hover > .ct-chevron {
+  opacity: 1;
+}
+.bc-request-record[open] > summary > .ct-chevron {
+  transform: rotate(90deg);
+  opacity: 0.9;
+}
+.bc-request-record .bc-req-detail {
+  margin: 4px 0 6px 20px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--card-2);
+  border: 1px solid var(--line-2);
+}
+.bc-request-record .bc-req-meta {
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.bc-request-record .bc-request-code {
+  margin: 0;
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 12px/1.55 var(--font-mono);
+  color: var(--fg-2);
+}
+
+/* 待处理（pending）审批卡内的长命令默认 3 行截断并支持限高展开，确保操作按钮始终可见。 */
+.bc-request-cmd-wrap {
+  margin: 8px 0 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+}
+.bc-request-cmd {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--card-2);
+  border: 1px solid var(--line-2);
+  font: 12px/1.55 var(--font-mono);
+  color: var(--fg-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.bc-request-cmd.is-clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  max-height: calc(1.55em * 3 + 16px);
+}
+.bc-request-cmd.is-open {
+  max-height: 240px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.bc-request-toggle {
+  border: 0;
+  padding: 2px 4px;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+  border-radius: 5px;
+}
+.bc-request-toggle:hover {
+  color: var(--fg);
+  background: var(--pill-hover);
+}

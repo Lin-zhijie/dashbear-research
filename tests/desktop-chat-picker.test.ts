@@ -234,3 +234,29 @@ it("大目录将选中项带到首屏，同一路径的重复记录只显示一�
   expect(rows[0]?.current).toBe(true);
   expect(options.models[0].id).toBe("model-0");
 });
+
+it("modelsOnly 跨会话复用同线路模型缓存且 setOption 不重复探测，手动刷新才重读", async () => {
+  const child = await call("createSession", { title: "子会话" });
+  discover.mockClear();
+  const first = await call("getOptions", { provider: "codex", modelsOnly: true });
+  expect(first.models.some((m: any) => m.id === "codex")).toBe(true);
+  expect(discover).toHaveBeenCalledTimes(1);
+
+  const second = await host.call(
+    "getOptions",
+    { topicId: scope.topicId, sessionId: child.sessionId, provider: "codex", modelsOnly: true },
+    dir,
+  );
+  expect(second.models.some((m: any) => m.id === "codex")).toBe(true);
+  expect(discover).toHaveBeenCalledTimes(1);
+
+  await host.call(
+    "setOption",
+    { topicId: scope.topicId, sessionId: child.sessionId, provider: "codex", model: "codex", effort: "high" },
+    dir,
+  );
+  expect(discover).toHaveBeenCalledTimes(1);
+
+  await call("getOptions", { provider: "codex", modelsOnly: true, refresh: true });
+  expect(discover).toHaveBeenCalledTimes(2);
+});

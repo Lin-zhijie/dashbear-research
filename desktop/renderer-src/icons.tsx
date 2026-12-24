@@ -265,6 +265,43 @@ export const GridIcon: React.FC<IconProps> = ({ size = 15, className }) => (
   </svg>
 );
 
+export const HistoryIcon: React.FC<IconProps> = ({ size = 15, className }) => (
+  <svg {...base(size, className)}>
+    <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+    <path d="M3 3v5h5" />
+    <path d="M12 7v5l3 2" />
+  </svg>
+);
+
+export const UsersIcon: React.FC<IconProps> = ({ size = 15, className }) => (
+  <svg {...base(size, className)}>
+    <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+    <circle cx="9" cy="7" r="3.5" />
+    <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+    <path d="M16 3.13a3.5 3.5 0 0 1 0 6.75" />
+  </svg>
+);
+
+export const PlusIcon: React.FC<IconProps> = ({ size = 15, className }) => (
+  <svg {...base(size, className)}>
+    <path d="M12 5v14M5 12h14" />
+  </svg>
+);
+
+export const ArrowUpIcon: React.FC<IconProps> = ({ size = 15, className }) => (
+  <svg {...base(size, className)}>
+    <path d="M12 19V5" />
+    <path d="m6 11 6-6 6 6" />
+  </svg>
+);
+
+export const SparklesIcon: React.FC<IconProps> = ({ size = 14, className }) => (
+  <svg {...base(size, className)}>
+    <path d="m12 3-1.6 4.8L5.6 9.4l4.8 1.6L12 15.8l1.6-4.8 4.8-1.6-4.8-1.6Z" />
+    <path d="M19 15v4M17 17h4" />
+  </svg>
+);
+
 export const BrandMark: React.FC<{ size?: number }> = ({ size = 27 }) => (
   <img src={bearUrl} width={size} height={size} alt="" style={{ borderRadius: "50%", background: "#fff" }} />
 );

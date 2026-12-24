@@ -127,7 +127,9 @@ export function CreateChild({
         roleId,
         ...runs,
         ...confirmedFiles(input, runs.runIds, checked),
-        ...(delegation ? { assignment: assignment.trim(), parentSessionId: bot.homeChatId } : {}),
+        ...(delegation
+          ? { assignment: assignment.trim(), parentSessionId: bot.homeChatId, autoSend: true, reportToParent: true }
+          : {}),
       });
       created(result);
     } catch (e) {
@@ -156,7 +158,7 @@ export function CreateChild({
           <label>
             给助手的任务
             <textarea rows={4} maxLength={64000} value={assignment} onChange={(e) => edit(e.target.value)} />
-            <small>以上内容先放入新会话草稿，由你核对后发送。</small>
+            <small>确认后立即在后台启动子会话，完成后自动回报主聊天。</small>
           </label>
         )}
         <button className="db-btn" aria-expanded={picker} onClick={() => show(!picker)}>

@@ -2,6 +2,45 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import type { PluginDescriptor, TopicModuleId, TopicRecord } from "./types.js";
 import type { MaterialLocation, NavLocation } from "./navigation-history.js";
 import { parseLink, type LinkRequest } from "./links.js";
+import { dispatchSessionPane, type ArtifactPreview } from "./views/sessions/session-pane-bus.js";
+
+function fallbackPreviewFromPath(path: string, title: string, page?: number, anchor?: string): ArtifactPreview | null {
+  const lower = path.toLowerCase();
+  if (lower.endsWith(".pdf")) return { kind: "pdf", title, path, page };
+  if (/\.(?:png|jpe?g|svg|webp|gif)$/i.test(lower)) return { kind: "image", title, path };
+  if (/\.(?:md|markdown)$/i.test(lower)) return { kind: "markdown", title, path, anchor };
+  return null;
+}
+
+async function resolvePluginArtifactPreview(
+  topicId: string,
+  pluginId: string,
+  kind: string,
+  key: string | undefined,
+  path: string | undefined,
+  page: number | undefined,
+  anchor: string | undefined,
+): Promise<ArtifactPreview | null> {
+  try {
+    const res = await window.dashbear.pluginInvoke({
+      pluginId,
+      topicId,
+      action: "object.preview",
+      payload: { kind, key, path, page, anchor },
+    });
+    const data = res?.preview ?? res;
+    if (data && (data.kind === "pdf" || data.kind === "image" || data.kind === "markdown")) {
+      return data as ArtifactPreview;
+    }
+  } catch {
+    // 插件未声明 object.preview 或调用失败时，回退至原生路径轻预览。
+  }
+  if (path) {
+    const name = path.slice(path.lastIndexOf("/") + 1);
+    return fallbackPreviewFromPath(path, key || name, page, anchor);
+  }
+  return null;
+}
 
 type Location = Extract<NavLocation,{kind:"topic"}>;
 type Source = NonNullable<Location["chat"]>;
@@ -106,6 +145,7 @@ export function useResourceNavigation(options:Options) {
       const source = request.sessionId && request.messageId ?
         {sessionId:request.sessionId,messageId:request.messageId} : undefined;
       let loc:Location;
+      const inSessionsSameTopic = module === "sessions" && dest === topicId;
       switch(target.type) {
         case "session": {
           const {sessions} = await window.dashbear.chat.listBotSessions(dest);
@@ -117,6 +157,11 @@ export function useResourceNavigation(options:Options) {
         case "run": {
           const {run} = await window.dashbear.getRun(target.runId);
           if (!run || run.topicId !== dest || run.id !== target.runId) throw Error("找不到该课题下的任务");
+          if (inSessionsSameTopic) {
+            if (sequence.current !== ticket) return;
+            dispatchSessionPane({ topicId: dest, kind: "run", runId: run.id, path: target.path || "README.md", anchor: target.anchor });
+            return;
+          }
           loc=linkedLocation(dest,"tasks",{key:run.id,path:target.path || "README.md",anchor:target.anchor});
           if (run.status==="archived") loc.tasks!.queue="archived";
           break;
@@ -124,6 +169,31 @@ export function useResourceNavigation(options:Options) {
         case "plugin":
           if (target.available) {
             if (!target.key && target.path) await window.dashbear.validateLinkFile(dest,target.path);
+            if (inSessionsSameTopic) {
+              const preview = await resolvePluginArtifactPreview(
+                dest, target.pluginId, target.kind, target.key, target.path, target.page, target.anchor,
+              );
+              if (sequence.current !== ticket) return;
+              if (preview) {
+                const pluginMeta = plugins.find(p => p.manifest.id === target.pluginId);
+                dispatchSessionPane({
+                  topicId: dest,
+                  kind: "artifact",
+                  item: {
+                    id: `${target.pluginId}:${target.kind}:${target.key || target.path || preview.title}`,
+                    pluginId: target.pluginId,
+                    pluginName: pluginMeta?.manifest.displayName || target.pluginId,
+                    objectKind: target.kind,
+                    key: target.key,
+                    path: target.path,
+                    page: target.page,
+                    anchor: target.anchor,
+                    preview,
+                  },
+                });
+                return;
+              }
+            }
             const {path,key,kind,page,anchor} = target;
             loc=linkedLocation(dest,("plugin:"+target.pluginId) as TopicModuleId,{path,key,kind,page,anchor});
             break;
@@ -132,10 +202,19 @@ export function useResourceNavigation(options:Options) {
           await window.dashbear.validateLinkFile(dest,target.path);
           if (sequence.current !== ticket) return;
           toast("插件或链接类型不可用，已打开原文件");
+          if (inSessionsSameTopic) {
+            dispatchSessionPane({ topicId: dest, kind: "file", path: target.path, anchor: target.anchor });
+            return;
+          }
           loc=linkedLocation(dest,"files",{path:target.path,anchor:target.anchor});
           break;
         case "file":
           await window.dashbear.validateLinkFile(dest,target.path);
+          if (inSessionsSameTopic) {
+            if (sequence.current !== ticket) return;
+            dispatchSessionPane({ topicId: dest, kind: "file", path: target.path, anchor: target.anchor });
+            return;
+          }
           loc=linkedLocation(dest,"files",{path:target.path,anchor:target.anchor});
           break;
       }

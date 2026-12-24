@@ -152,6 +152,61 @@ it("插话、任务、待确认请求、派工、错误和最终答复不进折�
   expect(html).toContain('role="alert"');
 });
 
+it("已处理审批默认坍缩为单行可展开记录，待处理长命令默认截断并提供展开按钮", () => {
+  const longCmd =
+    '"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "' +
+    "Get-ChildItem -Recurse | Where-Object { $_.Length -gt 1024 } | Select-Object FullName,Length; ".repeat(4) +
+    '"';
+  const rows = [
+    row("done-ask", "request", {
+      request: {
+        requestId: "req-done",
+        state: "answered",
+        decision: "仅允许一次",
+        title: longCmd,
+        kind: "approval",
+        options: [{ id: "allow", label: "仅允许一次" }],
+      },
+    }),
+    row("live-ask", "request", {
+      request: {
+        requestId: "req-live",
+        state: "pending",
+        title: longCmd,
+        kind: "approval",
+        options: [
+          { id: "deny", label: "取消本轮" },
+          { id: "allow", label: "仅允许一次" },
+        ],
+      },
+    }),
+  ];
+  const html = page(rows);
+  expect(html).toContain('class="bc-request-record" data-state="answered"');
+  expect(html).not.toMatch(/bc-request-record"[^>]* open=/);
+  expect(html).toContain("已选择 · 仅允许一次");
+  expect(html).toContain("powershell · Get-ChildItem");
+  expect(html).toContain('class="bc-request-cmd is-clamped"');
+  expect(html).toContain("展开完整命令");
+});
+
+it("自动直启的派工记录在有最终回复后自动收拢进工作过程折叠区，手工待确认派工卡留在外层", () => {
+  const rows = [
+    row("u", "user"),
+    row("dispatched", "notice", {
+      expertProposal: { roleId: "general", task: "迁移" },
+      dispatchedSessionId: "sess-worker-1",
+    }),
+    row("manual", "notice", {
+      expertProposal: { roleId: "literature", task: "待确认整理" },
+    }),
+    row("final", "assistant", { phase: "final_answer", settled: true }),
+  ];
+  const turns = conversationTurns(rows);
+  expect(turns).toHaveLength(1);
+  expect(turns[0]!.activities.map((a) => a.start)).toEqual([1]);
+});
+
 it("窗口内只统计已知活动，不跨轮、跨成员或越过中途插入的任务合组", () => {
   const rows = Array.from({ length: 240 }, (_, i) => command(String(i)));
   const marks = conversationTurns(rows, true);

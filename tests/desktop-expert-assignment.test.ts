@@ -102,32 +102,25 @@ it("创建与预览不发送指令，派工草稿按来源去重，两个会话�
   expect((await host.call("getSnapshot", a)).session.roleIcon).toMatch(/^data:image\/png/);
 });
 
-it("两个窗口用同一版本保存时拒绝后到的覆盖", async () => {
+it("系统注入只读托管，拒绝用户通过 saveRole 覆盖系统角色手册", async () => {
   const current = (await host.call("listRoles")).at(-1);
-  const save = (instructions: string) =>
-    host.call("saveRole", { roleId: current.id, expectedVersion: current.version, instructions });
-  const results = await Promise.allSettled([save("甲"), save("乙")]);
-  expect(results.map((r) => r.status)).toEqual(["fulfilled", "rejected"]);
-  expect((await host.call("listRoles")).at(-1).instructions).toBe("甲");
+  await expect(
+    host.call("saveRole", { roleId: current.id, expectedVersion: current.version, instructions: "甲" }),
+  ).rejects.toThrow("不支持用户修改");
+  expect((await host.call("listRoles")).at(-1).instructions).toBe(current.instructions);
 });
 
-it("角色编辑和还原不改变已建立连接的版本，拒绝重复覆盖和无效插件资源", async () => {
+it("插件资源更新不强杀已建立连接，拒绝越界插件资源路径", async () => {
   const current = (await host.call("listRoles")).at(-1);
   const s = await sub();
   await send(s);
-  const edit = { roleId: "probe", expectedVersion: current.version, instructions: "新版本" };
-  const updated = await host.call("saveRole", edit);
-  expect(updated.version).not.toBe(current.version);
-  await expect(host.call("saveRole", edit)).rejects.toThrow("更新");
-  await host.live.get(s.sessionId).close();
+  const beforeVer = connections[0].guidance.systemVersion;
+  await fs.writeFile(path.join(sources[0].pluginDir, "role.md"), "插件升级后的新版手册");
+  await host.syncRoles({ sources, revision: 1, force: true });
   await send(s);
-  expect(connections[0].guidance.roleVersion).toBe(current.version);
-  expect(connections[1].guidance.roleVersion).toBe(updated.version);
-  expect(instructions(connections[1])).toContain("新版本");
-  expect(
-    (await host.call("saveRole", { ...edit, instructions: null, expectedVersion: updated.version }))
-      .instructions,
-  ).toBe(current.instructions);
+  expect(connections).toHaveLength(1);
+  expect(connections[0].guidance.systemVersion).not.toBe(beforeVer);
+  expect(instructions(connections[0])).toContain("插件升级后的新版手册");
   sources[0].manifest.expert.instructions = "../../project/AGENTS.md";
   await host.syncRoles({ sources, revision: 2 });
   await expect(sub()).rejects.toThrow(/无效/);

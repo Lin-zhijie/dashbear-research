@@ -999,10 +999,13 @@ function Chat({
     </>
   );
 }
+import type { ArtifactTabItem } from "./sessions/session-pane-bus.js";
 type SessionProps = {
   chatJump?: { sessionId: string };
   syncPending: (rows: import("../chat-types.js").ChatSession[]) => void;
-  openRun:(id:string)=>void;
+  openRun:(id:string, docPath?:string)=>void;
+  openFile?:(path:string)=>void;
+  openPlugin?:(item:ArtifactTabItem, sessionId?:string)=>void;
   configure: (agent: string) => void;
   topic: TopicRecord;
   active: boolean;
@@ -1018,7 +1021,7 @@ type SessionProps = {
 export default function Sessions({
   topic,
   active: moduleActive,
-  stage, sidebarCollapsed, source, jump, openRun, chatJump, syncPending,
+  stage, sidebarCollapsed, source, jump, openRun, openFile, openPlugin, chatJump, syncPending,
   refreshToken,
   activate: openModule,
   notify,
@@ -1422,7 +1425,8 @@ export default function Sessions({
         <BotWorkbench
           openHomeRequest={openHomeRequest}
           topic={topic} stage={stage} sidebarCollapsed={sidebarCollapsed} active={moduleActive} legacy={legacy}
-          openRun={openRun} target={chatJump} syncPending={syncPending} notify={notify}
+          openRun={openRun} openFile={openFile} openPlugin={openPlugin} refreshToken={refreshToken}
+          target={chatJump} syncPending={syncPending} notify={notify}
           activate={() => { setLegacy(false); if (!moduleActive) openModule(); }}
           terminal={() => setLegacy(true)}
         />

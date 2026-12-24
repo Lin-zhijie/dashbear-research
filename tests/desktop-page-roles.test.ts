@@ -46,46 +46,51 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-it("预览任务页接待、通用执行和文件页各自的分工与客户端，未创建会话或工作目录", async () => {
+it("预览插件页接待、通用执行和课题 Bot 各自的分工与客户端，文件页与任务页不设常驻 AI，未创建会话或工作目录", async () => {
+  await sync(1);
   const before = await readdir(dir, { recursive: true });
-  const core = await role("core"), general = await role("general");
+  const core = await role("core"), general = await role("general"), probe = await role("probe");
   expect(core.residentPage).toBeUndefined();
-  expect(core.pageInstructions).toMatch(/文件页[\s\S]*同路径/);
-  expect(general.residentPage).toBe("tasks");
-  const tasks = await preview("general", { residentPage: "tasks", provider: "claude" });
-  expect(tasks.clientNote).toContain("systemPrompt");
-  const additions = Object.fromEntries(tasks.additions.map((item:any)=>[item.id,item.text]));
+  expect(core.pageInstructions).toBeUndefined();
+  expect(general.residentPage).toBeUndefined();
+  expect(general.pageInstructions).toBeUndefined();
+  expect(probe.residentPage).toBe(pageId);
+  const resident = await preview("probe", { residentPage: pageId, provider: "claude" });
+  expect(resident.clientNote).toContain("systemPrompt");
+  const additions = Object.fromEntries(resident.additions.map((item:any)=>[item.id,item.text]));
   expect(additions.experts).toContain("可委派角色目录");
   expect(additions.manifest).toContain("工作区清单");
   expect(additions.page).toContain("〈选区〉");
   expect(additions.consult).toContain("不要转询或派工");
   expect(additions.dispatch).toContain("独立执行任务");
   expect(additions.collaboration).toContain("dashbear_propose_expert");
-  expect(tasks.text).not.toContain("〈选区〉");
-  expect(tasks.text).toContain("任务页常驻 Bot");
-  expect(tasks.text).not.toContain("独立子会话");
-  expect(tasks.sections.slice(0,4).map((v:any)=>v.id)).toEqual(["common","delegation","manual","page"]);
-  expect(tasks.tools).toBeUndefined();
-  expect(tasks.text).not.toMatch(/--help|schema |research_prepare_run_workspace/);
+  expect(resident.text).not.toContain("〈选区〉");
+  expect(resident.text).toContain("材料台常驻 Bot");
+  expect(resident.text).not.toContain("独立子会话");
+  expect(resident.sections.slice(0,4).map((v:any)=>v.id)).toEqual(["common","delegation","manual","page"]);
+  expect(resident.tools).toBeUndefined();
+  expect(resident.text).not.toMatch(/--help|schema |research_prepare_run_workspace/);
   const worker = await preview("general", { provider: "other" });
   expect(worker.clientNote).toContain("ACP");
   expect(worker.additions.some((item:any)=>item.id==="collaboration")).toBe(false);
   expect(worker.additions.some((item:any)=>item.id==="acp")).toBe(true);
-  expect(worker.text).not.toContain(general.pageInstructions);
   expect(worker.text).toContain("独立执行者");
-  expect(worker.text).not.toMatch(/任务页常驻 Bot|dashbear_propose_expert/);
-  const files = await preview("core");
-  expect(files.clientNote).toContain("developerInstructions");
-  expect(files.text).toContain(core.pageInstructions);
-  expect(files.text).not.toContain(files.clientNote);
+  expect(worker.text).not.toMatch(/材料台常驻 Bot|dashbear_propose_expert/);
+  const main = await preview("core");
+  expect(main.clientNote).toContain("developerInstructions");
+  expect(main.sections.map((v:any)=>v.id)).toEqual(["common","delegation","manual"]);
+  expect(main.text).toContain("文件页与任务页为纯净资产/流程页面，不设常驻 AI");
+  expect(main.text).toContain("dashbear://plugin/");
+  expect(main.text).not.toContain(main.clientNote);
   await expect(preview("core", { residentPage: "files" })).rejects.toThrow("不匹配");
+  await expect(preview("general", { residentPage: "tasks" })).rejects.toThrow("不匹配");
   await expect(preview("general", { residentPage: pageId })).rejects.toThrow("不匹配");
   expect(connections).toHaveLength(0);
   expect(await readdir(dir, { recursive: true })).toEqual(before);
   expect(host.j.db.prepare("SELECT COUNT(*) AS n FROM sessions").get().n).toBe(0);
 });
 
-it("旧插件与不可用的可选资源保留通用职责，插件升级和还原均不覆盖另一份本机文档", async () => {
+it("旧插件与不可用的可选资源保留通用职责，系统注入只读禁止用户修改，插件升级即时生效", async () => {
   await sync(1);
   const legacy = await role("probe");
   expect(legacy).toMatchObject({ available: true, residentPage: pageId, instructions: "默认手册" });
@@ -94,22 +99,16 @@ it("旧插件与不可用的可选资源保留通用职责，插件升级和还�
   await writeFile(file, Buffer.from([0xff, 0xff]));
   await sync(2);
   expect((await role("probe")).pageInstructions).toBe(legacy.pageInstructions);
-  const manual = await edit(legacy, { instructions: "本机手册" });
-  const saved = await edit(manual, { pageInstructions: "本机页面职责" });
-  expect(saved).toMatchObject({ instructions: "本机手册", pageInstructions: "本机页面职责" });
-  await expect(edit(manual, { pageInstructions: "过期" })).rejects.toThrow("已更新");
-  await expect(edit(saved, { pageInstructions: "文".repeat(16001) })).rejects.toThrow();
+  await expect(edit(legacy, { instructions: "本机手册" })).rejects.toThrow("不支持用户修改");
+  await expect(edit(legacy, { pageInstructions: "本机页面职责" })).rejects.toThrow("不支持用户修改");
   await writeFile(file, "随附新版职责");
   await sync(3);
   const updated = await role("probe");
-  expect(updated.version).not.toBe(saved.version);
-  expect(updated).toMatchObject({ defaultPageInstructions: "随附新版职责", pageInstructions: "本机页面职责" });
-  const reset = await edit(updated, { pageInstructions: null });
-  expect(reset).toMatchObject({ instructions: "本机手册", pageInstructions: "随附新版职责" });
-  expect(await edit(reset, { instructions: null })).toMatchObject({ instructions: "默认手册", pageInstructions: "随附新版职责" });
+  expect(updated.version).not.toBe(legacy.version);
+  expect(updated).toMatchObject({ defaultPageInstructions: "随附新版职责", pageInstructions: "随附新版职责" });
 });
 
-it("同一角色的常驻与执行身份按真实会话分开注入，修改常驻知识不会影响执行者", async () => {
+it("同一角色的常驻与执行身份按真实会话分开注入，插件更新页面职责不断线且不影响执行者", async () => {
   await writeFile(join(pluginDir, "page.md"), "本专业页面知识");
   await sync(1);
   const pre = await preview("probe", { residentPage: pageId });
@@ -139,11 +138,15 @@ it("同一角色的常驻与执行身份按真实会话分开注入，修改常�
     expect(actual.tools).toBeUndefined();
     expect(actual.text.includes("dashbear_propose_expert")).toBe(mayPropose);
   }
-  await edit(await role("probe"), { pageInstructions: "新操作说明" });
+  const beforeResidentVersion = connections[1].guidance.systemVersion;
+  await writeFile(join(pluginDir, "page.md"), "新操作说明");
+  await sync(2);
   await send(worker.sessionId);
   expect(instructions(connections[0])).not.toContain("新操作说明");
   expect(connections).toHaveLength(2);
   await send(resident.sessionId);
-  expect(instructions(connections[2])).toContain("新操作说明");
-  expect(connections[2].guidance.version).not.toBe(connections[1].guidance.version);
+  // 常驻会话不断线复用活连接，并已更新内存中的最新系统版本供热注入使用
+  expect(connections).toHaveLength(2);
+  expect(instructions(connections[1])).toContain("新操作说明");
+  expect(connections[1].guidance.systemVersion).not.toBe(beforeResidentVersion);
 });

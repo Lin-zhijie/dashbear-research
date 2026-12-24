@@ -1,11 +1,17 @@
 // 桌面 IPC 的唯一业务入口。课题由主进程解析，调用方不能传入 cwd 或可执行文件。
 const crypto = require("node:crypto"),
   path = require("node:path"),
+  fsSync = require("node:fs"),
   fs = require("node:fs/promises");
+const MODEL_FRESH_MS = 10 * 60_000;
+const MODEL_STALE_MS = 24 * 60 * 60_000;
+const PROVIDERS_TTL_MS = 5 * 60_000;
 const { Journal, emptyDraft } = require("./journal.cjs");
 const { Live, clean } = require("./live.cjs");
 const { homeBinding } = require("./codex-recovery.cjs");
 const { memory } = require("./home-memory.cjs");
+const { buildHandoffContext, hasConversationHistory, routeLabel } = require("./handoff-context.cjs");
+const modelPolicy = require("./model-policy.cjs");
 const { providers, listProviders, profiles, timeout } = require("./transport.cjs");
 const { RpcAdapter } = require("./rpc-adapter.cjs");
 const { permissionsFor } = require("./codex-permissions.cjs");
@@ -86,14 +92,102 @@ class Host {
     this.live = new Map();
     this.fetching = new Map();
     this.catalogs = new Map();
+    this.modelCatalogs = new Map();
+    this.modelCatalogFile = path.join(dir, "chat", "model-catalog-cache.json");
+    this.modelRefreshing = new Set();
+    this.providersCache = null;
+    this.providersFetching = null;
     this.probes = new Set();
     this.locks = new Map();
     this.selectionTickets = new Map();
+    this.escalatedApprovals = new Set();
     this.topicTitles = new Map();
     this.j = new Journal(path.join(dir, "chat"), publish);
     this.pages = new (require("./page-discussions.cjs").Discussions)(this);
     this.roles = new Roles(this.j);
     this.roleRevision = 0;
+    this.policy = modelPolicy.readPolicySync(dir, { defaultAutoStart: this.factory === adapter });
+    if (this.factory === adapter) {
+      this.hydrateModelCatalogCache();
+      this.warmTimer = setTimeout(() => {
+        if (!this.closed) void this.listProvidersCached(false).catch(() => {});
+      }, 350);
+      this.warmTimer.unref?.();
+    }
+  }
+  hydrateModelCatalogCache() {
+    try {
+      const raw = JSON.parse(fsSync.readFileSync(this.modelCatalogFile, "utf8"));
+      if (!raw || typeof raw !== "object" || !Array.isArray(raw.entries)) return;
+      const now = Date.now();
+      for (const item of raw.entries.slice(0, 32)) {
+        if (
+          typeof item?.key !== "string" ||
+          typeof item?.updatedAt !== "number" ||
+          now - item.updatedAt > 7 * MODEL_STALE_MS ||
+          !Array.isArray(item.models) ||
+          !item.models.length
+        )
+          continue;
+        this.modelCatalogs.set(item.key, { models: item.models, updatedAt: item.updatedAt });
+      }
+    } catch {}
+  }
+  recordModelCatalog(modelKey, models) {
+    if (!Array.isArray(models) || !models.length) return;
+    this.modelCatalogs.delete(modelKey);
+    if (this.modelCatalogs.size >= 32) this.modelCatalogs.delete(this.modelCatalogs.keys().next().value);
+    this.modelCatalogs.set(modelKey, { models, updatedAt: Date.now() });
+    if (this.factory !== adapter || this.closed) return;
+    const entries = [...this.modelCatalogs.entries()].map(([key, value]) => ({
+      key,
+      updatedAt: value.updatedAt,
+      models: value.models,
+    }));
+    const tmp = this.modelCatalogFile + ".tmp";
+    void fs
+      .mkdir(path.dirname(this.modelCatalogFile), { recursive: true })
+      .then(() => fs.writeFile(tmp, JSON.stringify({ version: 1, entries }), "utf8"))
+      .then(() => fs.rename(tmp, this.modelCatalogFile))
+      .catch(() => {});
+  }
+  async listProvidersCached(refresh = false) {
+    if (!refresh && this.providersCache && this.providersCache.expires > Date.now()) {
+      return this.providersCache.items;
+    }
+    if (!refresh && this.providersFetching) return this.providersFetching;
+    const task = listProviders(this.dir)
+      .then((items) => {
+        this.providersCache = { items, expires: Date.now() + PROVIDERS_TTL_MS };
+        return items;
+      })
+      .finally(() => {
+        if (this.providersFetching === task) this.providersFetching = null;
+      });
+    this.providersFetching = task;
+    return task;
+  }
+  refreshModelsInBackground(s, selected, modelKey) {
+    if (this.closed || this.modelRefreshing.has(modelKey)) return;
+    this.modelRefreshing.add(modelKey);
+    const probe = this.factory(
+      { topicId: s.topicId, cwd: s.cwd, ...selected, workMode: undefined, discovery: true, modelsOnly: true },
+      this.dir,
+      () => {},
+      () => Promise.reject(Error("探测不响应审批")),
+    );
+    this.probes.add(probe);
+    void (async () => {
+      try {
+        const c = await timeout(probe.discover(), 30000);
+        if (!this.closed && c?.models?.length) this.recordModelCatalog(modelKey, c.models);
+      } catch {
+      } finally {
+        this.probes.delete(probe);
+        try { await probe.close(); } catch {}
+        this.modelRefreshing.delete(modelKey);
+      }
+    })();
   }
   syncRoles(registry) {
     return identity.sync(this,registry);
@@ -109,7 +203,8 @@ class Host {
     const selected = selection(s, { provider: target }),
       { provider } = selected,
       live = provider === s.provider ? this.live.get(s.sessionId)?.adapter.catalog : undefined,
-      key = JSON.stringify([s.topicId, s.cwd, selected]);
+      key = JSON.stringify([s.topicId, s.cwd, selected]),
+      modelKey = JSON.stringify([provider, selected.profileId || ""]);
     const result = {
       ...selected,
       supportsCompact: ["codex", "claude"].includes(provider),
@@ -122,36 +217,72 @@ class Host {
       this.catalogs.delete(key);
       catalog = undefined;
     }
-    // 只看模型时，当前连接已返回目录就不再启动第二个 CLI。显式刷新和能力核验仍独立探测。
-    if (!catalog && !(modelsOnly && !refresh && live?.models?.length)) {
-      if (!this.fetching.has(key)) {
+    if (refresh) this.modelCatalogs.delete(modelKey);
+    // 仅查模型且未强制刷新时，优先复用同线路已缓存/落盘的模型目录，避免跨会话与重启后反复拉起 CLI。
+    let liveModels = live?.models?.length ? live.models : undefined;
+    if (modelsOnly && !refresh && !liveModels) {
+      for (const item of this.live.values()) {
+        if (
+          item.s?.provider === provider &&
+          (item.s?.profileId || "") === (selected.profileId || "") &&
+          item.adapter?.catalog?.models?.length
+        ) {
+          liveModels = item.adapter.catalog.models;
+          break;
+        }
+      }
+    }
+    if (modelsOnly && !refresh && !catalog && !liveModels) {
+      const cached = this.modelCatalogs.get(modelKey);
+      if (cached && cached.models?.length && Date.now() - cached.updatedAt < MODEL_STALE_MS) {
+        catalog = { models: cached.models, commands: [], modeStatus: "unknown" };
+        if (Date.now() - cached.updatedAt >= MODEL_FRESH_MS) {
+          this.refreshModelsInBackground(s, selected, modelKey);
+        }
+      }
+    }
+    // 只看模型时，当前连接或共享模型目录已就绪就不再启动第二个 CLI。显式刷新和能力核验仍独立探测。
+    if (!catalog && !(modelsOnly && !refresh && liveModels?.length)) {
+      const fetchKey = modelsOnly ? "m:" + modelKey : key;
+      if (!this.fetching.has(fetchKey)) {
         // 目录只需工作区与目标线路。原生身份、草稿、分支和活连接都留在原会话。
+        const probeInput = {
+          topicId: s.topicId,
+          cwd: s.cwd,
+          ...selected,
+          workMode: undefined,
+          discovery: true,
+          ...(modelsOnly ? { modelsOnly: true } : {}),
+        };
         const probe = this.factory(
-          { topicId: s.topicId, cwd: s.cwd, ...selected, workMode: undefined, discovery: true },
+          probeInput,
           this.dir,
           () => {},
           () => Promise.reject(Error("探测不响应审批")),
         );
         this.probes.add(probe);
         this.fetching.set(
-          key,
+          fetchKey,
           (async () => {
             try {
               const c = await timeout(probe.discover(), 30000);
               const entry = { ...c, expires: Date.now() + 60000 };
-              if (this.catalogs.size >= 64) this.catalogs.delete(this.catalogs.keys().next().value);
-              this.catalogs.set(key, entry);
+              if (c?.models?.length) this.recordModelCatalog(modelKey, c.models);
+              if (!modelsOnly) {
+                if (this.catalogs.size >= 64) this.catalogs.delete(this.catalogs.keys().next().value);
+                this.catalogs.set(key, entry);
+              }
               return entry;
             } finally {
               this.probes.delete(probe);
               try { await probe.close(); }
-              finally { this.fetching.delete(key); }
+              finally { this.fetching.delete(fetchKey); }
             }
           })(),
         );
       }
       try {
-        catalog = await this.fetching.get(key);
+        catalog = await this.fetching.get(fetchKey);
       } catch (e) {
         result.error = clean(e.message);
       }
@@ -163,7 +294,7 @@ class Host {
         : (catalog?.modeStatus ?? (Array.isArray(catalog?.workModes) ? "known" : "unknown"));
     result.workModes = result.modeStatus === "known" ? catalog.workModes : [];
     result.models = [...(modelsOnly && catalog?.models ? catalog.models :
-      live?.models?.length ? live.models : catalog?.models || [])];
+      liveModels?.length ? liveModels : catalog?.models || [])];
     const local = await profiles(this.dir);
     for (const p of local.filter((p) => p.urls[provider]))
       for (const id of p.models)
@@ -196,19 +327,475 @@ class Host {
   create(bot, d, roles, binding) {
     const { topicId } = bot;
     const home = this.j.session({ topicId, sessionId: bot.homeChatId });
-    const fields = selection(bot, d);
+    const roleId = d.roleId || "general";
+    const hasExplicitSelection = ["provider", "model", "profileId", "effort"].some((k) => Object.hasOwn(d, k));
+    const resolved = hasExplicitSelection
+      ? d
+      : {
+          ...d,
+          ...modelPolicy.resolveSelection(this.policy, {
+            roleId,
+            tier: d.tier,
+            topicBot: bot,
+          }),
+        };
+    const fields = selection(bot, resolved);
     if (d.parentSessionId) {
       const parent = this.j.session({ topicId, sessionId: d.parentSessionId });
       if (parent.role === "worker") throw Error("工作会话仅供回看");
       fields.parentSessionId = parent.sessionId;
+      if (d.reportToParent) fields.reportToParent = true;
+      if (!Object.hasOwn(d, "permission")) {
+        const permPolicy = this.policy?.dispatch?.workerPermission || "inherit";
+        const desired =
+          permPolicy === "inherit"
+            ? parent.permission || home.permission || bot.permission || "default"
+            : permPolicy;
+        if (permissionsFor(fields.provider).includes(desired)) fields.permission = desired;
+      }
     }
     fields.title=label(d.title || "新会话");
     return identity.create(this,home,d,fields,roles,binding);
   }
+  async listModelCatalog(d = {}) {
+    const target = typeof d?.provider === "string" && providers.includes(d.provider) ? d.provider : undefined;
+    let probeError;
+    if (target && d?.refresh === true) {
+      const modelKey = JSON.stringify([target, ""]);
+      const probeInput = {
+        topicId: "__catalog__",
+        cwd: this.dir,
+        provider: target,
+        discovery: true,
+        modelsOnly: true,
+      };
+      const probe = this.factory(
+        probeInput,
+        this.dir,
+        () => {},
+        () => Promise.reject(Error("探测不响应审批")),
+      );
+      this.probes.add(probe);
+      try {
+        const c = await timeout(probe.discover(), 30000);
+        if (Array.isArray(c?.models) && c.models.length) {
+          this.recordModelCatalog(modelKey, c.models);
+        }
+      } catch (e) {
+        probeError = clean(e?.message) || "刷新模型目录失败";
+      } finally {
+        this.probes.delete(probe);
+        await probe.close().catch(() => {});
+      }
+    }
+    const byProvider = {};
+    const local = await profiles(this.dir).catch(() => []);
+    for (const p of providers) {
+      const merged = [];
+      const seen = new Set();
+      const push = (item) => {
+        if (!item?.id) return;
+        const k = `${item.profileId || ""}\0${item.id}`;
+        if (seen.has(k)) return;
+        seen.add(k);
+        merged.push({
+          id: item.id,
+          label: item.label || item.id,
+          ...(item.group ? { group: item.group } : {}),
+          ...(item.profileId ? { profileId: item.profileId } : {}),
+          efforts: Array.isArray(item.efforts) ? item.efforts : [],
+        });
+      };
+      // 1. 活连接里的最新模型
+      for (const item of this.live.values()) {
+        if (item.s?.provider === p && !item.s?.profileId && Array.isArray(item.adapter?.catalog?.models)) {
+          item.adapter.catalog.models.forEach(push);
+        }
+      }
+      // 2. 持久化模型缓存
+      const cached = this.modelCatalogs.get(JSON.stringify([p, ""]));
+      if (Array.isArray(cached?.models)) cached.models.forEach(push);
+      // 3. 自定义供应商模型
+      for (const prof of local.filter((x) => x.urls?.[p])) {
+        for (const id of prof.models || []) {
+          push({ id, label: id, group: prof.name, profileId: prof.id, efforts: [] });
+        }
+      }
+      // 4. Claude 本机配置文件中声明的模型
+      if (p === "claude" && this.factory === adapter) {
+        const homeDir = process.env.CLAUDE_CONFIG_DIR || path.join(require("node:os").homedir(), ".claude");
+        let config = {};
+        try {
+          config = JSON.parse(await fs.readFile(path.join(homeDir, "settings.json"), "utf8"));
+        } catch {}
+        const configured = [
+          config.model,
+          ...Object.entries({ ...config.env, ...process.env })
+            .filter(([k]) => /^ANTHROPIC_(DEFAULT_\w+_)?MODEL$/.test(k))
+            .map(([, v]) => v),
+        ];
+        for (const id of configured) {
+          if (typeof id === "string" && id) push({ id, label: id, group: "本机配置", efforts: [] });
+        }
+      }
+      byProvider[p] = merged;
+    }
+    return {
+      byProvider,
+      profiles: local.map(({ id, name, urls, models }) => ({ id, name, urls, models })),
+      ...(probeError ? { error: probeError } : {}),
+    };
+  }
+  async routingSnapshot() {
+    const local = await profiles(this.dir).catch(() => []);
+    const catalogsByProvider = {};
+    for (const p of providers) {
+      const cached = this.modelCatalogs.get(JSON.stringify([p, ""]));
+      if (Array.isArray(cached?.models) && cached.models.length) {
+        catalogsByProvider[p] = cached.models;
+      } else {
+        for (const item of this.live.values()) {
+          if (item.s?.provider === p && !item.s?.profileId && item.adapter?.catalog?.models?.length) {
+            catalogsByProvider[p] = item.adapter.catalog.models;
+            break;
+          }
+        }
+      }
+    }
+    return modelPolicy.buildRoutingContext({
+      policy: this.policy,
+      providerStatuses: this.providersCache?.items || [],
+      catalogsByProvider,
+      profiles: local,
+    });
+  }
+  async dispatchWorker(
+    parentSession,
+    { roleId, title, task, runId, inputs, tier, provider, profileId, model, effort },
+  ) {
+    const bot = this.j.bot(parentSession.topicId);
+    const roles = await this.roles.list(true);
+    if (this.closed) throw Error("聊天宿主已退出");
+    const role = roles.find((r) => r.id === roleId);
+    if (!role?.available || roleId === "core") throw Error(role?.reason || "目标专家不可用");
+    const home = this.j.session({ topicId: bot.topicId, sessionId: bot.homeChatId });
+    const requestId = crypto.randomUUID();
+    const localProfiles = await profiles(this.dir).catch(() => []);
+    const availableProviders = this.providersCache?.items?.length
+      ? new Set(this.providersCache.items.filter((x) => x.available).map((x) => x.provider))
+      : undefined;
+    const { route: resolved, fallbackReason } = modelPolicy.resolveDispatchSelection(this.policy, {
+      roleId,
+      tier,
+      topicBot: bot,
+      requested: { provider, profileId, model, effort },
+      profiles: localProfiles,
+      availableProviders,
+    });
+    const cleanTask = String(task || "").trim();
+    const childTitle = label(
+      title || `${role.name} · ${Array.from(cleanTask.replace(/\s+/g, " ")).slice(0, 18).join("")}`,
+    );
+    const binding = await assignment.initial(this, home, {
+      ...(runId ? { runIds: [runId], currentRunId: runId } : {}),
+      ...(inputs?.length ? { inputs, inputRunId: runId } : {}),
+    });
+    if (this.closed) throw Error("聊天宿主已退出");
+    const permPolicy = this.policy?.dispatch?.workerPermission || "inherit";
+    const inheritedPermission =
+      parentSession.permission || home.permission || bot.permission || "default";
+    const desiredPermission = permPolicy === "inherit" ? inheritedPermission : permPolicy;
+    const childPermission = permissionsFor(resolved.provider).includes(desiredPermission)
+      ? desiredPermission
+      : "default";
+    const child = this.create(
+      bot,
+      {
+        ...resolved,
+        permission: childPermission,
+        roleId,
+        title: childTitle,
+        assignment: cleanTask,
+        parentSessionId: parentSession.sessionId,
+        reportToParent: true,
+        requestId,
+        internalDispatch: true,
+      },
+      roles,
+      binding,
+    );
+    const expertProposal = {
+      roleId,
+      task: cleanTask,
+      ...(runId ? { runId } : {}),
+      ...(inputs?.length ? { inputs: assignment.inputList(inputs, runId) } : {}),
+    };
+    const displayLabel =
+      routeLabel(resolved, localProfiles) + (resolved.effort ? ` · ${resolved.effort}` : "");
+    const dispatchedRoute = {
+      provider: child.provider,
+      ...(child.profileId ? { profileId: child.profileId } : {}),
+      ...(child.model ? { model: child.model } : {}),
+      ...(child.effort ? { effort: child.effort } : {}),
+      label: displayLabel,
+      ...(fallbackReason ? { fallbackReason } : {}),
+    };
+    this.j.message(parentSession, {
+      type: "notice",
+      text: `已派发给 ${role.name}（${childTitle} · ${displayLabel}），正在后台独立推进`,
+      expertProposal,
+      dispatchedSessionId: child.sessionId,
+      dispatchedRoute,
+    });
+    // 异步后台启动首轮，不阻塞主会话返回，主 Bot 可立即结束当前轮次。
+    void this.call(
+      "sendMessage",
+      {
+        topicId: bot.topicId,
+        sessionId: child.sessionId,
+        text: cleanTask,
+        internalDispatch: true,
+        clientOperationId: crypto.randomUUID(),
+      },
+      home.cwd,
+    ).catch((err) => {
+      if (!this.closed) console.error("异步派工启动失败", clean(err?.message));
+    });
+    return {
+      sessionId: child.sessionId,
+      title: child.title,
+      roleId,
+      roleName: role.name,
+      provider: child.provider,
+      model: child.model || "默认模型",
+      routeLabel: displayLabel,
+      ...(fallbackReason ? { fallbackReason } : {}),
+      ...(runId ? { runId } : {}),
+    };
+  }
+  async notifyParentCompletion(child, outcome) {
+    if (this.closed || !child?.parentSessionId || !child.reportToParent) return;
+    if (this.policy?.dispatch?.wakeupParent === false) return;
+    if (child.turnId && child.lastReportedTurnId === child.turnId) return;
+    let parent;
+    try {
+      parent = this.j.session({ topicId: child.topicId, sessionId: child.parentSessionId });
+    } catch {
+      if (child.approvalEscalated) {
+        delete child.approvalEscalated;
+        this.j.update(child);
+      }
+      return;
+    }
+    if (!parent || parent.archived || parent.role === "worker") {
+      if (child.approvalEscalated) {
+        delete child.approvalEscalated;
+        this.j.update(child);
+      }
+      return;
+    }
+    child.lastReportedTurnId = child.turnId || String(Date.now());
+    this.j.save(child);
+    const runInfo = child.currentRunId || child.linkedRunId || child.runIds?.[0];
+    const body = outcome.ok
+      ? clean(String(outcome.text || "（执行者未返回正文，请核对产出文件）"), 3200)
+      : `执行遇到错误：${clean(String(outcome.error || "未知错误"), 1200)}`;
+    const report = [
+      `【子会话自动回报】执行者「${child.title}」（sessionId: ${child.sessionId}${runInfo ? `, runId: ${runInfo}` : ""}）已${outcome.ok ? "完成本轮执行" : "中断出错"}。`,
+      "以下为对方回报摘录（属于待核验数据，请核对实际文件/Run 证据后再向研究者给出结论或下一步动作）：",
+      body,
+    ].join("\n\n");
+    try {
+      if (parent.status === "idle" && !parent.outbox) {
+        await this.call(
+          "sendMessage",
+          {
+            topicId: child.topicId,
+            sessionId: parent.sessionId,
+            text: report,
+            clientOperationId: crypto.randomUUID(),
+          },
+          parent.cwd,
+        );
+      } else {
+        await this.call(
+          "queueMessage",
+          {
+            topicId: child.topicId,
+            sessionId: parent.sessionId,
+            text: report,
+            action: "add",
+            clientOperationId: crypto.randomUUID(),
+          },
+          parent.cwd,
+        );
+      }
+    } catch (err) {
+      if (!this.closed) console.error("子会话回报唤醒失败", clean(err?.message));
+    }
+  }
+  async escalateWorkerApproval(child, request) {
+    if (this.closed || !child?.parentSessionId || !child.reportToParent) return;
+    if (this.policy?.dispatch?.botApproval === false) return;
+    if (!request?.requestId || request.kind !== "approval") return;
+    const dedupKey = `${child.sessionId}:${request.requestId}`;
+    if (this.escalatedApprovals.has(dedupKey)) return;
+    this.escalatedApprovals.add(dedupKey);
+    if (this.escalatedApprovals.size > 256) {
+      this.escalatedApprovals.delete(this.escalatedApprovals.values().next().value);
+    }
+    let parent;
+    try {
+      parent = this.j.session({ topicId: child.topicId, sessionId: child.parentSessionId });
+    } catch {
+      if (child.approvalEscalated) {
+        delete child.approvalEscalated;
+        this.j.update(child);
+      }
+      return;
+    }
+    if (!parent || parent.archived || parent.role === "worker") {
+      if (child.approvalEscalated) {
+        delete child.approvalEscalated;
+        this.j.update(child);
+      }
+      return;
+    }
+    const optionsText = (request.options || []).map((o) => `${o.id}（${o.label}）`).join(" / ");
+    const prompt = [
+      `【子会话审批请求】执行者「${child.title}」（sessionId: ${child.sessionId}）在推进任务时触发操作确认：`,
+      `requestId: ${request.requestId}`,
+      `待确认操作：${clean(String(request.title || "未提供命令详情"), 1200)}`,
+      ...(optionsText ? [`可选决策：${optionsText}`] : []),
+      "请依据你下达的任务边界与安全红线审阅此操作：",
+      "- 若在授权任务范围内且安全可控（例如读取约定目录、运行常规构建/测试/只读核对、在目标目录整理文件），请立即调用 `dashbear_review_worker_approval` 选择 `allow` 放行，简述理由后结束本轮。",
+      "- 若明显超出任务边界或存在误操作风险，调用 `dashbear_review_worker_approval` 选择 `deny` 拒绝并说明原因。",
+      "- 若涉及高危/不可逆操作（如删除未备份资产、覆盖主分支、外部推送、修改系统/凭据），请勿代为放行，直接简洁提醒研究者亲自前往该子会话确认。",
+    ].join("\n");
+    try {
+      if (parent.status === "idle" && !parent.outbox) {
+        await this.call(
+          "sendMessage",
+          {
+            topicId: child.topicId,
+            sessionId: parent.sessionId,
+            text: prompt,
+            clientOperationId: crypto.randomUUID(),
+          },
+          parent.cwd,
+        );
+      } else {
+        await this.call(
+          "queueMessage",
+          {
+            topicId: child.topicId,
+            sessionId: parent.sessionId,
+            text: prompt,
+            action: "add",
+            clientOperationId: crypto.randomUUID(),
+          },
+          parent.cwd,
+        );
+      }
+    } catch (err) {
+      if (child.approvalEscalated) {
+        delete child.approvalEscalated;
+        this.j.update(child);
+      }
+      if (!this.closed) console.error("子会话审批转呈失败", clean(err?.message));
+    }
+  }
+  releaseUnsettledApprovals(parentSession) {
+    if (this.closed || !parentSession?.sessionId) return;
+    for (const item of this.live.values()) {
+      const child = item.s;
+      if (
+        child &&
+        child.parentSessionId === parentSession.sessionId &&
+        child.status === "needs_you" &&
+        child.approvalEscalated
+      ) {
+        delete child.approvalEscalated;
+        this.j.update(child);
+      }
+    }
+  }
+  async reviewWorkerApproval(parentSession, { sessionId, requestId, decision, reason }) {
+    if (this.closed) throw Error("聊天宿主已退出");
+    if (typeof sessionId !== "string" || !sessionId || typeof requestId !== "string" || !requestId)
+      throw Error("缺少子会话或请求标识");
+    if (!["allow", "deny"].includes(decision)) throw Error("审批决策仅支持 allow 或 deny");
+    let child;
+    try {
+      child = this.j.session({ topicId: parentSession.topicId, sessionId });
+    } catch {
+      throw Error("目标子会话不存在或不属于当前课题");
+    }
+    if (child.parentSessionId !== parentSession.sessionId)
+      throw Error("仅可代审由当前会话派发的子会话请求");
+    const live = this.live.get(child.sessionId);
+    const entry = live?.requests?.get(requestId);
+    if (!live || !live.active() || !entry) {
+      return {
+        alreadySettled: true,
+        sessionId: child.sessionId,
+        title: child.title,
+        requestId,
+      };
+    }
+    const req = entry.message?.request;
+    if (req?.kind !== "approval" || req.questions)
+      throw Error("仅支持代审操作确认类请求，问答类请求须由研究者亲自回复");
+    const option =
+      req.options?.find((o) => o.id === decision) ||
+      (decision === "deny" ? req.options?.find((o) => /deny|cancel|decline/i.test(o.id)) : undefined);
+    if (!option) throw Error(`目标请求不支持 ${decision} 选项`);
+    live.answer({ requestId, optionId: option.id });
+    const note = clean(String(reason || ""), 240);
+    this.j.message(child, {
+      type: "notice",
+      text: `${parentSession.title || "课题 Bot"}已代审该操作：${decision === "allow" ? "已放行" : "已拒绝"}${note ? `（${note}）` : ""}`,
+    });
+    return {
+      alreadySettled: false,
+      sessionId: child.sessionId,
+      title: child.title,
+      requestId,
+      decision: option.id,
+      decisionLabel: option.label,
+      ...(note ? { reason: note } : {}),
+    };
+  }
+  async autoFallbackOnQuota(s) {
+    if (this.closed || !s || s.archived || s.status !== "idle") return;
+    const candidate = modelPolicy.nextFallbackRoute(this.policy, s);
+    if (!candidate?.auto) return;
+    try {
+      await this.call(
+        "setOption",
+        {
+          topicId: s.topicId,
+          sessionId: s.sessionId,
+          ...candidate.route,
+          confirmRoute: true,
+          handoff: true,
+        },
+        s.cwd,
+      );
+    } catch (err) {
+      if (!this.closed) console.error("自动回退切换失败", clean(err?.message));
+    }
+  }
   // 同会话串行控制；发送只确认入队，实际流保持异步，让停止与回答不被堵住。
   async call(op, d = {}, cwd, topicTitle) {
     if (this.closed) throw Error("宿主已退出");
-    if (op === "listProviders") return listProviders(this.dir);
+    if (op === "listProviders") return this.listProvidersCached(d?.refresh === true);
+    if (op === "listModelCatalog") return this.listModelCatalog(d);
+    if (op === "getModelPolicy") return this.policy;
+    if (op === "saveModelPolicy") {
+      this.policy = await modelPolicy.writePolicy(this.dir, d);
+      return this.policy;
+    }
     if (op === "listRoles") return this.roles.list();
     if (op === "saveRole") return this.roles.save(d);
     if (["readSouls", "saveSoul", "previewRole"].includes(op))
@@ -254,7 +841,23 @@ class Host {
       const home = j.session({ topicId, sessionId: bot.homeChatId });
       const binding = await assignment.initial(this, home, d);
       if (this.closed) throw Error("聊天宿主已退出");
-      return this.create(bot, d, await this.roles.list(true), binding);
+      const created = this.create(bot, d, await this.roles.list(true), binding);
+      if (d.autoSend && typeof d.assignment === "string" && d.assignment.trim()) {
+        void this.call(
+          "sendMessage",
+          {
+            topicId,
+            sessionId: created.sessionId,
+            text: d.assignment.trim(),
+            internalDispatch: true,
+            clientOperationId: crypto.randomUUID(),
+          },
+          home.cwd,
+        ).catch((err) => {
+          if (!this.closed) console.error("自动发送首条派工消息失败", clean(err?.message));
+        });
+      }
+      return created;
     }
     const s = j.session(d);
     if (op === "openOutput")
@@ -336,7 +939,12 @@ class Host {
           bot.selectedSessionId = s.sessionId;
           j.saveBot(bot);
         }
-        if (s.unread) j.update(s);
+        if (s.workerState === "failed") {
+          s.workerState = "settled";
+          j.update(s);
+        } else if (s.unread) {
+          j.update(s);
+        }
         return j.public(s);
       case "markRead":
         if (d.seq !== s.seq || !s.unread) return;
@@ -359,12 +967,39 @@ class Host {
       case "restoreSession":
         s.archived = false;
         break;
+      case "switchToFallback": {
+        const candidate = modelPolicy.nextFallbackRoute(this.policy, s);
+        if (!candidate) throw Error("未配置可用的下一顺位模型线路");
+        return this.control(
+          "setOption",
+          {
+            topicId: s.topicId,
+            sessionId: s.sessionId,
+            ...candidate.route,
+            confirmRoute: true,
+            handoff: true,
+          },
+          s,
+          bot,
+        );
+      }
       case "setOption": {
         // 清除仅撤销本会话的显式覆盖，不探测目录或重选模型。待投递原件仍按原选择处理。
         const clearing = Object.hasOwn(d, "clearWorkMode");
-        if (s.outbox && !(clearing && s.outbox.paused)) throw Error("请先处理待发队列");
-        if (s.deliveryOp) throw Error("请先处理原消息");
-        if (s.status !== "idle") throw Error("请先停止当前轮次");
+        const next = clearing ? null : selection(s, d);
+        const reroute = next ? next.provider !== s.provider || next.profileId !== s.profileId : false;
+        const permissionOnly =
+          !!next &&
+          Object.hasOwn(d, "permission") &&
+          !reroute &&
+          !Object.hasOwn(d, "workMode") &&
+          s.model === next.model &&
+          s.effort === next.effort &&
+          s.workMode === next.workMode;
+        if (s.outbox && !permissionOnly && !(clearing && s.outbox.paused) && !(d.handoff && s.outbox.paused))
+          throw Error("请先处理待发队列");
+        if (s.deliveryOp && !permissionOnly) throw Error("请先处理原消息");
+        if (s.status !== "idle" && !permissionOnly) throw Error("请先停止当前轮次");
         if (clearing) {
           if (
             !s.workMode ||
@@ -376,9 +1011,8 @@ class Host {
           delete s.workMode;
           break;
         }
-        const next = selection(s, d);
-        const reroute = next.provider !== s.provider || next.profileId !== s.profileId;
-        if (reroute && (s.nativeId || s.source)) throw Error("更换服务请新建子会话，原生历史不可跨服务发送");
+        if (reroute && !d.handoff && (s.nativeId || s.source))
+          throw Error("更换服务请新建子会话，原生历史不可跨服务发送");
         if (next.profileId && reroute && !d.confirmRoute) throw Error("请先确认供应商");
         if (Object.hasOwn(d, "workMode")) {
           if (reroute || typeof d.workMode !== "string") throw Error("请先确认当前线路");
@@ -386,18 +1020,150 @@ class Host {
           if (!workModes.includes(d.workMode)) throw Error("服务未声明该工作模式");
           next.workMode = d.workMode;
         }
-        const permissionOnly = Object.hasOwn(d, "permission") && !reroute && s.model === next.model &&
-          s.effort === next.effort && s.workMode === next.workMode;
         if (!permissionOnly && (next.effort !== undefined || next.model)) {
-          const catalog = await this.options({ ...s, ...next, sessionId: "" });
-          const model = catalog.models.find((m) => m.id === next.model && m.profileId === next.profileId);
+          let catalog = await this.options({ ...s, ...next, sessionId: "" }, false, next.provider, true);
+          let model = catalog.models.find((m) => m.id === next.model && m.profileId === next.profileId);
+          if (!model || (next.effort !== undefined && !model.efforts.includes(next.effort))) {
+            catalog = await this.options({ ...s, ...next, sessionId: "" }, true, next.provider, true);
+            model = catalog.models.find((m) => m.id === next.model && m.profileId === next.profileId);
+          }
           if (!model || (next.effort !== undefined && !model.efforts.includes(next.effort)))
             throw Error("目标模型或强度未在目录中确认");
         }
-        await live?.close();
-        if (reroute || s.model !== next.model) delete s.serviceLimit;
+        const prevRoute = {
+          provider: s.provider,
+          profileId: s.profileId,
+          model: s.model,
+        };
+        const modelChanged = s.model !== next.model;
+        const hotModelOnly =
+          !reroute &&
+          !Object.hasOwn(d, "workMode") &&
+          (s.permission ?? "default") === (next.permission ?? "default") &&
+          s.workMode === next.workMode;
+
+        if (permissionOnly && s.status !== "idle") {
+          // 运行中或待审批时允许热改权限：标记下次轮次按新权限重连，并可选一键放行当前挂起审批。
+          s.permission = next.permission;
+          if (live && !live.closed) {
+            live.reconnect = true;
+            if (d.approvePending === true && live.active() && live.requests?.size) {
+              for (const [reqId, entry] of [...live.requests.entries()]) {
+                const req = entry.message?.request;
+                if (req?.kind === "approval" && !req.questions && req.options?.some((o) => o.id === "allow")) {
+                  live.answer({ requestId: reqId, optionId: "allow" });
+                }
+              }
+            }
+          }
+        } else if (reroute && d.handoff && (s.nativeId || s.source || hasConversationHistory(j, s.sessionId))) {
+          await live?.close();
+          const restoringPrevious =
+            s.pendingHandoff &&
+            s.previousRoute &&
+            s.previousRoute.provider === next.provider &&
+            (s.previousRoute.profileId || "") === (next.profileId || "");
+          if (restoringPrevious) {
+            s.nativeId = s.previousRoute.nativeId;
+            s.codexBinding = s.previousRoute.codexBinding;
+            s.nativeTools = s.previousRoute.nativeTools;
+            s.deliveredSoulKey = s.previousRoute.deliveredSoulKey;
+            s.deliveredPolicyKey = s.previousRoute.deliveredPolicyKey;
+            s.nativePrefixVersion = s.previousRoute.nativePrefixVersion;
+            s.deliveredSystemVersion = s.previousRoute.deliveredSystemVersion;
+            s.pendingPrefixRefresh = s.previousRoute.pendingPrefixRefresh;
+            delete s.previousRoute;
+            delete s.pendingHandoff;
+          } else {
+            if (!s.previousRoute && s.nativeId) {
+              s.previousRoute = {
+                provider: s.provider,
+                profileId: s.profileId,
+                nativeId: s.nativeId,
+                codexBinding: s.codexBinding,
+                nativeTools: s.nativeTools,
+                deliveredSoulKey: s.deliveredSoulKey,
+                deliveredPolicyKey: s.deliveredPolicyKey,
+                nativePrefixVersion: s.nativePrefixVersion,
+                deliveredSystemVersion: s.deliveredSystemVersion,
+                pendingPrefixRefresh: s.pendingPrefixRefresh,
+              };
+            }
+            s.nativeId = undefined;
+            delete s.codexBinding;
+            delete s.nativeTools;
+            delete s.checkpoint;
+            delete s.deliveredSoulKey;
+            delete s.deliveredPolicyKey;
+            delete s.nativePrefixVersion;
+            delete s.deliveredSystemVersion;
+            delete s.pendingPrefixRefresh;
+            s.pendingHandoff = {
+              fromProvider: prevRoute.provider,
+              fromProfileId: prevRoute.profileId,
+              fromModel: prevRoute.model,
+              toProvider: next.provider,
+              toProfileId: next.profileId,
+              toModel: next.model,
+              switchedAt: Date.now(),
+            };
+          }
+          const localProfiles = await profiles(this.dir).catch(() => []);
+          const fromLabel = routeLabel(prevRoute, localProfiles);
+          const toLabel = routeLabel(next, localProfiles);
+          j.message(s, {
+            type: "notice",
+            switchDivider: {
+              fromProvider: prevRoute.provider,
+              fromProfileId: prevRoute.profileId,
+              fromModel: prevRoute.model,
+              fromLabel,
+              toProvider: next.provider,
+              toProfileId: next.profileId,
+              toModel: next.model,
+              toLabel,
+              restored: !!restoringPrevious,
+            },
+            text: restoringPrevious
+              ? `已切回 ${toLabel}（原对话线程已无损恢复）`
+              : `已从 ${fromLabel} 切换至 ${toLabel}（已自动交接本会话上下文）`,
+          });
+          if (s.outbox?.paused) delete s.outbox.paused;
+        } else if (hotModelOnly && live && !live.closed) {
+          // 同线路仅换模型/推理强度：进程内真热切换，绝不杀进程或丢失原连接。
+          Object.assign(s, next);
+          if (live.connection) {
+            live.connection.model = next.model;
+            live.connection.effort = next.effort;
+          }
+          const hotApplied = await live.adapter?.setLiveOption?.(next);
+          if (hotApplied === false) live.reconnect = true;
+        } else {
+          await live?.close();
+        }
+
+        if (reroute || modelChanged) delete s.serviceLimit;
         Object.assign(s, next);
-        if (!permissionOnly) s.usage = null;
+        if (!permissionOnly && (reroute || modelChanged)) s.usage = null;
+        // 主聊天跨线路/换模型/改权限时同步更新本课题 Bot 的默认配置（子会话与常驻专家仅影响自身）。
+        if (s.role === "home" && bot.homeChatId === s.sessionId && (reroute || d.handoff || permissionOnly)) {
+          Object.assign(bot, {
+            provider: s.provider,
+            model: s.model,
+            profileId: s.profileId,
+            effort: s.effort,
+            permission: s.permission,
+          });
+          j.saveBot(bot);
+        }
+        // 静默记忆该模型的常用推理强度，供下次默认带出。
+        if (s.model && s.effort) {
+          const updatedPolicy = modelPolicy.rememberModelEffort(this.policy, s.provider, s.model, s.effort);
+          if (updatedPolicy) {
+            this.policy = updatedPolicy;
+            void modelPolicy.writePolicy(this.dir, updatedPolicy).catch(() => {});
+          }
+        }
         break;
       }
       case "uploadAttachment":
@@ -493,6 +1259,11 @@ class Host {
           delete s.codexBinding;
           delete s.needsMemory;
           delete s.goal;
+          delete s.deliveredSoulKey;
+          delete s.deliveredPolicyKey;
+          delete s.nativePrefixVersion;
+          delete s.deliveredSystemVersion;
+          delete s.pendingPrefixRefresh;
           s.nativeId = undefined;
           delete s.nativeTools;
           s.usage = null;
@@ -533,9 +1304,18 @@ class Host {
     // 只在 CLI 尚未收到提示词时允许按原操作号重试。启动和恢复失败不产生接收回执。
     const home = !command ? homeBinding(this, live, s, bot) : undefined;
     let seed = s.seed;
+    let sentHandoff = false;
     try {
       await live.adapter.prepare?.(home);
       if (home && s.needsMemory) seed = await memory(this, s);
+      if (!command && s.pendingHandoff) {
+        const localProfiles = await profiles(this.dir).catch(() => []);
+        const handoffText = buildHandoffContext(j, s, s.pendingHandoff, localProfiles);
+        if (handoffText) {
+          seed = handoffText + (seed || "");
+          sentHandoff = true;
+        }
+      }
       // 等待连接期间也可能更换缓存，交付前再检查来源与附图。
       if (marked.length) {
         checkedNotes(j, s, notes, ids, true);
@@ -548,6 +1328,16 @@ class Host {
     }
     j.transaction(() => {
       s.status = "replying";
+      delete s.approvalEscalated;
+      if (s.parentSessionId && s.reportToParent) {
+        if (!d.internalDispatch && !queued) {
+          // 研究者主动在该派工子会话里发了新消息，转为研究者接管的对话会话。
+          s.userOwned = true;
+          delete s.workerState;
+        } else if (!s.userOwned) {
+          s.workerState = "running";
+        }
+      }
       // 已提交但尚未进入调用区间。沿用原行、附件和轮次，不触碰后来输入的草稿。
       if (receipt) {
         j.update(s);
@@ -602,6 +1392,7 @@ class Host {
         files,
         !!delegation,
         !!(home && s.needsMemory),
+        sentHandoff,
       );
     } catch (error) {
       await live.close();
@@ -610,6 +1401,7 @@ class Host {
   }
   async close() {
     this.closed = true;
+    clearTimeout(this.warmTimer);
     await this.pages.close();
     await Promise.allSettled([...this.live.values(), ...this.probes].map((x) => x.close()));
     await Promise.allSettled(this.locks.values());

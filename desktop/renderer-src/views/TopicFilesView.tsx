@@ -14,8 +14,17 @@ import { readOnVisit } from "../task-requests.js";
 
 const CodeEditor = lazy(() => import("./CodeEditor.js"));
 
+interface EmbeddedFilesOptions {
+  editors: FileEditors;
+  treeOpen: boolean;
+  onToggleTree: () => void;
+  onOpenFullPage: (path: string) => void;
+  anchor?: { seq: number; value: string };
+}
+
 interface Props {
   side?: SessionFiles;
+  embedded?: EmbeddedFilesOptions;
   topic: TopicRecord;
   visible: boolean;
   refreshToken: number;
@@ -24,19 +33,19 @@ interface Props {
   onToast: (message: string, error?: boolean) => void;
 }
 
-export function TopicFilesView({ side, topic, visible, refreshToken, path, onNavigate, onToast }: Props) {
+export function TopicFilesView({ side, embedded, topic, visible, refreshToken, path, onNavigate, onToast }: Props) {
   const topicId = topic.id;
-  const group = side ?? editorsFor(topicId);
+  const group = side ?? embedded?.editors ?? editorsFor(topicId);
   const root = useRef<HTMLDivElement>(null);
   useSyncExternalStore(group.subscribe, group.snapshot);
-  const [width, setWidth] = useState(group.width);
+  const [width, setWidth] = useState(embedded ? 210 : group.width);
   const [closeTarget, setCloseTarget] = useState<EditorTab>();
   const [showOpen, setShowOpen] = useState(true);
   const [revision, setRevision] = useState(0);
   const tab = group.tabs.find(item => item.path === path);
   const page = usePageEvents();
   const reportPage = page?.report;
-  const link = !side && visible ? page?.link : undefined;
+  const link = !side && !embedded && visible ? page?.link : undefined;
   useEffect(()=>{
     if (!link || path !== link.path || !tab || tab.loading) return;
     if (tab.error || tab.doc?.kind==="directory") {
@@ -46,10 +55,14 @@ export function TopicFilesView({ side, topic, visible, refreshToken, path, onNav
       if (link.anchor) revealAnchor(root.current,link.anchor,onToast);
     }
   }, [path,link,tab,tab?.loading,tab?.error,tab?.doc,page?.onLocated]);
+  useEffect(() => {
+    if (!embedded?.anchor || !visible || !tab || tab.loading || !tab.doc) return;
+    revealAnchor(root.current, embedded.anchor.value, onToast);
+  }, [embedded?.anchor?.seq, visible, tab?.path, tab?.loading, tab?.doc, onToast]);
   const edited = !!tab && dirty(tab);
   useLayoutEffect(() => {
-    if (!side) reportPage?.(path ? {key:path,title:basename(path),path,revision:tab?.doc?.hash,dirty:edited} : null);
-  }, [reportPage,side,path,edited,tab?.doc?.hash]);
+    if (!side && !embedded) reportPage?.(path ? {key:path,title:basename(path),path,revision:tab?.doc?.hash,dirty:edited} : null);
+  }, [reportPage,side,embedded,path,edited,tab?.doc?.hash]);
   const tabs = useRef<HTMLDivElement>(null);
   const openList = useRef<HTMLDivElement>(null);
   const firstClick = useRef<HTMLButtonElement | null>(null);
@@ -117,6 +130,7 @@ export function TopicFilesView({ side, topic, visible, refreshToken, path, onNav
     if (!visible || side) return;
     const shortcut = (event: KeyboardEvent) => {
       if (event.target instanceof Element && event.target.closest(".ld-editor")) return;
+      if (embedded && event.target instanceof Element && !root.current?.contains(event.target)) return;
       if (closeTarget && event.key === "Escape") { setCloseTarget(undefined); return; }
       if (!tab || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
       const key = event.key.toLowerCase();
@@ -129,7 +143,7 @@ export function TopicFilesView({ side, topic, visible, refreshToken, path, onNav
     };
     window.addEventListener("keydown", shortcut, true);
     return () => window.removeEventListener("keydown", shortcut, true);
-  }, [visible, tab, closeTarget, topicId, side]);
+  }, [visible, tab, closeTarget, topicId, side, embedded]);
 
   const reveal = (relativePath: string) => {
     void window.dashbear.revealTopicFile({ topicId, relativePath: relativePath || "." })
@@ -172,40 +186,77 @@ export function TopicFilesView({ side, topic, visible, refreshToken, path, onNav
     </div>;
   });
 
-  return <div ref={root} className="db-files" data-testid={side ? "session-files" : "view-files"}>
-    {(!side || side.tree) && <>
-    <aside className="db-files-list" style={{ width }}
-      onClickCapture={keepDoubleClickTarget} onDoubleClickCapture={keepDoubleClickTarget}>
-      <div className="db-explorer-heading">
-        <strong>资源管理器</strong>
-        <button type="button" title="刷新文件" aria-label="刷新文件" onClick={() => setRevision(n => n + 1)}>↻</button>
-        <button type="button" title="打开课题目录" aria-label="打开课题目录" onClick={() => reveal(".")}><FolderIcon /></button>
-      </div>
-      {!side && <button className="db-open-heading" type="button" aria-expanded={showOpen} onClick={() => setShowOpen(value => !value)}>
-        {showOpen ? "⌄" : "›"}　打开的编辑器
-      </button>}
-      {!side && showOpen && <div ref={openList} className="db-open-editors">{tabButtons(true)}</div>}
-      <TopicFileTree group={group} visible={visible} active={path} topicId={topicId} token={refreshToken + revision}
-        title={topic.title || basename(topic.workspaceRoot.replaceAll("\\", "/"))} open={open} />
-    </aside>
-    <div className="db-split-resizer" onPointerDown={e => {
-      e.currentTarget.setPointerCapture(e.pointerId);
-    }} onPointerMove={e => {
-      if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
-      const rect = e.currentTarget.parentElement!.getBoundingClientRect();
-      group.width = Math.max(186, Math.min(520, side ? rect.right - e.clientX : e.clientX - rect.left));
-      setWidth(group.width);
-    }} />
-    </>}
+  const showTree = embedded ? embedded.treeOpen : (!side || side.tree);
+  const treeRight = !!embedded;
+  const explorerNode = showTree && (
+    <>
+      {!treeRight ? null : (
+        <div className="db-split-resizer" onPointerDown={e => {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        }} onPointerMove={e => {
+          if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+          const rect = e.currentTarget.parentElement!.getBoundingClientRect();
+          const nextWidth = Math.max(186, Math.min(520, rect.right - e.clientX));
+          if (!embedded) group.width = nextWidth;
+          setWidth(nextWidth);
+        }} />
+      )}
+      <aside className="db-files-list" style={{ width }}
+        onClickCapture={keepDoubleClickTarget} onDoubleClickCapture={keepDoubleClickTarget}>
+        <div className="db-explorer-heading">
+          <strong>资源管理器</strong>
+          <button type="button" title="刷新文件" aria-label="刷新文件" onClick={() => setRevision(n => n + 1)}>↻</button>
+          <button type="button" title="打开课题目录" aria-label="打开课题目录" onClick={() => reveal(".")}><FolderIcon /></button>
+        </div>
+        {!side && !embedded && <button className="db-open-heading" type="button" aria-expanded={showOpen} onClick={() => setShowOpen(value => !value)}>
+          {showOpen ? "⌄" : "›"}　打开的编辑器
+        </button>}
+        {!side && !embedded && showOpen && <div ref={openList} className="db-open-editors">{tabButtons(true)}</div>}
+        <TopicFileTree group={group} visible={visible} active={path} topicId={topicId} token={refreshToken + revision}
+          title={topic.title || basename(topic.workspaceRoot.replaceAll("\\", "/"))} open={open} />
+      </aside>
+      {!treeRight && (
+        <div className="db-split-resizer" onPointerDown={e => {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        }} onPointerMove={e => {
+          if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+          const rect = e.currentTarget.parentElement!.getBoundingClientRect();
+          const nextWidth = Math.max(186, Math.min(520, side ? rect.right - e.clientX : e.clientX - rect.left));
+          if (!embedded) group.width = nextWidth;
+          setWidth(nextWidth);
+        }} />
+      )}
+    </>
+  );
+  return <div ref={root} className={`db-files ${treeRight ? "is-tree-right" : ""}`} data-testid={side ? "session-files" : embedded ? "embedded-files" : "view-files"}>
+    {!treeRight && explorerNode}
     <section className="db-files-workspace">
-      {group.tabs.length > 0 && <div ref={tabs} className="db-editor-tabs" onWheel={e => {
-        if (e.deltaY) e.currentTarget.scrollLeft += e.deltaY;
-      }}>{tabButtons(false)}</div>}
+      {(group.tabs.length > 0 || embedded) && (
+        <div className="db-editor-tabs-bar">
+          <div ref={tabs} className="db-editor-tabs" onWheel={e => {
+            if (e.deltaY) e.currentTarget.scrollLeft += e.deltaY;
+          }}>{tabButtons(false)}</div>
+          {embedded && (
+            <button
+              type="button"
+              className={`db-tree-fab ${embedded.treeOpen ? "is-active" : ""}`}
+              data-testid="srp-tree-toggle"
+              aria-label={embedded.treeOpen ? "收起文件目录" : "展开文件目录"}
+              aria-expanded={embedded.treeOpen}
+              title={embedded.treeOpen ? "收起文件目录" : "展开文件目录"}
+              onClick={embedded.onToggleTree}
+            >
+              <FolderIcon size={15} />
+            </button>
+          )}
+        </div>
+      )}
       {!tab ? <div className="db-editor-blank">
-        <FileIcon size={42} /><strong>从{side ? "右" : "左"}侧选择文件</strong>
+        <FileIcon size={42} /><strong>从{side || treeRight ? "右" : "左"}侧选择文件</strong>
         <span>单击临时打开，双击保留标签</span>
-      </div> : <EditorPane readOnly={!!side} workspaceRoot={topic.workspaceRoot} key={path} {...{ group, tab, topicId, visible, follow, reveal, onToast }} token={refreshToken + revision} />}
+      </div> : <EditorPane readOnly={!!side} onOpenFullPage={embedded?.onOpenFullPage} workspaceRoot={topic.workspaceRoot} key={path} {...{ group, tab, topicId, visible, follow, reveal, onToast }} token={refreshToken + revision} />}
     </section>
+    {treeRight && explorerNode}
     {closeTarget && <div className="db-modal-backdrop">
       <div className="db-modal" role="dialog" aria-modal="true" aria-label="保存更改">
         <h3>保存对「{basename(closeTarget.path)}」的更改？</h3>
@@ -224,8 +275,8 @@ export function TopicFilesView({ side, topic, visible, refreshToken, path, onNav
   </div>;
 }
 
-function EditorPane({ readOnly, workspaceRoot, tab, group, topicId, visible, token, follow, reveal, onToast }: {
-  readOnly: boolean; workspaceRoot: string; tab: EditorTab; group: FileEditors; topicId: string; visible: boolean; token: number;
+function EditorPane({ readOnly, onOpenFullPage, workspaceRoot, tab, group, topicId, visible, token, follow, reveal, onToast }: {
+  readOnly: boolean; onOpenFullPage?: (path: string) => void; workspaceRoot: string; tab: EditorTab; group: FileEditors; topicId: string; visible: boolean; token: number;
   onToast: Props["onToast"]; follow: React.MouseEventHandler; reveal: (path: string) => void;
 }) {
   const { doc, path, mode } = tab;
@@ -246,6 +297,7 @@ function EditorPane({ readOnly, workspaceRoot, tab, group, topicId, visible, tok
     <div className="db-reader-path">
       <span title={path}>{path.split("/").join("  ›  ")}</span>
       {markdown && editable && <DocumentModes mode={mode} change={value => { tab.mode = value; group.changed(); }} />}
+      {onOpenFullPage && <button type="button" className="db-btn db-btn-ghost sm" onClick={() => onOpenFullPage(path)}>↗ 文件页</button>}
       <button type="button" className="db-btn db-btn-ghost sm" onClick={()=>void copyObjectLink({type:"file",topicId,path},onToast)}>复制链接</button>
       <button type="button" className="db-btn db-btn-ghost sm" onClick={() => reveal(path)}>在文件夹中显示</button>
       <button type="button" className="db-btn sm" disabled={tab.saving || tab.loading} onClick={reload}>重新加载</button>

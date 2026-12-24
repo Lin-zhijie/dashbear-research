@@ -1,5 +1,4 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import { clickedMarkdownHref } from "@dashbear/document-kit/markdown";
 import { requestLink } from "../links.js";
 import { copyObjectLink, revealAnchor } from "../document-link.js";
@@ -1266,36 +1265,34 @@ export const TasksView: React.FC<Props> = ({
                       </div>
                     )}
                   </section>
-                  {page?.toolHost && createPortal(
-                    <ReportRail key={topic.id} topicId={topic.id}>
-                      <section>
-                        <div className="db-doc-rail-header">
-                          <FolderIcon size={15} />文件
-                          <input className="db-tree-search" type="search" aria-label="筛选文件" value={treeQuery}
-                            onChange={e => setTreeQuery(e.target.value)} placeholder="筛选文件…" />
-                        </div>
-                        <nav className="db-doc-rail-body" aria-label="任务目录" data-testid="run-files-tree" key={detail.run.id}>
-                          <FileFolder key={treeQuery.trim() ? "search" : "root"} folder="" depth={0}
-                            query={treeQuery.trim().toLowerCase()} current={docObj?.relativePath ?? docPath} onOpen={openRunFile}
-                            runId={detail.run.id} directoryPath={detail.run.directoryPath}
-                            token={JSON.stringify([refreshToken, selectedVersion, revision])} visible={visible && page.toolHost.visible}
-                            cache={fileCache.current} requests={requests.current} />
-                        </nav>
-                      </section>
-                      <section>
-                        <h3 className="db-doc-rail-header"><OutlineIcon size={15} />文档大纲</h3>
-                        <nav className="db-doc-rail-body" aria-label="文档大纲" data-testid="run-doc-outline" key={docKey}>
-                          {toc.length ? toc.map(h => (
-                            <button key={h.id} type="button" className={`db-toc-link lvl-${h.level}`} title={h.text}
-                              onClick={() => readerRef.current?.querySelector("#" + h.id)?.scrollIntoView({ behavior: "smooth", block: "start" })}>
-                              {h.text}
-                            </button>
-                          )) : <div className="db-report-note">{docLoading ? "正在读取…" : docObj?.kind === "pdf"
-                            ? "请在 PDF 阅读器中查看书签" : "当前文件暂无标题"}</div>}
-                        </nav>
-                      </section>
-                    </ReportRail>,page.toolHost.element
-                  )}
+                  <ReportRail key={topic.id} topicId={topic.id}>
+                    <section>
+                      <div className="db-doc-rail-header">
+                        <FolderIcon size={15} />文件
+                        <input className="db-tree-search" type="search" aria-label="筛选文件" value={treeQuery}
+                          onChange={e => setTreeQuery(e.target.value)} placeholder="筛选文件…" />
+                      </div>
+                      <nav className="db-doc-rail-body" aria-label="任务目录" data-testid="run-files-tree" key={detail.run.id}>
+                        <FileFolder key={treeQuery.trim() ? "search" : "root"} folder="" depth={0}
+                          query={treeQuery.trim().toLowerCase()} current={docObj?.relativePath ?? docPath} onOpen={openRunFile}
+                          runId={detail.run.id} directoryPath={detail.run.directoryPath}
+                          token={JSON.stringify([refreshToken, selectedVersion, revision])} visible={visible && filesAvailable}
+                          cache={fileCache.current} requests={requests.current} />
+                      </nav>
+                    </section>
+                    <section>
+                      <h3 className="db-doc-rail-header"><OutlineIcon size={15} />文档大纲</h3>
+                      <nav className="db-doc-rail-body" aria-label="文档大纲" data-testid="run-doc-outline" key={docKey}>
+                        {toc.length ? toc.map(h => (
+                          <button key={h.id} type="button" className={`db-toc-link lvl-${h.level}`} title={h.text}
+                            onClick={() => readerRef.current?.querySelector("#" + h.id)?.scrollIntoView({ behavior: "smooth", block: "start" })}>
+                            {h.text}
+                          </button>
+                        )) : <div className="db-report-note">{docLoading ? "正在读取…" : docObj?.kind === "pdf"
+                          ? "请在 PDF 阅读器中查看书签" : "当前文件暂无标题"}</div>}
+                      </nav>
+                    </section>
+                  </ReportRail>
                 </div>
               ) : (
                 <div className="db-split" data-testid="run-patches-pane">

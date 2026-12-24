@@ -43,6 +43,20 @@ describe("shared document components", () => {
       .toBe("<p>&lt;code/&gt; <strong><code>**</code> 和 <code>&lt;x&gt;</code></strong></p>");
   });
 
+  it("renders emphasis wrapping links cleanly and classifies link kinds for icons", () => {
+    const boldLink = renderMarkdown("**[点击打开博士成果首页](README.md)**");
+    expect(boldLink).toContain('<strong><a href="#rel:README.md" data-rel-href="README.md" data-link-kind="doc">点击打开博士成果首页</a></strong>');
+    expect(boldLink).not.toContain("**");
+    expect(renderMarkdown("[曲线](report/chart.html)")).toContain('data-link-kind="code"');
+    expect(renderMarkdown("[原始数据](data/raw.csv)")).toContain('data-link-kind="data"');
+    expect(renderMarkdown("[论文](papers/effitree.pdf)")).toContain('data-link-kind="pdf"');
+    expect(renderMarkdown("[示意图](fig/arch.png)")).toContain('data-link-kind="media"');
+    expect(renderMarkdown("[目录](runs/exp/)")).toContain('data-link-kind="folder"');
+    expect(renderMarkdown("[文献](dashbear://plugin/literature/item/k1)")).toContain('data-link-kind="pdf"');
+    expect(renderMarkdown("[图示](dashbear://plugin/diagram/item/d1)")).toContain('data-link-kind="media"');
+    expect(renderMarkdown("[官网](https://example.org)")).toContain('data-link-kind="external"');
+  });
+
   it("renders outline and image placeholders once, without fetching on render", () => {
     const loadImage = vi.fn(() => "/never");
     const path = "reports/intro.md";

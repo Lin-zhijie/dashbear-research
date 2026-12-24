@@ -115,7 +115,9 @@ class Journal {
   }
   public(s) {
     const { outbox, steerOp, cwd, draft, usage, turnId, seed, checkpoint, nativeFork, nativeTools, boundRun,
-      libraryPrepared, inputsPrepared, libraryMode, libraryFolder, iconKey, roleSource, codexBinding, needsMemory, ...session } = s;
+      libraryPrepared, inputsPrepared, libraryMode, libraryFolder, iconKey, roleSource, codexBinding, needsMemory,
+      previousRoute, pendingHandoff, lastReportedTurnId, deliveredSoulKey, deliveredPolicyKey, nativePrefixVersion,
+      deliveredSystemVersion, pendingPrefixRefresh, approvalEscalated, userOwned, ...session } = s;
     const roleId = s.role === "home" ? "core" : s.roleId || "general";
     const current = this.roleDirectory?.get(roleId);
     if (s.role === "subchat") Object.assign(session, assignment.project(s), {
@@ -134,6 +136,21 @@ class Journal {
     }
     // 活跃轮可能已有数百条工具记录，停止生成不能依赖本页仍有首条用户消息。
     if (s.status !== "idle") session.activeTurnId = turnId;
+    if (pendingHandoff) session.pendingHandoff = true;
+    const dispatched =
+      s.role === "subchat" && !s.residentPage && Boolean(s.reportToParent || s.assignment || s.proposalId);
+    if (dispatched && !userOwned) {
+      if (s.status === "replying") session.workerState = "running";
+      else if (s.status === "needs_you") session.workerState = approvalEscalated ? "asking_bot" : "needs_you";
+      else if (s.workerState === "failed") session.workerState = "failed";
+      else session.workerState = "settled";
+      if (s.parentSessionId && s.reportToParent && s.status === "idle") {
+        // 历史已完工派工统一归零未读，避免升级前遗留的旧未读继续卡住自动折叠。
+        session.unread = 0;
+      }
+    } else {
+      delete session.workerState;
+    }
     return { ...session, queuedCount: outbox?.items.length || 0 };
   }
   save(s) {

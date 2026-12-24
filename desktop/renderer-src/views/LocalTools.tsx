@@ -1,5 +1,6 @@
 import { globalViewTitles } from "../types.js";
 import { useProviders } from "./ProviderModels.js";
+import { ModelPolicyPanel } from "./ModelPolicyPanel.js";
 import React, { useEffect, useRef, useState } from "react";
 import { installing, installTools, watchInstallation, type Installation, type Tool } from "./tool-install.js";
 import "./workbench.css";
@@ -65,7 +66,7 @@ export function AgentManager({ agent = "" }: { agent?: string }) {
     <div className="db-page-scroll wb wb-manager">
       <section>
         <h2>{globalViewTitles.agents}</h2>
-        <p className="wb-muted">安装和更新本机 AI 工具，配置模型与供应商。</p>
+        <p className="wb-muted">管理本机 AI 工具、模型供应商，以及主 Bot 的模型调度与偏好策略。</p>
         <LocalTools initialAgent={agent} />
       </section>
     </div>
@@ -81,13 +82,13 @@ export function LocalTools({
   initialAgent?: string;
 }) {
   const modal = useRef<HTMLDialogElement>(null);
-  const [provider, setProvider] = useState(false),
+  const [tab, setTab] = useState<"agents" | "providers" | "policy">("agents"),
     [tools, setTools] = useState<Tool[]>([]);
   const [busy, setBusy] = useState(""),
     [note, setNote] = useState("");
   const [installation, setInstallation] = useState<Installation>();
   const [updating, setUpdating] = useState("");
-  const models = useProviders(initialAgent, () => setProvider(true));
+  const models = useProviders(initialAgent, () => setTab("providers"));
   const [updates, setUpdates] = useState<Record<string, UpdateInfo>>({});
   const round = useRef(0);
   const checking = tools.some((t) => t.selected && t.updateVia && !updates[t.id]);
@@ -163,10 +164,10 @@ export function LocalTools({
     }
   }), []);
   useEffect(() => {
-    if (provider || busy || installing()) return;
+    if (tab !== "agents" || busy || installing()) return;
     if (running) void watchUpdate(running);
     else if (!tools.length) void scan(true, false);
-  }, [provider]);
+  }, [tab]);
   async function watchUpdate(job: Update) {
     const { tool } = job;
     const name = toolName(tool.id);
@@ -326,19 +327,24 @@ export function LocalTools({
           </button>
         </div>
       )}
-      <div className="wb-tabs">
-        <button aria-pressed={!provider} onClick={() => setProvider(false)}>
+      <div className="wb-tabs" role="tablist" aria-label="AI 工具管理分区">
+        <button type="button" role="tab" aria-selected={tab === "agents"} aria-pressed={tab === "agents"} onClick={() => setTab("agents")}>
           Agent 配置
         </button>
-        <button aria-pressed={provider} onClick={() => setProvider(true)}>
+        <button type="button" role="tab" aria-selected={tab === "providers"} aria-pressed={tab === "providers"} onClick={() => setTab("providers")}>
           模型与供应商
+        </button>
+        <button type="button" role="tab" aria-selected={tab === "policy"} aria-pressed={tab === "policy"} onClick={() => setTab("policy")}>
+          调度与偏好
         </button>
       </div>
       {installation && <InstallStatus job={installation} />}
       {note && <p role="status">{note}</p>}
       {models.dialogs}
-      {provider ? (
+      {tab === "providers" ? (
         models.panel
+      ) : tab === "policy" ? (
+        <ModelPolicyPanel />
       ) : (
         <>
           <div className="wb-row">

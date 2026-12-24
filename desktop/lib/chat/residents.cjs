@@ -1,6 +1,5 @@
-// 常驻是会话用途。同一插件的独立执行会话、旁问和分支都不继承接待职责。
+// 常驻是专业插件页的会话用途。文件页与任务页不设常驻 AI；独立执行会话、旁问和分支都不继承接待职责。
 function pageRole(pageId) {
-  if (pageId === "tasks") return "general";
   if (typeof pageId !== "string" || !pageId.startsWith("plugin:")) return;
   const id = pageId.slice(7);
   if (id && id !== "general" && id !== "core") return id;
@@ -30,11 +29,14 @@ async function open(host, bot, { topicId, pageId }) {
       return j.public(s);
     }
     const role = roles.find((item) => item.id === roleId);
-    if (!role?.available || (pageId !== "tasks" && !role.pluginRoot))
+    if (!role?.available || !role.pluginRoot)
       throw Error(role?.reason || "当前页面没有可用的常驻专家");
-    const { provider, model, effort, profileId, permission, workMode } = bot;
-    const s = j.create(topicId, home.cwd, pageId === "tasks" ? "任务助手" : role.name, {
-      provider, model, effort, profileId, permission, workMode,
+    const resolved = require("./model-policy.cjs").resolveSelection(host.policy, { roleId, topicBot: bot });
+    const { permission, workMode } = bot;
+    const s = j.create(topicId, home.cwd, role.name, {
+      ...resolved,
+      permission: resolved.provider === bot.provider ? permission : "default",
+      workMode: resolved.provider === bot.provider ? workMode : undefined,
       ...host.roles.snapshot(role),
       residentPage: pageId,
       linkedRuns: [],

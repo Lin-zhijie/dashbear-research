@@ -1,7 +1,7 @@
 {
   "name": "dashbear-research-kernel",
   "productName": "DashBear Kernel Manager",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",

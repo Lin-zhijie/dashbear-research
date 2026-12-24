@@ -1,6 +1,6 @@
 import { NoteEditor, noteLabel, type NoteEdit } from "./Notes.js";
-import { Batch, ReviewReading, useReading } from "../../annotations/Annotations.js";
-import { composeMessage, type Note } from "../../annotations/model.js";
+import { Batch, useReading } from "../../annotations/Annotations.js";
+import { composeMessage } from "../../annotations/model.js";
 import type { ChatNote } from "../../chat-types.js";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDownIcon, FolderIcon } from "../../icons.js";
@@ -13,7 +13,7 @@ import type {
   ChatSnapshot,
 } from "../../chat-types.js";
 import { ToolIcon } from "../ToolIcon.js";
-import { ModelPicker } from "./ModelPicker.js";
+import { ModelPicker, prefetchModelPicker } from "./ModelPicker.js";
 import { PermissionPicker } from "./PermissionPicker.js";
 import { effortLabel, reroutes } from "./modelChoices.js";
 import { builtin, deliveryError, matches, providers, scopeOf, usageInfo } from "./logic.js";
@@ -46,7 +46,6 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
   const reading = useReading();
   const main = s.role === "home" && reading.topic === s.topicId;
   const included = main ? reading.notes.filter(note => note.included) : [];
-  const [review, setReview] = useState<Note[] | { id: string; reading: string; text: string }>();
   const [menu, display] = useState<Menu>(""),
     [index, focus] = useState(0);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -152,32 +151,21 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
       lock(false);
     }
   }
-  async function configure(next: Partial<ChatSelection>, group?: string, modelLabel?: string) {
+  async function configure(
+    next: Partial<ChatSelection> & { approvePending?: boolean },
+    _group?: string,
+    modelLabel?: string,
+  ) {
     const reroute = reroutes(s, next);
-    const fork = !!(s.nativeId || s.source) && reroute;
-    if (
-      reroute &&
-      (fork || next.profileId || quote || notes?.length || files.length > 0 || text.trim()) &&
-      !window.confirm(
-        "将切换到 " +
-          (group || providers[next.provider || s.provider]) +
-          "。" +
-          (fork
-            ? "要打开独立子会话吗？历史和草稿留在当前会话。"
-            : "后续消息和附件会发给该服务。确认切换吗？"),
-      )
-    )
-      return;
     lock(true);
     close();
     try {
-      if (fork) await create({ provider: s.provider, ...next });
-      else {
-        await chat.setOption({ ...scope, ...next, confirmRoute: true });
+      await chat.setOption({ ...scope, ...next, confirmRoute: true, handoff: true });
+      if (reroute) {
         ticket.current++;
         setOptions(undefined);
-        if (modelLabel) sessionStorage.setItem(modelLabelKey({ ...s, ...next }), modelLabel);
       }
+      if (modelLabel) sessionStorage.setItem(modelLabelKey({ ...s, ...next }), modelLabel);
     } catch (e) {
       fail(e);
     } finally {
@@ -378,13 +366,8 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
     cite(draft.quote);
     setNotes(draft.notes);
   }, [failed, offline, busy, snapshot]);
-  async function resolveStored(dismiss: boolean, reviewedId?: string) {
+  async function resolveStored(dismiss: boolean) {
     if (!pending?.clientOperationId || busy || !idle) return;
-    if (reviewedId && reviewedId !== pending.id) return fail("原消息已变化，请重新核对");
-    if (!dismiss && pending.reading && !reviewedId) {
-      setReview({ id: pending.id, reading: pending.reading, text: pending.text });
-      return;
-    }
     // 中断后重试沿用原消息。现有列表可能已经包含其他批注，不用它替换待投递内容。
     const matching = !!pending.reading && pending.reading === composeMessage("", included);
     if (matching && reading.shelf.get().pending) return;
@@ -525,7 +508,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
       fail(e);
     }
   }
-  async function send(value = text, afterStop = false, approved?: Note[]) {
+  async function send(value = text, afterStop = false) {
     if (editing) return;
     const withReading = included.length > 0 && !value.trimStart().startsWith("/");
     if (notes?.length && value.trimStart().startsWith("/")) return fail("批注只能随普通消息发送");
@@ -534,17 +517,9 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
     if (pending) return fail("请先处理尚未投递的消息");
     if (box && idle && !failed) return fail("请先处理待发队列，输入框中的草稿已保留");
     if ((!idle && !afterStop) || busy || (!value.trim() && !files.length && !notes?.length && !withReading)) return;
-    if (approved) {
-      const current = reading.shelf.get();
-      if (current.pending) return;
-      const checked = current.notes.filter(n => n.included);
-      if (!withReading || approved.length !== checked.length || approved.some((n, i) => n !== checked[i]))
-        return fail("待发批注已变化，请重新核对");
-    }
-    if (withReading && !approved) {
-      if (!reading.pending) setReview(included);
-      return;
-    }
+    if (withReading && reading.pending) return;
+    const sendingReading = withReading ? reading.shelf.get().notes.filter(n => n.included) : undefined;
+    if (withReading && !sendingReading?.length) return;
     if (value.trim() === "/new") {
       if (files.length || quote) return fail("新会话不会继承附件或引用");
       if (value === text) update("");
@@ -571,7 +546,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
     display("");
     const clientOperationId = failed || crypto.randomUUID();
     let accepted = false;
-    if (approved) reading.shelf.start();
+    if (sendingReading) reading.shelf.start();
     const done = writingDraft(scope);
     try {
       latest.current.clientOperationId = clientOperationId;
@@ -587,7 +562,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
           : await chat.sendMessage({
               ...scope,
               text: value,
-              confirmedReading: approved ? composeMessage("", approved) : undefined,
+              confirmedReading: sendingReading ? composeMessage("", sendingReading) : undefined,
               attachmentIds: files.map((f) => f.id),
               clientOperationId,
               quote,
@@ -621,7 +596,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
       warn(String(e));
     } finally {
       done();
-      if (approved) reading.shelf.finish(accepted ? approved : []);
+      if (sendingReading) reading.shelf.finish(accepted ? sendingReading : []);
       lock(false);
       input.current?.focus();
     }
@@ -687,6 +662,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
     !s.nativeId || !(options?.supportsCompact ?? ["codex", "claude"].includes(s.provider));
   const exactUsage = usage.label + (usage.high && !compactDisabled ? " · 建议使用 /compact" : "");
   const changeable = idle && !busy && !failed && !pending && !box;
+  const permissionChangeable = !busy && !failed && !offline;
   useEffect(() => {
     if (picking && !changeable) display("");
   }, [picking, changeable]);
@@ -722,25 +698,20 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
           open={openAside}
         />
       )}
-      {material && <div className="db-right-recipient">
-        <span title={s.title}>给 {s.title} · {s.role === "home" ? "主聊天" : "子会话"}</span>
-        {material.key !== "@page" && <button disabled={busy || !!failed} title={materialReference(material)}
-          onClick={() => void referenceMaterial()}>引用当前材料</button>}
-      </div>}
-      {main && <Batch state={reading} />}
-      {review && main && (
-        <ReviewReading
-          content={Array.isArray(review) ? review : review.reading}
-          title={s.title}
-          text={Array.isArray(review) ? text : review.text}
-          cancel={() => setReview(undefined)}
-          confirm={() => {
-            setReview(undefined);
-            if (Array.isArray(review)) void send(text, false, review);
-            else void resolveStored(false, review.id);
-          }}
-        />
+      {material && material.key !== "@page" && (
+        <div className="db-right-recipient">
+          <button
+            type="button"
+            className="db-right-recipient-chip"
+            disabled={busy || !!failed}
+            title={materialReference(material)}
+            onClick={() => void referenceMaterial()}
+          >
+            <span>＋ 引用当前材料 · {material.title}</span>
+          </button>
+        </div>
       )}
+      {main && <Batch state={reading} />}
       <Queue
         scope={scope}
         text={text}
@@ -1062,9 +1033,17 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
           {s.provider === "codex" && (
             <PermissionPicker
               value={s.permission}
-              disabled={!changeable}
+              disabled={!permissionChangeable}
               onOpen={() => display("")}
-              onChange={(permission) => void configure({ permission })}
+              onChange={(permission) =>
+                void configure({
+                  permission,
+                  ...(s.status === "needs_you" &&
+                  (permission === "autoReview" || permission === "fullAccess")
+                    ? { approvePending: true }
+                    : {}),
+                })
+              }
             />
           )}
           <button
@@ -1076,6 +1055,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
             aria-controls={picking ? "chat-picker" : undefined}
             title={[providers[s.provider], s.model ? label : "默认模型", s.effort && effortLabel(s.effort)].filter(Boolean).join(" · ")}
             disabled={!changeable}
+            onMouseEnter={() => prefetchModelPicker(s, workspaceRoot)}
             onClick={() => open(picking ? "" : "model")}
           >
             <ToolIcon kind={s.provider} />
@@ -1083,37 +1063,39 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
             {s.effort && <small>{effortLabel(s.effort)}</small>}
             <ChevronDownIcon />
           </button>
-          {idle && snapshot.messages.some((m) => m.type === "assistant" && !m.inherited) && (
+          {s.workMode && (
             <button
-              className="bc-aside"
-              disabled={busy || !!failed || !!pending}
-              title="旁问 · 另开会话，保留当前草稿（/btw）"
-              onClick={() => void prepareAside()}
+              className="bc-mode-pill"
+              title="查看或切换当前工作模式"
+              onClick={() => open(menu === "context" ? "" : "context")}
             >
-              旁问
+              {modeLabel(s.workMode)}
             </button>
           )}
-          <button
-            className="bc-ring"
-            aria-label={"上下文占用 " + exactUsage}
-            title={exactUsage}
-            data-high={usage.high}
-            onClick={() => open(menu === "context" ? "" : "context")}
-          >
-            <svg width="17" height="17" viewBox="0 0 20 20" fill="none" strokeWidth="2.5">
-              <circle cx="10" cy="10" r="8" stroke="var(--line)" />
-              <circle
-                cx="10"
-                cy="10"
-                r="8"
-                stroke="currentColor"
-                pathLength="1"
-                strokeDasharray={(usage.ratio || 0) + " 1"}
-                transform="rotate(-90 10 10)"
-              />
-            </svg>
-            {usage.percent}
-          </button>
+          <span className="bc-tools-spacer" />
+          {(usage.ratio != null || s.serviceLimit?.blocked) && (
+            <button
+              className="bc-ring"
+              aria-label={"上下文占用 " + exactUsage}
+              title={exactUsage + "（点击查看上下文与服务状态）"}
+              data-high={usage.high}
+              onClick={() => open(menu === "context" ? "" : "context")}
+            >
+              <svg width="16" height="16" viewBox="0 0 20 20" fill="none" strokeWidth="2.4">
+                <circle cx="10" cy="10" r="8" stroke="var(--line)" />
+                <circle
+                  cx="10"
+                  cy="10"
+                  r="8"
+                  stroke="currentColor"
+                  pathLength="1"
+                  strokeDasharray={(usage.ratio || 0) + " 1"}
+                  transform="rotate(-90 10 10)"
+                />
+              </svg>
+              {usage.ratio != null && <span>{usage.percent}</span>}
+            </button>
+          )}
           <button
             className="bc-send"
             aria-label="发送"
@@ -1122,30 +1104,37 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
             onClick={() => void send()}
           >
             <svg
-              width="18"
-              height="18"
+              width="17"
+              height="17"
               viewBox="0 0 20 20"
               fill="none"
-              strokeWidth="2"
+              strokeWidth="2.1"
               stroke="currentColor"
               strokeLinecap="round"
               strokeLinejoin="round"
             >
-              <path d="M10 17V3M4 9l6-6 6 6" />
+              <path d="M10 16.5V3.5M4.5 9l5.5-5.5L15.5 9" />
             </svg>
           </button>
         </div>
       </div>
-      <div className="bc-foot">
-        <FolderIcon size={13} />
-        <span title={path}>{path}</span>
-        {usage.high && !compactDisabled && <button onClick={() => insert("/compact")}>建议 /compact</button>}
-        <button className="bc-service-toggle" onClick={() => open(menu === "context" ? "" : "context")}>
-          {s.workMode ? modeLabel(s.workMode) : "服务状态"}
-          {s.serviceLimit?.blocked && " · 限额记录"}
-        </button>
-        <small>{s.status === "idle" ? "Shift + Enter 换行" : "可先写下条消息"}</small>
-      </div>
+      {(s.serviceLimit?.blocked || (usage.high && !compactDisabled) || s.status !== "idle") && (
+        <div className="bc-status-bar">
+          {s.serviceLimit?.blocked && (
+            <button className="bc-status-pill is-warn" onClick={() => open(menu === "context" ? "" : "context")}>
+              限额受限 · 点击核对
+            </button>
+          )}
+          {usage.high && !compactDisabled && (
+            <button className="bc-status-pill is-warn" onClick={() => insert("/compact")}>
+              上下文占用偏高 · 建议 /compact
+            </button>
+          )}
+          {s.status !== "idle" && (
+            <small className="bc-status-hint">正在生成中 · 可继续输入下一条消息排队</small>
+          )}
+        </div>
+      )}
     </div>
   );
 }

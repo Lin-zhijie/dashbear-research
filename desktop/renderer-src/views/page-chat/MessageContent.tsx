@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, memo } from "react";
 import { requestLink, type LinkRequest } from "../../links.js";
-import { ShieldFileIcon } from "../../icons.js";
+import { ChevronRightIcon, ShieldFileIcon, TerminalIcon } from "../../icons.js";
 import type { ChatRequest, ChatScope } from "../../chat-types.js";
 import { clickedMarkdownHref, renderMarkdown } from "../../markdown.js";
 
@@ -47,7 +47,34 @@ export const Markdown = memo(function Markdown({ text, origin }: { text: string;
 });
 
 type Answers = Record<string, string[]>;
-export function RequestCard({ scope, request: r }: { scope: ChatScope; request: ChatRequest }) {
+
+function isLongOrCommand(raw: string) {
+  return (
+    raw.length > 140 ||
+    raw.includes("\n") ||
+    /(?:powershell(?:\.exe)?|cmd\.exe|pwsh|bash|sh\s+-c|wsl\.exe|python3?)/i.test(raw)
+  );
+}
+
+function summarizeRequestTitle(raw: string) {
+  const flat = raw.replace(/\s+/g, " ").trim();
+  // 去掉 Windows PowerShell 冗长外壳前缀，保留最有辨识度的命令摘要（展开后仍看完整原文）。
+  const psMatch = flat.match(
+    /^"?[A-Za-z]:\\(?:WINDOWS|Windows)\\System32\\WindowsPowerShell\\[^"]+\\powershell\.exe"?\s+(?:-[A-Za-z]+\s+)*-Command\s+["']?(.*?)["']?$/i,
+  );
+  const cleaned = psMatch?.[1]?.trim() ? "powershell · " + psMatch[1].trim() : flat;
+  return cleaned.length > 120 ? cleaned.slice(0, 118).trimEnd() + "…" : cleaned;
+}
+
+export function RequestCard({
+  scope,
+  request: r,
+  canUpgradePermission,
+}: {
+  scope: ChatScope;
+  request: ChatRequest;
+  canUpgradePermission?: boolean;
+}) {
   const key = JSON.stringify(["dashbear.question", scope.topicId, scope.sessionId, r.requestId]);
   const [answers, set] = useState<Answers>(() => {
     try {
@@ -57,7 +84,8 @@ export function RequestCard({ scope, request: r }: { scope: ChatScope; request: 
     }
   });
   const [busy, lock] = useState(false),
-    [error, report] = useState("");
+    [error, report] = useState(""),
+    [detailOpen, setDetailOpen] = useState(false);
   const pending = r.state === "pending";
   useEffect(() => {
     if (!pending) {
@@ -80,20 +108,77 @@ export function RequestCard({ scope, request: r }: { scope: ChatScope; request: 
       lock(false);
     }
   }
+  async function allowAndUpgrade() {
+    if (!pending || busy) return;
+    lock(true);
+    try {
+      await window.dashbear.chat.setOption({
+        ...scope,
+        permission: "autoReview",
+        approvePending: true,
+      });
+    } catch (e) {
+      report(String(e));
+      lock(false);
+    }
+  }
+
+  // 对齐 Orca NativeChatApprovalRecord：已处理或已失效的审批坍缩为一条安静的单行可展开记录，
+  // 绝不以巨型展开卡片刷屏，点开后再看完整命令。
+  if (!pending) {
+    const statusText =
+      r.state === "answered"
+        ? r.decision
+          ? "已选择 · " + r.decision
+          : "已回答"
+        : "请求已失效";
+    const summary = summarizeRequestTitle(r.title);
+    const isCommand = r.kind === "approval" && isLongOrCommand(r.title);
+    return (
+      <details
+        className="bc-request-record"
+        data-state={r.state}
+        data-kind={r.kind}
+        data-request={r.requestId}
+      >
+        <summary>
+          <ShieldFileIcon size={14} className="bc-req-icon" />
+          <span className="bc-req-status">{statusText}</span>
+          {r.agentID && (
+            <span className="bc-req-agent">{r.agentName || "子代理"}</span>
+          )}
+          <span className={`bc-req-chip${isCommand ? " is-mono" : ""}`} title={r.title}>
+            {isCommand && <TerminalIcon size={12} />}
+            <span>{summary}</span>
+          </span>
+          <ChevronRightIcon size={13} className="ct-chevron" />
+        </summary>
+        <div className="bc-req-detail">
+          {r.agentID && (
+            <div className="bc-req-meta">
+              {r.agentName || "子代理"} · {r.agentID}
+              {r.nativeAgentID && r.nativeAgentID !== r.agentID && " · 任务 " + r.nativeAgentID}
+            </div>
+          )}
+          <pre className="bc-request-code">{r.title}</pre>
+        </div>
+      </details>
+    );
+  }
+
+  const showUpgrade =
+    pending &&
+    canUpgradePermission &&
+    r.kind === "approval" &&
+    !r.questions &&
+    r.options.some((o) => o.id === "allow");
+  const clampable = r.kind === "approval" && !r.questions && isLongOrCommand(r.title);
   return (
     <section className="bc-request" data-state={r.state} data-request={r.requestId}>
       <div className="bc-line" tabIndex={-1} role="heading" aria-level={3} aria-label={r.title}>
         <ShieldFileIcon size={16} />
         <b>{r.kind === "approval" ? "操作确认" : "需要回答"}</b>
-        <span>
-          {r.state === "answered"
-            ? r.decision
-              ? "已选择 · " + r.decision
-              : "已回答"
-            : pending
-              ? "待处理"
-              : "请求已失效 · 未重试"}
-        </span>
+        <span>待处理</span>
       </div>
       {r.agentID && (
         <small>
@@ -101,58 +186,84 @@ export function RequestCard({ scope, request: r }: { scope: ChatScope; request: 
           {r.nativeAgentID && r.nativeAgentID !== r.agentID && " · 任务 " + r.nativeAgentID}
         </small>
       )}
-      <p>{r.title}</p>
-      {pending &&
-        r.questions?.map((q) => (
-          <fieldset key={q.id} disabled={!pending || busy}>
-            <legend>{q.text}</legend>
-            {q.options.map((v) => (
-              <label key={v}>
-                <input
-                  type={q.multiple ? "checkbox" : "radio"}
-                  name={key + q.id}
-                  checked={!!answers[q.id]?.includes(v)}
-                  onChange={(e) =>
-                    change(
-                      q.id,
-                      !q.multiple
-                        ? [v]
-                        : e.target.checked
-                          ? [...(answers[q.id] || []), v]
-                          : (answers[q.id] || []).filter((x) => x !== v),
-                    )
-                  }
-                />
-                {v}
-              </label>
-            ))}
-            {!q.options.length && (
-              <textarea
-                aria-label={q.text}
-                value={answers[q.id]?.[0] || ""}
-                onChange={(e) => change(q.id, [e.target.value])}
-              />
-            )}
-          </fieldset>
-        ))}
-      {pending && (
-        <div className="bc-choices">
-          {r.questions ? (
+      {clampable ? (
+        <div className="bc-request-cmd-wrap">
+          <pre className={`bc-request-cmd${detailOpen ? " is-open" : " is-clamped"}`}>
+            {r.title}
+          </pre>
+          {r.title.length > 140 || r.title.split("\n").length > 3 ? (
             <button
-              disabled={busy || r.questions.some((q) => !answers[q.id]?.some((a) => a.trim()))}
-              onClick={() => void respond()}
+              type="button"
+              className="bc-request-toggle"
+              aria-expanded={detailOpen}
+              onClick={() => setDetailOpen((v) => !v)}
             >
-              提交回答
+              {detailOpen ? "收起命令" : "展开完整命令"}
             </button>
-          ) : (
-            r.options.map((o) => (
+          ) : null}
+        </div>
+      ) : (
+        <p>{r.title}</p>
+      )}
+      {r.questions?.map((q) => (
+        <fieldset key={q.id} disabled={busy}>
+          <legend>{q.text}</legend>
+          {q.options.map((v) => (
+            <label key={v}>
+              <input
+                type={q.multiple ? "checkbox" : "radio"}
+                name={key + q.id}
+                checked={!!answers[q.id]?.includes(v)}
+                onChange={(e) =>
+                  change(
+                    q.id,
+                    !q.multiple
+                      ? [v]
+                      : e.target.checked
+                        ? [...(answers[q.id] || []), v]
+                        : (answers[q.id] || []).filter((x) => x !== v),
+                  )
+                }
+              />
+              {v}
+            </label>
+          ))}
+          {!q.options.length && (
+            <textarea
+              aria-label={q.text}
+              value={answers[q.id]?.[0] || ""}
+              onChange={(e) => change(q.id, [e.target.value])}
+            />
+          )}
+        </fieldset>
+      ))}
+      <div className="bc-choices">
+        {r.questions ? (
+          <button
+            disabled={busy || r.questions.some((q) => !answers[q.id]?.some((a) => a.trim()))}
+            onClick={() => void respond()}
+          >
+            提交回答
+          </button>
+        ) : (
+          <>
+            {r.options.map((o) => (
               <button disabled={busy} key={o.id} onClick={() => void respond(o.id)}>
                 {o.label}
               </button>
-            ))
-          )}
-        </div>
-      )}
+            ))}
+            {showUpgrade && (
+              <button
+                disabled={busy}
+                title="放行本次操作，并将本会话权限升级为「自动审查」（后续轮次生效）"
+                onClick={() => void allowAndUpgrade()}
+              >
+                放行并自动审查
+              </button>
+            )}
+          </>
+        )}
+      </div>
       {error && <div role="alert">{error}</div>}
     </section>
   );

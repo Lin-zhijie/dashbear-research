@@ -11,11 +11,13 @@ const { receiver } = require("./residents.cjs");
 const { assertInside, discoverPlugins, loadDiscoveredPlugin } = require("../../../shared/plugin-discovery.cjs");
 const proposal = {
   name: "dashbear_propose_expert",
-  description: "向研究者提交一条独立执行派工建议（须研究者点击确认后才会启动执行者）。适用于专业领域工作、长耗时或可并行交付；可关联本课题已有 Run 并指定 artifacts/ 下的重点输入文件。",
+  description:
+    "派发一名独立执行者子会话到后台异步执行任务（默认自动直启，返回 sessionId 后可一句话报备并立刻结束本轮；完成后宿主会自动回报唤醒你核验；若研究者关闭了自动直启则提交确认卡）。适用于专业领域工作、多文件改动、长耗时或可并行交付；可关联本课题已有 Run、指定 artifacts/ 重点文件及模型档位 tier。",
   inputSchema: {
     type: "object",
     properties: {
       roleId: { type: "string", description: "当前专家目录中的稳定 ID 或通用助手 general" },
+      title: { type: "string", description: "简短清晰的子会话标题（选填，便于任务看板识别）" },
       task: { type: "string", description: "交付目标、材料要求与验收标准。" },
       runId: { type: "string", description: "已准备好的本课题任务 ID" },
       inputs: {
@@ -24,8 +26,46 @@ const proposal = {
         items: { type: "string" },
         description: "关联任务中需重点查看的文件，路径相对于该任务的 artifacts/。需同时指定 runId。",
       },
+      tier: {
+        type: "string",
+        enum: ["flagship", "balanced", "fast"],
+        description: "模型档位偏好（选填：flagship=复杂攻坚，balanced=常规交付，fast=快速核查/梳理）",
+      },
+      provider: {
+        type: "string",
+        enum: ["codex", "claude", "agy", "dsh", "opencode"],
+        description: "可选：按调度策略显式指定执行助手（如 codex / claude / agy / opencode / dsh）",
+      },
+      profileId: {
+        type: "string",
+        description: "可选：自定义供应商 ID 或供应商名称（须为本机已配置的供应商，如火山方舟）",
+      },
+      model: {
+        type: "string",
+        description: "可选：按调度策略显式指定模型 ID（留空使用对应助手/角色默认模型）",
+      },
+      effort: {
+        type: "string",
+        description: "可选：推理强度（如 low / medium / high / xhigh）",
+      },
     },
     required: ["roleId", "task"],
+    additionalProperties: false,
+  },
+};
+const reviewApproval = {
+  name: "dashbear_review_worker_approval",
+  description:
+    "代审你派出的子会话操作确认请求（当收到【子会话审批请求】时调用）。核对命令是否符合任务目标与安全边界：合规且非不可逆高危破坏时 decision=\"allow\" 放行；明显越界时 decision=\"deny\" 拒绝；涉及高危不可逆操作不要调用本工具，直接向研究者说明风险请其拍板。",
+  inputSchema: {
+    type: "object",
+    properties: {
+      sessionId: { type: "string", description: "子会话 sessionId" },
+      requestId: { type: "string", description: "审批请求 requestId" },
+      decision: { type: "string", enum: ["allow", "deny"], description: "放行 allow 或拒绝 deny" },
+      reason: { type: "string", description: "简明审查理由（记录在子会话审计日志中）" },
+    },
+    required: ["sessionId", "requestId", "decision", "reason"],
     additionalProperties: false,
   },
 };
@@ -65,6 +105,7 @@ async function collaborate(s, args) {
 async function definitions(s, binding, signal) {
   const tools = await internal.catalog(binding, signal);
   if (receiver(s) && s.onProposeExpert) tools.push(proposal);
+  if (receiver(s) && s.onReviewWorkerApproval) tools.push(reviewApproval);
   if (receiver(s) && s.onPageCollaboration) tools.push(collaboration);
   if (binding.expert) tools.push(...binding.expert.list());
   return tools;
@@ -74,13 +115,58 @@ async function dispatch(s, binding, params, signal) {
   const args = params.arguments ?? {};
   if (!args || typeof args !== "object" || Array.isArray(args)) return fail("工具参数应为对象。");
   if (params.name === collaboration.name && receiver(s) && s.onPageCollaboration) return collaborate(s, args);
+  if (params.name === reviewApproval.name && receiver(s) && s.onReviewWorkerApproval) {
+    const { sessionId, requestId, decision, reason } = params.arguments || {};
+    if (
+      typeof sessionId !== "string" ||
+      !sessionId.trim() ||
+      typeof requestId !== "string" ||
+      !requestId.trim() ||
+      !["allow", "deny"].includes(decision) ||
+      typeof reason !== "string" ||
+      !reason.trim() ||
+      reason.length > 500 ||
+      Object.keys(params.arguments).some((key) => !Object.hasOwn(reviewApproval.inputSchema.properties, key))
+    ) {
+      return fail("请提供有效的 sessionId、requestId、decision（allow/deny）与审查理由。");
+    }
+    try {
+      const res = await s.onReviewWorkerApproval({
+        sessionId: sessionId.trim(),
+        requestId: requestId.trim(),
+        decision,
+        reason: reason.trim(),
+      });
+      if (res?.alreadySettled) {
+        return { content: [{ type: "text", text: `子会话「${res.title}」的该条审批请求已处理完毕，无需重复操作。` }] };
+      }
+      return {
+        content: [
+          {
+            type: "text",
+            text: `已对子会话「${res.title}」执行代审（${decision === "allow" ? "放行" : "拒绝"}），子会话已继续推进。`,
+          },
+        ],
+      };
+    } catch (err) {
+      return fail(err?.message || "无法代审该子会话请求，请核对归属与状态。");
+    }
+  }
   if (params.name === proposal.name && receiver(s) && s.onProposeExpert) {
-    const { roleId, task, runId, inputs } = params.arguments || {};
+    const { roleId, title, task, runId, inputs, tier, provider, profileId, model, effort } = params.arguments || {};
+    const validOptStr = (v, max = 160) =>
+      v === undefined || (typeof v === "string" && !!v.trim() && v.length <= max && !/[\0\r\n]/.test(v));
     if (
       typeof roleId !== "string" ||
       typeof task !== "string" ||
       !roleId.trim() ||
       !task.trim() ||
+      !validOptStr(title, 160) ||
+      (tier !== undefined && !["flagship", "balanced", "fast"].includes(tier)) ||
+      (provider !== undefined && !["codex", "claude", "agy", "dsh", "opencode"].includes(provider)) ||
+      !validOptStr(profileId, 160) ||
+      !validOptStr(model, 256) ||
+      !validOptStr(effort, 64) ||
       Object.keys(params.arguments).some((key) => !Object.hasOwn(proposal.inputSchema.properties, key))
     )
       return fail("请指定目录中的专家 ID 和具体任务。");
@@ -100,7 +186,33 @@ async function dispatch(s, binding, params, signal) {
     )
       return fail("请指定已准备的任务，资料最多 12 项并使用任务成果目录内的相对文件名。");
     try {
-      await s.onProposeExpert({ roleId, task, runId, inputs });
+      const receipt = await s.onProposeExpert({
+        roleId,
+        title,
+        task,
+        runId,
+        inputs,
+        tier,
+        provider,
+        profileId,
+        model,
+        effort,
+      });
+      if (receipt?.dispatched) {
+        const d = receipt.dispatched;
+        const routeNote = d.routeLabel || `${d.provider}/${d.model}`;
+        return {
+          content: [
+            {
+              type: "text",
+              text:
+                `已直接启动独立执行子会话「${d.title}」（sessionId: ${d.sessionId}，角色: ${d.roleName}，线路: ${routeNote}${d.runId ? `，关联任务: ${d.runId}` : ""}），正在后台异步推进。` +
+                (d.fallbackReason ? `（注：${d.fallbackReason}）` : "") +
+                "请用一两句话向研究者报备后立刻结束本轮，等待子会话完成后宿主自动回报唤醒你核验。",
+            },
+          ],
+        };
+      }
       return { content: [{ type: "text", text: "已提交委派建议，等待用户确认，执行者尚未接单。" }] };
     } catch {
       return fail("无法提交委派建议，请检查专家是否可用以及当前轮次是否仍有效。");

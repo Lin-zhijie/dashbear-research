@@ -67,30 +67,27 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-it("同课题同页面并发打开和重启复用，浏览不启动模型，其他课题和执行会话独立", async () => {
+it("同课题同页面并发打开和重启复用，浏览不启动模型，任务页与文件页拒绝常驻，其他课题和执行会话独立", async () => {
   await call("configureBot", { model: "working-model", effort: "high" });
   const pages = await Promise.all(Array.from({ length: 12 }, () => open(plugin, { roleId: "core" })));
   const [page] = pages;
   expect(new Set(pages.map(s => s.sessionId)).size).toBe(1);
   expect(page).toMatchObject({ role: "subchat", roleId: "probe", residentPage: plugin, model: "working-model" });
-  const task = await open("tasks", { roleId: "probe" });
-  expect(task).toMatchObject({ residentPage: "tasks", roleId: "general" });
   const other = await open(plugin, { topicId: "top_other" });
   const child = await call("createSession", { roleId: "probe" });
-  expect(new Set([page, task, other, child].map(s => s.sessionId)).size).toBe(4);
+  expect(new Set([page, other, child].map(s => s.sessionId)).size).toBe(3);
   expect(child.residentPage).toBeUndefined();
-  expect([page, task, child].filter(globalSession)).toEqual([child]);
-  expect(filterSubchats([page, task, child], "", new Set())).toEqual([child]);
-  expect(filterSubchats([page, task], "测试专家", new Set([page.sessionId, task.sessionId]))).toEqual([]);
+  expect([page, child].filter(globalSession)).toEqual([child]);
+  expect(filterSubchats([page, child], "", new Set())).toEqual([child]);
+  expect(filterSubchats([page], "测试专家", new Set([page.sessionId]))).toEqual([]);
   expect(host.j.bot(topicId).selectedSessionId).toBe(homeId);
-  for (const key of ["plugin:general", "plugin:core", "plugin:missing", "files", "plugin:"]) {
+  for (const key of ["plugin:general", "plugin:core", "plugin:missing", "files", "tasks", "plugin:"]) {
     await expect(open(key)).rejects.toThrow();
   }
   await expect(call("createSession", { residentPage: plugin, roleId: "probe" })).rejects.toThrow();
   await host.close();
   await boot();
   expect((await open(plugin)).sessionId).toBe(page.sessionId);
-  expect((await open("tasks")).sessionId).toBe(task.sessionId);
   expect(model).not.toHaveBeenCalled();
 });
 
@@ -132,18 +129,17 @@ it("主聊天直接创建执行会话不唤醒常驻身份，页面助手可以�
   expect((await call("getSnapshot", results[0])).draft.text).toBe("核对");
 });
 
-it("插件停用保留讨论，旧连接失效，重启用后接待身份不变，任务页刷新执行者目录", async () => {
+it("插件停用保留讨论，旧连接失效，重启用后接待身份不变，主聊天刷新执行者目录", async () => {
   const page = await open(plugin);
-  const task = await open("tasks");
   const active = await start(page.sessionId);
-  const tasks = await start(task.sessionId);
-  expect(tasks.guidance.experts.map((r: any) => r.id)).toEqual(["general", "probe"]);
+  const main = await start(homeId);
+  expect(main.guidance.experts.map((r: any) => r.id)).toEqual(["general", "probe"]);
   await host.syncRoles({ sources: [], revision: 2 });
   expect((await open(plugin)).sessionId).toBe(page.sessionId);
   await expect(start(page.sessionId)).rejects.toThrow(/停用/);
-  expect(() => tasks.onProposeExpert({ roleId: "probe", task: "核验" })).toThrow();
-  await host.live.get(task.sessionId).close();
-  const fresh = await start(task.sessionId);
+  expect(() => main.onProposeExpert({ roleId: "probe", task: "核验" })).toThrow();
+  await host.live.get(homeId).close();
+  const fresh = await start(homeId);
   expect(fresh.guidance.experts.map((r: any) => r.id)).toEqual(["general"]);
   fresh.onProposeExpert({ roleId: "general", task: "核对文件" });
   await host.syncRoles({ sources, revision: 3 });
@@ -254,7 +250,7 @@ it("Codex 文件登记只接收本轮完成回执，区分课题与私有 cwd，
 
 it.each(["页面先确认", "主聊天先建草稿", "用户另写草稿", "主聊天已发送"])("同一张委派卡只创建一位执行者，%s", async order => {
   const page = (action: string, data: object = {}) => call("pageChat", {
-    action, pageId: "tasks", context: { key: "run_1", runId: "run_1", title: "核实样本" },
+    action, pageId: plugin, context: { key: "item_1", title: "核实样本" },
     originSessionId: homeId, clientOperationId: randomUUID(), ...data,
   });
   const first = await page("send", { text: "核对记录" });

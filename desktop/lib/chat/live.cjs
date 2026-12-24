@@ -27,8 +27,9 @@ class Live {
       (request) => this.ask(request),
     );
   }
-  start(text, files, delegated = false, sentMemory = false) {
+  start(text, files, delegated = false, sentMemory = false, sentHandoff = false) {
     this.sentMemory = sentMemory;
+    this.sentHandoff = sentHandoff;
     this.items.clear();
     this.startedAt = Date.now();
     this.turnDurationMs = undefined;
@@ -79,17 +80,57 @@ class Live {
         this.j.delivery(s, "dispatching", "unknown", "steerOp");
       }
       s.status = "idle";
-      s.unread++;
+      delete s.approvalEscalated;
+      const managedWorker = Boolean(s.parentSessionId && s.reportToParent && !s.userOwned);
+      if (managedWorker) {
+        // 派工子会话完工向父 Bot 自动回报，不给子会话自身制造“未读”骚扰。
+        s.unread = 0;
+        s.workerState = "settled";
+        s.reportedAt = Date.now();
+      } else {
+        s.unread++;
+      }
       // 仅成功结束的轮次带原生检查点。
       if (s.nativeId) delete s.seed;
       // 重建后若先执行了压缩等命令，下一次普通发送仍应核对连接并补齐摘录。
       if (this.sentMemory) delete s.needsMemory;
       else if (s.needsMemory) this.reconnect = true;
+      // 跨 Agent / 自定义供应商交接首轮完成后，释放旧线路回退句柄，后续纯走新线路原生历史。
+      if (this.sentHandoff) {
+        delete s.pendingHandoff;
+        delete s.previousRoute;
+      }
+      // 落盘本轮增量注入回执（仅在回合真正成功后推进，中断或失败则下次自动重发）。
+      if (this.adapter?.pendingSoulKey !== undefined) {
+        s.deliveredSoulKey = this.adapter.pendingSoulKey;
+        delete this.adapter.pendingSoulKey;
+      }
+      if (this.adapter?.pendingPolicyKey !== undefined) {
+        s.deliveredPolicyKey = this.adapter.pendingPolicyKey;
+        delete this.adapter.pendingPolicyKey;
+      }
+      if (this.adapter?.pendingSystemVersion) {
+        s.deliveredSystemVersion = this.adapter.pendingSystemVersion;
+        if (this.adapter.prefixWrittenVersion === this.adapter.pendingSystemVersion) {
+          s.nativePrefixVersion = this.adapter.pendingSystemVersion;
+          delete s.pendingPrefixRefresh;
+        }
+        delete this.adapter.pendingSystemVersion;
+      } else if (!s.nativePrefixVersion && this.connection?.guidance?.systemVersion) {
+        s.nativePrefixVersion = this.connection.guidance.systemVersion;
+        s.deliveredSystemVersion = this.connection.guidance.systemVersion;
+      }
       const turnDurationMs = this.turnDurationMs ?? Math.max(0, Date.now() - this.startedAt);
       if (this.lastAnswer)
         this.j.message(s, { settled: true, checkpoint: s.checkpoint, turnDurationMs }, this.lastAnswer);
       this.j.delivery(s, "dispatching", "completed", "deliveryOp", turnDurationMs);
     });
+    // 若此会话是主 Bot 派出的异步执行子会话，完成后自动向父会话发回执并唤醒核验。
+    if (s.parentSessionId && s.reportToParent && !s.userOwned) {
+      void this.host.notifyParentCompletion?.(s, { ok: true, text: this.lastAnswer?.text || "" });
+    }
+    // 若此会话是上级 Bot 且刚结束一轮审阅却未代放某些高危子会话审批，立刻将对方转为待研究者确认。
+    this.host.releaseUnsettledApprovals?.(s);
     // 空闲释放 CLI，下次凭原生 ID 恢复。无身份时不声称已保存远端上下文。
     this.host.advance(s);
     this.timer = setTimeout(() => this.close(), 15 * 60 * 1000);
@@ -98,9 +139,18 @@ class Live {
   fail(error) {
     if (this.closed) return;
     this.flush();
-    this.j.message(this.s, { type: "error", text: clean(error?.message) || "连接失败，请核对后再发送" });
+    const text = clean(error?.message) || "连接失败，请核对后再发送";
+    this.j.message(this.s, { type: "error", text });
     const cause = require("./service.cjs").reason(error, this.s.provider);
-    void this.close(this.blocked && cause === "disconnect" ? "quota" : cause);
+    const finalCause = this.blocked && cause === "disconnect" ? "quota" : cause;
+    void this.close(finalCause).then(() => {
+      if (finalCause === "quota") {
+        void this.host.autoFallbackOnQuota?.(this.s);
+      }
+      if (this.s.parentSessionId && this.s.reportToParent && !this.s.userOwned) {
+        void this.host.notifyParentCompletion?.(this.s, { ok: false, error: text });
+      }
+    });
   }
   ask({ id, ...body }) {
     if (!this.active()) return Promise.reject(Error("请求已过期"));
@@ -132,12 +182,23 @@ class Live {
       const agent = { ...agentMessage.agent, requestId: request.requestId };
       this.items.set("agent:" + agent.id, this.j.message(this.s, { agent }, agentMessage));
     }
+    const shouldEscalate =
+      request.kind === "approval" &&
+      !request.questions &&
+      Boolean(this.s.parentSessionId && this.s.reportToParent && !this.s.userOwned) &&
+      this.host.policy?.dispatch?.botApproval !== false;
     this.s.status = "needs_you";
     this.s.pendingCount = this.requests.size + 1;
+    if (shouldEscalate) this.s.approvalEscalated = true;
+    else delete this.s.approvalEscalated;
     this.j.update(this.s);
-    return new Promise((resolve, reject) =>
+    const promise = new Promise((resolve, reject) =>
       this.requests.set(request.requestId, { id, resolve, reject, message }),
     );
+    if (shouldEscalate) {
+      void this.host.escalateWorkerApproval?.(this.s, request);
+    }
+    return promise;
   }
   async stopAgent(input) {
     const key = "agent:" + input.agentID;
@@ -197,6 +258,7 @@ class Live {
     if (input) resolve(input);
     else reject(Error("请求已失效"));
     if (!this.requests.size) {
+      delete this.s.approvalEscalated;
       this.s.status = "replying";
     }
     this.j.update(this.s);
@@ -243,7 +305,7 @@ class Live {
       this.j.update(s);
       return;
     }
-    if (!this.active() && e.type !== "native") return;
+    if (!this.active() && e.type !== "native" && e.type !== "prefixSync") return;
     if (e.type === "agentEnded") {
       // 同一个任务重新运行时，旧记录保留原审批链接，新实例另起一条。
       if (e.replaced) {
@@ -284,12 +346,24 @@ class Live {
           s.usage = null;
           delete s.goal;
           delete s.checkpoint;
+          delete s.deliveredSoulKey;
+          delete s.deliveredPolicyKey;
+          delete s.pendingPrefixRefresh;
           this.j.message(s, { type: "notice", text: "原 Codex 线程已找不到。课题 Bot 将在新线程接续，历史仍可在此查阅。" });
         } else if (e.recovery === "archived") {
           this.j.message(s, { type: "notice", text: "课题 Bot 已自动恢复原 Codex 会话。" });
         }
         this.j.update(s);
       });
+      return;
+    }
+    if (e.type === "prefixSync") {
+      if (typeof e.version === "string" && e.version) {
+        s.nativePrefixVersion = e.version;
+        s.deliveredSystemVersion = e.version;
+        delete s.pendingPrefixRefresh;
+        this.j.update(s);
+      }
       return;
     }
     if (e.type === "usage") {
@@ -410,9 +484,28 @@ class Live {
     } else if (e.type === "thinking" && !this.items.has("thinking")) {
       // 只保留活动信号，不持久化私有思考内容。
       this.items.set("thinking", this.j.message(s, { type: "thinking", text: "推理活动" }));
+    } else if (e.type === "compacted") {
+      s.usage = null;
+      // 压缩后重置 SOUL.md 回执，保证下一轮自动重新注入最新偏好；
+      // 若底层系统前缀落后于最新版（此前做过热补丁），趁压缩窗口安排下次重连替换底层。
+      delete s.deliveredSoulKey;
+      delete s.deliveredPolicyKey;
+      const currentSysVer = this.connection?.guidance?.systemVersion;
+      if (
+        currentSysVer &&
+        s.nativePrefixVersion !== currentSysVer &&
+        (s.provider === "codex" || s.provider === "claude")
+      ) {
+        s.pendingPrefixRefresh = true;
+        this.reconnect = true;
+      }
+      this.j.update(s);
+      this.j.message(s, { type: "notice", text: clean(e.text || "上下文压缩") });
     } else if (e.type === "notice") {
       if (/压缩/.test(e.text)) {
         s.usage = null;
+        delete s.deliveredSoulKey;
+        delete s.deliveredPolicyKey;
         this.j.update(s);
       }
       this.j.message(s, { type: "notice", text: clean(e.text) });
@@ -443,9 +536,18 @@ class Live {
             }[recovery] || "连接已结束，请核对上一轮结果，未自动重发。",
         });
       s.status = "idle";
-      s.unread++;
+      delete s.approvalEscalated;
+      const managedWorker = Boolean(s.parentSessionId && s.reportToParent && !s.userOwned);
+      if (managedWorker) {
+        s.unread = 0;
+        s.workerState = recovery === "stopped" ? "settled" : "failed";
+        s.reportedAt = Date.now();
+      } else {
+        s.unread++;
+      }
       this.j.update(s);
     }
+    this.host.releaseUnsettledApprovals?.(s);
     this.closing = (async () => {
       if (this.adapter.active)
         await timeout(

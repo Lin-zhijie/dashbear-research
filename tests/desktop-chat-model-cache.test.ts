@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { ChatOptions, ChatSession } from "../desktop/renderer-src/chat-types.js";
 import {
-  cachedModels, catalogScope, invalidateModels, readModels, watchModelSettings,
+  cachedModels, catalogScope, invalidateModels, readModels, recentModels, watchModelSettings,
 } from "../desktop/renderer-src/views/sessions/modelCatalog.js";
 
 const session: ChatSession = {
@@ -100,4 +100,12 @@ it("打开时先展示同线路近期目录，慢请求期间仍能重开，刷�
   slow.resolve({ ...options("partial"), error: "timeout" });
   await request;
   expect(cachedModels(scope, "codex", true)).toBeUndefined();
+});
+
+it("跨会话和切参数时通过线路快照实现瞬时预览，失效时一并清空", async () => {
+  await readModels(scope, "codex", async () => options("fast-model"));
+  expect(recentModels("codex")?.models[0]?.id).toBe("fast-model");
+  expect(recentModels("claude")).toBeUndefined();
+  invalidateModels();
+  expect(recentModels("codex")).toBeUndefined();
 });

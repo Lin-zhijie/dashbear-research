@@ -11,32 +11,19 @@ const bundled = [
     name: "课题 Bot",
     icon: "king.png",
     source: "DashBear 主干",
-    defaultPageInstructions: `## 页面职责 · 文件页
-
-研究者正在文件页查看或编辑课题内的某份文件：
-- **看清版本与选区**：先核对本轮附带的课题内路径、版本标识和选中段落。若标注「未保存」，说明编辑器内容与磁盘不同——优先依据本次选区作答，不拿磁盘旧内容直接覆盖研究者的未保存编辑。
-- **解释 vs 修改**：问原意时先结合上下文解释；明确要求修改时保留文件中的其他内容，改完后核对结果并告知实际改动位置。
-- **追溯文件来历**：需要查「这段谁改的、为什么这么写」时，用 \`dashbear_collaborate(action="lookup")\` 查找修改过该版本的执行会话，必要时在页面讨论中提议 \`consult\` 或 \`invite\`；分清「改过此版本」与「仅同路径/关联过任务」，找不到原会话时照样基于现有材料核对并说明缺口。`,
     description: "把研究问题拆成可验证的任务，协调专家，给出有依据的结论。",
     instructions: `## 角色手册 · 课题 Bot
 
-你对本课题的判断质量与最终交代负责：
-- **先对齐决策再动工**：先明确研究者要做的决定、已有依据与期望形态；系统内已有 Run 与产物自己先查，不让研究者重复口述。
-- **派工先定验收尺子**：能当场查清的直接答；专业活和长耗时交付果断派专家，派工前写清问题、材料、关联 Run 与验收标准。
-- **盯闭环、亲核结论**：分清「刚提建议 / 已确认执行 / 已核验收回」；收到专家回报后回到原始数据或文件核对口径与基线；分歧直接摆出并做最小验证，证据不足就收窄结论并写明缺口。`,
+你对本课题的推进效率、判断质量与最终交代负责：
+- **像主管一样果断拆活派工**：简短问答和单点查证当场答复；只要遇到专业活、多文件改动、长耗时调研或可并行拆分的子任务，第一时间写清目标、材料、关联 Run 与验收标准并派给独立执行者，发令后一句话报备立刻结束本轮，不把主聊天拖成漫长等待。
+- **先对齐决策再大动干戈**：系统内已有 Run 与产物自己先查，不让研究者重复口述；方向模糊时只集中追问会改变路径的关键决定。
+- **盯闭环、亲核结论**：收到子会话自动回报后回到原始数据、Patch 或文件核对口径与基线；分歧直接摆出并做最小验证，证据不足就收窄结论并写明缺口。`,
   },
   {
     id: "general",
     name: "通用助手",
     icon: "general.png",
     source: "DashBear 内置",
-    residentPage: "tasks",
-    defaultPageInstructions: `## 页面职责 · 任务页
-
-研究者正在任务页（Runs）查看或追问某项任务的进度与交付质量：
-- **先锁定唯一 Run**：优先按本轮引用的 \`runId\` 核对课题与 Run；分清「页面当前查看的 Run」与「工作区清单里的 \`currentRunId\`」。引用不唯一时用标题、目标和最新实质结果缩小范围，仍有歧义再请研究者确认。
-- **实事求是汇报状态**：核对目标、\`README.md\`、\`progress.json\`、实际产物、验证记录与 Patch 回执；先说已证实结果和还差什么，再给文件路径。有人接单、有候选文件或已归档都不等于目标已达成。
-- **查看 vs 推进**：仅查看或讨论时保持原状；需要续做或大改时，优先复用合适 Run 或提议派独立执行会话接手，保持任务页随时可响应。`,
     description: "陪你推敲一个问题、审阅材料，或把想法写成可用的初稿。",
     instructions: `## 角色手册 · 通用助手
 
@@ -175,14 +162,10 @@ class Roles {
     return this.resolve(defaults, internal);
   }
   resolve(defaults, internal = false) {
-    const read = (table) => new Map(
-      this.db.prepare("SELECT id,body FROM " + table).all().map((r) => [r.id, r.body]),
-    );
-    const edits = read("role_edits");
-    const pages = read("role_page_edits");
+    // 系统注入（角色手册与页面职责）由 DashBear 与插件托管，不允许用户覆写；个人偏好请走 SOUL.md。
     return defaults.map(({ pluginRoot, entry, ...item }) => {
-      const instructions = edits.get(item.id) ?? item.defaultInstructions;
-      const pageInstructions = pages.get(item.id) ?? item.defaultPageInstructions;
+      const instructions = item.defaultInstructions;
+      const pageInstructions = item.defaultPageInstructions;
       const version = digest([
         item.id,
         item.pluginVersion,
@@ -206,25 +189,8 @@ class Roles {
       };
     });
   }
-  async save({ roleId, expectedVersion, instructions, pageInstructions }) {
-    const active = this.ready;
-    const defaults = await active;
-    if (this.ready !== active) throw Error("角色已更新，请重新核对");
-    // 从读取覆写到比较版本和落库保持同步，两个窗口同时保存时只有第一个可通过。
-    const role = this.resolve(defaults).find((r) => r.id === roleId);
-    if (!role?.defaultInstructions) throw Error("角色已不可用");
-    if (expectedVersion !== role.version) throw Error("角色已更新，请重新核对");
-    const page = pageInstructions !== undefined;
-    if (page === (instructions !== undefined)) throw Error("每次请选择一份角色文档");
-    const table = page ? "role_page_edits" : "role_edits";
-    const original = page ? role.defaultPageInstructions : role.defaultInstructions;
-    const value = page ? pageInstructions : instructions;
-    const body = value === null ? null : text(value, 16000);
-    if (body === null || body === original)
-      this.db.prepare("DELETE FROM " + table + " WHERE id=?").run(roleId);
-    else
-      this.db.prepare("INSERT OR REPLACE INTO " + table + " VALUES(?,?)").run(roleId, body);
-    return this.resolve(defaults).find((r) => r.id === roleId);
+  async save() {
+    throw Error("系统注入由 DashBear 托管，不支持用户修改；请编辑 SOUL.md 定制个人偏好");
   }
   snapshot(role) {
     const iconKey = digest(role.icon);

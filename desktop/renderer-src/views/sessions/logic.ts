@@ -59,11 +59,150 @@ export function mergeSessions(initial: ChatSession[], updates: ChatSession[]) {
   return [...rows.values()];
 }
 
-export function filterSubchats(rows: ChatSession[], query: string, hits: Set<string>) {
+export function isDispatchedWorker(s: ChatSession) {
+  return s.role === "subchat" && !s.residentPage && Boolean(s.reportToParent || s.assignment || s.proposalId);
+}
+export type SessionDisplayKind =
+  | "archived"
+  | "needs_you"
+  | "asking_bot"
+  | "running"
+  | "failed"
+  | "queued"
+  | "unread"
+  | "idle";
+export type SessionDisplayState = {
+  kind: SessionDisplayKind;
+  label: string;
+  dotState: "needs_you" | "asking_bot" | "replying" | "failed" | "unread" | "idle";
+  cls: "is-warn" | "is-asking" | "is-live" | "is-failed" | "is-idle";
+  /** 是否真正需要研究者亲自介入（排除正在由上级 Bot 代审的 asking_bot） */
+  needsUserAttention: boolean;
+  /** 派工子会话是否应保留在「派工执行」活跃区，而不折叠进「已完成派工」 */
+  isActiveWorker: boolean;
+};
+/** 全站单一真源状态投影：左侧导航、顶栏角标与右侧任务看板统一口径。 */
+export function sessionDisplayState(s: ChatSession): SessionDisplayState {
+  if (s.archived) {
+    return {
+      kind: "archived",
+      label: "已归档",
+      dotState: "idle",
+      cls: "is-idle",
+      needsUserAttention: false,
+      isActiveWorker: false,
+    };
+  }
+  const dispatched = isDispatchedWorker(s);
+  if (s.workerState === "asking_bot") {
+    return {
+      kind: "asking_bot",
+      label: "请示中",
+      dotState: "asking_bot",
+      cls: "is-asking",
+      needsUserAttention: false,
+      isActiveWorker: true,
+    };
+  }
+  if (s.workerState === "needs_you" || s.status === "needs_you" || !!s.pendingCount) {
+    return {
+      kind: "needs_you",
+      label: "待确认",
+      dotState: "needs_you",
+      cls: "is-warn",
+      needsUserAttention: true,
+      isActiveWorker: true,
+    };
+  }
+  if (s.status === "replying" || s.workerState === "running") {
+    return {
+      kind: "running",
+      label: "动工中",
+      dotState: "replying",
+      cls: "is-live",
+      needsUserAttention: false,
+      isActiveWorker: true,
+    };
+  }
+  if (s.workerState === "failed") {
+    return {
+      kind: "failed",
+      label: "出错",
+      dotState: "failed",
+      cls: "is-failed",
+      needsUserAttention: false,
+      isActiveWorker: true,
+    };
+  }
+  if (s.queuedCount) {
+    return {
+      kind: "queued",
+      label: s.queuedCount + " 待发",
+      dotState: "idle",
+      cls: "is-idle",
+      needsUserAttention: false,
+      isActiveWorker: true,
+    };
+  }
+  // 自动回报的派工子会话不靠 unread 滞留活跃区；普通会话与用户手动接管后的会话正常提示未读。
+  if (s.unread && !(dispatched && s.reportToParent)) {
+    return {
+      kind: "unread",
+      label: (s.unread > 99 ? "99+" : s.unread) + " 未读",
+      dotState: "unread",
+      cls: "is-idle",
+      needsUserAttention: false,
+      isActiveWorker: !dispatched,
+    };
+  }
+  return {
+    kind: "idle",
+    label: dispatched ? "已完成" : "待命",
+    dotState: "idle",
+    cls: "is-idle",
+    needsUserAttention: false,
+    isActiveWorker: false,
+  };
+}
+export function isLiveWorker(s: ChatSession) {
+  return sessionDisplayState(s).isActiveWorker;
+}
+export type DispatcherInfo = { id: string; name: string; icon?: string };
+export function dispatcherOf(
+  s: ChatSession,
+  bot?: ChatBot,
+  dispatchers?: Record<string, { name: string; icon?: string }>,
+  allRows?: ChatSession[],
+): DispatcherInfo {
+  const pid = s.parentSessionId;
+  if (pid) {
+    if (bot && pid === bot.homeChatId) return { id: bot.homeChatId, name: bot.title || "课题 Bot" };
+    if (dispatchers?.[pid]) return { id: pid, ...dispatchers[pid]! };
+    const parent = allRows?.find((row) => row.sessionId === pid);
+    if (parent) {
+      return {
+        id: parent.sessionId,
+        name: parent.role === "home" ? bot?.title || "课题 Bot" : parent.roleName || parent.title || "专家助手",
+        icon: parent.roleIcon,
+      };
+    }
+  }
+  return { id: "__other__", name: s.roleName || "任务派工" };
+}
+export function filterSubchats(
+  rows: ChatSession[],
+  query: string,
+  hits: Set<string>,
+  dispatcherName?: (s: ChatSession) => string,
+) {
   const key = query.trim().toLowerCase();
   return rows.filter(
     (s) => globalSession(s) && s.role === "subchat" && (!key || hits.has(s.sessionId) ||
-      [s.title, s.roleName, s.preview, status(s), s.source?.title].join(" ").toLowerCase().includes(key)),
+      [s.title, s.roleName, s.preview, status(s), s.source?.title, dispatcherName?.(s)]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase()
+        .includes(key)),
   );
 }
 

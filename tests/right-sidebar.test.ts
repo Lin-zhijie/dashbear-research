@@ -7,7 +7,7 @@ import {
 import { RightSidebar } from "../desktop/renderer-src/views/page-chat/RightSidebar.js";
 import { draftReady, writingDraft } from "../desktop/renderer-src/views/sessions/draftHandoff.js";
 
-it("临时来源只借用一个位置，关闭、固定与重开都不跨课题", () => {
+it("双页签显式切换原会话与本页专家，携带来源优先激活，不跨课题污染", () => {
   const preferences = new Map<string,string>();
   vi.stubGlobal("localStorage", {
     getItem: preferences.get.bind(preferences), setItem: preferences.set.bind(preferences),
@@ -15,25 +15,41 @@ it("临时来源只借用一个位置，关闭、固定与重开都不跨课题"
   });
   function render(topicId: string, origin?: string) {
     return renderToStaticMarkup(createElement(RightSidebar, {
-      topicId, origin, pageId: "tasks", visible: true, context: { key: "a", title: "任务" },
-      toolLabel: "文件与大纲", setToolHost: vi.fn(), onOpenSession: vi.fn(), onResult: vi.fn(),
+      topicId, origin, pageId: "plugin:literature", visible: true, context: { key: "a", title: "文献 A" },
+      toolLabel: "", setToolHost: vi.fn(), onOpenSession: vi.fn(), onResult: vi.fn(),
     }));
   }
   try {
     savePreference("open", "true");
-    expect(render("t")).not.toMatch(/本页讨论|原会话|固定会话/);
-    savePreference("pinned.t","a");
-    expect(render("t")).toContain("固定会话");
-    expect(render("t","a")).not.toContain("关闭临时会话视图");
-    expect(render("t","b")).toContain("关闭临时会话视图");
-    expect(render("t","b")).not.toContain("固定会话");
-    expect(render("u")).not.toContain("固定会话");
+    // 无携带来源、无固定会话时，绝不出现主聊天或双页签，仅展示本页专家
+    const clean = render("t");
+    expect(clean).not.toContain('data-testid="right-tab-session"');
+    expect(clean).not.toContain('data-testid="right-tab-expert"');
+    expect(clean).not.toContain("主聊天");
+    // 有固定会话时，出现双页签（固定会话 | 本页专家）
+    savePreference("pinned.t", "a");
+    const withPin = render("t");
+    expect(withPin).toContain('data-testid="right-tab-session"');
+    expect(withPin).toContain('data-testid="right-tab-expert"');
+    expect(withPin).toContain("本页专家");
+    expect(withPin).toContain("固定");
+    // 从会话携带跳转时，双页签默认选中原会话并展示“携带”徽标与“← 回会话”按钮
+    const withOrigin = render("t", "b");
+    expect(withOrigin).toContain('data-testid="right-tab-session"');
+    expect(withOrigin).toContain("原会话");
+    expect(withOrigin).toContain("携带");
+    expect(withOrigin).toContain("← 回会话");
+    expect(withOrigin).toMatch(/data-testid="right-tab-session"[^>]*aria-selected="true"|aria-selected="true"[^>]*data-testid="right-tab-session"/);
+    // 不跨课题污染固定会话
+    expect(render("u")).not.toContain('data-testid="right-tab-session"');
     expect(preference("pinned.t")).toBe("a");
-    expect(sessionChoice("a","b")).toEqual({ id: "b", temporary: true });
-    expect(sessionChoice("a",undefined)).toEqual({ id: "a", temporary: false });
-    savePreference("open","false");
+    expect(sessionChoice("a", "b")).toEqual({ id: "b", temporary: true });
+    expect(sessionChoice("a", undefined)).toEqual({ id: "a", temporary: false });
+    // 收起状态时，无携带来源则隐藏，有携带来源则自动展示
+    savePreference("open", "false");
     expect(render("t")).toContain("hidden");
-    expect(render("t","b")).toContain("原会话 · 临时");
+    expect(render("t", "b")).not.toContain('aria-label="右侧栏" data-testid="right-sidebar" hidden');
+    expect(render("t", "b")).toContain("原会话");
     expect(preference("open")).toBe("false");
   } finally { vi.unstubAllGlobals(); }
 });

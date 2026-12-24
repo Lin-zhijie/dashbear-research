@@ -8,23 +8,24 @@ import { randomUUID } from "node:crypto";
 
 const req = createRequire(import.meta.url);
 const { Host } = req("../desktop/lib/chat/host.cjs");
-const { instructions } = req("../desktop/lib/chat/bot-context.cjs");
+const { instructions, contextBlocks } = req("../desktop/lib/chat/bot-context.cjs");
 const { clean } = req("../desktop/lib/chat/tool-activity.cjs");
 const topicId = "top_demo";
 const legacy = ["guidance_events", "context_turns", "context_text", "context_events"];
-const received: { prompt: string; text: string; sessionId: string }[] = [];
+const received: { prompt: string; blocks: string[]; text: string; sessionId: string }[] = [];
 let dir: string, host: any, home: string;
 
 async function boot() {
   host = new Host(dir, () => {}, (s: any, _root: string, emit: Function) => {
+    const adapter: any = { session: s, codex: true };
     const prompt = instructions(s);
-    return {
-      async send(text: string) {
-        received.push({ prompt, text, sessionId: s.sessionId });
-        emit({ type: "text", delta: "完成" });
-      },
-      async close() {},
+    adapter.send = async (text: string) => {
+      const blocks = contextBlocks(adapter, text).map((b: any) => b.text);
+      received.push({ prompt, blocks, text, sessionId: s.sessionId });
+      emit({ type: "text", delta: "完成" });
     };
+    adapter.close = async () => {};
+    return adapter;
   });
   home = (await host.call("listBotSessions", topicId, dir)).bot.homeChatId;
 }
@@ -46,7 +47,7 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-it("角色与偏好变化随下一轮生效，普通消息保留，聊天库不建立逐轮副本和指导回执", async () => {
+it("SOUL.md 走正常会话增量注入且禁止修改系统注入，普通消息保留，聊天库不建立逐轮副本和指导回执", async () => {
   const role = (await call("listRoles")).find((r: any) => r.id === "core");
   const root = join(dir, ".dashbear", "roles", "core");
   await mkdir(root, { recursive: true });
@@ -54,14 +55,16 @@ it("角色与偏好变化随下一轮生效，普通消息保留，聊天库不�
   const op = randomUUID();
   const first = await send("第一轮", op);
   expect(await send("第一轮", op)).toBe(first);
-  await call("saveRole", { roleId: "core", expectedVersion: role.version, pageInstructions: "新的文件页职责" });
+  await expect(
+    call("saveRole", { roleId: "core", expectedVersion: role.version, instructions: "新的主聊角色手册" }),
+  ).rejects.toThrow("不支持用户修改");
   await writeFile(join(root, "SOUL.md"), "只属于新轮的偏好");
   await send("第二轮");
   expect(received.map(r => r.text)).toEqual(["第一轮", "第二轮"]);
-  expect(received[0]!.prompt).toContain("只属于旧轮的偏好");
-  expect(received[0]!.prompt).not.toContain("新的文件页职责");
-  expect(received[1]!.prompt).toContain("只属于新轮的偏好");
-  expect(received[1]!.prompt).toContain("新的文件页职责");
+  // 系统前缀中不含 SOUL.md，SOUL.md 随增量块送达
+  expect(received[0]!.prompt).not.toContain("只属于旧轮的偏好");
+  expect(received[0]!.blocks.join("\n")).toContain("只属于旧轮的偏好");
+  expect(received[1]!.blocks.join("\n")).toContain("只属于新轮的偏好");
   const snapshot = JSON.stringify(await call("getSnapshot"));
   expect(snapshot).toMatch(/第一轮.*完成.*第二轮.*完成/);
   expect(snapshot).not.toContain("只属于");
@@ -84,14 +87,27 @@ it("旧表随数据库原样保留，重启和继续聊天不改写历史", asyn
 });
 
 it("页面选区仅随目标会话输入，主聊天仍按自身会话发送", async () => {
-  const page = await call("pageChat", { action: "send", pageId: "tasks", text: "核查任务", clientOperationId: randomUUID(),
-    context: { key: "a", title: "实验记录", path: "runs/a.md", selection: "原先选择的段落" } });
-  await idle(page.activeId);
-  await send("继续");
-  expect(received[0]!.sessionId).toBe(page.activeId);
-  expect(received[0]!.text).toContain("原先选择的段落");
-  expect(received[1]).toMatchObject({ sessionId: home, text: "继续" });
-  expect(received[1]!.prompt).not.toContain("原先选择的段落");
+  const pluginDir = await mkdtemp(join(tmpdir(), "turn-ctx-plugin-"));
+  try {
+    await writeFile(join(pluginDir, "role.md"), "材料台手册");
+    await host.syncRoles({ revision: 1, force: true, sources: [{
+      pluginDir, ready: true, manifest: {
+        id: "probe", displayName: "材料台", workspaceDir: "library", version: "1",
+        layer1: { bootstrapTool: 'probe_get_guidance(category="bootstrap")' },
+        expert: { name: "材料专家", description: "查阅材料", instructions: "role.md" },
+      },
+    }] });
+    const page = await call("pageChat", { action: "send", pageId: "plugin:probe", text: "核查材料", clientOperationId: randomUUID(),
+      context: { key: "a", title: "实验记录", path: "runs/a.md", selection: "原先选择的段落" } });
+    await idle(page.activeId);
+    await send("继续");
+    expect(received[0]!.sessionId).toBe(page.activeId);
+    expect(received[0]!.text).toContain("原先选择的段落");
+    expect(received[1]).toMatchObject({ sessionId: home, text: "继续" });
+    expect(received[1]!.prompt).not.toContain("原先选择的段落");
+  } finally {
+    await rm(pluginDir, { recursive: true, force: true });
+  }
 });
 
 it("工具活动仍会遮盖凭据，普通文本保持原样", () => {

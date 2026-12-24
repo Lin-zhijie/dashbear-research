@@ -254,41 +254,54 @@ const SessionMessage = memo(function SessionMessage({
   }
   if (m.type === "user") {
     const batch = m.reading && parseAnnotations(m.reading);
+    const hasMeta = !!(
+      m.attachments?.length ||
+      batch ||
+      m.reading ||
+      m.notes?.length ||
+      m.quote ||
+      m.omitted
+    );
+    const hasText = !!(m.text && m.text.trim());
     return (
-      <div className="bc-user">
-        {m.attachments?.map(chip)}
-        {batch ? (
-          <details className="ld-sent" data-no-annotation="">
-            <summary>{batch.notes.length} 条批注</summary>
-            <div className="ld-sent-list">
-              {batch.notes.map((note, i) => (
-                <div className="ld-note" key={i}>
-                  <small>{note.source}</small>
-                  <blockquote>{note.quote}</blockquote>
-                  {note.comment && <p>{note.comment}</p>}
+      <div className="bc-user-group">
+        {hasMeta && (
+          <div className="bc-user-meta">
+            {m.attachments?.map(chip)}
+            {batch ? (
+              <details className="ld-sent" data-no-annotation="">
+                <summary>{batch.notes.length} 条批注</summary>
+                <div className="ld-sent-list">
+                  {batch.notes.map((note, i) => (
+                    <div className="ld-note" key={i}>
+                      <small>{note.source}</small>
+                      <blockquote>{note.quote}</blockquote>
+                      {note.comment && <p>{note.comment}</p>}
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
-          </details>
-        ) : m.reading && <div>{m.reading}</div>}
-        {!!m.notes?.length && (
-          <details className="bc-note-batch">
-            <summary>{m.notes.length} 条批注</summary>
-            {m.notes.map((n, i) => (
-              <div className="bc-note-sent" key={i}>
-                <button onClick={() => locate(n.messageId ? n : { ...n, messageId: m.id })}>
-                  批注 {i + 1} · 定位原消息
-                </button>
-                {n.kind === "image" && <FileChip scope={scope} file={n.marked} />}
-                <small>{noteLabel(n)}</small>
-                <div>{n.comment}</div>
-              </div>
-            ))}
-          </details>
+              </details>
+            ) : m.reading && <div className="bc-user-reading">{m.reading}</div>}
+            {!!m.notes?.length && (
+              <details className="bc-note-batch">
+                <summary>{m.notes.length} 条批注</summary>
+                {m.notes.map((n, i) => (
+                  <div className="bc-note-sent" key={i}>
+                    <button onClick={() => locate(n.messageId ? n : { ...n, messageId: m.id })}>
+                      批注 {i + 1} · 定位原消息
+                    </button>
+                    {n.kind === "image" && <FileChip scope={scope} file={n.marked} />}
+                    <small>{noteLabel(n)}</small>
+                    <div>{n.comment}</div>
+                  </div>
+                ))}
+              </details>
+            )}
+            {m.quote && <blockquote className="bc-user-quote">{m.quote.text}</blockquote>}
+            {m.omitted && <small>原附件或批注未带入</small>}
+          </div>
         )}
-        {m.quote && <blockquote>{m.quote.text}</blockquote>}
-        {m.omitted && <small>原附件或批注未带入</small>}
-        {children}
+        {(hasText || !hasMeta) && <div className="bc-user">{children}</div>}
       </div>
     );
   }
@@ -344,6 +357,7 @@ export function Timeline({
   const messages = page.messages;
   // 保持历史行的回调稳定，流式更新时只刷新发生变化的消息。
   const reader = useRef(load);
+  const suppressUnpinUntil = useRef(0);
   useLayoutEffect(() => {
     reader.current = load;
   });
@@ -428,30 +442,55 @@ export function Timeline({
     const body = m.type === "user" || m.type === "media" || m.agent
       ? <SessionMessage m={m} scope={scope} insert={insert} locate={locateNote}>{content}</SessionMessage>
       : content;
-    const assigned = m.expertProposal && proposals.get(m.id);
+    const assigned =
+      m.expertProposal &&
+      ((m.dispatchedSessionId && taskView.sessions.find((x) => x.sessionId === m.dispatchedSessionId)) ||
+        proposals.get(m.id));
     const canCheckLimit =
       !!s.session.serviceLimit || (s.session.provider === "codex" && !s.session.profileId);
     if (m.type !== "user" && m.type !== "assistant")
       return (
         <div key={m.id} data-history={m.id}>
-          {m.type === "notice" && m.expertProposal && !m.inherited && roleActions?.home ? (
-            <div className="bc-proposal">
-              <RoleIcon icon={assigned?.roleIcon || s.session.roleIcon} size={26} />
-              {assigned ? <>
-                <button onClick={() => roleActions.open(assigned.sessionId)}>
-                  打开派工会话 · {assigned.roleName || assigned.title} ↗
+          {m.type === "notice" && m.switchDivider ? (
+            <div className="bc-switch-divider" role="status">
+              <span className="bc-switch-line" />
+              <span className="bc-switch-pill">
+                {m.switchDivider.restored
+                  ? `已切回 ${m.switchDivider.toLabel} · 原线程已恢复`
+                  : `${m.switchDivider.fromLabel} → ${m.switchDivider.toLabel} · 已交接上下文`}
+              </span>
+              <span className="bc-switch-line" />
+            </div>
+          ) : m.type === "notice" && m.expertProposal && !m.inherited && roleActions?.home ? (
+            assigned ? (
+              <div className="bc-proposal is-dispatched">
+                <RoleIcon icon={assigned.roleIcon || s.session.roleIcon} size={16} />
+                <span className="bc-proposal-meta">
+                  <small>已派发</small>
+                  <strong>{assigned.title}</strong>
+                  {m.dispatchedRoute?.label && (
+                    <span
+                      className="bc-proposal-route"
+                      title={m.dispatchedRoute.fallbackReason || `执行线路：${m.dispatchedRoute.label}`}
+                    >
+                      {m.dispatchedRoute.label}
+                      {m.dispatchedRoute.fallbackReason ? "（已回退）" : ""}
+                    </span>
+                  )}
+                </span>
+                <button className="bc-proposal-open" onClick={() => roleActions.open(assigned.sessionId)}>
+                  查看 ↗
                 </button>
-                {assigned.activeTurnId && <button onClick={() => {
-                  if (window.confirm("停止此会话当前轮次？已执行的操作不会撤销。"))
-                    void chat.stopTurn({ ...scopeOf(assigned), turnId: assigned.activeTurnId! }).catch(fail);
-                }}>停止</button>}
-              </> : <>
+              </div>
+            ) : (
+              <div className="bc-proposal">
+                <RoleIcon icon={s.session.roleIcon} size={26} />
                 {body}
                 <button onClick={() => roleActions.create({ ...m.expertProposal, requestId: m.id })}>
-                  查看派工建议
+                  确认并启动
                 </button>
-              </>}
-            </div>
+              </div>
+            )
           ) : m.type === "notice" &&
           !page.later &&
           i === messages.length - 1 &&
@@ -464,6 +503,15 @@ export function Timeline({
                 {m.recovery === "quota" &&
                   (canCheckLimit ? " · 在服务状态中核对限额" : " · 请在原客户端查看限额")}
               </p>
+              {(m.recovery === "quota" || m.recovery === "disconnect" || m.recovery === "auth") && (
+                <button
+                  onClick={() => {
+                    void chat.switchToFallback(scope).catch(fail);
+                  }}
+                >
+                  一键切至下一顺位模型
+                </button>
+              )}
               {m.recovery === "quota" && canCheckLimit && (
                 <button onClick={() => insert({ service: true })}>核对限额与重置时间</button>
               )}
@@ -650,36 +698,88 @@ export function Timeline({
           className="bc-scroller"
           ref={pane}
           onClickCapture={event => {
-            if (!(event.target as Element).closest(".ct-work summary, .ct-work > button")) return;
+            const trigger = (event.target as Element).closest(
+              ".ct-work summary, .ct-work > button, .bc-request-record > summary",
+            );
+            if (!trigger) return;
             const el = event.currentTarget;
-            pin(false);
+            const wasNearBottom = !page.later && el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+            const details = trigger.closest("details");
+            const willOpen = details ? !details.open : trigger.getAttribute("aria-expanded") !== "true";
+            if (!willOpen) return;
+            // 展开底部最新项时保持贴底并平滑滚出展开内容；展开中间项时若底部被遮挡则做最小滚入视口。
             requestAnimationFrame(() => {
-              if (pane.current === el && !page.later && el.scrollHeight - el.scrollTop - el.clientHeight < 48)
+              if (pane.current !== el) return;
+              if (wasNearBottom) {
+                suppressUnpinUntil.current = Date.now() + 360;
                 pin(true);
+                el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+                return;
+              }
+              const targetEl = details || trigger.parentElement;
+              if (!targetEl) return;
+              const containerRect = el.getBoundingClientRect();
+              const targetRect = targetEl.getBoundingClientRect();
+              const overflowBottom = targetRect.bottom - (containerRect.bottom - 16);
+              if (overflowBottom > 0) {
+                const maxShift = Math.max(0, targetRect.top - containerRect.top - 12);
+                const shift = Math.min(overflowBottom, maxShift);
+                if (shift > 0) el.scrollBy({ top: shift, behavior: "smooth" });
+              }
             });
           }}
           onScroll={(e) => {
             const el = e.currentTarget;
-            pin(!page.later && el.scrollHeight - el.scrollTop - el.clientHeight < 48);
+            const nearBottom = !page.later && el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+            if (!nearBottom && Date.now() < suppressUnpinUntil.current) return;
+            pin(nearBottom);
           }}
         >
           <div ref={body} className="bc-feed">
             {!messages.length && (
               <div className="bc-welcome">
-                <RoleIcon icon={s.session.roleIcon} size={54} />
+                <div className="bc-welcome-badge">
+                  <RoleIcon icon={s.session.roleIcon} size={36} />
+                </div>
                 <h2>{s.session.role === "home" ? title : s.session.roleName || s.session.title}</h2>
                 <p>
                   {s.session.role === "home"
-                    ? "课题 Bot 可以统筹课题，按需委派子任务。"
+                    ? "告诉我目标，由课题 Bot 统筹拆解并调度合适专家并行推进。"
                     : s.session.assignment
-                      ? "请核对下方派工草稿。可在工作区查看材料来源或更改当前任务。"
-                      : "可直接开始对话，也可在工作区关联任务、选择成果目录。"}
+                      ? "请核对下方派工草稿，可在顶栏「工作区」查看材料来源或切换当前任务。"
+                      : "可直接开始讨论，或在顶栏「工作区」关联任务与成果目录。"}
                 </p>
-                {["梳理研究问题", "核对已有证据"].map((label) => (
-                  <button key={label} onClick={() => insert({ append: label })}>
-                    {label}
-                  </button>
-                ))}
+                {!s.session.assignment && (
+                  <div className="bc-starters">
+                    {[
+                      {
+                        title: "盘点当前进展",
+                        desc: "梳理活跃 Run、已有产物与待决事项",
+                        prompt: "请盘点本课题当前进展、活跃任务与待确认事项，给我一份简明清单。",
+                      },
+                      {
+                        title: "拆解一项新任务",
+                        desc: "对齐目标与验收标准，按需并行派工",
+                        prompt: "我想推进一项新任务，请先帮我拆解方案并说明适合并行派工的部分：",
+                      },
+                      {
+                        title: "核查文件与证据",
+                        desc: "定位关键文档、数据或代码逐项核验",
+                        prompt: "请帮我核查本课题中以下文件与结论的依据是否一致：",
+                      },
+                    ].map((card) => (
+                      <button
+                        key={card.title}
+                        type="button"
+                        className="bc-starter-card"
+                        onClick={() => insert({ append: card.prompt })}
+                      >
+                        <strong>{card.title}</strong>
+                        <span>{card.desc}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
             {page.earlier && (
@@ -694,6 +794,7 @@ export function Timeline({
               later={page.later}
               scope={() => scope}
               active={m => !!m.turnId && m.turnId === s.session.activeTurnId}
+              canUpgradePermission={s.session.provider === "codex"}
               decorate={decorate}
             />
             {page.later && (

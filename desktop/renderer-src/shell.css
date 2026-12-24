@@ -839,9 +839,11 @@
 }
 
 .db-report-rail {
-  width: 100%;
+  width: min(268px, 32%);
+  min-width: 190px;
+  max-width: 360px;
   height: 100%;
-  max-width: none;
+  border-left: 1px solid var(--db-border-subtle);
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   border-right: none;

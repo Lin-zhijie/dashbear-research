@@ -132,12 +132,63 @@ export function clickedMarkdownHref(event: Pick<MouseEvent, "target" | "detail" 
   return href;
 }
 
+type LinkKind = "external" | "doc" | "code" | "data" | "pdf" | "media" | "folder" | "plugin";
+
+function classifyLinkKind(target: string): LinkKind {
+  if (/^https?:\/\//i.test(target)) return "external";
+  const pluginMatch = target.match(/^dashbear:\/\/plugin\/([^/?#]+)/i);
+  if (pluginMatch) {
+    const pluginId = pluginMatch[1]!.toLowerCase();
+    if (pluginId === "diagram") return "media";
+    if (pluginId === "literature") return "pdf";
+    return "plugin";
+  }
+  let candidate = target;
+  if (/^dashbear:\/\/run\//i.test(target)) {
+    const m = target.match(/[?&]path=([^&#]+)/i);
+    if (m?.[1]) {
+      try {
+        candidate = decodeURIComponent(m[1]);
+      } catch {
+        candidate = m[1];
+      }
+    } else {
+      return "doc";
+    }
+  } else if (/^dashbear:\/\/file\//i.test(target)) {
+    candidate = target.slice("dashbear://file/".length);
+  } else if (/^dashbear:\/\/session\//i.test(target)) {
+    return "plugin";
+  }
+  const clean = candidate.split(/[?#]/)[0] || "";
+  if (clean.endsWith("/")) return "folder";
+  const ext = clean.match(/\.([a-z0-9]{1,8})$/i)?.[1]?.toLowerCase();
+  if (!ext) return "doc";
+  if (ext === "pdf") return "pdf";
+  if (["csv", "tsv", "xlsx", "xls", "ods", "parquet", "json", "jsonl", "yaml", "yml"].includes(ext))
+    return "data";
+  if (
+    [
+      "html", "htm", "py", "ts", "tsx", "js", "jsx", "cjs", "mjs", "c", "cc", "cpp", "h", "hpp",
+      "rs", "go", "java", "kt", "sh", "ps1", "bat", "sql", "css", "scss", "tex", "bib", "xml",
+      "toml", "ini", "sv", "v", "tcl", "ipynb",
+    ].includes(ext)
+  )
+    return "code";
+  if (
+    ["png", "jpg", "jpeg", "webp", "gif", "svg", "bmp", "ico", "mp4", "webm", "mov", "mp3", "wav"].includes(ext)
+  )
+    return "media";
+  return "doc";
+}
+
 function renderAnchor(labelHtml: string, target: string): string {
   const safeTarget = escapeHtml(target);
-  if (/^https?:\/\//i.test(target)) {
-    return `<a href="${safeTarget}" data-external-href="${safeTarget}">${labelHtml}</a>`;
+  const kind = classifyLinkKind(target);
+  if (kind === "external") {
+    return `<a href="${safeTarget}" data-external-href="${safeTarget}" data-link-kind="external">${labelHtml}</a>`;
   }
-  return `<a href="#rel:${encodeURIComponent(target)}" data-rel-href="${safeTarget}">${labelHtml}</a>`;
+  return `<a href="#rel:${encodeURIComponent(target)}" data-rel-href="${safeTarget}" data-link-kind="${kind}">${labelHtml}</a>`;
 }
 
 function renderImage(alt: string, src: string, options?: MarkdownRenderOptions, width?: number): string {
@@ -175,13 +226,22 @@ function renderImage(alt: string, src: string, options?: MarkdownRenderOptions, 
 
 function renderInline(raw: string, options?: MarkdownRenderOptions, depth = 0): string {
   const out: string[] = [];
-  // 先转义正文，再用正文无法生成的占位符跨行内代码匹配强调。代码中的星号保持字面量。
+  // 先转义正文，再用正文无法生成的占位符跨行内代码与链接匹配强调，确保 **[链接](...)** 正常加粗且代码星号保持字面量。
   const codes: string[] = [];
+  const links: string[] = [];
   let pending = "";
   function flush() {
-    let index = 0;
-    if (pending) out.push(renderEmphasis(pending).replaceAll("<code/>", () => codes[index++]!));
+    let codeIndex = 0;
+    let linkIndex = 0;
+    if (pending) {
+      out.push(
+        renderEmphasis(pending)
+          .replaceAll("<code/>", () => codes[codeIndex++]!)
+          .replaceAll("<link/>", () => links[linkIndex++]!),
+      );
+    }
     codes.length = 0;
+    links.length = 0;
     pending = "";
   }
   for (const segment of splitInlineSegments(String(raw ?? ""))) {
@@ -194,13 +254,16 @@ function renderInline(raw: string, options?: MarkdownRenderOptions, depth = 0): 
       codes.push(`<code>${escapeHtml(segment.text)}</code>`);
       continue;
     }
-    flush();
     if (segment.kind === "link") {
       const inner = depth < MAX_INLINE_DEPTH
         ? renderInline(segment.label, options, depth + 1)
         : escapeHtml(segment.label);
-      out.push(options?.passive ? inner : renderAnchor(inner, segment.target));
-    } else if (!segment.src) {
+      pending += "<link/>";
+      links.push(options?.passive ? inner : renderAnchor(inner, segment.target));
+      continue;
+    }
+    flush();
+    if (!segment.src) {
       out.push(escapeHtml(`![${segment.alt}]()`));
     } else {
       out.push(options?.passive ? escapeHtml(segment.alt || segment.src) : renderImage(segment.alt, segment.src, options, segment.width));
@@ -212,7 +275,7 @@ function renderInline(raw: string, options?: MarkdownRenderOptions, depth = 0): 
 
 // 围栏内的内容整体保留为纯文本。渲染、引用检查和图片收集共用边界与原文行号。
 function documentLines(markdown: string) {
-  const lines = String(markdown ?? "").replace(/\r\n/g, "\n").split("\n");
+  const lines = String(markdown ?? "").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").split("\n");
   const result: { line: number; text: string; code: boolean }[] = [];
   let comment = false;
   for (let i = 0; i < lines.length; i++) {

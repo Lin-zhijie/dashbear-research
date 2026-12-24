@@ -46,9 +46,24 @@ export function RightSidebar({
   const [issue, warn] = useState("");
   const [expanded, expand] = useState(() => preference("open"));
   const [tool, chooseTool] = useState(() => preference(toolKey));
-  const key = JSON.stringify([visitSeq, page.context.key, page.context.runId, origin]);
-  const [visit, setVisit] = useState({ key, source: origin, local: false, forceChat: !!origin });
-  if (key !== visit.key) setVisit({ key, source: origin, local: false, forceChat: !!origin });
+  const [sessionTitle, setSessionTitle] = useState<string>("");
+
+  // 仅当新一次携带来源变化（visitSeq / origin）时初始化页签，绝不因页内切换论文/图示重置用户当前选中的对话对象。
+  const visitIdentity = JSON.stringify([visitSeq, origin]);
+  const [visit, setVisit] = useState({
+    key: visitIdentity,
+    source: origin,
+    local: !origin && !pinned,
+    forceChat: !!origin,
+  });
+  if (visitIdentity !== visit.key) {
+    setVisit({
+      key: visitIdentity,
+      source: origin,
+      local: !origin && !pinned,
+      forceChat: !!origin,
+    });
+  }
 
   // 首次有有效宽度时决定默认显隐。窗口缩放只改变排版，绝不结束一次访问。
   useLayoutEffect(() => {
@@ -65,7 +80,25 @@ export function RightSidebar({
     return () => observer.disconnect();
   }, []);
 
-  const { id, temporary } = sessionChoice(pinned, visit.source);
+  // 仅在「从会话二次点击携带跳转（visit.source）」或「用户显式固定（pinned）」时才展示会话页签；
+  // 从左栏直接进入任意插件页时绝不擅自挂载主聊天，只展示本页专家。
+  const { id: sessionTabId, temporary } = sessionChoice(pinned, visit.source);
+  useLayoutEffect(() => {
+    if (!sessionTabId) {
+      setSessionTitle("");
+      return;
+    }
+    let alive = true;
+    void window.dashbear.chat.listBotSessions(page.topicId).then(({ sessions }) => {
+      if (!alive) return;
+      const found = sessions.find((s) => s.sessionId === sessionTabId);
+      setSessionTitle(found ? (found.role === "home" ? (found.title || "主聊天") : found.title) : "");
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, [page.topicId, sessionTabId]);
+
+  const expertName = page.label?.replace(/^问/, "") || "本页专家";
+  const sessionTabLabel = sessionTitle || (visit.source ? "原会话" : "固定会话");
   const open = !!visit.source || expanded === "true";
   const external = !!toolLabel && tool === "other" && !visit.forceChat;
   const showTools = open && external;
@@ -77,7 +110,7 @@ export function RightSidebar({
     setToolHost({ element: tools.current!, visible: showTools });
     return () => setToolHost(null);
   }, [setToolHost, showTools]);
-  const conversation = !!id && !visit.local && !external && open && !locating;
+  const conversation = !!sessionTabId && !visit.local && !external && open && !locating;
   function save(key: string, value?: string) {
     warn(savePreference(key, value) ? "" : "无法保存偏好，当前选择仅在本页有效。");
   }
@@ -85,17 +118,17 @@ export function RightSidebar({
     save(pinKey, value);
     setPin(value);
     if (unavailable) closeVisit();
-    else setVisit({ ...visit, source: id });
+    else setVisit({ ...visit, source: value ? sessionTabId : origin, local: !value && !origin });
   }
   function closeVisit() {
     expand("true");
     chooseTool("chat");
-    setVisit({ ...visit, source: undefined, local: false, forceChat: false });
+    setVisit({ ...visit, source: undefined, local: true, forceChat: false });
     dismiss?.();
   }
   function toggle() {
     if (open) {
-      setVisit({ ...visit, source: undefined, local: false, forceChat: false });
+      setVisit({ ...visit, source: undefined, local: !pinned, forceChat: false });
       dismiss?.();
     }
     expand(String(!open));
@@ -108,9 +141,9 @@ export function RightSidebar({
   }
   useLayoutEffect(() => mountSidebar({
     open, toggle,
-    slot: conversation && host && id ? {
-      topicId: page.topicId, host, sessionId: id,
-      messageId: id === origin ? originMessageId : undefined,
+    slot: conversation && host && sessionTabId ? {
+      topicId: page.topicId, host, sessionId: sessionTabId,
+      messageId: sessionTabId === origin ? originMessageId : undefined,
       pinned, pin, material: page.context, open: page.onOpenSession,
     } : undefined,
   }));
@@ -139,24 +172,45 @@ export function RightSidebar({
           resize(sidebarWidth(root.current!.getBoundingClientRect().right - event.clientX, available));
       }}
       onLostPointerCapture={() => changeWidth(width)} />
-    <div className="db-right-bar">
-      {toolLabel ? <>
-        <button aria-pressed={!external} onClick={() => selectTool("chat")}>对话</button>
-        <button aria-pressed={external} onClick={() => selectTool("other")}>{toolLabel}</button>
-      </> : <strong>对话</strong>}
-      <button className="db-right-close" title="收起右侧栏" aria-label="收起右侧栏" onClick={toggle}><CloseIcon /></button>
-    </div>
+    {toolLabel && (
+      <div className="db-right-bar db-right-bar-tools">
+        <div className="db-right-seg">
+          <button type="button" aria-pressed={!external} onClick={() => selectTool("chat")}>对话</button>
+          <button type="button" aria-pressed={external} onClick={() => selectTool("other")}>{toolLabel}</button>
+        </div>
+        <button type="button" className="db-right-close" title="收起右侧栏" aria-label="收起右侧栏" onClick={toggle}>
+          <SidebarToggleIcon size={15} />
+        </button>
+      </div>
+    )}
     {issue && <div className="db-right-notice" role="alert">{issue}</div>}
     <div className="db-right-body" ref={tools} hidden={!showTools} />
     {open && !external && (locating ?
       <div className="db-right-notice" role="status">正在定位材料…</div> : <>
-      {id && <div className="db-right-bar db-right-tabs">
-        <button aria-pressed={visit.local} onClick={() => setVisit({ ...visit, local: true })}>本页讨论</button>
-        <button aria-pressed={!visit.local} onClick={() => setVisit({ ...visit, local: false })}>
-          {temporary ? "原会话 · 临时" : "固定会话"}
-        </button>
-        {temporary && <button aria-label="关闭临时会话视图" title="关闭临时会话视图"
-          onClick={closeVisit}><CloseIcon /></button>}
+      {sessionTabId && <div className="db-right-bar db-right-dual" role="tablist" aria-label="切换对话对象">
+        <div className="db-right-seg-pill">
+          <button type="button" role="tab" aria-selected={!visit.local} aria-pressed={!visit.local}
+            data-testid="right-tab-session"
+            onClick={() => setVisit({ ...visit, local: false })}>
+            <span className="db-right-tab-label">{sessionTabLabel}</span>
+            {temporary && <span className="db-right-tab-tag">携带</span>}
+          </button>
+          <button type="button" role="tab" aria-selected={visit.local} aria-pressed={visit.local}
+            data-testid="right-tab-expert"
+            onClick={() => setVisit({ ...visit, local: true })}>
+            <span className="db-right-tab-label">{expertName}</span>
+          </button>
+        </div>
+        <div className="db-right-dual-ops">
+          {visit.source && <button type="button" className="db-right-return" title="回到原会话页"
+            onClick={() => page.onOpenSession(visit.source!, originMessageId)}>
+            ← 回会话
+          </button>}
+          {temporary && <button type="button" className="db-right-icon-btn" title="结束本次携带，仅留本页专家"
+            aria-label="结束本次携带" onClick={closeVisit}>
+            <CloseIcon size={12} />
+          </button>}
+        </div>
       </div>}
       {conversation ? <div className="db-right-body" ref={setHost} /> :
         <Suspense fallback={null}><PageChat {...page} /></Suspense>}

@@ -30,7 +30,6 @@ function GroupTitle({ rows }: { rows: Entry[] }) {
   const first = tools[0];
   const common = first && tools.every(t => category(t) === category(first)) ? first : undefined;
   const kind = common && toolKind(common);
-  const failures = tools.filter(t => t.status === "failed").length;
   const running = tools.some(t => t.status === "running");
   const count = tools.length;
   const title = !count ? "推理活动"
@@ -42,7 +41,7 @@ function GroupTitle({ rows }: { rows: Entry[] }) {
   return (
     <>
       <CallIcon tool={common} />
-      <span>{title}{failures > 0 && <span data-state="failed"> · {failures} 次失败</span>}</span>
+      <span>{title}</span>
     </>
   );
 }
@@ -176,6 +175,7 @@ const actionNames: Record<string, string> = {
   research_get_topic: "查看课题",
   research_get_guidance: "读取课题指导",
   dashbear_propose_expert: "提出专家派工建议",
+  dashbear_review_worker_approval: "代审子会话权限请求",
   literature_get_guidance: "读取文献台指导",
 };
 
@@ -222,6 +222,7 @@ type Props<M extends Entry> = {
   reveal?: { id: string } | undefined;
   scope: (m: M) => ChatScope;
   active: (m: M) => boolean;
+  canUpgradePermission?: boolean;
   topicLinksOnly?: boolean;
   decorate: (m: M, i: number, body: ReactNode) => ReactNode;
 };
@@ -234,6 +235,7 @@ export function ConversationFeed<M extends Entry>({
   reveal,
   scope,
   active,
+  canUpgradePermission,
   topicLinksOnly,
   decorate,
 }: Props<M>) {
@@ -244,7 +246,7 @@ export function ConversationFeed<M extends Entry>({
     const key = origin.sessionId + ":" + m.id;
     if (m.type === "tool" || m.type === "thinking") return <Activity key={key} m={m} />;
     const body = m.request ? (
-      <RequestCard request={m.request} scope={origin} />
+      <RequestCard request={m.request} scope={origin} canUpgradePermission={canUpgradePermission} />
     ) : m.type === "user" && !m.text.includes("](") && !/^(?:dashbear|https?):\/\//i.test(m.text.trim()) ? (
       <span data-note-body="">{m.text}</span>
     ) : m.type === "assistant" || m.type === "user" ? (

@@ -1,5 +1,5 @@
 const { digest } = require("./roles.cjs");
-const { composeInstructions, previewDetails } = require("./bot-context.cjs");
+const { composeInstructions, previewDetails, systemPrefixVersion } = require("./bot-context.cjs");
 const { readSouls, saveSoul } = require("./soul.cjs");
 const assignment = require("./assignment.cjs");
 const { receiver } = require("./residents.cjs");
@@ -51,6 +51,9 @@ async function configure(host, op, d, cwd) {
   if (!["codex", "claude", "other"].includes(provider)) throw Error("请选择预览客户端");
   // 系统注入页只读取系统段落。两层偏好单独管理，文件损坏也不影响查看手册。
   if (d.systemOnly !== true) guidance.souls = await readSouls(host.dir, root, roleId);
+  if (receiver(identity) && typeof host.routingSnapshot === "function") {
+    guidance.routing = await host.routingSnapshot();
+  }
   let sessionRoot, warning;
   if (session) {
     sessionRoot = await assignment.prepare(host.dir, session, guidance, { preview: true });
@@ -115,7 +118,7 @@ function create(host, home, d, fields, roles, binding) {
   const id = d.roleId ?? "general",
     role = roles.find((r) => r.id === id);
   if (!role?.available || id === "core") throw Error(role?.reason || "仅可新建通用或可用专家子会话");
-  if (d.assignment != null) checkAssignment(j, home, d, roles);
+  if (d.assignment != null && !d.internalDispatch) checkAssignment(j, home, d, roles);
   return j.transaction(() => {
     const child = j.create(topic, home.cwd, fields.title, {
       ...fields,
@@ -139,37 +142,33 @@ async function connection(host, s, live) {
   const signature = host.roles.signature;
   const g = await selected(host, s);
   // 从课题根读取偏好，不能用子会话的私有 cwd。轮内只使用原快照。
+  // SOUL.md 与系统规则热更新一律走 Append-Only 增量上下文块，不导致活连接断线或破坏 KV 缓存前缀。
   g.souls = await readSouls(host.dir, s.cwd, g.id);
-  const { global, topic } = g.souls;
+  if (receiver(s) && typeof host.routingSnapshot === "function") {
+    g.routing = await host.routingSnapshot();
+  }
   g.roleVersion = g.version;
-  // 常驻专属知识改动不能让独立执行会话断线或补发无关指令。
-  // 可委派角色目录（experts）走 Append-Only 增量上下文块，不计入系统前缀版本以保护 KV 缓存。
-  if (!receiver(s))
-    g.version = digest([g.id, g.pluginVersion, g.instructions, g.bootstrapTool,
-      g.common, global.version, topic.version]).slice(0, 16);
-  else if (global.exists || topic.exists || s.residentPage)
-    g.version = digest([g.roleVersion, global.version, topic.version, s.residentPage]).slice(0, 16);
   if (signature !== host.roles.signature || host.closed) throw Error("插件或聊天宿主已变化，请重试");
-  if (live && !live.closed && !live.reconnect) {
+  if (live && !live.closed && !live.reconnect && !s.pendingPrefixRefresh) {
     const current = live.connection.guidance;
-    if (current.version === g.version) {
-      if (receiver(s)) current.experts = g.experts;
-      if (s.role === "subchat") assignment.syncGuidance(s, current);
-      return live.connection;
-    }
-    // ACP 不一定支持恢复会话。沿用压缩后的补发通道，只刷新角色，保留当前工作区。
-    if (s.provider !== "codex" && s.provider !== "claude") {
-      Object.assign(current, g);
-      if (s.role === "subchat") assignment.syncGuidance(s, current);
-      live.adapter.roleSent = false;
-      return live.connection;
-    }
+    const preserved = {
+      topicRoot: current.topicRoot,
+      residentRoot: current.residentRoot,
+      userRules: s.role === "subchat" ? await assignment.userRules(s.cwd).catch(() => current.userRules) : undefined,
+    };
+    Object.assign(current, g, preserved);
+    if (s.role === "subchat") assignment.syncGuidance(s, current);
+    current.systemVersion = systemPrefixVersion(live.connection);
+    current.version = current.systemVersion;
+    return live.connection;
   }
   await live?.close();
   const cwd = await assignment.prepare(host.dir, s, g);
   if (signature !== host.roles.signature || host.closed) throw Error("插件或聊天宿主已变化，请重试");
   const output = Object.create(s);
   Object.assign(output, { cwd, guidance: g });
+  g.systemVersion = systemPrefixVersion(output);
+  g.version = g.systemVersion;
   // Live 构造时递增一次。旧连接即使保有同一会话对象也不能借下一次连接继续协作。
   const generation = s.generation + 1;
   const valid = () => !host.closed && s.generation === generation &&
@@ -187,7 +186,11 @@ async function connection(host, s, live) {
     if (s.turnId !== turn) throw Error("原协作轮次已结束");
     return result;
   };
-  output.onProposeExpert = ({ roleId, task, runId, inputs }) => {
+  output.onReviewWorkerApproval = async (input) => {
+    checkTurn();
+    return host.reviewWorkerApproval(s, input);
+  };
+  output.onProposeExpert = ({ roleId, title, task, runId, inputs, tier, provider, profileId, model, effort }) => {
     checkTurn();
     if (
       !g.experts.some((r) => r.id === roleId) ||
@@ -205,12 +208,30 @@ async function connection(host, s, live) {
     }
     const hash = digest(expertProposal);
     if (output.proposals.has(hash)) return;
+    output.proposals.add(hash);
+    if (host.policy?.dispatch?.autoStart === true && typeof host.dispatchWorker === "function") {
+      return host
+        .dispatchWorker(s, {
+          roleId,
+          title,
+          task: task.trim(),
+          runId,
+          inputs,
+          tier,
+          provider,
+          profileId,
+          model,
+          effort,
+        })
+        .then((dispatched) => ({
+          dispatched,
+        }));
+    }
     host.j.message(s, {
       type: "notice",
       text: "建议交给" + g.experts.find((r) => r.id === roleId).name + "，等待确认",
       expertProposal,
     });
-    output.proposals.add(hash);
   };
   return output;
 }
@@ -229,11 +250,16 @@ async function sync(host, { revision, sources, force }) {
     if (!g || (g.id === "general" && !receiver(live.s))) continue;
     const active = roles.find((r) => r.id === g.id);
     if (g.id === "core" || g.id === "general") {
-      if (force || active?.version !== g.roleVersion) {
-        if (live.active()) live.reconnect = true;
-        else await live.close();
-      } else if (!live.active()) {
-        // 仅其他插件变更时热更新目录，不重连、不破坏系统前缀缓存。
+      if (!live.active()) {
+        // 系统规则文本与专家目录变化均不强杀连接，同步内存快照后下一轮自动走热注入，保住 KV 缓存前缀。
+        if (active) {
+          g.instructions = active.instructions;
+          g.pageInstructions = active.pageInstructions;
+          g.common = active.common;
+          g.roleVersion = active.version;
+          g.systemVersion = systemPrefixVersion(live.connection);
+          g.version = g.systemVersion;
+        }
         g.experts = experts;
       }
     } else if (
@@ -245,11 +271,14 @@ async function sync(host, { revision, sources, force }) {
       if (live.active())
         host.j.message(live.s, { type: "notice", text: "专家已停用或版本已变化，已停止当前连接。" });
       await live.close("stopped");
-    } else if (force || active.version !== g.roleVersion) {
-      if (live.active()) live.reconnect = true;
-      else await live.close();
-    } else if (receiver(live.s) && !live.active()) {
-      g.experts = experts;
+    } else if (!live.active()) {
+      g.instructions = active.instructions;
+      g.pageInstructions = active.pageInstructions;
+      g.common = active.common;
+      g.roleVersion = active.version;
+      g.systemVersion = systemPrefixVersion(live.connection);
+      g.version = g.systemVersion;
+      if (receiver(live.s)) g.experts = experts;
     }
   }
 }

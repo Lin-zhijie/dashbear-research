@@ -89,7 +89,7 @@ import { TopicOverviewView } from "./views/TopicOverviewView.js";
 import { TasksView } from "./views/TasksView.js";
 import { GitHistoryView } from "./views/GitHistoryView.js";
 import { PluginHostView } from "./views/PluginHostView.js";
-import { useResourceNavigation, type PageVisit } from "./resource-navigation.js";
+import { useResourceNavigation, linkedLocation, type PageVisit } from "./resource-navigation.js";
 import { PageWorkspace, RightSidebarToggle } from "./views/PageWorkspace.js";
 import { GuidanceView } from "./views/GuidanceView.js";
 import { SettingsView } from "./views/SettingsView.js";
@@ -340,7 +340,6 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
 
       {mountedModules.has("tasks") && (
         <div className={`db-topic-slot ${active === "tasks" ? "" : "is-hidden"}`}>
-          <PageWorkspace {...page("tasks")} title="任务列表">
           <TasksView
             topic={topic}
             visible={visible && active === "tasks"}
@@ -352,7 +351,6 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
             onFocusConsumed={() => onUpdateSession({ focusRunId: null })}
             onToast={onToast}
           />
-          </PageWorkspace>
         </div>
       )}
 
@@ -361,7 +359,6 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
       )}
       {mountedModules.has("files") && (
         <div className={`db-topic-slot ${active === "files" ? "" : "is-hidden"}`}>
-          <PageWorkspace {...page("files")} title="课题文件">
           <TopicFilesView
             topic={topic}
             visible={visible && active === "files"}
@@ -373,7 +370,6 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
             }}
             onToast={onToast}
           />
-          </PageWorkspace>
         </div>
       )}
 
@@ -1165,7 +1161,8 @@ export const App: React.FC = () => {
       let next = counts;
       for (const row of rows) {
         if (row.residentPage) continue;
-        const count = row.pendingCount || 0;
+        // 子会话正在由上级 Bot 代审时（asking_bot）不打扰顶栏课题待答角标。
+        const count = row.workerState === "asking_bot" ? 0 : row.pendingCount || 0;
         if ((counts[row.sessionId] || 0) === count) continue;
         if (next === counts) next = { ...counts };
         if (count) next[row.sessionId] = count;
@@ -1791,10 +1788,39 @@ export const App: React.FC = () => {
                       chatJump={chatJump?.topicId === activeTopic.id ? chatJump : undefined}
                       syncPending={syncPending}
                       source={readingSource}
-                      openRun={runId=>{
+                      openRun={(runId, docPath) => {
                         dismissOrigin();
-                        updateTopicSession(activeTopic.id,{activeModule:"tasks",focusRunId:runId});
-                        commitHistory(buildTopicLocation(activeTopic.id,"tasks",{tasks:{runId,docPath:"README.md",detailTab:"files"}}),"push");
+                        if (runId) {
+                          updateTopicSession(activeTopic.id, { activeModule: "tasks", focusRunId: runId });
+                          commitHistory(buildTopicLocation(activeTopic.id, "tasks", { tasks: { runId, docPath: docPath || "README.md", detailTab: "files" } }), "push");
+                        } else {
+                          handleSelectModule("tasks");
+                        }
+                      }}
+                      openFile={(filePath) => {
+                        dismissOrigin();
+                        setGlobalView(null);
+                        updateTopicSession(activeTopic.id, { activeModule: "files", filePath });
+                        commitHistory(buildTopicLocation(activeTopic.id, "files", { filePath }), "push");
+                      }}
+                      openPlugin={(item, sessionId) => {
+                        setGlobalView(null);
+                        const mod = ("plugin:" + item.pluginId) as TopicModuleId;
+                        const loc = linkedLocation(activeTopic.id, mod, {
+                          key: item.key,
+                          kind: item.objectKind,
+                          path: item.path,
+                          page: item.page,
+                          anchor: item.anchor,
+                        });
+                        if (sessionId) {
+                          commitHistory({ kind: "topic", topicId: activeTopic.id, module: "sessions", chat: { sessionId } }, "replace");
+                          restoreVisit(loc, { sessionId });
+                        } else {
+                          restoreVisit(loc);
+                        }
+                        commitHistory(loc, "push");
+                        applyLocation(loc);
                       }}
                       jump={note => {
                         if (!note.path) return;

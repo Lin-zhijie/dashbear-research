@@ -206,9 +206,9 @@ it("管理 Bot 知晓 Run+Patch 多 Agent 并行实现不同功能，执行者�
   const resident = instructions({
     ...identity,
     role: "subchat",
-    roleId: "general",
-    residentPage: "tasks",
-    guidance: { instructions: "任务页手册", source: "任务页" },
+    roleId: "probe",
+    residentPage: "plugin:probe",
+    guidance: { instructions: "插件页手册", source: "文献台", bootstrapTool: 'probe_get_guidance(category="bootstrap")' },
   });
   const worker = instructions({
     ...identity,

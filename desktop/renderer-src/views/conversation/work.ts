@@ -80,7 +80,13 @@ export function conversationTurns(messages: Entry[], earlier = false, later = fa
       continue;
     }
     const final = last.get(key);
-    if (final !== undefined && (m.agent?.status === "completed" || m.request?.state === "answered")) {
+    if (
+      final !== undefined &&
+      (m.agent?.status === "completed" ||
+        m.request?.state === "answered" ||
+        m.request?.state === "expired" ||
+        (m.type === "notice" && !!m.dispatchedSessionId))
+    ) {
       interim.add(i);
       continue;
     }

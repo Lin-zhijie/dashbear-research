@@ -3,7 +3,7 @@ const path = require("node:path"),
   fs = require("node:fs/promises");
 const { fork } = require("node:child_process");
 const operations = new Set(
-    "listRoles saveRole readSouls saveSoul previewRole openOutput prepareRun setSessionRuns refreshSessionRuns listProviders listBotSessions pageChat searchSessions configureBot createSession selectSession renameSession archiveSession restoreSession getSnapshot readHistory listChildTasks readChildHistory findMessages getBranchOffer branchSession markRead getReceipt dismissDelivery saveDraft queueMessage steerMessage sendMessage stopTurn respond getOptions stopAgent serviceStatus setOption getContextUsage uploadAttachment readAttachment removeAttachment".split(
+    "listRoles saveRole readSouls saveSoul previewRole openOutput prepareRun setSessionRuns refreshSessionRuns listProviders listModelCatalog getModelPolicy saveModelPolicy switchToFallback listBotSessions openResident pageChat searchSessions configureBot createSession selectSession renameSession archiveSession restoreSession getSnapshot readHistory listChildTasks readChildHistory findMessages getBranchOffer branchSession markRead getReceipt dismissDelivery saveDraft queueMessage steerMessage sendMessage stopTurn respond getOptions stopAgent serviceStatus setOption getContextUsage uploadAttachment readAttachment removeAttachment".split(
     " ",
   ),
 );
@@ -111,6 +111,7 @@ function registerChat({ app, ipcMain, shell }, window, lookup, { sources = async
       "openOutput",
       "createSession",
       "listBotSessions",
+      "openResident",
       "pageChat",
       "listChildTasks",
       "readChildHistory",
@@ -122,6 +123,7 @@ function registerChat({ app, ipcMain, shell }, window, lookup, { sources = async
       "stopAgent",
       "serviceStatus",
       "setOption",
+      "switchToFallback",
     ].includes(op);
     const topicId = typeof input === "string" ? input : input?.topicId;
     const reading = op === "listBotSessions" || op === "getOptions" || (op === "pageChat" && input?.action === "read");
@@ -146,6 +148,7 @@ function registerChat({ app, ipcMain, shell }, window, lookup, { sources = async
       "listRoles",
       "saveRole",
       "createSession",
+      "openResident",
       "sendMessage",
       "queueMessage",
       "branchSession",

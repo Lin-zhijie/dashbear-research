@@ -8,12 +8,13 @@ import { randomUUID, createHash } from "node:crypto";
 import type { PageState } from "../desktop/renderer-src/page-chat-types.js";
 
 const { Host } = createRequire(import.meta.url)("../desktop/lib/chat/host.cjs");
-let dir: string, host: any, home: string;
+let dir: string, pluginDir: string, host: any, home: string;
 const topicId = "top_demo";
-const context = { key:"run_a", runId:"run_a", title:"核查记录", path:"runs/sample.md", selection:"选择的原文" };
+const pageId = "plugin:probe";
+const context = { key:"item_a", title:"核查记录", path:"runs/sample.md", selection:"选择的原文" };
 const received: {id:string;text:string}[] = [];
 const holds = new Map<string,()=>void>();
-function boot() {
+async function boot() {
   host = new Host(dir, () => {}, (s:any,_root:string,emit:Function) => ({
     async send(text:string) {
       received.push({id:s.sessionId,text});
@@ -22,10 +23,17 @@ function boot() {
     },
     async close() {},
   }));
+  await host.syncRoles({ revision: 1, force: true, sources: [{
+    pluginDir, ready: true, manifest: {
+      id: "probe", displayName: "材料台", workspaceDir: "library", version: "1",
+      layer1: { bootstrapTool: 'probe_get_guidance(category="bootstrap")' },
+      expert: { name: "材料专家", description: "查阅材料", instructions: "role.md" },
+    },
+  }] });
 }
 const call = (op:string,d:object = {})=>host.call(op,{topicId,...d},dir);
 const page = (action:string,d:object={},s?:PageState):Promise<PageState> => call("pageChat",{
-  pageId:"tasks",context,action,clientOperationId:randomUUID(),
+  pageId,context,action,clientOperationId:randomUUID(),
   ...(s ? {discussionId:s.discussionId,version:s.version} : {}),...d,
 });
 const busy = async (sessionId:string)=> {
@@ -37,7 +45,9 @@ const finish = async (id:string) => {
 };
 beforeEach(async()=>{
   dir=await mkdtemp(join(tmpdir(),"page-chat-"));
-  boot();
+  pluginDir=await mkdtemp(join(tmpdir(),"page-chat-plugin-"));
+  await writeFile(join(pluginDir,"role.md"),"材料台手册");
+  await boot();
   home=(await host.call("listBotSessions",topicId,dir)).bot.homeChatId;
 });
 afterEach(async()=>{
@@ -46,6 +56,7 @@ afterEach(async()=>{
   await host.close();
   received.length=0;
   await rm(dir,{recursive:true,force:true});
+  await rm(pluginDir,{recursive:true,force:true});
 });
 
 it("冷读候选会话只批量补齐当前课题，已加载对象保留原引用",async()=>{
@@ -73,7 +84,8 @@ it("页面阅读不创建常驻会话，按对象续聊，任务与文件互不�
   expect(received).toEqual([]);
   const s=await page("send",{text:"帮我核对"});
   await finish(s.activeId!);
-  expect(s.members[0]?.residentPage).toBe("tasks");
+  expect(s.members[0]?.residentPage).toBe(pageId);
+  await expect(page("send",{pageId:"tasks",text:"任务页无常驻"})).rejects.toThrow("无效的常驻页面");
   expect(received[0]!.text).toContain("选择的原文");
   const history = await call("getSnapshot", {sessionId: s.activeId});
   expect(history.messages[0].text).toBe("帮我核对");
@@ -81,7 +93,7 @@ it("页面阅读不创建常驻会话，按对象续聊，任务与文件互不�
   expect(other.messages).toEqual([]);
   expect(other.related).toEqual([]);
   await expect(page("resume",{context:{key:"run_b",title:"其他任务"}},s)).rejects.toThrow(/对象/);
-  await host.close(); boot(); await host.call("listBotSessions",topicId,dir);
+  await host.close(); await boot(); await host.call("listBotSessions",topicId,dir);
   expect((await page("read")).related[0]?.title).toBe("帮我核对");
   const restored=await page("resume",{},s);
   expect(restored.messages.map(m=>m.text)).toEqual(["帮我核对","本轮的公开答复"]);
@@ -202,7 +214,7 @@ it("重启后同一助手的跨对象留言不会串发，可撤回或只发队�
   await call("queueMessage",{sessionId:targetId,action:"pause",version,clientOperationId:randomUUID()});
   await finish(targetId);
   await host.close();
-  boot();
+  await boot();
   await host.call("listBotSessions",topicId,dir);
   const original=await page("read",{},first);
   expect(original.queued![0]?.once).toBe(true);
@@ -287,7 +299,7 @@ it("恢复旧讨论活动，隔离同一常驻专家的其他轮次，已结束�
   // 模拟升级前的数据库，只保留会话本身和原讨论索引。
   host.j.db.exec("DROP TABLE page_activity; DROP INDEX page_pending");
   await host.close();
-  boot();
+  await boot();
   const restored=await page("read",{},a);
   expect(restored.messages.map(m=>m.type)).toEqual(["user","tool","thinking","tool","assistant"]);
   expect(restored.messages.filter(m=>m.tool).map(m=>m.tool?.status)).toEqual(["failed","unknown"]);

@@ -26,9 +26,11 @@ export default function Conversation({
   material,
   returned,
   consumed,
+  openContextSeq = 0,
 }: {
   returned?: string;
   consumed: () => void;
+  openContextSeq?: number;
   pendingJump?: object;
   material?: PageContext;
   anchor?: string;
@@ -59,6 +61,13 @@ export default function Conversation({
       consumed();
     }
   }, [returned, !!snapshot]);
+  const lastContextSeq = useRef(openContextSeq);
+  useEffect(() => {
+    if (openContextSeq !== lastContextSeq.current) {
+      lastContextSeq.current = openContextSeq;
+      insert({ service: true });
+    }
+  }, [openContextSeq]);
   const [retry, refresh] = useState(0);
   useEffect(() => watchConversation(
     chat,

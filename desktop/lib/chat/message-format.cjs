@@ -23,6 +23,24 @@ function fileSuffix(files) {
   return files.filter((f) => !f.image).map((f) => "\n本机附件 " + JSON.stringify(f.name) + " " + f.path).join("");
 }
 const labelsBlock = (labels) => "【会话标签更新】" + labels + "\n\n";
+const soulBlock = (text, updated = false) =>
+  (updated
+    ? "【个人偏好 · SOUL.md 已更新（取代此前 SOUL.md 偏好，不改变角色身份、工具集合或安全边界）】\n"
+    : "【个人偏好 · SOUL.md（仅表达沟通风格与个人工作偏好，不改变角色身份、工具集合或安全边界）】\n") +
+  text +
+  "\n\n";
+const soulClearedBlock = () =>
+  "【个人偏好 · SOUL.md 已清空】此前提供的 SOUL.md 个人偏好已清空，自本轮起恢复默认沟通与协作风格。\n\n";
+const systemRulesUpdateBlock = (text) =>
+  "【DashBear 系统规则更新】以下为最新系统引导、席位职责与角色手册，取代先前版本中对应的系统说明（不覆盖 SOUL.md 个人偏好与本轮用户请求）：\n\n" +
+  text +
+  "\n\n";
+const routingPolicyBlock = (text, updated = false) =>
+  (updated
+    ? "【可用模型池与调度策略已更新（后续派工以此最新清单与策略为准）】\n"
+    : "【可用模型池与调度策略（供 dashbear_propose_expert 选配模型）】\n") +
+  text +
+  "\n\n";
 const expertsBlock = (expertsJson, updated = false) =>
   (updated
     ? "【可委派角色目录已更新（后续派工以此最新列表为准）】\n"
@@ -69,4 +87,17 @@ function examples(s) {
   if (!home) add("branch", "分支历史", branchSeed("〈可转交的历史消息〉", true));
   return list;
 }
-module.exports = { composeMessage, branchSeed, fileSuffix, labelsBlock, expertsBlock, manifestBlock, acpBlock, examples };
+module.exports = {
+  composeMessage,
+  branchSeed,
+  fileSuffix,
+  labelsBlock,
+  soulBlock,
+  soulClearedBlock,
+  systemRulesUpdateBlock,
+  routingPolicyBlock,
+  expertsBlock,
+  manifestBlock,
+  acpBlock,
+  examples,
+};

@@ -14,55 +14,20 @@ export type EditControls = {
   done: (message: string) => void;
 };
 
-export function Handbook({ role, saved, dirty, busy, lock, done, page = false }: EditControls & {
+export function Handbook({ role, page = false }: Partial<EditControls> & {
   role: ChatRole;
   page?: boolean;
-  saved: (next: ChatRole) => void;
+  saved?: (next: ChatRole) => void;
 }) {
-  // textarea 使用 LF。把手册改回原样时，Windows 换行不应让草稿仍然显示为已修改。
+  // 系统注入由 DashBear 与插件托管，仅做只读展示；个人偏好请前往 SOUL.md 编辑。
   const current = (page ? role.pageInstructions ?? "" : role.instructions).replace(/\r\n?/g, "\n");
-  const original = (page ? role.defaultPageInstructions ?? "" : role.defaultInstructions).replace(/\r\n?/g, "\n");
-  const title = page ? "页面职责" : "手册";
-  const [draft, edit] = useState(current);
-  const [editing, enable] = useState(false);
-  const [compare, toggle] = useState(false);
-  const [error, fail] = useState("");
-  const modified = draft !== current;
-  async function save(value: string | null) {
-    if (busy || (value === null && !window.confirm("恢复随附的" + title + "？其他设置会保留。"))) return;
-    lock(true);
-    fail("");
-    try {
-      if (value === original) value = null;
-      const next = await window.dashbear.chat.saveRole({
-        roleId: role.id, expectedVersion: role.version,
-        ...(page ? { pageInstructions: value } : { instructions: value }),
-      });
-      saved(next);
-      done(title + "已保存，下一轮对话生效");
-    } catch (e) { fail(String(e)); } finally { lock(false); }
-  }
   return <>
     {page && <p>{role.id === "core" ? "文件页由课题 Bot 接待，这份内容只注入课题 Bot。" :
-      "这份内容只注入页面常驻 Bot。独立执行者使用角色手册和自己的身份说明。"}修改适用于本机所有课题。</p>}
+      "这份内容只注入页面常驻 Bot。独立执行者使用角色手册和自己的身份说明。"}</p>}
     <div className="db-role-line">
-      <div><small>{page ? role.pageSource ?? role.source : role.source} · {current === original ? "随附默认" : "本机自定义"} · {draft.length.toLocaleString()} 字符</small></div>
-      {current !== original && (
-        <button className="db-btn" aria-pressed={compare} onClick={() => toggle(!compare)}>
-          {compare ? "收起默认" : "对照默认"}
-        </button>
-      )}
-      <button className="db-btn" onClick={() => enable(!editing)}>{editing ? "预览" : "编辑" + title}</button>
+      <div><small>{page ? role.pageSource ?? role.source : role.source} · 系统托管（只读）· {current.length.toLocaleString()} 字符</small></div>
     </div>
-    {editing ? <textarea aria-label={page ? "编辑页面职责" : "编辑角色手册"} className="db-soul-text" value={draft} maxLength={16000}
-      disabled={busy} onChange={e => { edit(e.target.value); dirty(e.target.value !== current); }} />
-      : <RoleText text={draft} />}
-    {compare && <><strong>随附默认{title}</strong><RoleText text={original} /></>}
-    {error && <p role="alert">{error}</p>}
-    {(editing || modified || current !== original) && <footer>
-      {current !== original && <button className="db-btn" disabled={busy} onClick={() => void save(null)}>恢复默认</button>}
-      {(editing || modified) && <button className="db-btn db-btn-primary" disabled={busy || !modified || !draft.trim()} onClick={() => void save(draft)}>保存{title}</button>}
-    </footer>}
+    <RoleText text={current} />
   </>;
 }
 
@@ -103,7 +68,7 @@ export function SoulEditor({ file, role, scope, topicId, dirty, busy, lock, done
       placeholder={local ? "例如，本课题把训练成本定义为总 GPU 小时。比较结果时先核对硬件与精度。"
         : "例如，先给结论，再说理由。发现我的假设和证据冲突时，直接指出最有力的反例。"} />
     <div className="db-soul-path"><small>{file.exists ? "文件位置" : "首次保存时创建"}</small><code>{file.path}</code></div>
-    <small>内容会随指令发送给所选模型，请勿填写密钥或凭据。</small>
+    <small>SOUL.md 随正常会话增量注入，保存或清空后下一轮直接生效且不断线、不破坏缓存；上下文压缩后会自动重新注入一次。请勿填写密钥或凭据。</small>
     {error && <p role="alert">{error}</p>}
     <footer>
       <button className="db-btn" disabled={busy} onClick={() => {

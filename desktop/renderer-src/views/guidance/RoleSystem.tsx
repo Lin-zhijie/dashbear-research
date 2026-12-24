@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import type { ChatRole, InstructionPreview } from "../../chat-types.js";
 import { CopyIcon, RefreshIcon } from "../../icons.js";
 import { useRead } from "../RoleUI.js";
-import { Handbook, RoleText, type EditControls } from "./RoleDocuments.js";
+import { RoleText, type EditControls } from "./RoleDocuments.js";
 
 type Provider = "codex" | "claude" | "other";
 type Section = InstructionPreview["sections"][number];
@@ -98,7 +98,7 @@ export function InstructionList({ data, selected, select, ...editor }: Editor & 
     </select>
     {examples && extra ? <section key="additions" className="db-injection-part">
       <strong>按需附加示例</strong>
-      <p>这些内容随首轮、状态变化或具体操作增量附加，不改写系统前缀以保护上下文缓存。尖括号标出示例数据。</p>
+      <p>SOUL.md 个人偏好、系统升级热补丁、动态清单与页面上下文一律随正常会话增量附加，不改写系统前缀以保护 KV 缓存；上下文压缩后自动重新注入 SOUL.md 并按需刷新底层前缀。尖括号标出示例数据。</p>
       <div className="db-injection-examples">
         {additions.map(s => <button key={s.id} type="button" className="db-btn" data-example={s.id}
           aria-pressed={extra.id === s.id} onClick={() => chooseExample(s.id)}>{s.title}</button>)}
@@ -108,26 +108,27 @@ export function InstructionList({ data, selected, select, ...editor }: Editor & 
   </div>;
 }
 
-function InstructionSection({ part, note, role, saved, ...editor }: Editor & { part: Section; note?: string | undefined }) {
+function InstructionSection({ part, note, role }: Editor & { part: Section; note?: string | undefined }) {
   const [copied, report] = useState("");
   const page = part.id === "page";
-  const editable = page || part.id === "manual";
-  // 使用宿主组装时读到的版本展示正文。保存仍由宿主核对角色版本，防止覆盖并发修改。
-  const document = page ? { ...role, pageInstructions: part.text } : { ...role, instructions: part.text };
+  const manual = part.id === "manual";
   const title = "## " + part.title + "\n\n";
+  const sourceLabel = page ? role.pageSource ?? role.source : role.source;
   return <section className="db-injection-part" data-part={part.id} aria-label={part.title}>
     <div className="db-injection-heading">
       <strong>{part.title}</strong>
-      {!editable && <>
-        <small>只读</small>
-        <button type="button" className="db-btn" aria-live="polite" onClick={async () => {
-          try { await navigator.clipboard.writeText(part.text); report("已复制"); }
-          catch { report("请手动复制"); }
-        }}><CopyIcon size={14} />{copied || "复制本项"}</button>
-      </>}
+      <small>系统托管 · 只读</small>
+      <button type="button" className="db-btn" aria-live="polite" onClick={async () => {
+        try { await navigator.clipboard.writeText(part.text); report("已复制"); }
+        catch { report("请手动复制"); }
+      }}><CopyIcon size={14} />{copied || "复制本项"}</button>
     </div>
-    {editable ? <Handbook role={document} saved={saved} page={page} {...editor} /> :
-      ["manifest", "experts", "userRules"].includes(part.id) ? <pre>{part.text}</pre> :
+    {(manual || page) && (
+      <div className="db-role-line">
+        <div><small>{sourceLabel} · 随附系统文档 · {part.text.length.toLocaleString()} 字符（个人风格与课题偏好请前往「个人偏好 · SOUL.md」编辑）</small></div>
+      </div>
+    )}
+    {["manifest", "experts", "userRules"].includes(part.id) ? <pre>{part.text}</pre> :
       <RoleText text={part.text.startsWith(title) ? part.text.slice(title.length) : part.text} />}
     {part.id === "common" && note && <small className="db-injection-note">{note}</small>}
     {part.id === "bootstrap" && <small className="db-injection-note">

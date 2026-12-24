@@ -5,22 +5,62 @@ import { RefreshIcon, SearchIcon } from "../../icons.js";
 import { ToolIcon } from "../ToolIcon.js";
 import { providers, scopeOf } from "./logic.js";
 import { effortLabel, modelChoices, type Catalogs, type ModelChoice } from "./modelChoices.js";
-import { cachedModels, catalogScope, modelRevision, readModels, watchModelSettings } from "./modelCatalog.js";
+import { cachedModels, catalogScope, modelRevision, readModels, recentModels, watchModelSettings } from "./modelCatalog.js";
 
 const chat = window.dashbear.chat;
 type Tools = Awaited<ReturnType<ChatBridge["listProviders"]>>;
 const names = Object.keys(providers) as ChatProvider[];
-// 检查可执行文件会启动 --version，复用短期结果。
+const toolsStorageKey = "dashbear.detectedProviders.v1";
+const toolsTtlMs = 5 * 60_000;
+let lastTools: Tools | undefined;
+function cachedTools(): Tools | undefined {
+  if (lastTools) return lastTools;
+  if (typeof localStorage === "undefined") return undefined;
+  try {
+    const raw = JSON.parse(localStorage.getItem(toolsStorageKey) || "null");
+    if (raw && Array.isArray(raw.items) && typeof raw.updatedAt === "number" && Date.now() - raw.updatedAt < 24 * 60 * 60_000) {
+      lastTools = raw.items;
+      return lastTools;
+    }
+  } catch {}
+  return undefined;
+}
+function saveTools(items: Tools) {
+  lastTools = items;
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(toolsStorageKey, JSON.stringify({ items, updatedAt: Date.now() }));
+  } catch {}
+}
+// 检查可执行文件会启动 --version，优先复用内存与持久缓存，仅在过期或手动刷新时重检。
 let detection: { expires: number; result: Promise<Tools> } | undefined;
 function detect(refresh: boolean) {
   if (!detection || refresh || detection.expires < Date.now()) {
-    const result = chat.listProviders();
-    detection = { expires: Date.now() + 30000, result };
+    const result = chat.listProviders(refresh ? { refresh: true } : undefined).then((items) => {
+      saveTools(items);
+      return items;
+    });
+    detection = { expires: Date.now() + toolsTtlMs, result };
     result.catch(() => {
       if (detection?.result === result) detection = undefined;
     });
   }
   return detection.result;
+}
+
+/** 悬停模型入口时静默预热助手与当前线路模型目录，不阻塞主界面。 */
+export function prefetchModelPicker(session: ChatSession, workspaceRoot?: string) {
+  if (!session.sessionId || !window.dashbear?.chat) return;
+  void detect(false).catch(() => {});
+  const scope = catalogScope(session, workspaceRoot);
+  if (!cachedModels(scope, session.provider)) {
+    void readModels(
+      scope,
+      session.provider,
+      () => chat.getOptions({ ...scopeOf(session), provider: session.provider, refresh: false, modelsOnly: true }),
+      false,
+    ).catch(() => {});
+  }
 }
 
 type Props = {
@@ -34,16 +74,24 @@ type Props = {
 export function ModelPicker(props: Props) {
   const revision = useSyncExternalStore(watchModelSettings, modelRevision);
   const scope = catalogScope(props.session, props.workspaceRoot);
-  return <Picker key={revision + scope} {...props} scope={scope} />;
+  // 仅在会话身份或配置修订号变更时重置内部状态；切换模型/强度不重建弹窗，避免闪烁。
+  const mountKey = `${revision}:${props.session.topicId}:${props.session.sessionId}:${props.session.generation}:${props.workspaceRoot || ""}`;
+  return <Picker key={mountKey} {...props} scope={scope} />;
 }
 
 function Picker({ session: s, scope, configure, close, focusEffort }: Props & { scope: string }) {
-  const [tools, setTools] = useState<Tools>();
+  const [tools, setTools] = useState<Tools | undefined>(() => cachedTools());
   const [detectionError, setDetectionError] = useState(false);
   const [preview, show] = useState(s.provider);
   const [catalogs, setCatalogs] = useState<Catalogs>(() =>
-    Object.fromEntries(names.map((provider) => [provider, cachedModels(scope, provider, true)])),
+    Object.fromEntries(
+      names.map((provider) => [
+        provider,
+        cachedModels(scope, provider, true) ?? recentModels(provider, provider === s.provider ? s.profileId : undefined),
+      ]),
+    ),
   );
+  const [refreshingSet, setRefreshingSet] = useState<Set<ChatProvider>>(() => new Set());
   const [query, search] = useState("");
   const [highlight, mark] = useState<string>();
   const [limit, setLimit] = useState(100);
@@ -71,7 +119,12 @@ function Picker({ session: s, scope, configure, close, focusEffort }: Props & { 
   const active = rows[cursor];
   const current = catalogs[s.provider]?.models.find((m) => m.id === s.model && m.profileId === s.profileId);
   const loading = visible.some((p) => !catalogs[p]) || (searching && !tools);
+  const refreshing = visible.some((p) => refreshingSet.has(p));
   const issue = visible.find((p) => catalogs[p]?.error);
+
+  useEffect(() => {
+    show(s.provider);
+  }, [s.provider]);
 
   function scanTools(force = false) {
     const n = ++scan.current;
@@ -82,7 +135,7 @@ function Picker({ session: s, scope, configure, close, focusEffort }: Props & { 
       },
       () => {
         if (scan.current === n) {
-          setTools([]);
+          if (!lastTools) setTools([]);
           setDetectionError(true);
         }
       },
@@ -101,11 +154,22 @@ function Picker({ session: s, scope, configure, close, focusEffort }: Props & { 
     if (!force && (pending.has(p) || (catalogs[p] && catalogs[p] === cachedModels(scope, p)))) return;
     const n = Symbol();
     pending.set(p, n);
+    setRefreshingSet((prev) => {
+      const next = new Set(prev);
+      next.add(p);
+      return next;
+    });
     void readModels(scope, p, () => chat.getOptions({ ...scopeOf(s), provider: p, refresh: force, modelsOnly: true }), force)
       .catch(() => ({ models: [], error: "读取模型失败，请刷新" }))
       .then((result) => {
         if (pending.get(p) !== n) return;
         pending.delete(p);
+        setRefreshingSet((prev) => {
+          if (!prev.has(p)) return prev;
+          const next = new Set(prev);
+          next.delete(p);
+          return next;
+        });
         setCatalogs((prev) => ({ ...prev, [p]: result }));
       });
   }
@@ -114,7 +178,7 @@ function Picker({ session: s, scope, configure, close, focusEffort }: Props & { 
     if (!searching) return load(preview);
     const timer = setTimeout(() => visible.forEach((p) => load(p)), 180);
     return () => clearTimeout(timer);
-  }, [visible, query]);
+  }, [visible, query, scope]);
 
   useLayoutEffect(() => {
     const area = list.current;
@@ -168,8 +232,10 @@ function Picker({ session: s, scope, configure, close, focusEffort }: Props & { 
           }}
         />
         <button
+          type="button"
+          className={refreshing ? "is-spinning" : undefined}
           aria-label="刷新模型"
-          title="刷新助手和模型"
+          title={refreshing ? "正在同步最新模型目录…" : "刷新助手和模型"}
           onClick={() => {
             scanTools(true);
             visible.forEach((p) => load(p, true));
@@ -185,6 +251,7 @@ function Picker({ session: s, scope, configure, close, focusEffort }: Props & { 
             const tool = tools?.find((t) => t.provider === p);
             return (
               <button
+                type="button"
                 key={p}
                 aria-label={providers[p]}
                 aria-pressed={preview === p}
@@ -195,6 +262,9 @@ function Picker({ session: s, scope, configure, close, focusEffort }: Props & { 
                 ]
                   .filter(Boolean)
                   .join(" · ")}
+                onMouseEnter={() => {
+                  if (available.includes(p)) load(p);
+                }}
                 onClick={() => {
                   show(p);
                   reset("");
@@ -224,6 +294,7 @@ function Picker({ session: s, scope, configure, close, focusEffort }: Props & { 
             const detail = [searching ? providers[provider] : "", model?.group].filter(Boolean).join(" · ");
             return (
               <button
+                type="button"
                 key={row.key}
                 id={listId + "-" + i}
                 role="option"
@@ -252,7 +323,14 @@ function Picker({ session: s, scope, configure, close, focusEffort }: Props & { 
               </button>
             );
           })}
-          {loading && <p role="status">正在读取模型…</p>}
+          {loading && (
+            <div className="bc-model-loading" role="status">
+              <span className="bc-model-skeleton" style={{ width: "68%" }} />
+              <span className="bc-model-skeleton" style={{ width: "52%" }} />
+              <span className="bc-model-skeleton" style={{ width: "60%" }} />
+              <p>正在读取模型…</p>
+            </div>
+          )}
           {!rows.length && !loading && <p>没有匹配的模型</p>}
           {issue && (
             <p role="alert">

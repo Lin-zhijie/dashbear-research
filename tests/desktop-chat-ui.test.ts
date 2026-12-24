@@ -135,6 +135,100 @@ it("一级导航仅一枚白熊，主入口和子行独立选中，归档可恢�
   expect(full).toContain("恢复");
   expect(full).not.toMatch(/data-role="home"|bc-rail|工作会话|其他课题/);
 });
+
+it("左侧栏将主人自建会话与多 Bot 派工清晰分层，按真实发起者标源并默认折叠已完成派工", () => {
+  const litResident = session("res-lit", {
+    title: "文献台助手",
+    residentPage: "plugin:literature",
+    roleId: "literature",
+    roleName: "文献专家",
+  });
+  const personal = session("my-chat", { title: "论文写作构思" });
+  const liveCoreWorker = session("w-core-live", {
+    title: "续做 UET-BBR",
+    parentSessionId: home.sessionId,
+    reportToParent: true,
+    assignment: "迁移验证",
+    status: "replying",
+  });
+  const liveLitWorker = session("w-lit-live", {
+    title: "精读 Attention 变体",
+    parentSessionId: litResident.sessionId,
+    reportToParent: true,
+    assignment: "精读论文",
+    status: "needs_you",
+    pendingCount: 1,
+  });
+  const doneCoreWorker = session("w-core-done", {
+    title: "归集证书与墙报",
+    parentSessionId: home.sessionId,
+    reportToParent: true,
+    assignment: "归集",
+    status: "idle",
+  });
+  const doneLitWorker = session("w-lit-done", {
+    title: "核验参考文献",
+    parentSessionId: litResident.sessionId,
+    assignment: "核验出处",
+    status: "idle",
+  });
+
+  const html = nav([home, litResident, personal, liveCoreWorker, liveLitWorker, doneCoreWorker, doneLitWorker], "home");
+  // 主人自建会话位于派工分区之前，绝不被派工淹没
+  expect(html.indexOf("论文写作构思")).toBeLessThan(html.indexOf("bc-dispatch-section"));
+  // 活跃派工常显，且准确标注真实发起者（课题助手 vs 文献专家）
+  expect(html).toContain("续做 UET-BBR");
+  expect(html).toContain("精读 Attention 变体");
+  expect(html).toContain("由 课题助手 派发");
+  expect(html).toContain("由 文献专家 派发");
+  expect(html).toContain("1 动工");
+  expect(html).toContain("1 待处理");
+  // 已完成历史派工默认收拢在「已完成派工 · 2」内，不直接刷屏
+  expect(html).toContain("已完成派工 · 2");
+  expect(html).not.toContain("归集证书与墙报");
+  expect(html).not.toContain("核验参考文献");
+
+  // 选中某条已完成历史派工时自动浮出高亮，绝不迷路
+  const viewingDone = nav(
+    [home, litResident, personal, liveCoreWorker, doneCoreWorker],
+    doneCoreWorker.sessionId,
+  );
+  expect(viewingDone).toContain("归集证书与墙报");
+  expect(viewingDone).toContain('aria-current="true"');
+
+  // 对齐 Orca：已完工回报的派工即使残留旧 unread 也不再滞留活跃区；asking_bot 显示请示中且不计入待处理；failed 显示出错
+  const settledWithStaleUnread = session("w-stale-done", {
+    title: "已回报归档清理",
+    parentSessionId: home.sessionId,
+    reportToParent: true,
+    workerState: "settled",
+    status: "idle",
+    unread: 1,
+  });
+  const askingBotWorker = session("w-asking", {
+    title: "请示代审任务",
+    parentSessionId: home.sessionId,
+    reportToParent: true,
+    workerState: "asking_bot",
+    status: "needs_you",
+    pendingCount: 1,
+  });
+  const failedWorker = session("w-failed", {
+    title: "中断异常任务",
+    parentSessionId: home.sessionId,
+    reportToParent: true,
+    workerState: "failed",
+    status: "idle",
+  });
+  const statesHtml = nav([home, settledWithStaleUnread, askingBotWorker, failedWorker], "home");
+  expect(statesHtml).not.toContain("已回报归档清理");
+  expect(statesHtml).toContain("已完成派工 · 1");
+  expect(statesHtml).toContain("请示代审任务");
+  expect(statesHtml).toContain("请示中");
+  expect(statesHtml).not.toContain("1 待处理");
+  expect(statesHtml).toContain("中断异常任务");
+  expect(statesHtml).toContain("1 出错");
+});
 it("主聊天固定，按最近活动排序，待答不插队，归档沉底", () => {
   const rows = [
     session("old"),

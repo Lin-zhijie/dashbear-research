@@ -7,11 +7,70 @@ type Entry = {
   expires: number;
   request?: Promise<ModelCatalog>;
 };
+type SnapshotEntry = {
+  models: ChatOptions["models"];
+  updatedAt: number;
+};
 const entries = new Map<string, Entry>();
+const recentSnapshots = new Map<string, SnapshotEntry>();
 const freshMs = 60_000;
 const previewMs = 4 * freshMs;
+const snapshotMaxAgeMs = 24 * 60 * 60_000;
+const snapshotStorageKey = "dashbear.modelCatalogSnapshot.v1";
+let snapshotsLoaded = false;
 let revision = 0;
 const listeners = new Set<() => void>();
+
+function loadSnapshots() {
+  if (snapshotsLoaded) return;
+  snapshotsLoaded = true;
+  if (typeof localStorage === "undefined") return;
+  try {
+    const raw = JSON.parse(localStorage.getItem(snapshotStorageKey) || "null");
+    if (!raw || typeof raw !== "object") return;
+    const now = Date.now();
+    for (const [k, v] of Object.entries(raw as Record<string, SnapshotEntry>)) {
+      if (v && Array.isArray(v.models) && v.models.length && typeof v.updatedAt === "number" && now - v.updatedAt < snapshotMaxAgeMs) {
+        recentSnapshots.set(k, v);
+      }
+    }
+  } catch {}
+}
+
+function persistSnapshots() {
+  if (typeof localStorage === "undefined") return;
+  try {
+    const out: Record<string, SnapshotEntry> = {};
+    for (const [k, v] of recentSnapshots.entries()) out[k] = v;
+    localStorage.setItem(snapshotStorageKey, JSON.stringify(out));
+  } catch {}
+}
+
+function saveSnapshot(provider: ChatProvider, profileId: string | undefined, models: ChatOptions["models"]) {
+  if (!models.length) return;
+  loadSnapshots();
+  const entry: SnapshotEntry = { models, updatedAt: Date.now() };
+  const exactKey = provider + "\0" + (profileId || "");
+  recentSnapshots.set(exactKey, entry);
+  if (!profileId) recentSnapshots.set(provider, entry);
+  persistSnapshots();
+}
+
+export function recentModels(provider: ChatProvider, profileId?: string): ModelCatalog | undefined {
+  loadSnapshots();
+  const now = Date.now();
+  const exact = recentSnapshots.get(provider + "\0" + (profileId || ""));
+  if (exact && now - exact.updatedAt < snapshotMaxAgeMs && exact.models.length) {
+    return { models: exact.models };
+  }
+  if (!profileId) {
+    const fallback = recentSnapshots.get(provider);
+    if (fallback && now - fallback.updatedAt < snapshotMaxAgeMs && fallback.models.length) {
+      return { models: fallback.models };
+    }
+  }
+  return undefined;
+}
 
 export function watchModelSettings(listener: () => void) {
   listeners.add(listener);
@@ -22,6 +81,11 @@ export function modelRevision() {
 }
 export function invalidateModels() {
   entries.clear();
+  recentSnapshots.clear();
+  snapshotsLoaded = true;
+  if (typeof localStorage !== "undefined") {
+    try { localStorage.removeItem(snapshotStorageKey); } catch {}
+  }
   revision++;
   for (const listener of listeners) listener();
 }
@@ -62,6 +126,7 @@ export function readModels(
     if (!result.error) {
       entry.ready = catalog;
       entry.expires = Date.now() + freshMs;
+      if (result.models.length) saveSnapshot(provider, result.profileId, result.models);
     }
     return catalog;
   }).finally(() => {

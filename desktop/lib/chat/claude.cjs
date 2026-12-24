@@ -36,6 +36,15 @@ class ClaudeAdapter {
     }
     this.roleTools?.configure?.(env);
     if (s.workMode && !["plan", "default"].includes(s.workMode)) throw Error("Claude 未确认工作模式");
+    const sysVer = s.guidance?.systemVersion || "";
+    const keepOldPrefix = Boolean(
+      s.nativeId && !s.pendingPrefixRefresh && sysVer && s.nativePrefixVersion !== sysVer,
+    );
+    this.wrotePrefix = !keepOldPrefix;
+    if (this.wrotePrefix && sysVer) {
+      this.prefixWrittenVersion = sysVer;
+      this.lastSystemVersion = sysVer;
+    }
     this.query = query({
       prompt: this.inputs(),
       options: {
@@ -46,7 +55,7 @@ class ClaudeAdapter {
         includePartialMessages: true,
         ...(s.workMode ? { permissionMode: s.workMode } : {}),
         settingSources: ["user", "project", "local"],
-        ...claudeOptions(s),
+        ...claudeOptions(s, { skipSystemPrompt: keepOldPrefix }),
         ...(this.roleTools ? { strictMcpConfig: true, mcpServers: this.roleTools.servers } : {}),
         ...(args[0] === "--settings" ? { settings: args[1] } : {}),
         ...(s.model ? { model: s.model } : {}),
@@ -151,6 +160,19 @@ class ClaudeAdapter {
   }
   async discover() {
     if (!this.query) await this.init();
+    if (this.session.modelsOnly) {
+      const models = await timeout(this.query.supportedModels());
+      this.catalog = {
+        workModes: ["default", "plan"],
+        models: models.map((m) => ({
+          id: m.value,
+          label: m.displayName || m.value,
+          efforts: m.supportedEffortLevels || [],
+        })),
+        commands: [],
+      };
+      return this.catalog;
+    }
     const [models, commands] = await timeout(
       Promise.all([this.query.supportedModels(), this.query.supportedCommands()]),
     );
@@ -170,6 +192,17 @@ class ClaudeAdapter {
     if (this.session.workMode) {
       const applied = await timeout(this.query.setPermissionMode(this.session.workMode), 8000);
       if (applied?.mode !== this.session.workMode) throw Error("Claude 未确认工作模式，未投递");
+    }
+  }
+  async setLiveOption(next) {
+    if (!this.query || this.closed) return false;
+    if (next.effort !== undefined && next.effort !== this.session.effort) return false;
+    if (typeof this.query.setModel !== "function") return false;
+    try {
+      await timeout(this.query.setModel(next.model || undefined), 6000);
+      return true;
+    } catch {
+      return false;
     }
   }
   async send(text, files) {
@@ -259,6 +292,9 @@ class ClaudeAdapter {
         throw Error("Claude 原生 ID 已改变");
       this.id = f.session_id;
       this.emit({ type: "native", id: this.id, fork: "native" });
+      if (this.wrotePrefix && this.prefixWrittenVersion) {
+        this.emit({ type: "prefixSync", version: this.prefixWrittenVersion });
+      }
     }
     // 只读本轮主助手的 SDK 错误枚举。子任务失败不推断成根会话失败。
     if (f.type === "assistant" && !f.parent_tool_use_id) this.active.assistantError = f.error;
@@ -295,7 +331,7 @@ class ClaudeAdapter {
     }
     if (f.type === "system" && f.subtype === "compact_boundary") {
       resetDeltaState(this);
-      this.emit({ type: "notice", text: "已压缩上下文" });
+      this.emit({ type: "compacted", text: "已压缩上下文" });
     }
     if (f.type === "result") {
       if (this.used)

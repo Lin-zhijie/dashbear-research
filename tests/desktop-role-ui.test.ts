@@ -77,17 +77,12 @@ it("系统指令页按入口确定会话身份，支持常驻与独立执行者�
   }
 });
 
-it("手册默认阅读，可对照随包版本，保留 Markdown 结构且不解析内嵌 HTML", () => {
+it("手册默认只读展示，禁止编辑态，保留 Markdown 结构且不解析内嵌 HTML", () => {
   const props = { busy: false, dirty: vi.fn(), done: vi.fn(), lock: vi.fn() };
   const html = renderToStaticMarkup(React.createElement(Handbook, { ...props, role: custom, saved: vi.fn() }));
-  expect(html).toContain("对照默认");
-  const same = renderToStaticMarkup(React.createElement(Handbook, {
-    ...props, saved: vi.fn(), role: { ...custom, instructions: "第一行\n第二行", defaultInstructions: "第一行\r\n第二行" },
-  }));
-  expect(same).toContain("随附默认");
-  expect(same).not.toMatch(/对照默认|恢复默认/);
+  expect(html).toContain("系统托管（只读）");
+  expect(html).not.toMatch(/对照默认|恢复默认|编辑手册|<textarea/);
   expect(html).toContain("用户覆写");
-  expect(html).not.toContain("<textarea");
   const rich = renderToStaticMarkup(React.createElement(RoleText, { text: "## 方法\n保留反例\n\n<script>" }));
   expect(rich).toContain("<h2>方法</h2>");
   expect(rich).toContain("&lt;script&gt;");
@@ -96,6 +91,7 @@ it("手册默认阅读，可对照随包版本，保留 Markdown 结构且不解
     file: { path: "roles/fourth/SOUL.md", exists: true, text: "课题偏好", version: "abc" },
   }));
   expect(editor).toContain("偏好冲突时以这份为准");
+  expect(editor).toContain("正常会话增量注入");
   expect(editor).toContain("roles/fourth/SOUL.md");
   expect(editor).toContain("课题偏好");
   expect(editor).not.toContain("用户覆写");
@@ -115,7 +111,7 @@ it("绘图手册完整渲染列表、强调、代码和末段，不激活外链�
   expect(html).not.toMatch(/<img|<a |\*\*|id="md-h-/);
 });
 
-it("系统目录逐项对应运行时来源，专业入口可查，编辑只针对手册和页面职责", () => {
+it("系统目录逐项对应运行时来源，所有系统注入段落严格只读展示，禁止编辑", () => {
   const sections = [
     { id: "common", title: "共同引导", text: "共同规则" },
     { id: "manual", title: "角色手册", text: "## 共同引导\n这句属于手册" },
@@ -133,10 +129,11 @@ it("系统目录逐项对应运行时来源，专业入口可查，编辑只针�
     expect([...html.matchAll(/data-source="([^"]+)"/g)].map(m => m[1])).toEqual(sections.map(s => s.id));
     expect(html.match(/data-part=/g)).toHaveLength(1);
     expect(html).toContain('data-part="' + id + '"');
-    expect(html).not.toMatch(/完整原文|临时咨询内容|全局灵魂|课题灵魂/);
+    expect(html).toContain("系统托管 · 只读");
+    expect(html).not.toMatch(/完整原文|临时咨询内容|全局灵魂|课题灵魂|编辑手册|编辑页面职责|恢复默认|<textarea/);
   }
-  expect(view("manual")).toMatch(/编辑手册.*这句属于手册/s);
-  expect(view("page")).toMatch(/只注入页面常驻 Bot.*编辑页面职责.*修改后接待.*恢复默认/);
+  expect(view("manual")).toMatch(/随附系统文档.*这句属于手册/s);
+  expect(view("page")).toMatch(/随附系统文档.*修改后接待/s);
   expect(view("bootstrap")).toMatch(/专业入口.*sample_get_guidance.*--help/);
   expect(view("future")).toContain("新内容");
   expect(view("missing")).toMatch(/共同规则.*新连接时发送/);

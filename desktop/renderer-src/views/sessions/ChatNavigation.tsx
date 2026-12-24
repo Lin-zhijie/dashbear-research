@@ -3,12 +3,20 @@ import type { ChatBot, ChatSession } from "../../chat-types.js";
 import { RoleIcon } from "../RoleUI.js";
 import { ChevronDownIcon, ChevronRightIcon, SearchIcon, CloseIcon, GitBranchIcon } from "../../icons.js";
 import { SessionMenu } from "../SessionMenu.js";
-import { filterSubchats, scopeOf } from "./logic.js";
+import {
+  dispatcherOf,
+  filterSubchats,
+  isDispatchedWorker,
+  isLiveWorker,
+  scopeOf,
+  sessionDisplayState,
+} from "./logic.js";
 
 const shortDate = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric" });
 const weekday = new Intl.DateTimeFormat("zh-CN", { weekday: "short" });
 const dateTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" });
 const batch = 40;
+const doneBatch = 8;
 
 function age(time: number) {
   const today = new Date();
@@ -32,16 +40,20 @@ function PlusIcon() {
 
 function badge(s?: ChatSession) {
   if (!s || s.archived) return "";
-  if (s.pendingCount || s.status === "needs_you") return "待处理";
-  if (s.queuedCount) return s.queuedCount + " 待发";
-  if (s.status === "replying") return "生成中";
-  if (s.unread) return (s.unread > 99 ? "99+" : s.unread) + " 未读";
+  const st = sessionDisplayState(s);
+  if (st.kind === "asking_bot") return "请示中";
+  if (st.kind === "needs_you") return "待处理";
+  if (st.kind === "failed") return "出错";
+  if (st.kind === "queued") return st.label;
+  if (st.kind === "running") return "生成中";
+  if (st.kind === "unread") return st.label;
   return "";
 }
 
 type Navigation = {
   bot?: ChatBot;
   rows: ChatSession[];
+  dispatchers?: Record<string, { name: string; icon?: string }>;
   current: string | undefined;
   legacy: boolean;
   annotations: number;
@@ -50,24 +62,42 @@ type Navigation = {
   create: () => void;
   open: (s: ChatSession) => void;
   archive: (s: ChatSession) => void;
+  archiveMany?: (targets: ChatSession[]) => void | Promise<void>;
   fail: (e: unknown) => void;
 };
 
 function Row({
   s,
   chosen,
+  originLabel,
+  workerStyle,
   open,
   archive,
   fail,
-}: { s: ChatSession; chosen: boolean } & Pick<Navigation, "open" | "archive" | "fail">) {
+}: {
+  s: ChatSession;
+  chosen: boolean;
+  originLabel?: string;
+  workerStyle?: boolean;
+} & Pick<Navigation, "open" | "archive" | "fail">) {
   const [editing, edit] = useState(false);
   const [menu, show] = useState<HTMLButtonElement>();
   const close = useCallback(() => show(undefined), []);
   const notice = badge(s);
   const origin = s.source && (s.source.aside ? "旁问来自 " : "分支来自 ") + s.source.title;
-  const label = [s.title, s.roleName, origin, dateTime.format(s.updatedAt)].filter(Boolean).join(" · ");
+  const label = [
+    s.title,
+    originLabel ? "派工来源：" + originLabel : undefined,
+    s.roleName,
+    origin,
+    dateTime.format(s.updatedAt),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const displayState = sessionDisplayState(s);
+  const workerDotState = displayState.dotState;
   return (
-    <div className="bc-entry">
+    <div className={"bc-entry" + (workerStyle ? " is-worker" : "")}>
       {editing ? (
         <input
           autoFocus
@@ -93,15 +123,22 @@ function Row({
       ) : (
         <>
           <button
-            className="bc-row"
+            className={"bc-row" + (workerStyle ? " is-worker" : "")}
             data-role={s.role}
             aria-current={chosen}
             title={label}
             onClick={() => open(s)}
           >
             <span className="bc-row-top">
+              {workerStyle ? (
+                <span
+                  className="bc-worker-dot"
+                  data-state={workerDotState}
+                  aria-hidden="true"
+                />
+              ) : null}
               {s.roleIcon ? (
-                <RoleIcon name={s.roleName} icon={s.roleIcon} size={19} />
+                <RoleIcon name={s.roleName} icon={s.roleIcon} size={workerStyle ? 16 : 19} />
               ) : origin ? (
                 <span className="bc-chat-icon" aria-label={origin}><GitBranchIcon size={14} /></span>
               ) : (
@@ -111,10 +148,17 @@ function Row({
                 </svg>
               )}
               <b>{s.title}</b>
+              {originLabel && !s.archived && (
+                <span className="bc-origin-tag" title={"由 " + originLabel + " 派发"}>
+                  {originLabel}
+                </span>
+              )}
               {s.archived ? (
                 <em>恢复</em>
+              ) : workerStyle && displayState.kind === "running" ? (
+                <time>{age(s.updatedAt)}</time>
               ) : notice ? (
-                <em data-state={s.status}>{notice}</em>
+                <em data-state={displayState.dotState}>{notice}</em>
               ) : (
                 <time>{age(s.updatedAt)}</time>
               )}
@@ -155,20 +199,28 @@ function Row({
 function Results({
   bot,
   rows,
+  allRows,
+  dispatchers,
   current,
   open,
   archive,
+  archiveMany,
   fail,
   search,
   closeSearch,
-}: Pick<Navigation, "rows" | "current" | "open" | "archive" | "fail"> & {
+}: Pick<Navigation, "rows" | "dispatchers" | "current" | "open" | "archive" | "archiveMany" | "fail"> & {
   bot: ChatBot;
+  allRows: ChatSession[];
   search: boolean;
   closeSearch: () => void;
 }) {
   const [value, filter] = useState("");
   const [shown, reveal] = useState(batch);
+  const [doneShown, revealDone] = useState(doneBatch);
   const [restorable, revealArchive] = useState(batch);
+  const [dispatchOpen, setDispatchOpen] = useState(true);
+  const [doneOpen, setDoneOpen] = useState(false);
+  const [originFilter, setOriginFilter] = useState("all");
   const query = search ? value.trim() : "";
   const [result, update] = useState<{ query: string; hits: Set<string> }>();
   const [, tick] = useState(0);
@@ -178,6 +230,7 @@ function Results({
   }, []);
   useEffect(() => {
     reveal(batch);
+    revealDone(doneBatch);
     revealArchive(batch);
     update(undefined);
     if (!query) return;
@@ -197,17 +250,59 @@ function Results({
       clearTimeout(timer);
     };
   }, [query, bot.topicId]);
-  const visible = filterSubchats(rows, query, result?.query === query ? result.hits : new Set());
+  const resolveOrigin = useCallback(
+    (s: ChatSession) => dispatcherOf(s, bot, dispatchers, allRows),
+    [bot, dispatchers, allRows],
+  );
+  const visible = filterSubchats(
+    rows,
+    query,
+    result?.query === query ? result.hits : new Set(),
+    (s) => (isDispatchedWorker(s) ? resolveOrigin(s).name : ""),
+  );
   const active = visible.filter((s) => !s.archived);
   const archived = visible.filter((s) => s.archived);
-  // 从待答或来源进入旧会话时，单独补上选中行，避免为显示一条加载全部历史。
-  const selected = active.find((s, index) => index >= shown && s.sessionId === current);
-  function row(s: ChatSession) {
+
+  // 主人自建会话 & 分支永不被派工淹没；Bot（课题 Bot + 各专业常驻专家）派出的执行子会话独立归入「派工执行」。
+  const personal = active.filter((s) => !isDispatchedWorker(s));
+  const dispatched = active.filter((s) => isDispatchedWorker(s));
+  const liveWorkers = dispatched.filter((s) => isLiveWorker(s) || s.sessionId === current || !!query);
+  const doneWorkers = dispatched.filter((s) => !isLiveWorker(s) && s.sessionId !== current && !query);
+
+  const replyingWorkers = dispatched.filter((s) => {
+    const k = sessionDisplayState(s).kind;
+    return k === "running" || k === "asking_bot";
+  }).length;
+  const waitingWorkers = dispatched.filter((s) => sessionDisplayState(s).needsUserAttention).length;
+  const failedWorkers = dispatched.filter((s) => sessionDisplayState(s).kind === "failed").length;
+
+  // 若历史派工来自 ≥2 位不同发起者（如课题 Bot + 文献专家），展开时提供轻筛选胶囊。
+  const doneOrigins = Array.from(
+    new Map(doneWorkers.map((s) => {
+      const info = resolveOrigin(s);
+      return [info.id, info];
+    })).values(),
+  );
+  const activeOriginFilter =
+    originFilter !== "all" && doneOrigins.some((o) => o.id === originFilter) ? originFilter : "all";
+  const filteredDone =
+    activeOriginFilter === "all"
+      ? doneWorkers
+      : doneWorkers.filter((s) => resolveOrigin(s).id === activeOriginFilter);
+
+  // 从待答或来源进入旧自建会话时，单独补上选中行，避免为显示一条加载全部历史。
+  const selectedPersonal = personal.find((s, index) => index >= shown && s.sessionId === current);
+
+  function row(s: ChatSession, opts?: { workerStyle?: boolean }) {
+    const dispatchedItem = isDispatchedWorker(s);
+    const originInfo = dispatchedItem ? resolveOrigin(s) : undefined;
     return (
       <Row
         key={s.sessionId}
         s={s}
         chosen={current === s.sessionId}
+        originLabel={originInfo?.name}
+        workerStyle={opts?.workerStyle}
         open={open}
         archive={archive}
         fail={fail}
@@ -222,7 +317,7 @@ function Results({
           className="bc-filter"
           type="search"
           aria-label="搜索子会话"
-          placeholder="搜索会话与归档"
+          placeholder="搜索会话、专家来源与归档"
           value={value}
           maxLength={160}
           onKeyDown={(e) => {
@@ -240,20 +335,123 @@ function Results({
           无结果 · 清除筛选
         </button>
       )}
-      {active.slice(0, shown).map(row)}
-      {active.length > shown + Number(!!selected) && (
+      {personal.slice(0, shown).map((s) => row(s))}
+      {personal.length > shown + Number(!!selectedPersonal) && (
         <button className="bc-empty" onClick={() => reveal(shown + batch)}>
           显示更早会话
         </button>
       )}
-      {selected && row(selected)}
+      {selectedPersonal && row(selectedPersonal)}
+
+      {dispatched.length > 0 && (
+        <section
+          className={"bc-dispatch-section" + (personal.length > 0 ? " has-sep" : "")}
+          aria-label="派工执行"
+        >
+          <button
+            type="button"
+            className="bc-dispatch-head"
+            aria-expanded={dispatchOpen}
+            onClick={() => setDispatchOpen((v) => !v)}
+          >
+            <span className="bc-dispatch-title">
+              {dispatchOpen ? <ChevronDownIcon size={11} /> : <ChevronRightIcon size={11} />}
+              <span>派工执行</span>
+            </span>
+            <span className="bc-dispatch-pills">
+              {waitingWorkers > 0 && (
+                <span className="bc-dispatch-pill is-warn">{waitingWorkers} 待处理</span>
+              )}
+              {failedWorkers > 0 && (
+                <span className="bc-dispatch-pill is-failed">{failedWorkers} 出错</span>
+              )}
+              {replyingWorkers > 0 && (
+                <span className="bc-dispatch-pill is-live">
+                  <i />
+                  {replyingWorkers} 动工
+                </span>
+              )}
+              {waitingWorkers === 0 && failedWorkers === 0 && replyingWorkers === 0 && (
+                <span className="bc-dispatch-count">{dispatched.length}</span>
+              )}
+            </span>
+          </button>
+
+          {dispatchOpen && (
+            <div className="bc-dispatch-body">
+              {liveWorkers.map((s) => row(s, { workerStyle: true }))}
+              {doneWorkers.length > 0 && (
+                <div className="bc-done-wrap">
+                  <div className="bc-done-head">
+                    <button
+                      type="button"
+                      className="bc-done-fold"
+                      aria-expanded={doneOpen}
+                      onClick={() => setDoneOpen((v) => !v)}
+                    >
+                      <ChevronRightIcon size={11} className={doneOpen ? "is-open" : ""} />
+                      <span>已完成派工 · {doneWorkers.length}</span>
+                    </button>
+                    {archiveMany && (
+                      <button
+                        type="button"
+                        className="bc-done-archive"
+                        title={`将全部 ${doneWorkers.length} 条已完成派工收纳进「已归档」`}
+                        onClick={() => void archiveMany(doneWorkers)}
+                      >
+                        归档
+                      </button>
+                    )}
+                  </div>
+                  {doneOpen && (
+                    <div className="bc-done-list">
+                      {doneOrigins.length >= 2 && (
+                        <div className="bc-dispatcher-filters" role="group" aria-label="按发起者筛选派工">
+                          <button
+                            type="button"
+                            className={activeOriginFilter === "all" ? "is-active" : ""}
+                            onClick={() => setOriginFilter("all")}
+                          >
+                            全部
+                          </button>
+                          {doneOrigins.map((o) => (
+                            <button
+                              key={o.id}
+                              type="button"
+                              className={activeOriginFilter === o.id ? "is-active" : ""}
+                              onClick={() => setOriginFilter(o.id)}
+                            >
+                              {o.name}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {filteredDone.slice(0, doneShown).map((s) => row(s, { workerStyle: true }))}
+                      {filteredDone.length > doneShown && (
+                        <button
+                          type="button"
+                          className="bc-empty bc-done-more"
+                          onClick={() => revealDone(doneShown + doneBatch)}
+                        >
+                          显示更多派工（还有 {filteredDone.length - doneShown} 条）
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
       {!!archived.length && (
         <details key={query ? "matches" : "all"} open={query ? true : undefined}>
           <summary>
             <ChevronRightIcon />
             已归档 · {archived.length}
           </summary>
-          {archived.slice(0, restorable).map(row)}
+          {archived.slice(0, restorable).map((s) => row(s))}
           {archived.length > restorable && (
             <button className="bc-empty" onClick={() => revealArchive(restorable + batch)}>
               显示更多归档
@@ -265,7 +463,7 @@ function Results({
   );
 }
 
-export function ChatNavigation({ bot, rows, current, legacy, annotations, hidden, home, create, ...actions }: Navigation) {
+export function ChatNavigation({ bot, rows, dispatchers, current, legacy, annotations, hidden, home, create, ...actions }: Navigation) {
   const [collapsed, collapse] = useState(false);
   const [search, toggle] = useState(false);
   const searchButton = useRef<HTMLButtonElement>(null);
@@ -274,7 +472,10 @@ export function ChatNavigation({ bot, rows, current, legacy, annotations, hidden
   const children = rows.filter((s) => s.role === "subchat" && s.topicId === bot?.topicId);
   const hasChildren = !!bot && children.length > 0;
   const notice = badge(main);
-  const pending = children.reduce((n, s) => n + (s.pendingCount || 0), 0);
+  const pending = children.reduce(
+    (n, s) => n + (sessionDisplayState(s).needsUserAttention ? s.pendingCount || 1 : 0),
+    0,
+  );
   useEffect(() => {
     if (current && current !== bot?.homeChatId) {
       collapse(false);
@@ -343,6 +544,8 @@ export function ChatNavigation({ bot, rows, current, legacy, annotations, hidden
             key={String(search)}
             bot={bot}
             rows={children}
+            allRows={rows}
+            dispatchers={dispatchers}
             current={current}
             search={search}
             closeSearch={() => {
