@@ -573,6 +573,7 @@ function RunBoardTab({
   const [runs, setRuns] = useState<BoardRunItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState<BoardFilter>("overview");
+  const [expandedWorkers, setExpandedWorkers] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     let alive = true;
@@ -652,7 +653,6 @@ function RunBoardTab({
   }).length;
   const waitingCount = liveWorkingSessions.filter((s) => sessionDisplayState(s).needsUserAttention).length;
 
-  const [expandedWorkers, setExpandedWorkers] = useState<Record<string, boolean>>({});
   const toggleFilter = (next: Exclude<BoardFilter, "overview">) => {
     setFilter((prev) => (prev === next ? "overview" : next));
   };
