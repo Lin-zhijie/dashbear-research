@@ -1,8 +1,11 @@
+import { readFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { postCommand } from "../protocol/operation-client.js";
 import { commands, kebab, isRequired } from "./commands.js";
 import { runPluginSubcommand } from "./plugin-dispatch.js";
+import { auditMarkdownReport, loadTopicFacts } from "./facts-audit.js";
 
 type Data = Record<string, unknown>;
 interface Field { type?: string; description?: string; properties?: Record<string, Field>; }
@@ -105,6 +108,22 @@ async function main() {
   process.exitCode = 2;
   if (argv[0] === "plugin") {
     process.exitCode = runPluginSubcommand(argv.slice(1), print);
+    return;
+  }
+  if (argv[0] === "audit-report") {
+    const rest = argv.slice(1);
+    let filePath = "";
+    let rootDir = process.cwd();
+    for (let i = 0; i < rest.length; i++) {
+      if (rest[i] === "--file" && rest[i + 1]) filePath = rest[++i]!;
+      else if (rest[i] === "--root" && rest[i + 1]) rootDir = rest[++i]!;
+    }
+    if (!filePath) fail(2, "用法：dashbear audit-report --file <报告.md> [--root <课题目录>] [--json]");
+    const md = readFileSync(path.resolve(filePath), "utf8");
+    const facts = loadTopicFacts(rootDir);
+    const res = auditMarkdownReport(md, facts);
+    print({ file: path.resolve(filePath), hasFactsRegistry: Boolean(facts), ...res });
+    process.exitCode = res.ok ? 0 : 1;
     return;
   }
   const args = argv.filter(a => a !== "--json");
