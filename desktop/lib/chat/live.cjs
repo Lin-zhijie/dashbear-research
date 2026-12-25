@@ -547,7 +547,7 @@ class Live {
         if (recovery === "disconnect") s.interruptedByRestart = true;
         else delete s.interruptedByRestart;
         s.reportedAt = Date.now();
-      } else {
+      } else if (recovery !== "stopped") {
         s.unread++;
       }
       this.j.update(s);

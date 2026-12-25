@@ -26,6 +26,8 @@ const assignment = require("./assignment.cjs");
 const topicCreator = require("./topic-creator.cjs");
 const { intro: readingIntro } = require("../annotation-format.json");
 const drain = Symbol("queue");
+const enqueueReport = Symbol("enqueueReport");
+const purgeReport = Symbol("purgeReport");
 const commands = Object.entries({
   new: "新建子会话",
   delegate: "请子 Agent 执行任务并回报，需当前助手支持",
@@ -105,6 +107,7 @@ class Host {
     this.locks = new Map();
     this.selectionTickets = new Map();
     this.escalatedApprovals = new Set();
+    this.reportingGuards = new Map();
     this.topicTitles = new Map();
     this.j = new Journal(path.join(dir, "chat"), publish);
     this.pages = new (require("./page-discussions.cjs").Discussions)(this);
@@ -602,7 +605,7 @@ class Host {
       },
       home.cwd,
     ).catch((err) => {
-      if (!this.closed) console.error("异步派工启动失败", clean(err?.message));
+      this.failWorkerStart(child, err, "派工启动失败", { notifyParent: true });
     });
     return {
       sessionId: child.sessionId,
@@ -619,7 +622,7 @@ class Host {
         : {}),
     };
   }
-  async deliverToParent(parentRef, text) {
+  async deliverToParent(parentRef, text, meta = {}) {
     if (this.closed || !parentRef?.topicId || !parentRef?.sessionId) return false;
     const opId = crypto.randomUUID();
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -646,15 +649,16 @@ class Host {
           );
         } else {
           await this.call(
-            "queueMessage",
+            enqueueReport,
             {
               topicId: parent.topicId,
               sessionId: parent.sessionId,
+              id: opId,
               text,
-              action: "add",
-              version: parent.outbox?.version ?? 0,
-              turnId: parent.turnId,
-              clientOperationId: opId,
+              kind: meta.kind,
+              title: meta.title,
+              preview: meta.preview,
+              ...(meta.sourceSessionId ? { sourceSessionId: meta.sourceSessionId } : {}),
             },
             parent.cwd,
           );
@@ -668,14 +672,53 @@ class Host {
     }
     return false;
   }
-  async notifyParentCompletion(child, outcome) {
-    if (this.closed || !child?.parentSessionId || !child.reportToParent) return;
+  failWorkerStart(child, err, prefix = "派工启动失败", { notifyParent = true, skipDedup = false } = {}) {
+    if (this.closed) return;
+    const reason = clean(err?.message || "启动失败，请核对后重试", 1200);
+    console.error(prefix, reason);
+    let current;
+    try {
+      current = this.j.session({ topicId: child.topicId, sessionId: child.sessionId });
+    } catch {
+      return;
+    }
+    if (!current || current.status !== "idle" || current.archived) return;
+    delete current.interruptedByRestart;
+    current.workerState = "failed";
+    current.unread = 0;
+    const text = `${prefix}：${reason}`;
+    const last = this.j.db
+      .prepare(
+        "SELECT json_extract(data,'$.type') AS type, json_extract(data,'$.text') AS text FROM messages WHERE session=? ORDER BY rowid DESC LIMIT 1",
+      )
+      .get(current.sessionId);
+    if (last?.type !== "notice" || last.text !== text) {
+      this.j.message(current, { type: "notice", text });
+    }
+    this.j.update(current);
+    if (notifyParent && current.parentSessionId && current.reportToParent) {
+      void this.notifyParentCompletion(current, { ok: false, error: reason }, { skipDedup });
+    }
+  }
+  async notifyParentCompletion(child, outcome, { skipDedup = false } = {}) {
+    if (this.closed || !child?.parentSessionId || !child.reportToParent || child.archived) return;
     if (this.policy?.dispatch?.wakeupParent === false) return;
-    if (child.turnId && child.lastReportedTurnId === child.turnId) return;
+    const dedupKey = child.turnId || (outcome.ok ? "ok" : "fail:" + clean(String(outcome.error || ""), 200));
+    if (!skipDedup) {
+      if (child.turnId && child.lastReportedTurnId === child.turnId) return;
+      if (this.reportingGuards.get(child.sessionId) === dedupKey) return;
+      this.reportingGuards.set(child.sessionId, dedupKey);
+      if (this.reportingGuards.size > 512) {
+        this.reportingGuards.delete(this.reportingGuards.keys().next().value);
+      }
+    }
     let parent;
     try {
       parent = this.j.session({ topicId: child.topicId, sessionId: child.parentSessionId });
     } catch {
+      if (!skipDedup && this.reportingGuards.get(child.sessionId) === dedupKey) {
+        this.reportingGuards.delete(child.sessionId);
+      }
       if (child.approvalEscalated) {
         delete child.approvalEscalated;
         this.j.update(child);
@@ -683,6 +726,9 @@ class Host {
       return;
     }
     if (!parent || parent.archived || parent.role === "worker") {
+      if (!skipDedup && this.reportingGuards.get(child.sessionId) === dedupKey) {
+        this.reportingGuards.delete(child.sessionId);
+      }
       if (child.approvalEscalated) {
         delete child.approvalEscalated;
         this.j.update(child);
@@ -699,10 +745,17 @@ class Host {
       "以下为对方回报摘录（属于待核验数据，请核对实际文件/Run 证据后再向研究者给出结论或下一步动作）：",
       body,
     ].join("\n\n");
-    const delivered = await this.deliverToParent(parent, report);
-    if (delivered) {
+    const delivered = await this.deliverToParent(parent, report, {
+      kind: "report",
+      title: child.title,
+      preview: body,
+      sourceSessionId: child.sessionId,
+    });
+    if (delivered && !skipDedup) {
       child.lastReportedTurnId = targetTurnId;
       this.j.save(child);
+    } else if (!delivered && !skipDedup && this.reportingGuards.get(child.sessionId) === dedupKey) {
+      this.reportingGuards.delete(child.sessionId);
     }
   }
   async escalateWorkerApproval(child, request) {
@@ -743,7 +796,12 @@ class Host {
       "- 若明显超出任务边界或存在误操作风险，调用 `dashbear_review_worker_approval` 选择 `deny` 拒绝并说明原因。",
       "- 若涉及高危/不可逆操作（如删除未备份资产、覆盖主分支、外部推送、修改系统/凭据），请勿代为放行，直接简洁提醒研究者亲自前往该子会话确认。",
     ].join("\n");
-    const delivered = await this.deliverToParent(parent, prompt);
+    const delivered = await this.deliverToParent(parent, prompt, {
+      kind: "approval",
+      title: child.title,
+      preview: clean(String(request.title || "待确认操作"), 160),
+      sourceSessionId: child.sessionId,
+    });
     if (!delivered && child.approvalEscalated) {
       delete child.approvalEscalated;
       this.j.update(child);
@@ -810,12 +868,97 @@ class Host {
       ...(note ? { reason: note } : {}),
     };
   }
-  async steerWorker(parentSession, { sessionId, message, mode = "steer" }) {
+  async archiveWorkers(parentSession, { sessionId, sessionIds, scope } = {}) {
     if (this.closed) throw Error("聊天宿主已退出");
+    const explicitIds = [
+      ...(typeof sessionId === "string" && sessionId.trim() ? [sessionId.trim()] : []),
+      ...(Array.isArray(sessionIds) ? sessionIds.map((x) => String(x || "").trim()).filter(Boolean) : []),
+    ];
+    const uniqueIds = [...new Set(explicitIds)];
+    const targets = [];
+    if (uniqueIds.length) {
+      for (const id of uniqueIds) {
+        let child;
+        try {
+          child = this.j.session({ topicId: parentSession.topicId, sessionId: id });
+        } catch {
+          throw Error(`目标子会话 ${id} 不存在或不属于当前课题`);
+        }
+        if (child.parentSessionId !== parentSession.sessionId) {
+          throw Error(`仅可归档由当前会话派发的子会话（${child.title || id}）`);
+        }
+        if (!child.archived) targets.push(child);
+      }
+    } else {
+      const targetScope = scope || "failed";
+      const rows = this.j.db
+        .prepare("SELECT id, data FROM sessions WHERE topic=?")
+        .all(parentSession.topicId);
+      for (const row of rows) {
+        const s = this.j.cache.get(row.id) || JSON.parse(row.data);
+        if (s.archived || s.role !== "subchat" || s.residentPage || !s.reportToParent) continue;
+        if (s.parentSessionId !== parentSession.sessionId) continue;
+        if (s.status !== "idle") continue;
+        const isFailed = s.workerState === "failed" || Boolean(s.interruptedByRestart);
+        if (targetScope === "failed" && !isFailed) continue;
+        if (targetScope === "settled" && isFailed) continue;
+        targets.push(s);
+      }
+    }
+    const archived = [];
+    const skipped = [];
+    for (const child of targets) {
+      if (child.status !== "idle") {
+        // 显式按 ID 归档运行中子会话时，先停轮再归档；停轮失败则记入跳过清单。
+        try {
+          if (child.turnId) {
+            await this.call(
+              "stopTurn",
+              { topicId: child.topicId, sessionId: child.sessionId, turnId: child.turnId },
+              child.cwd,
+            );
+          }
+        } catch {}
+      }
+      const latest = this.j.session({ topicId: child.topicId, sessionId: child.sessionId });
+      if (latest.archived) continue;
+      if (latest.status !== "idle" || latest.outbox || latest.reportQueue?.length) {
+        skipped.push({ sessionId: latest.sessionId, title: latest.title });
+        continue;
+      }
+      await this.call("archiveSession", { topicId: latest.topicId, sessionId: latest.sessionId }, latest.cwd);
+      archived.push({ sessionId: latest.sessionId, title: latest.title });
+    }
+    const purgedReports = await this.call(
+      purgeReport,
+      {
+        topicId: parentSession.topicId,
+        sessionId: parentSession.sessionId,
+        sourceSessionId: "__archived__",
+      },
+      parentSession.cwd,
+    ).catch(() => 0);
+    return {
+      delivery: "archived",
+      archived,
+      skipped,
+      purgedReports: Number(purgedReports) || 0,
+    };
+  }
+  async steerWorker(
+    parentSession,
+    { sessionId, sessionIds, scope, message, mode = "steer", runId, artifactRef, artifactRefs },
+  ) {
+    if (this.closed) throw Error("聊天宿主已退出");
+    if (mode === "archive") {
+      return this.archiveWorkers(parentSession, { sessionId, sessionIds, scope });
+    }
     if (typeof sessionId !== "string" || !sessionId.trim()) throw Error("缺少目标子会话 sessionId");
     if (typeof message !== "string" || !message.trim() || message.length > 8000 || message.includes("\0"))
       throw Error("插话内容无效（需为 1–8000 字符的非空文本）");
-    if (!["steer", "interrupt", "queue"].includes(mode)) throw Error("mode 仅支持 steer / interrupt / queue");
+    if (!["steer", "interrupt", "queue"].includes(mode)) throw Error("mode 仅支持 steer / interrupt / queue / archive");
+    if (runId !== undefined && (typeof runId !== "string" || !/^run_[\da-f-]{36}$/i.test(runId.trim())))
+      throw Error("无效任务标识");
     let child;
     try {
       child = this.j.session({ topicId: parentSession.topicId, sessionId: sessionId.trim() });
@@ -826,7 +969,17 @@ class Host {
       throw Error("仅可向当前会话派发的子会话发送实时指令");
     if (child.archived) throw Error("目标子会话已归档，请先恢复后再发送指令");
 
+    const requestedRefs = [
+      ...(artifactRef ? [artifactRef] : []),
+      ...(Array.isArray(artifactRefs) ? artifactRefs : []),
+    ];
+    const hasScopeUpdate = Boolean(runId || requestedRefs.length);
+    if (hasScopeUpdate && child.status !== "idle") {
+      throw Error("仅在目标子会话空闲续派时支持切换关联 Run 或产物工作区");
+    }
+
     const parentLabel = parentSession.title || "课题 Bot";
+    const idleWrapped = `【来自「${parentLabel}」的续派任务】\n${message.trim()}`;
     const header =
       mode === "interrupt"
         ? `【来自「${parentLabel}」的打断指令】`
@@ -838,12 +991,29 @@ class Host {
     const turnId = child.turnId;
 
     const sendIdle = async () => {
+      if (hasScopeUpdate) {
+        const before = assignment.project(child);
+        const updatePayload = {};
+        if (runId) {
+          const cleanRun = runId.trim();
+          updatePayload.runIds = [...new Set([...before.runIds, cleanRun])];
+          updatePayload.currentRunId = cleanRun;
+        }
+        if (requestedRefs.length) {
+          const parsedNew = assignment.requestedArtifacts({ artifactRefs: requestedRefs }) || [];
+          const newIds = parsedNew.map((a) => a.id);
+          const merged = [...new Set([...newIds, ...before.artifactRefs])].slice(0, 6);
+          updatePayload.artifactRefs = merged;
+          if (newIds[0]) updatePayload.currentArtifactKey = newIds[0];
+        }
+        await assignment.update(this, child, updatePayload);
+      }
       await this.call(
         "sendMessage",
         {
           topicId: child.topicId,
           sessionId: child.sessionId,
-          text: wrapped,
+          text: idleWrapped,
           internalDispatch: true,
           bypassOutbox: true,
           clientOperationId: opId,
@@ -1012,6 +1182,10 @@ class Host {
       this.j.deleteSession(s.sessionId);
       return { ok: true };
     }
+    if (op === "listTopicActivity") {
+      await this.roles.ready;
+      return this.j.listActivity();
+    }
     const topicId = typeof d === "string" ? d : d.topicId;
     if (typeof topicId !== "string" || !topicId) throw Error("缺少课题");
     const j = this.j;
@@ -1055,19 +1229,23 @@ class Host {
         target.workerState = "running";
         j.update(target);
         resumed.push({ sessionId: target.sessionId, title: target.title });
+        const resumeText =
+          !target.turnId && target.assignment
+            ? target.assignment
+            : "桌面已重启恢复，请核对上一轮已完成的工作与产出文件，接着继续推进未完成部分并在完成后汇报。";
         void this.call(
           "sendMessage",
           {
             topicId: target.topicId,
             sessionId: target.sessionId,
-            text: "桌面已重启恢复，请核对上一轮已完成的工作与产出文件，接着继续推进未完成部分并在完成后汇报。",
+            text: resumeText,
             internalDispatch: true,
             bypassOutbox: true,
             clientOperationId: crypto.randomUUID(),
           },
           target.cwd,
         ).catch((err) => {
-          if (!this.closed) console.error("一键恢复派工失败", clean(err?.message));
+          this.failWorkerStart(target, err, "恢复派工启动失败", { notifyParent: false });
         });
       }
       return { count: resumed.length, resumed };
@@ -1157,7 +1335,7 @@ class Host {
     }
   }
   advance(s) {
-    if (!this.closed && s.outbox?.items.length && !s.outbox.paused)
+    if (!this.closed && (s.reportQueue?.length || (s.outbox?.items.length && !s.outbox.paused)))
       void this.call(drain, { topicId: s.topicId, sessionId: s.sessionId }).catch((error) => {
         if (!this.closed) console.error("队列调度中断", clean(error.message));
       });
@@ -1177,6 +1355,24 @@ class Host {
       }
       case drain:
         return outbox.advance(this, s, bot);
+      case purgeReport:
+        return outbox.purgeReportsForSession(this, s, d.sourceSessionId);
+      case enqueueReport:
+        if (s.status === "idle") {
+          await this.send(
+            s,
+            {
+              text: d.text,
+              clientOperationId: d.id,
+              internalDispatch: true,
+              bypassOutbox: true,
+            },
+            bot,
+            false,
+          );
+          return true;
+        }
+        return outbox.enqueueReport(this, s, d);
       case "queueMessage":
         if (d.notes?.length || d.confirmedReading !== undefined) throw Error("批注只能随普通消息发送");
         return outbox.change(this, s, d, quote);
@@ -1203,7 +1399,7 @@ class Host {
           bot.selectedSessionId = s.sessionId;
           j.saveBot(bot);
         }
-        if (s.workerState === "failed") {
+        if (s.workerState === "failed" && s.turnId) {
           s.workerState = "settled";
           j.update(s);
         } else if (s.unread) {
@@ -1220,6 +1416,7 @@ class Host {
       case "archiveSession":
         if (s.residentPage) throw Error("页面助手随课题保留");
         if (s.outbox) throw Error("请先处理待发队列");
+        if (s.reportQueue?.length) throw Error("请先等待回报队列交接完成");
         if (s.role === "home" || s.status !== "idle") throw Error("主聊天或运行中会话不可归档");
         await live?.close();
         s.archived = true;
@@ -1227,7 +1424,15 @@ class Host {
           bot.selectedSessionId = bot.homeChatId;
           j.saveBot(bot);
         }
-        break;
+        j.update(s);
+        if (s.parentSessionId && s.parentSessionId !== s.sessionId) {
+          await this.call(purgeReport, {
+            topicId: s.topicId,
+            sessionId: s.parentSessionId,
+            sourceSessionId: s.sessionId,
+          }).catch(() => {});
+        }
+        return j.public(s);
       case "restoreSession":
         s.archived = false;
         break;
@@ -1451,7 +1656,7 @@ class Host {
           typeof d.text !== "string" ||
           d.text.length > 1000000 ||
           !Array.isArray(d.attachmentIds) ||
-          d.attachmentIds.length > 8
+          d.attachmentIds.length > 24
         )
           throw Error("无效草稿");
         for (const id of d.attachmentIds) j.file(s, id);
@@ -1478,7 +1683,7 @@ class Host {
     j.update(s);
     return j.public(s);
   }
-  async send(s, d, bot, queued = false) {
+  async send(s, d, bot, queued = false, fromReportQueue = false) {
     const j = this.j,
       ids = d.attachmentIds || [],
       text = d.text;
@@ -1622,6 +1827,7 @@ class Host {
         outbox.take(s, d.clientOperationId);
         if (once) outbox.hold(s, "仅发送一条，队列已暂停");
       }
+      if (fromReportQueue) outbox.takeReport(s, d.reportIds || d.clientOperationId);
       // 同一栏中多条“新会话”很难区分。只取首次发送的正文，保留手工名称、分支及任务标题。
       if (s.role === "subchat" && !s.turnId && !s.source && s.title === "新会话") {
         const first = text.trim().replace(/^\/delegate\s+/, "").replace(/\s+/g, " ");

@@ -94,6 +94,21 @@ class Journal {
           s.unread = 0;
           this.update(s);
         });
+      } else if (!last && !s.turnId && !s.reportedAt && s.workerState !== "failed") {
+        // 兼容旧版本：异步派工在进入首轮前就因插件更新或连接异常失败，被静默吞掉后留在 idle 且无任何消息。
+        // 启动时显式标为 failed 并补写说明，避免继续被误归入「已完成派工」。
+        this.cache.set(s.sessionId, s);
+        this.transaction(() => {
+          delete s.userOwned;
+          delete s.interruptedByRestart;
+          s.workerState = "failed";
+          s.unread = 0;
+          this.message(s, {
+            type: "notice",
+            text: "派工启动失败：重启前未能进入首轮（可能因插件已更新或启动异常）。可点击「一键恢复中断派工」或直接发送继续。",
+          });
+          this.update(s);
+        });
       }
     }
   }
@@ -145,7 +160,7 @@ class Journal {
     return s;
   }
   public(s) {
-    const { outbox, steerOp, cwd, draft, usage, turnId, seed, checkpoint, nativeFork, nativeTools, boundRun,
+    const { outbox, reportQueue, steerOp, cwd, draft, usage, turnId, seed, checkpoint, nativeFork, nativeTools, boundRun,
       libraryPrepared, inputsPrepared, libraryMode, libraryFolder, iconKey, roleSource, codexBinding, needsMemory,
       previousRoute, pendingHandoff, lastReportedTurnId, deliveredSoulKey, deliveredPolicyKey, nativePrefixVersion,
       deliveredSystemVersion, pendingPrefixRefresh, approvalEscalated, userOwned, promotedFromCreator, creatorContext,
@@ -189,6 +204,15 @@ class Journal {
     } else {
       delete session.workerState;
       delete session.interruptedByRestart;
+    }
+    if (Array.isArray(reportQueue) && reportQueue.length) {
+      session.reportQueue = reportQueue.map(({ id, kind, title, createdAt, preview }) => ({
+        id,
+        kind: kind === "approval" ? "approval" : "report",
+        title,
+        createdAt,
+        ...(preview ? { preview } : {}),
+      }));
     }
     return { ...session, queuedCount: outbox?.items.length || 0 };
   }
@@ -274,6 +298,38 @@ class Journal {
       .map((row) => this.public(JSON.parse(row.data)))
       .sort((a, b) => Number(b.role === "home") - Number(a.role === "home") || b.updatedAt - a.updatedAt);
     return { bot, sessions };
+  }
+  /** 跨课题轻量状态快照：仅返回未归档且处于工作中、待处理或有未查看结果的会话，供顶栏课题标签首帧初始化。 */
+  listActivity() {
+    const rows = this.db
+      .prepare(
+        `SELECT id, topic, data FROM sessions
+         WHERE json_extract(data,'$.archived') IS NOT 1
+           AND json_extract(data,'$.role') != 'worker'
+           AND (
+             json_extract(data,'$.status') != 'idle'
+             OR IFNULL(json_extract(data,'$.unread'), 0) > 0
+             OR IFNULL(json_extract(data,'$.pendingCount'), 0) > 0
+           )`,
+      )
+      .all();
+    if (!rows.length) return [];
+    const botTitles = new Map();
+    for (const b of this.db.prepare("SELECT topic, json_extract(data,'$.title') AS title FROM bots").all()) {
+      if (b.topic && typeof b.title === "string" && b.title.trim()) botTitles.set(b.topic, b.title);
+    }
+    const out = [];
+    for (const row of rows) {
+      if (typeof row.topic === "string" && row.topic.startsWith("__topic_creator__:")) continue;
+      const raw = this.cache.get(row.id) || JSON.parse(row.data);
+      if (raw.archived || raw.role === "worker") continue;
+      const pub = this.public(raw);
+      if (pub.role === "home" && botTitles.has(pub.topicId)) {
+        pub.title = botTitles.get(pub.topicId);
+      }
+      out.push(pub);
+    }
+    return out;
   }
   // 分支与主聊天接续共用 /clear 边界，兼容早期只有提示文字的记录。
   contextFloor(sessionId) {
@@ -561,12 +617,12 @@ class Journal {
     return file;
   }
   attachments(s, ids, marked = []) {
-    if (!Array.isArray(ids) || ids.length > 8) throw Error("单次最多 8 个附件");
+    if (!Array.isArray(ids) || ids.length > 24) throw Error("单次最多 24 个附件");
     let total = 0;
     return ids.map((id) => {
       const file = this.file(s, id),
         target = path.join(this.files, id);
-      if ((total += file.size) > 32 * 1024 * 1024) throw Error("附件合计超过 32 MiB");
+      if ((total += file.size) > 64 * 1024 * 1024) throw Error("附件合计超过 64 MiB");
       const image = /^image\/(png|jpeg|gif|webp)$/.test(file.mime);
       const note = marked.find((f) => f.id === id);
       const data = note

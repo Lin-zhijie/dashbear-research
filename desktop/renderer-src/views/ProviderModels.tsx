@@ -4,6 +4,14 @@ import { invalidateModels } from "./sessions/modelCatalog.js";
 type Routes = Partial<Record<"codex" | "claude", string>>;
 type Preset = Routes & { name: string };
 type Profile = { id: string; name: string; urls: Routes; models: string[] };
+type ProbeResult = {
+  ok: boolean;
+  status?: number;
+  latencyMs: number;
+  endpoint: string;
+  modelCount?: number;
+  message: string;
+};
 type Choice = { id: string; agent: string; name: string; model: string; url?: string };
 type Config = {
   path: string;
@@ -46,6 +54,7 @@ function Editor({
   const [draft, setDraft] = useState("");
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
+  const [probe, setProbe] = useState<ProbeResult | null>(null);
   const [query, setQuery] = useState("");
   useEffect(() => {
     ref.current?.showModal();
@@ -58,6 +67,7 @@ function Editor({
     setModels([]);
     setAvailable([]);
     setError("");
+    setProbe(null);
     setDraft("");
     setKey("");
     setVisible(false);
@@ -76,6 +86,19 @@ function Editor({
       const ids: string[] = await call("models", item ? { id: item.id } : { urls, key: key.trim() });
       setAvailable(ids);
       setQuery("");
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setPending("");
+    }
+  }
+  async function checkConnection() {
+    setError("");
+    setProbe(null);
+    setPending("test");
+    try {
+      const result: ProbeResult = await call("test", item ? { id: item.id } : { urls, key: key.trim() });
+      setProbe(result);
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -162,6 +185,7 @@ function Editor({
                         setKey("");
                         setAvailable([]);
                         setError("");
+                        setProbe(null);
                       }}
                     />
                   </label>
@@ -191,6 +215,7 @@ function Editor({
                       setKey(e.target.value);
                       setAvailable([]);
                       setError("");
+                      setProbe(null);
                     }}
                     placeholder="输入供应商提供的密钥"
                   />
@@ -204,10 +229,26 @@ function Editor({
             )}
             <div className="wb-row">
               <strong className="wb-grow">模型 · {models.length}</strong>
-              <button className="db-btn" disabled={!canFetch} onClick={discover}>
+              <button type="button" className="db-btn" disabled={!canFetch} onClick={checkConnection}>
+                {pending === "test" ? "测试中…" : "测试连通性"}
+              </button>
+              <button type="button" className="db-btn" disabled={!canFetch} onClick={discover}>
                 {pending === "fetch" ? "正在获取…" : "自动获取"}
               </button>
             </div>
+            {probe && (
+              <div
+                className={`wb-probe-result ${probe.ok ? "is-ok" : "is-fail"}`}
+                role="status"
+                title={probe.endpoint}
+              >
+                <span className="wb-probe-dot" aria-hidden="true" />
+                <span className="wb-probe-msg">{probe.message}</span>
+                {!probe.ok && (
+                  <small className="wb-probe-meta">{probe.latencyMs} ms</small>
+                )}
+              </div>
+            )}
             <div className="wb-row">
               <input
                 className="wb-grow"
@@ -497,6 +538,8 @@ export function useProviders(initialAgent: string, manage: () => void) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [toast, setToast] = useState("");
+  const [testingId, setTestingId] = useState<string>("");
+  const [probeResults, setProbeResults] = useState<Record<string, ProbeResult>>({});
   const [confirm, setConfirm] = useState<(Ticket & { p: Choice }) | null>(null);
   const popup = useRef<HTMLDialogElement>(null);
   const seq = useRef(0);
@@ -557,6 +600,21 @@ export function useProviders(initialAgent: string, manage: () => void) {
       setConfirm({ ...result, p });
     });
   }
+  async function testProfile(p: Profile) {
+    if (testingId) return;
+    setTestingId(p.id);
+    try {
+      const result: ProbeResult = await call("test", { id: p.id });
+      setProbeResults((old) => ({ ...old, [p.id]: result }));
+    } catch (e) {
+      setProbeResults((old) => ({
+        ...old,
+        [p.id]: { ok: false, latencyMs: 0, endpoint: "", message: errorText(e) },
+      }));
+    } finally {
+      setTestingId("");
+    }
+  }
   const picker = (a: string) =>
     a === "codex" || a === "claude" ? (
       <Picker
@@ -582,39 +640,85 @@ export function useProviders(initialAgent: string, manage: () => void) {
       {items.length === 0 && (
         <div className="wb-no-providers">还没有自定义供应商。可继续使用原有登录或配置。</div>
       )}
-      {items.map((p) => (
-        <div className="wb-provider" key={p.id}>
-          <details>
-            <summary>
-              <b>{p.name}</b> <span>{p.models.length} 个模型</span>
-              <small>{routesLabel(p.urls)}</small>
-            </summary>
-            <div className="wb-chips">
-              {p.models.map((m) => (
-                <span key={m}>{m}</span>
-              ))}
+      {items.map((p) => {
+        const result = probeResults[p.id];
+        const isTesting = testingId === p.id;
+        return (
+          <div className="wb-provider" key={p.id}>
+            <div className="wb-provider-main">
+              <details>
+                <summary>
+                  <b>{p.name}</b> <span>{p.models.length} 个模型</span>
+                  <small>{routesLabel(p.urls)}</small>
+                </summary>
+                <div className="wb-chips">
+                  {p.models.map((m) => (
+                    <span key={m}>{m}</span>
+                  ))}
+                </div>
+              </details>
+              {result && (
+                <div
+                  className={`wb-probe-result ${result.ok ? "is-ok" : "is-fail"}`}
+                  role="status"
+                  title={result.endpoint}
+                >
+                  <span className="wb-probe-dot" aria-hidden="true" />
+                  <span className="wb-probe-msg">{result.message}</span>
+                  {!result.ok && result.latencyMs > 0 && (
+                    <small className="wb-probe-meta">{result.latencyMs} ms</small>
+                  )}
+                  <button
+                    type="button"
+                    className="wb-probe-close"
+                    aria-label="关闭测试结果"
+                    onClick={() =>
+                      setProbeResults((old) => {
+                        const next = { ...old };
+                        delete next[p.id];
+                        return next;
+                      })
+                    }
+                  >
+                    ×
+                  </button>
+                </div>
+              )}
             </div>
-          </details>
-          <div>
-            <button className="db-btn ghost" disabled={busy} onClick={() => setEditing({ item: p })}>
-              编辑
-            </button>
-            <button
-              className="db-btn ghost"
-              disabled={busy || Object.values(active).includes(p.id)}
-              onClick={() => {
-                if (window.confirm("删除 " + p.name + " 的所有模型和密钥？"))
-                  void act(async () => {
-                    await call("delete", { id: p.id, agent: p.urls.codex ? "codex" : "claude" });
-                    await refresh();
-                  });
-              }}
-            >
-              删除
-            </button>
+            <div className="wb-provider-actions">
+              <button
+                type="button"
+                className="db-btn ghost"
+                disabled={busy || !!testingId}
+                onClick={() => void testProfile(p)}
+              >
+                {isTesting ? "测试中…" : "测试"}
+              </button>
+              <button className="db-btn ghost" disabled={busy} onClick={() => setEditing({ item: p })}>
+                编辑
+              </button>
+              <button
+                className="db-btn ghost"
+                disabled={busy || Object.values(active).includes(p.id)}
+                onClick={() => {
+                  if (window.confirm("删除 " + p.name + " 的所有模型和密钥？"))
+                    void act(async () => {
+                      await call("delete", { id: p.id, agent: p.urls.codex ? "codex" : "claude" });
+                      setProbeResults((old) => {
+                        const next = { ...old };
+                        delete next[p.id];
+                        return next;
+                      });
+                      await refresh();
+                    });
+                }}
+              >
+                删除
+              </button>
+            </div>
           </div>
-        </div>
-      ))}
+        );
+      })}
     </>
   );
   const dialogs = (

@@ -30,6 +30,122 @@ function take(s, id) {
   box.version = randomUUID();
   if (!box.items.length) delete s.outbox;
 }
+function reportSourceId(item) {
+  if (typeof item?.sourceSessionId === "string" && item.sourceSessionId) return item.sourceSessionId;
+  const match = /sessionId:\s*([0-9a-f-]{36})/i.exec(String(item?.text || ""));
+  return match ? match[1] : "";
+}
+// 系统自动回报独立于用户待发队列：只读展示，按子会话去重，空闲时自动合并为单次交接并跳过已归档子会话的过期回报。
+function enqueueReport(host, s, entry) {
+  const j = host.j;
+  const id = entry.id || randomUUID();
+  const kind = entry.kind === "approval" ? "approval" : "report";
+  const sourceSessionId = typeof entry.sourceSessionId === "string" && entry.sourceSessionId
+    ? entry.sourceSessionId
+    : reportSourceId(entry);
+  const record = {
+    id,
+    kind,
+    title: String(entry.title || "子会话").slice(0, 120),
+    ...(sourceSessionId ? { sourceSessionId } : {}),
+    ...(entry.preview ? { preview: String(entry.preview).replace(/\s+/g, " ").trim().slice(0, 200) } : {}),
+    text: entry.text,
+    createdAt: Date.now(),
+  };
+  return j.transaction(() => {
+    const list = (s.reportQueue ??= []);
+    if (list.some((item) => item.id === id)) return false;
+    // 同一子会话的普通完成/报错回报只保留最新一条，避免重复刷屏唤醒父 Bot。
+    if (kind === "report" && sourceSessionId) {
+      const existingIdx = list.findIndex((item) => item.kind === "report" && reportSourceId(item) === sourceSessionId);
+      if (existingIdx >= 0) {
+        list[existingIdx] = record;
+        j.update(s);
+        return true;
+      }
+    }
+    if (list.length >= 32) list.shift();
+    list.push(record);
+    j.update(s);
+    return true;
+  });
+}
+function takeReport(s, idOrIds) {
+  const list = s.reportQueue;
+  if (!list) return;
+  const targets = Array.isArray(idOrIds) ? new Set(idOrIds) : new Set([idOrIds]);
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (targets.has(list[i].id)) list.splice(i, 1);
+  }
+  if (!list.length) delete s.reportQueue;
+}
+function purgeReportsForSession(host, s, sourceSessionId) {
+  const list = s.reportQueue;
+  if (!list?.length) return 0;
+  const targetSet = Array.isArray(sourceSessionId)
+    ? new Set(sourceSessionId.filter(Boolean))
+    : typeof sourceSessionId === "string" && sourceSessionId
+      ? new Set([sourceSessionId])
+      : null;
+  const pruneArchived = sourceSessionId === "__archived__";
+  if (!targetSet && !pruneArchived) return 0;
+  let removed = 0;
+  host.j.transaction(() => {
+    for (let i = list.length - 1; i >= 0; i--) {
+      const sid = reportSourceId(list[i]);
+      let drop = false;
+      if (targetSet && sid && targetSet.has(sid)) {
+        drop = true;
+      } else if (pruneArchived && sid && typeof host.j?.session === "function") {
+        try {
+          if (host.j.session({ topicId: s.topicId, sessionId: sid })?.archived) drop = true;
+        } catch {}
+      }
+      if (drop) {
+        list.splice(i, 1);
+        removed++;
+      }
+    }
+    if (!list.length) delete s.reportQueue;
+    if (removed > 0) host.j.update(s);
+  });
+  return removed;
+}
+function formatBatchedReports(items) {
+  const header =
+    `【子会话批量回报（共 ${items.length} 条）】以下 ${items.length} 条后台子会话回报在上一轮期间同时到达，` +
+    "已自动合并为单次交接，请一次性汇总核验后统一向研究者汇报（若含已被新派工替换或无需处理的旧中断，直接简略略过即可）：";
+  return [
+    header,
+    ...items.map(
+      (item, index) =>
+        `### ${index + 1}. ${item.kind === "approval" ? "【权限代审】" : "【执行回报】"}${item.title}\n\n${item.text}`,
+    ),
+  ].join("\n\n---\n\n");
+}
+async function advanceReport(host, s, bot) {
+  if (!s.reportQueue?.length || s.status !== "idle" || s.archived || s.deliveryOp) return;
+  // 投递前自动剔除已归档子会话的过期回报，避免已经收回的旧派工再次唤醒父 Bot。
+  if (typeof host.j?.session === "function") {
+    purgeReportsForSession(host, s, "__archived__");
+  }
+  const items = s.reportQueue?.slice();
+  if (!items?.length) return;
+  const isBatch = items.length > 1;
+  await host.send(
+    s,
+    {
+      text: isBatch ? formatBatchedReports(items) : items[0].text,
+      clientOperationId: items[0].id,
+      reportIds: items.map((item) => item.id),
+      internalDispatch: true,
+      bypassOutbox: true,
+    },
+    bot,
+    false,
+    true,
+  );
+}
 function change(host, s, d, quote) {
   const j = host.j;
   const hash = digest([
@@ -119,6 +235,11 @@ function change(host, s, d, quote) {
 }
 // 只有宿主能调度。重复的完成通知在进入会话锁后再次检查状态。
 async function advance(host, s, bot) {
+  if (s.reportQueue?.length) {
+    if (s.status !== "idle" || s.archived || s.deliveryOp) return;
+    await advanceReport(host, s, bot);
+    return;
+  }
   const box = s.outbox;
   if (!box?.items.length || box.paused || s.status !== "idle" || s.archived || s.deliveryOp) return;
   const [head] = box.items;
@@ -251,4 +372,14 @@ async function steer(host, s, d, quote, bot) {
   }
   return j.receipt(s, d.clientOperationId);
 }
-module.exports = { change, advance, steer, hold, take };
+module.exports = {
+  change,
+  advance,
+  steer,
+  hold,
+  take,
+  enqueueReport,
+  takeReport,
+  purgeReportsForSession,
+  advanceReport,
+};

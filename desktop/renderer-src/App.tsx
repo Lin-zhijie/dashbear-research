@@ -80,6 +80,13 @@ import {
 } from "./topic-tabs.js";
 import { createTopicRefresh, watchAllTopics } from "./topic-refresh.js";
 import {
+  applySessionActivity,
+  pruneTopicActivity,
+  summarizeTopicActivity,
+  topicTabTooltip,
+  type TopicActivityMap,
+} from "./topic-activity.js";
+import {
   TOPIC_LIBRARY_KEY, buildTopicIndex, moveTopic, parseTopicLibrary, searchTopics, UNCATEGORIZED,
   type TopicBrowseSession,
 } from "./topic-library.js";
@@ -1249,36 +1256,59 @@ export const App: React.FC = () => {
   const cancelReveal = useRef<(() => void) | undefined>(undefined);
   // 课题第一次激活时只建立本机主聊天指针。后台失败由打开会话时重新查询和展示。
   useEffect(() => () => cancelReveal.current?.(), [activeTopicId]);
-  // 保留后台课题的待答索引，只在数量变化时刷新主壳，避免将正文与草稿提到 App。
-  const [pendingChats,showPendingChats]=useState<Record<string,Record<string,number>>>({});
+  // 保留跨课题的轻状态活动索引（工作中 / 工作完成 / 待答），仅在投影变化时刷新主壳，不持有正文与草稿。
+  const [topicActivity, setTopicActivity] = useState<TopicActivityMap>({});
   const syncPending = useCallback((rows: import("./chat-types.js").ChatSession[]) => {
-    showPendingChats((old) => {
-      const topicId = rows[0]?.topicId;
-      if (!topicId || topicId.startsWith("__topic_creator__:")) return old;
-      const counts = old[topicId] || {};
-      let next = counts;
-      for (const row of rows) {
-        if (row.residentPage) continue;
-        // 子会话正在由上级 Bot 代审时（asking_bot）不打扰顶栏课题待答角标。
-        const count = row.workerState === "asking_bot" ? 0 : row.pendingCount || 0;
-        if ((counts[row.sessionId] || 0) === count) continue;
-        if (next === counts) next = { ...counts };
-        if (count) next[row.sessionId] = count;
-        else delete next[row.sessionId];
-      }
-      return next === counts ? old : { ...old, [topicId]: next };
-    });
+    setTopicActivity((old) => applySessionActivity(old, rows));
   }, []);
-  useEffect(() => window.dashbear.chat.onSessionChanged((row) => syncPending([row])), [syncPending]);
+  useEffect(() => {
+    let alive = true;
+    const dispose = window.dashbear.chat.onSessionChanged((row) => syncPending([row]));
+    void window.dashbear.chat
+      .listTopicActivity?.()
+      .then((rows) => {
+        if (alive && Array.isArray(rows) && rows.length) syncPending(rows);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+      dispose();
+    };
+  }, [syncPending]);
   useEffect(() => {
     if (chatJump && (chatJump.topicId !== activeTopicId || globalView || activeSession?.activeModule !== "sessions"))
       routeChat(undefined);
   }, [chatJump, activeTopicId, globalView, activeSession?.activeModule]);
   function answerTopic(topicId: string) {
-    const sessionId = Object.keys(pendingChats[topicId] || {})[0];
+    const summary = summarizeTopicActivity(topicActivity, topicId);
+    const sessionId = summary.pendingSessionId;
     if (!sessionId) return;
     selectTopic(topicId, "sessions");
     routeChat({ topicId, sessionId });
+  }
+  function openCompletedTopicSession(topicId: string) {
+    const summary = summarizeTopicActivity(topicActivity, topicId);
+    const target = summary.completedSessions[0];
+    if (!target) {
+      activateTopicTab(topicId);
+      return;
+    }
+    selectTopic(topicId, "sessions");
+    routeChat({ topicId, sessionId: target.sessionId });
+  }
+  function openWorkingTopicSession(topicId: string) {
+    const summary = summarizeTopicActivity(topicActivity, topicId);
+    const target = summary.workingSessions[0];
+    if (!target) {
+      activateTopicTab(topicId);
+      return;
+    }
+    if (target.residentPage && target.residentPage.startsWith("plugin:")) {
+      selectTopic(topicId, target.residentPage as TopicModuleId);
+      return;
+    }
+    selectTopic(topicId, "sessions");
+    routeChat({ topicId, sessionId: target.sessionId });
   }
   const handleSelectModule = (moduleId: TopicModuleId) => {
     if (!activeTopicId) return;
@@ -1379,6 +1409,7 @@ export const App: React.FC = () => {
 
   const handleTopicDeleted = (deletedId: string) => {
     forgetEditors(deletedId);
+    setTopicActivity(prev => pruneTopicActivity(prev, deletedId));
     setTopicLibrary(prev => ({ ...prev, categories: moveTopic(prev.categories, deletedId, UNCATEGORIZED) }));
     setOpenTabIds(prev => prev.filter(id => id !== deletedId));
     setPinnedTopicIds(prev => prev.filter(id => id !== deletedId));
@@ -1669,12 +1700,19 @@ export const App: React.FC = () => {
               const distinct = peers.length ? chars.findIndex((c, i) => peers.every(other => other[i] !== c)) : -1;
               const suffix = distinct >= 0 ? chars.slice(distinct, distinct + 3) : chars.slice(-3);
               const short = peers.length && distinct < 0 ? String(index + 1) : distinct >= 0 ? chars[distinct] : chars.at(-1);
-              const pending = Object.values(pendingChats[t.id] || {}).reduce((n, v) => n + v, 0);
+              const activity = summarizeTopicActivity(topicActivity, t.id);
+              const pending = activity.pendingCount;
+              const working = activity.workingCount;
+              const completed = activity.completedCount;
+              const tabTip = topicTabTooltip(t.title, activity);
               return (
                 <div
                   key={t.id}
                   className={`db-tab ${isActiveTab ? "is-active" : ""} ${dragOverIndex === index ? "is-drag-over" : ""}`}
                   data-topic-tab={t.id}
+                  data-working={working > 0 ? "true" : undefined}
+                  data-completed={completed > 0 ? "true" : undefined}
+                  data-pending={pending > 0 ? "true" : undefined}
                   draggable
                   onDragStart={e => {
                     dragIndexRef.current = index;
@@ -1705,7 +1743,7 @@ export const App: React.FC = () => {
                     e.preventDefault();
                     closeTopicTab(t.id);
                   }}
-                  title={t.title}
+                  title={tabTip}
                 >
                   <button
                     type="button"
@@ -1713,7 +1751,7 @@ export const App: React.FC = () => {
                     aria-label={t.title}
                     aria-current={isActiveTab ? "page" : undefined}
                     onClick={() => activateTopicTab(t.id)}
-                    title={`切换到课题：${t.title}`}
+                    title={tabTip}
                   >
                     <FolderIcon size={14} />
                     <span className="db-tab-label">{t.title}</span>
@@ -1722,6 +1760,40 @@ export const App: React.FC = () => {
                     </span>
                     {isPinned && <PinIcon size={11} className="db-tab-pin" />}
                   </button>
+                  {working > 0 && (
+                    <button
+                      type="button"
+                      className="db-tab-working"
+                      data-testid={`topic-tab-working-${t.id}`}
+                      title={`${t.title} · ${working} 个 AI 工作中（${activity.workingSessions.slice(0, 3).map(s => s.title).join("、")}），点击查看`}
+                      aria-label={`${t.title} · ${working} 个 AI 工作中`}
+                      onClick={e => {
+                        e.stopPropagation();
+                        openWorkingTopicSession(t.id);
+                      }}
+                    >
+                      <span className="db-tab-working-dot" aria-hidden="true" />
+                      {working > 1 && <span className="db-tab-working-num">{working}</span>}
+                    </button>
+                  )}
+                  {completed > 0 && (
+                    <button
+                      type="button"
+                      className="db-tab-done"
+                      data-testid={`topic-tab-completed-${t.id}`}
+                      title={`${t.title} · ${completed} 个会话已完成（${activity.completedSessions.slice(0, 3).map(s => s.title).join("、")}），点击查看`}
+                      aria-label={`${t.title} · ${completed} 个会话已完成`}
+                      onClick={e => {
+                        e.stopPropagation();
+                        openCompletedTopicSession(t.id);
+                      }}
+                    >
+                      <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M3.2 8.4l3.1 3.1 6.5-6.8" />
+                      </svg>
+                      <span>{completed > 1 ? completed : "完成"}</span>
+                    </button>
+                  )}
                   {pending > 0 && (
                     <button type="button" className="db-chat-pending"
                       title={t.title + " · " + pending + " 待答"}
@@ -1903,22 +1975,32 @@ export const App: React.FC = () => {
                       </div>
                       {enabledPlugins.map(p => {
                         const modId: TopicModuleId = `plugin:${p.manifest.id}`;
+                        const activeTopicActivity = summarizeTopicActivity(topicActivity, activeTopic.id);
+                        const pluginWorking = activeTopicActivity.workingResidentPages.includes(modId);
                         return (
                           <button
                             key={p.manifest.id}
                             type="button"
                             className={`db-nav-item ${!globalView && activeSession?.activeModule === modId ? "is-active" : ""}`}
                             data-nav-module={modId}
+                            data-activity={pluginWorking ? "working" : undefined}
                             aria-current={!globalView && activeSession?.activeModule === modId ? "page" : undefined}
-                            title={p.manifest.displayName}
+                            title={pluginWorking ? `${p.manifest.displayName} · 专家工作中` : p.manifest.displayName}
                             onClick={() => handleSelectModule(modId)}
                           >
                             <span className="db-nav-item-left">
                               <span className="db-nav-icon"><ModuleIcon name={p.manifest.uiIcon} /></span>
                               <span className="db-nav-item-label">{p.manifest.displayName}</span>
                             </span>
-                            {p.manifest.standaloneName !== p.manifest.displayName &&
-                              <span className="db-nav-badge">{p.manifest.standaloneName}</span>}
+                            {pluginWorking ? (
+                              <span className="db-nav-working" title="专家工作中">
+                                <i aria-hidden="true" />
+                                工作中
+                              </span>
+                            ) : (
+                              p.manifest.standaloneName !== p.manifest.displayName &&
+                              <span className="db-nav-badge">{p.manifest.standaloneName}</span>
+                            )}
                           </button>
                         );
                       })}

@@ -8,6 +8,7 @@ import type {
   Outbox,
   QueueAction,
   QueuedInput,
+  QueuedReport,
   BranchOffer,
 } from "../../chat-types.js";
 
@@ -176,6 +177,46 @@ function issueText(failure: NonNullable<QueuedInput["failure"]>) {
 }
 
 // 只有宿主队列拥有续发授权。历史 localStorage 文本始终只能手动取出。
+/** 只读展示正在排队的子会话自动回报与审批代审请求，独立于用户待发队列。 */
+export function ReportQueue({
+  items,
+  needsYou,
+}: {
+  items?: QueuedReport[];
+  needsYou: boolean;
+}) {
+  const [expand, show] = useState(true);
+  if (!items?.length) return null;
+  const visible = expand ? items : items.slice(0, 1);
+  return (
+    <section className="bc-queue bc-report-queue" aria-label="回报队列">
+      <div className="bc-queue-status">
+        <button type="button" aria-expanded={expand} onClick={() => show(!expand)}>
+          {expand ? "⌄" : "›"} 回报队列 · {items.length}
+        </button>
+        <span role="status">
+          {needsYou ? "等待审批或回答后自动交接" : "本轮结束后自动交接 · 只读"}
+        </span>
+      </div>
+      {visible.map((item) => (
+        <div
+          key={item.id}
+          className="bc-report-item"
+          title={[item.title, item.preview].filter(Boolean).join("\n")}
+        >
+          <em className={`bc-report-badge ${item.kind === "approval" ? "is-approval" : ""}`}>
+            {item.kind === "approval" ? "审批" : "回报"}
+          </em>
+          <span className="bc-report-item-title">{item.title}</span>
+        </div>
+      ))}
+      {!expand && items.length > 1 && (
+        <div className="bc-report-more">另有 {items.length - 1} 条回报排队中</div>
+      )}
+    </section>
+  );
+}
+
 export function Queue({
   scope,
   text,

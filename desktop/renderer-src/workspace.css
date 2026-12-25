@@ -273,13 +273,93 @@
 
 .db-chat-pending { color:var(--amber);background:var(--amber-soft);border:0;border-radius:var(--r-sm);padding:2px 5px;white-space:nowrap;font-size:12px;cursor:pointer }
 
+/* 课题页签双态指示：工作中（动态翡翠绿脉冲）与工作完成（静态澄澈蓝勾胶囊），互不覆盖。 */
+.db-tab[data-topic-tab] { position: relative; min-width: 0; flex: 0 0 clamp(144px, 15cqi, 208px); }
+.db-tab[data-topic-tab][data-working="true"]::after {
+  content: "";
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--db-work-dot) 72%, transparent);
+  pointer-events: none;
+}
+.db-tab[data-topic-tab][data-completed="true"]:not(.is-active) {
+  background: var(--db-done-tint);
+  border-color: var(--db-done-border);
+  color: var(--db-ink);
+}
+.db-tab[data-topic-tab][data-completed="true"]:not(.is-active):hover {
+  background: color-mix(in srgb, var(--db-done) 11%, var(--db-bg-hover));
+}
+.db-tab[data-topic-tab][data-completed="true"].is-active {
+  border-color: var(--db-done-border);
+}
+.db-tab-working {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 20px;
+  min-width: 20px;
+  padding: 0 5px;
+  border: 1px solid var(--db-work-border);
+  border-radius: 999px;
+  background: var(--db-work-soft);
+  color: var(--db-work);
+  font-size: 11px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  cursor: pointer;
+  flex: none;
+  transition: background 110ms ease, border-color 110ms ease;
+}
+.db-tab-working:hover {
+  background: color-mix(in srgb, var(--db-work-dot) 22%, transparent);
+}
+.db-tab-working-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--db-work-dot);
+  animation: db-work-ring 1.8s ease-out infinite;
+  flex: none;
+}
+.db-tab-done {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid var(--db-done-border);
+  border-radius: 999px;
+  background: var(--db-done-soft);
+  color: var(--db-done);
+  font-size: 11px;
+  font-weight: 620;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  flex: none;
+  transition: background 110ms ease, border-color 110ms ease;
+}
+.db-tab-done:hover {
+  background: color-mix(in srgb, var(--db-done) 20%, transparent);
+}
+.db-tab-done svg { flex: none; }
+
 /* 只随窗口可用宽度改变页签尺寸，激活、待答和左右侧栏都不挤动其他页签。 */
-.db-tab[data-topic-tab] { min-width: 0; flex: 0 0 clamp(144px, 15cqi, 208px); }
 .db-tab-suffix, .db-tab-suffix b { display: none; }
 @container topicbar (max-width: 1120px) {
   .db-topbar-right { grid-template-columns: 28px auto auto 28px; }
   .db-topbar-plugin .db-btn { width: 28px; padding: 0; }
-  .db-topbar-plugin span, .db-chat-pending span { display: none; }
+  .db-topbar-plugin span, .db-chat-pending span, .db-tab-done span { display: none; }
+  .db-tab-done { padding: 0 4px; min-width: 20px; }
 }
 @container topicbar (max-width: 900px) {
   .db-topbar-right .db-btn { width: 28px; padding: 0; }
@@ -287,7 +367,7 @@
 }
 @container topicbar (max-width: 720px) {
   .db-tabstrip .db-tab[data-topic-tab] { flex-basis: 124px; }
-  .db-chat-pending { flex: none; }
+  .db-chat-pending, .db-tab-done, .db-tab-working { flex: none; }
   .db-tab-home { width: 30px; }
   .db-tab-home span { display: none; }
 }
@@ -303,11 +383,13 @@
   .db-tab-main svg, .db-tab-main .db-tab-label { display: none; }
   .db-tab-main .db-tab-suffix { display: inline; font-size: 12px; overflow: hidden; }
   .db-chat-pending { min-width: 21px; padding: 2px 4px; }
+  .db-tab-working, .db-tab-done { min-width: 18px; height: 18px; padding: 0 3px; }
+  .db-tab-working-num { display: none; }
   .db-tab-home { padding: 0 3px; }
 }
 @container topicbar (max-width: 295px) {
   .db-tab-main { padding: 0; justify-content: center; flex: 1; }
   .db-tab-main .db-tab-suffix b { display: inline; font-weight: 600; }
   .db-chat-pending { padding: 2px; font-weight: 600; }
-  .db-tab-main .db-tab-suffix span, .db-chat-pending span { display: none; }
+  .db-tab-main .db-tab-suffix span, .db-chat-pending span, .db-tab-done span { display: none; }
 }

@@ -18,7 +18,7 @@ import { PermissionPicker } from "./PermissionPicker.js";
 import { effortLabel, reroutes } from "./modelChoices.js";
 import { builtin, deliveryError, matches, providers, scopeOf, usageInfo } from "./logic.js";
 import type { Insert } from "./MessageActions.js";
-import { Aside, Queue, Mentions } from "./DraftTools.js";
+import { Aside, Queue, ReportQueue, Mentions } from "./DraftTools.js";
 import { ServiceControls, modeLabel } from "./ServiceControls.js";
 import { FileChip, isImageAttachment, type OptimisticSend } from "./Timeline.js";
 import type { RunningSendMode } from "../../chat-types.js";
@@ -283,9 +283,9 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
       if ((notes?.length || 0) >= 8) return fail("一次最多添加 8 条批注");
       if (
         insertion.note.target.kind === "image" &&
-        files.length + (notes?.filter((n) => n.kind === "image").length || 0) >= 8
+        files.length + (notes?.filter((n) => n.kind === "image").length || 0) >= 24
       )
-        return fail("标记图和其他附件合计最多 8 个");
+        return fail("标记图和其他附件合计最多 24 个");
       display("");
       editNote(insertion.note);
       return;
@@ -306,13 +306,22 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
   }, [index, menu]);
   async function attach(incoming: File[]) {
     if (failed || busy || !incoming.length) return;
-    if (
-      files.length + incoming.length + (notes?.filter((n) => n.kind === "image").length || 0) > 8 ||
-      incoming.some((f) => f.size > 16 * 1024 * 1024 || !f.size)
-    )
-      return fail("最多 8 个非空附件，每个不超过 16 MiB");
+    const existingCount = files.length + (notes?.filter((n) => n.kind === "image").length || 0);
+    if (existingCount + incoming.length > 24) {
+      return fail(
+        `单次最多 24 个附件（当前已有 ${existingCount} 个，本次选择了 ${incoming.length} 个）`,
+      );
+    }
+    const emptyFile = incoming.find((f) => !f.size);
+    if (emptyFile) return fail(`「${emptyFile.name}」是空文件，无法作为附件`);
+    const oversized = incoming.find((f) => f.size > 16 * 1024 * 1024);
+    if (oversized) {
+      const mb = (oversized.size / (1024 * 1024)).toFixed(1);
+      return fail(`「${oversized.name}」（${mb} MiB）超过单个附件 16 MiB 上限`);
+    }
     lock(true);
     display("");
+    fail("");
     const done = writingDraft(scope);
     try {
       for (const f of incoming) {
@@ -784,6 +793,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
         </div>
       )}
       {main && <Batch state={reading} />}
+      <ReportQueue items={s.reportQueue} needsYou={s.status === "needs_you"} />
       <Queue
         scope={scope}
         text={text}

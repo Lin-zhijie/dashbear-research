@@ -515,9 +515,78 @@
   padding: 20px;
   justify-content: center;
 }
+.wb-provider-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.wb-provider-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
 .wb-provider details {
   flex: 1;
   min-width: 0;
+}
+.wb-probe-result {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  background: var(--db-bg-sidebar);
+  border: 1px solid var(--db-border-subtle);
+  color: var(--db-ink-secondary);
+}
+.wb-probe-result.is-ok {
+  border-color: color-mix(in srgb, #10b981 32%, var(--db-border-subtle));
+  background: color-mix(in srgb, #10b981 8%, var(--db-bg-sidebar));
+  color: var(--db-ink);
+}
+.wb-probe-result.is-fail {
+  border-color: color-mix(in srgb, var(--db-danger, #dc2626) 30%, var(--db-border-subtle));
+  background: color-mix(in srgb, var(--db-danger, #dc2626) 7%, var(--db-bg-sidebar));
+  color: var(--db-danger, #dc2626);
+}
+.wb-probe-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.wb-probe-result.is-ok .wb-probe-dot {
+  background: #10b981;
+}
+.wb-probe-msg {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.wb-probe-meta {
+  flex: none;
+  font-size: 11px;
+  opacity: 0.78;
+}
+.wb-probe-close {
+  flex: none;
+  border: 0;
+  background: none;
+  color: inherit;
+  opacity: 0.65;
+  cursor: pointer;
+  padding: 0 4px;
+  font-size: 14px;
+  line-height: 1;
+}
+.wb-probe-close:hover {
+  opacity: 1;
 }
 .wb-provider summary {
   cursor: pointer;

@@ -84,25 +84,50 @@ const reviewApproval = {
 const steerWorker = {
   name: "dashbear_steer_worker",
   description:
-    "向你派出的子会话实时发送插话、补充要求或打断指令。默认 mode=\"steer\"：优先走原生轮内实时插话（不丢当前进度）；若该子会话助手不支持轮内插话，宿主会自动安全打断当前轮并立即投递新指令；mode=\"interrupt\" 强制打断当前轮并立即执行新指令；mode=\"queue\" 等当前轮完成后排队执行。子会话当前空闲时会直接唤醒新轮次。",
+    "管理你派出的子会话生命周期：续派后续任务、实时插话/打断，或一键归档旧/中断子会话并自动清理其积压回报。目标空闲时传 message 直接唤醒续派（完整保留上下文与 KV 缓存，可顺带切换 runId / artifactRef）；目标运行中默认 mode=\"steer\" 优先原生轮内插话（不支持时自动打断重发），mode=\"interrupt\" 强制打断重发，mode=\"queue\" 排入末尾；传 mode=\"archive\" 可归档指定 sessionId / sessionIds 或按 scope（failed=全部出错/中断、settled=全部已完成、idle=全部空闲）批量收纳旧派工并自动清掉它们在回报队列里的过期坏回报。",
   inputSchema: {
     type: "object",
     properties: {
-      sessionId: { type: "string", description: "目标子会话 sessionId（须为当前会话派发的子会话）" },
-      message: { type: "string", description: "要实时传达的补充要求、纠偏或打断指令（1–8000 字符）" },
+      sessionId: { type: "string", description: "目标子会话 sessionId（steer/interrupt/queue 必填；archive 时可单选，或改用 sessionIds / scope 批量归档）" },
+      sessionIds: {
+        type: "array",
+        maxItems: 32,
+        items: { type: "string" },
+        description: "可选：仅 mode=\"archive\" 时使用，批量归档多条由你派发的子会话 ID",
+      },
+      scope: {
+        type: "string",
+        enum: ["failed", "settled", "idle"],
+        description: "可选：仅 mode=\"archive\" 且未指定 sessionId/sessionIds 时使用；failed=全部出错/中断派工（默认）、settled=全部已完成派工、idle=全部空闲派工",
+      },
+      message: { type: "string", description: "要传达的续派任务要求、补充指令或纠偏内容（1–8000 字符；mode=\"archive\" 时可省略）" },
       mode: {
         type: "string",
-        enum: ["steer", "interrupt", "queue"],
-        description: "可选：steer（默认，优先轮内插话、不支持时自动打断重发）、interrupt（强制打断重发）、queue（排到当前轮末尾）",
+        enum: ["steer", "interrupt", "queue", "archive"],
+        description: "可选：steer（默认，优先轮内插话、不支持时自动打断重发）、interrupt（强制打断重发）、queue（排到当前轮末尾）、archive（收回并归档旧派工，同时清除其积压在回报队列中的旧回报）。",
+      },
+      runId: {
+        type: "string",
+        description: "可选：续派空闲子会话时，顺带关联并切换为当前落点的本课题通用 Run ID",
+      },
+      artifactRef: {
+        type: "string",
+        description: "可选：续派空闲子会话时，顺带关联并切换为当前落点的产物工作区引用",
+      },
+      artifactRefs: {
+        type: "array",
+        maxItems: 6,
+        items: { type: "string" },
+        description: "可选：续派空闲子会话时，顺带关联的多个产物工作区引用（最多 6 项）",
       },
     },
-    required: ["sessionId", "message"],
     additionalProperties: false,
   },
 };
 const collaboration = {
   name: "dashbear_collaborate",
-  description: "跨会话协作：action=\"lookup\" 查找处理过当前材料的历史执行会话（主聊天与页面讨论均可用）；action=\"consult\"（私询单个事实）与 action=\"invite\"（邀请对方接话）仅在页面讨论中可用，且须研究者确认后才会发出。",
+  description:
+    "跨会话查找与页面协作：action=\"lookup\" 查找本课题最近未归档的子会话清单（返回 targetId/sessionId、角色、运行状态 status、是否归当前会话管辖 ownedByMe、上下文占用率 contextUsageRatio 与关联 Run/产物，供判断复用原执行者或协作）；action=\"consult\"（私询单个事实）与 action=\"invite\"（邀请对方接话）仅在页面讨论中可用，且须研究者确认后才会发出。",
   inputSchema: {
     type: "object",
     properties: {
@@ -225,30 +250,89 @@ async function dispatch(s, binding, params, signal) {
     }
   }
   if (params.name === steerWorker.name && receiver(s) && s.onSteerWorker) {
-    const { sessionId, message, mode } = params.arguments || {};
+    const { sessionId, sessionIds, scope, message, mode, runId, artifactRef, artifactRefs } = params.arguments || {};
+    const validOptStr = (v, max = 1024) =>
+      v === undefined || (typeof v === "string" && !!v.trim() && v.length <= max && !/[\0\r\n]/.test(v));
+    if (Object.keys(params.arguments).some((key) => !Object.hasOwn(steerWorker.inputSchema.properties, key))) {
+      return fail("dashbear_steer_worker 仅支持声明的参数字段。");
+    }
+    if (mode === "archive") {
+      if (
+        !validOptStr(sessionId, 160) ||
+        (sessionIds !== undefined &&
+          (!Array.isArray(sessionIds) ||
+            sessionIds.length > 32 ||
+            sessionIds.some((id) => typeof id !== "string" || !id.trim() || id.length > 160 || /[\0\r\n]/.test(id)))) ||
+        (scope !== undefined && !["failed", "settled", "idle"].includes(scope)) ||
+        runId !== undefined ||
+        artifactRef !== undefined ||
+        artifactRefs !== undefined
+      ) {
+        return fail("mode=\"archive\" 仅支持可选 sessionId、sessionIds（≤32）或 scope（failed / settled / idle）。");
+      }
+      try {
+        const res = await s.onSteerWorker({
+          mode: "archive",
+          ...(sessionId ? { sessionId: sessionId.trim() } : {}),
+          ...(Array.isArray(sessionIds) ? { sessionIds: sessionIds.map((id) => id.trim()) } : {}),
+          ...(scope ? { scope } : {}),
+        });
+        const count = res?.archived?.length || 0;
+        const purged = res?.purgedReports || 0;
+        const names = (res?.archived || []).map((x) => `「${x.title}」`).join("、");
+        const skipNote = res?.skipped?.length ? `；另有 ${res.skipped.length} 条因仍在运行或有待发队列未归档` : "";
+        const purgeNote = purged > 0 ? `，并已自动清理 ${purged} 条积压的旧回报` : "";
+        return {
+          content: [
+            {
+              type: "text",
+              text:
+                count > 0
+                  ? `已归档 ${count} 条旧派工子会话（${names}）${purgeNote}${skipNote}。`
+                  : `当前没有符合条件的未归档子会话${purgeNote}${skipNote}。`,
+            },
+          ],
+        };
+      } catch (err) {
+        return fail(err?.message || "无法归档目标子会话，请核对归属与状态。");
+      }
+    }
     if (
       typeof sessionId !== "string" ||
       !sessionId.trim() ||
+      sessionIds !== undefined ||
+      scope !== undefined ||
       typeof message !== "string" ||
       !message.trim() ||
       message.length > 8000 ||
       message.includes("\0") ||
       (mode !== undefined && !["steer", "interrupt", "queue"].includes(mode)) ||
-      Object.keys(params.arguments).some((key) => !Object.hasOwn(steerWorker.inputSchema.properties, key))
+      (runId !== undefined && (typeof runId !== "string" || !runId.trim())) ||
+      !validOptStr(artifactRef, 1024) ||
+      (artifactRefs !== undefined &&
+        (!Array.isArray(artifactRefs) ||
+          artifactRefs.length > 6 ||
+          artifactRefs.some((item) => typeof item !== "string" || !item.trim() || item.length > 1024 || /[\0\r\n]/.test(item))))
     ) {
-      return fail("请提供有效的 sessionId、非空 message（≤8000 字符），mode 仅支持 steer / interrupt / queue。");
+      return fail("请提供有效的 sessionId、非空 message（≤8000 字符），mode 仅支持 steer / interrupt / queue / archive，可选 runId / artifactRef / artifactRefs 需格式有效。");
     }
+    const combinedArtifactRefs = [
+      ...(artifactRef ? [artifactRef.trim()] : []),
+      ...(Array.isArray(artifactRefs) ? artifactRefs.map((item) => item.trim()) : []),
+    ];
     try {
       const res = await s.onSteerWorker({
         sessionId: sessionId.trim(),
         message: message.trim(),
         mode: mode || "steer",
+        ...(runId !== undefined ? { runId: runId.trim() } : {}),
+        ...(combinedArtifactRefs.length ? { artifactRefs: combinedArtifactRefs } : {}),
       });
       const labels = {
         steered: "已实时轮内插话（未打断当前进度）",
         interrupted: "已打断当前轮并立即投递新指令",
         queued: "已排入当前轮末尾，完成后自动执行",
-        sent: "目标子会话当前空闲，已直接发送唤醒",
+        sent: "目标子会话当前空闲，已直接续派唤醒（保留原上下文，完成后将自动回报）",
       };
       return {
         content: [
@@ -345,7 +429,7 @@ async function dispatch(s, binding, params, signal) {
             {
               type: "text",
               text:
-                `已直接启动独立执行子会话「${d.title}」（sessionId: ${d.sessionId}，角色: ${d.roleName}，线路: ${routeNote}${scopeBits ? `，${scopeBits}` : ""}），正在后台异步推进。` +
+                `已创建独立执行子会话「${d.title}」（sessionId: ${d.sessionId}，角色: ${d.roleName}，线路: ${routeNote}${scopeBits ? `，${scopeBits}` : ""}），正在后台异步启动推进（如启动异常将自动回报）。` +
                 (d.fallbackReason ? `（注：${d.fallbackReason}）` : "") +
                 "请用一两句话向研究者报备后立刻结束本轮，等待子会话完成后宿主自动回报唤醒你核验。",
             },

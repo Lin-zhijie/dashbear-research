@@ -4,7 +4,7 @@ const fs = require("node:fs"),
   os = require("node:os");
 const { spawn, execFile } = require("node:child_process");
 const { nativeCodex, storeCodex } = require("../codex-cli.cjs");
-const { makeProviders, sessionRoute } = require("../workbench-providers.cjs");
+const { makeProviders, sessionRoute, sanitizeSessionEnv } = require("../workbench-providers.cjs");
 const providers = ["codex", "claude", "agy", "mcode", "dsh", "opencode"];
 const win = process.platform === "win32";
 function resolveSystemNode(cmdFile) {
@@ -178,7 +178,13 @@ async function launch(session, dir) {
     spec = await invocation(provider, dir),
     file = spec.file;
   if (!file) throw Error(provider + " 未找到原生可执行程序，请检查安装或使用传统终端");
-  const args = profileId ? await sessionRoute(dir, provider, await profiles(dir), profileId, model) : [];
+  if (profileId && profileId !== "current") sanitizeSessionEnv(provider, spec.env, profileId);
+  const args = profileId
+    ? await sessionRoute(dir, provider, await profiles(dir), profileId, model, undefined, {
+        isolatedEnv: true,
+        codexMode: "app-server",
+      })
+    : [];
   if (session.guidance && !session.discovery) {
     // 不让外部客户端原有的内核连接、工作路径或上次委托影响本次会话。
     const id = session.guidance.id;

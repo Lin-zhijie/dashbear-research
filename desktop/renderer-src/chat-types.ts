@@ -146,6 +146,13 @@ export interface ChatRole {
   bootstrapTool?: string;
   pluginVersion?: string;
 }
+export interface QueuedReport {
+  id: string;
+  kind: "report" | "approval";
+  title: string;
+  preview?: string;
+  createdAt: number;
+}
 export interface ChatSession extends ChatScope, ChatSelection {
   residentPage?: string;
   roleId?: string;
@@ -168,6 +175,7 @@ export interface ChatSession extends ChatScope, ChatSelection {
   deliveryOp?: string;
   canSteer?: boolean;
   queuedCount?: number;
+  reportQueue?: QueuedReport[];
   title: string;
   role: "home" | "subchat" | "worker";
   pendingCount?: number;
@@ -477,6 +485,7 @@ export interface ChatBridge {
   updateTopicCreatorContext(input: ChatScope & { creatorContext?: TopicCreatorContext }): Promise<ChatSession>;
   discardTopicCreator(input: ChatScope): Promise<{ ok: boolean }>;
   onTopicCreated(callback: (frame: TopicCreatedFrame) => void): () => void;
+  listTopicActivity(): Promise<ChatSession[]>;
   listBotSessions(topicId: string): Promise<{ bot: ChatBot; sessions: ChatSession[] }>;
   openResident(input: { topicId: string; pageId: string }): Promise<ChatSession>;
   searchSessions(input: { topicId: string; query: string }): Promise<string[]>;

@@ -716,6 +716,8 @@
 .srp-worker-state.is-warn i { background: #d97706; }
 .srp-worker-state.is-failed { color: var(--red, #dc2626); }
 .srp-worker-state.is-failed i { background: var(--red, #dc2626); }
+.srp-worker-state.is-done { color: var(--db-done, #2563eb); }
+.srp-worker-state.is-done i { background: var(--db-done, #2563eb); }
 .srp-worker-state.is-idle { color: var(--muted); }
 .srp-worker-state.is-idle i { background: var(--muted); opacity: 0.5; }
 .srp-worker-more {

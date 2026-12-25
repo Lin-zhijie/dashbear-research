@@ -120,10 +120,20 @@ export default function Workbench({
   }, [bot, visible, !!slot]);
   const reading = useReading();
   const fail = (e: unknown) => {
-    const text = e instanceof Error ? e.message : String(e);
+    const text = e === "" ? "" : e instanceof Error ? e.message : String(e);
+    if (!text) {
+      setError("");
+      return;
+    }
     if (visible) setError(text);
     else notify(text, true);
   };
+  // 会话已就绪时的普通操作提示（如附件校验）自动消失；初始加载失败仍常驻等待「重新加载」。
+  useEffect(() => {
+    if (!error || !bot) return;
+    const timer = setTimeout(() => setError(""), 6000);
+    return () => clearTimeout(timer);
+  }, [error, !!bot]);
 
   // 一级导航只持有当前课题的摘要。消息订阅和草稿编辑器随正文一起挂载、卸载。
   useEffect(() => {

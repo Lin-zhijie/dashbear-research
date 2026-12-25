@@ -51,6 +51,13 @@ class ClaudeAdapter {
       this.prefixWrittenVersion = sysVer;
       this.lastSystemVersion = sysVer;
     }
+    const settingsIdx = args.indexOf("--settings");
+    const settingsFile = settingsIdx >= 0 ? args[settingsIdx + 1] : undefined;
+    const sourcesIdx = args.indexOf("--setting-sources");
+    const settingSources =
+      sourcesIdx >= 0 && typeof args[sourcesIdx + 1] === "string"
+        ? args[sourcesIdx + 1].split(",").map((x) => x.trim()).filter(Boolean)
+        : ["user", "project", "local"];
     this.query = query({
       prompt: this.inputs(),
       options: {
@@ -61,10 +68,10 @@ class ClaudeAdapter {
         includePartialMessages: true,
         permissionMode: claudePermissionMode(s),
         ...(s.permission === "fullAccess" ? { allowDangerouslySkipPermissions: true } : {}),
-        settingSources: ["user", "project", "local"],
+        settingSources,
         ...claudeOptions(s, { skipSystemPrompt: keepOldPrefix }),
         ...(this.roleTools ? { strictMcpConfig: true, mcpServers: this.roleTools.servers } : {}),
-        ...(args[0] === "--settings" ? { settings: args[1] } : {}),
+        ...(settingsFile ? { settings: settingsFile } : {}),
         ...(s.model ? { model: s.model } : {}),
         ...(s.effort ? { effort: s.effort } : {}),
         ...(s.nativeId ? { resume: s.nativeId } : {}),

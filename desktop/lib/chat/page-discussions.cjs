@@ -134,7 +134,27 @@ class Discussions {
     const ref = this.turn(s.sessionId,s.turnId);
     const r = ref && this.room(s.topicId,ref.room);
     const candidates = this.candidates(s.topicId,r?.page,r);
-    const eligible = candidates.map(t=>({targetId:t.sessionId, title:t.title, role:t.roleName, evidence:t.provenance}));
+    const eligible = candidates.map((t) => {
+      const raw = this.host.j.session({ topicId: s.topicId, sessionId: t.sessionId });
+      const ratio =
+        typeof raw.usage?.ratio === "number" && Number.isFinite(raw.usage.ratio)
+          ? Math.round(raw.usage.ratio * 1000) / 1000
+          : undefined;
+      return {
+        targetId: t.sessionId,
+        title: t.title,
+        role: t.roleName,
+        roleId: t.roleId,
+        status: t.status,
+        ...(t.workerState ? { workerState: t.workerState } : {}),
+        ownedByMe: raw.parentSessionId === s.sessionId,
+        ...(ratio !== undefined ? { contextUsageRatio: ratio } : {}),
+        ...(t.currentRunId ? { currentRunId: t.currentRunId } : {}),
+        ...(t.artifactRefs?.length ? { artifactRefs: t.artifactRefs } : {}),
+        ...(t.updatedAt ? { updatedAt: t.updatedAt } : {}),
+        ...(t.provenance ? { evidence: t.provenance } : {}),
+      };
+    });
     if (r && s.residentPage) eligible.push({targetId:this.host.j.bot(s.topicId).homeChatId, title:"课题 Bot"});
     if (request.action === "lookup") return { candidates:eligible };
     if (!r || !receiver(s) || ref.kind === "consult" || !["invite","consult"].includes(request.action))
@@ -155,12 +175,12 @@ class Discussions {
   }
   describe(s) {
     const { sessionId,topicId,title,role,roleId,roleName,roleIcon,residentPage,archived,
-      provider,model,profileId,effort,permission,workMode,status,pendingCount,queuedCount,
-      seq,updatedAt,generation,runIds } = this.host.j.public(s);
+      provider,model,profileId,effort,permission,workMode,status,workerState,pendingCount,queuedCount,
+      seq,updatedAt,generation,runIds,currentRunId,artifactRefs } = this.host.j.public(s);
     // 不把其他会话的最近消息、私有材料、委派原文或原生会话标识带入找人列表。
     return { sessionId,topicId,title,role,roleId,roleName,roleIcon,residentPage,archived,
-      provider,model,profileId,effort,permission,workMode,status,pendingCount,queuedCount,
-      seq,updatedAt,generation,runIds,preview:"",unread:0 };
+      provider,model,profileId,effort,permission,workMode,status,workerState,pendingCount,queuedCount,
+      seq,updatedAt,generation,runIds,currentRunId,artifactRefs,preview:"",unread:0 };
   }
   // 两个窗口分别翻页，避免一轮密集活动挤走正文和审批。游标只能指向同一讨论。
   window(r, table, before, limit) {

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -324,8 +324,9 @@ describe("dashbear_steer_worker 与派工生命周期修复", () => {
     await new Promise((r) => setTimeout(r, 80));
 
     const afterParent = host.j.session({ topicId, sessionId: parent.sessionId });
-    expect(afterParent.outbox?.items.length).toBe(1);
-    expect(afterParent.outbox.items[0].text).toContain("【子会话自动回报】");
+    expect(afterParent.outbox).toBeUndefined();
+    expect(afterParent.reportQueue?.length).toBe(1);
+    expect(afterParent.reportQueue[0].text).toContain("【子会话自动回报】");
 
     const afterChild = host.j.session({ topicId, sessionId: child.sessionId });
     expect(afterChild.lastReportedTurnId).toBe(afterChild.turnId);
@@ -412,5 +413,244 @@ describe("dashbear_steer_worker 与派工生命周期修复", () => {
     const res = await host2.call("resumeInterruptedWorkers", { topicId }, root);
     expect(res.count).toBe(1);
     expect(res.resumed[0].sessionId).toBe(c.sessionId);
+  });
+
+  it("异步派工启动前失败会显式标记 failed、写入原因、保留在出错态并回报父 Bot", async () => {
+    const root = await mkdtemp(join(tmpdir(), "dashbear-start-fail-"));
+    roots.push(root);
+    const uiDir = join(root, "ui");
+    const topicId = "top_start_fail";
+    const parentReceived: string[] = [];
+
+    const host = new Host(uiDir, () => {}, (session: any) => {
+      const ctrl = createFakeAdapter();
+      if (session.role === "subchat") {
+        ctrl.adapter.prepare = async () => {
+          throw Error("插件入口或清单已更新，请重启工作台后重新核对。");
+        };
+      } else {
+        const origSend = ctrl.adapter.send;
+        ctrl.adapter.send = (prompt: string) => {
+          parentReceived.push(prompt);
+          return origSend(prompt);
+        };
+      }
+      return ctrl.adapter;
+    });
+    hosts.push(host);
+
+    const { bot } = await host.call("listBotSessions", topicId, root);
+    const parent = host.j.session({ topicId, sessionId: bot.homeChatId });
+    const dispatched = await host.dispatchWorker(parent, {
+      roleId: "general",
+      title: "Round 3 · 差异化重绘第1组",
+      task: "重绘 6 张图",
+    });
+    const childScope = { topicId, sessionId: dispatched.sessionId };
+
+    // 等待异步启动失败落地并回报父 Bot
+    await new Promise((r) => setTimeout(r, 120));
+
+    const snap = await host.call("getSnapshot", childScope, root);
+    expect(snap.session.status).toBe("idle");
+    expect(snap.session.workerState).toBe("failed");
+    expect(snap.session.unread).toBe(0);
+    expect(snap.messages.some((m: any) => m.type === "notice" && m.text.includes("插件入口或清单已更新"))).toBe(true);
+
+    // 点开查看未进入首轮的失败派工，仍保留 failed，不会退回「已完成派工」
+    const selected = await host.call("selectSession", childScope, root);
+    expect(selected.workerState).toBe("failed");
+
+    expect(parentReceived.length).toBe(1);
+    expect(parentReceived[0]).toContain("中断出错");
+    expect(parentReceived[0]).toContain("插件入口或清单已更新");
+  });
+
+  it("启动时自动修复旧版遗留的 0 消息未启动派工，并在一键恢复时补发原任务", async () => {
+    const root = await mkdtemp(join(tmpdir(), "dashbear-legacy-unstarted-"));
+    roots.push(root);
+    const uiDir = join(root, "ui");
+    const topicId = "top_legacy_unstarted";
+
+    const host1 = new Host(uiDir, () => {}, () => createFakeAdapter().adapter);
+    const { bot } = await host1.call("listBotSessions", topicId, root);
+    const parent = host1.j.session({ topicId, sessionId: bot.homeChatId });
+    const c = await host1.call("createSession", { topicId, roleId: "general", title: "卡在草稿的派工" }, root);
+    const worker = host1.j.session({ topicId, sessionId: c.sessionId });
+    worker.parentSessionId = parent.sessionId;
+    worker.reportToParent = true;
+    worker.assignment = "原始派工任务正文 XYZ";
+    worker.draft.text = "原始派工任务正文 XYZ";
+    worker.status = "idle";
+    worker.generation = 0;
+    delete worker.workerState;
+    delete worker.turnId;
+    host1.j.save(worker);
+    host1.j.db.close();
+
+    const sentPrompts: string[] = [];
+    const host2 = new Host(uiDir, () => {}, () => {
+      const ctrl = createFakeAdapter();
+      const origSend = ctrl.adapter.send;
+      ctrl.adapter.send = (prompt: string) => {
+        sentPrompts.push(prompt);
+        return origSend(prompt);
+      };
+      return ctrl.adapter;
+    });
+    hosts.push(host2);
+
+    const repairedSnap = await host2.call("getSnapshot", { topicId, sessionId: c.sessionId }, root);
+    expect(repairedSnap.session.workerState).toBe("failed");
+    expect(repairedSnap.session.interruptedByRestart).toBeFalsy();
+    expect(repairedSnap.messages.some((m: any) => m.type === "notice" && m.text.includes("未能进入首轮"))).toBe(true);
+
+    const res = await host2.call("resumeInterruptedWorkers", { topicId }, root);
+    expect(res.count).toBe(1);
+    expect(res.resumed[0].sessionId).toBe(c.sessionId);
+
+    await new Promise((r) => setTimeout(r, 80));
+    expect(sentPrompts.length).toBe(1);
+    expect(sentPrompts[0]).toContain("原始派工任务正文 XYZ");
+    expect(sentPrompts[0]).not.toContain("桌面已重启恢复");
+  });
+
+  it("重复点击一键恢复失败时：不向父 Bot 刷屏回报，且子会话不堆叠重复报错通知", async () => {
+    const root = await mkdtemp(join(tmpdir(), "dashbear-resume-nospam-"));
+    roots.push(root);
+    const uiDir = join(root, "ui");
+    const topicId = "top_resume_nospam";
+    const parentReceived: string[] = [];
+
+    const host = new Host(uiDir, () => {}, (session: any) => {
+      const ctrl = createFakeAdapter();
+      if (session.role === "subchat") {
+        ctrl.adapter.prepare = async () => {
+          throw Error("原角色已停用，请恢复对应插件。历史仍可查看。");
+        };
+      } else {
+        const origSend = ctrl.adapter.send;
+        ctrl.adapter.send = (prompt: string) => {
+          parentReceived.push(prompt);
+          return origSend(prompt);
+        };
+      }
+      return ctrl.adapter;
+    });
+    hosts.push(host);
+
+    const { bot } = await host.call("listBotSessions", topicId, root);
+    const parent = host.j.session({ topicId, sessionId: bot.homeChatId });
+    const c = await host.call("createSession", { topicId, roleId: "general", title: "恢复失败不刷屏" }, root);
+    const worker = host.j.session({ topicId, sessionId: c.sessionId });
+    worker.parentSessionId = parent.sessionId;
+    worker.reportToParent = true;
+    worker.assignment = "原任务内容";
+    worker.status = "idle";
+    worker.workerState = "failed";
+    host.j.save(worker);
+
+    // 连续点击两次一键恢复
+    await host.call("resumeInterruptedWorkers", { topicId }, root);
+    await new Promise((r) => setTimeout(r, 80));
+    await host.call("resumeInterruptedWorkers", { topicId }, root);
+    await new Promise((r) => setTimeout(r, 80));
+
+    expect(parentReceived.length).toBe(0);
+    const snap = await host.call("getSnapshot", { topicId, sessionId: c.sessionId }, root);
+    expect(snap.session.workerState).toBe("failed");
+    const errNotices = snap.messages.filter(
+      (m: any) => m.type === "notice" && m.text.includes("原角色已停用"),
+    );
+    expect(errNotices.length).toBe(1);
+  });
+
+  it("lookup 返回复用决策元数据，空闲续派使用续派头并支持切换 runId（运行中拒绝切换）", async () => {
+    const { root, host, topicId, parent, child, ctrls } = await setupHost(() => createFakeAdapter({ canSteer: true }));
+    const runId = `run_${randomUUID()}`;
+    const runDir = join(root, "runs", "change", "2026-12-25-01-reuse");
+    await mkdir(runDir, { recursive: true });
+    await writeFile(
+      join(runDir, "run.json"),
+      JSON.stringify({ id: runId, topicId, status: "active", title: "续派目标任务" }),
+    );
+    host.lookupRun = async (_tid: string, id: string) =>
+      id === runId ? { id, topicId, status: "active", title: "续派目标任务", directoryPath: runDir } : undefined;
+
+    child.usage = { used: 24000, limit: 100000, ratio: 0.24, estimated: false };
+    host.j.save(child);
+
+    // 1. lookup 返回 status / workerState / ownedByMe / contextUsageRatio
+    const looked = host.pageCollaboration(parent, { action: "lookup" });
+    const entry = looked.candidates.find((c: any) => c.targetId === child.sessionId);
+    expect(entry).toBeTruthy();
+    expect(entry.status).toBe("idle");
+    expect(entry.ownedByMe).toBe(true);
+    expect(entry.roleId).toBe("general");
+    expect(entry.contextUsageRatio).toBe(0.24);
+
+    // 2. 空闲续派时使用「续派任务」头，并可同步绑定新 runId
+    const res = await host.steerWorker(parent, {
+      sessionId: child.sessionId,
+      message: "请基于上一轮改稿继续补齐第 3 节",
+      runId,
+    });
+    expect(res.delivery).toBe("sent");
+    const ctrl = ctrls.get(child.sessionId)!;
+    expect(ctrl.sendCalls[0]).toContain("【来自「");
+    expect(ctrl.sendCalls[0]).toContain("的续派任务】");
+    expect(ctrl.sendCalls[0]).toContain("请基于上一轮改稿继续补齐第 3 节");
+    const afterReuse = host.j.session({ topicId, sessionId: child.sessionId });
+    expect(afterReuse.currentRunId).toBe(runId);
+
+    // 3. 运行中尝试切换 runId 应被明确拒绝（轮内冻结）
+    await expect(
+      host.steerWorker(parent, { sessionId: child.sessionId, message: "顺便切任务", runId }),
+    ).rejects.toThrow("空闲续派时支持切换");
+  });
+
+  it("归档失败子会话会自动清掉父会话积压回报，且 Bot 可通过 dashbear_steer_worker(mode=archive) 批量收回旧中断派工", async () => {
+    const { root, host, topicId, parent, child } = await setupHost();
+    // 准备 2 条出错子会话 + 1 条正常已完成子会话
+    const f1 = child;
+    f1.workerState = "failed";
+    f1.status = "idle";
+    host.j.save(f1);
+
+    const c2 = await host.call("createSession", { topicId, roleId: "general", title: "出错子会话 2" }, root);
+    const f2 = host.j.session({ topicId, sessionId: c2.sessionId });
+    f2.parentSessionId = parent.sessionId;
+    f2.reportToParent = true;
+    f2.workerState = "failed";
+    f2.status = "idle";
+    host.j.save(f2);
+
+    const c3 = await host.call("createSession", { topicId, roleId: "general", title: "已完成子会话 3" }, root);
+    const ok3 = host.j.session({ topicId, sessionId: c3.sessionId });
+    ok3.parentSessionId = parent.sessionId;
+    ok3.reportToParent = true;
+    ok3.workerState = "settled";
+    ok3.status = "idle";
+    host.j.save(ok3);
+
+    // 模拟父会话忙碌期间收到两条失败回报（含并发重复触发）
+    parent.status = "replying";
+    host.j.update(parent);
+    await Promise.all([
+      host.notifyParentCompletion(f1, { ok: false, error: "启动失败" }),
+      host.notifyParentCompletion(f1, { ok: false, error: "启动失败" }),
+      host.notifyParentCompletion(f2, { ok: false, error: "启动失败" }),
+    ]);
+    const queuedBefore = host.j.session({ topicId, sessionId: parent.sessionId }).reportQueue || [];
+    expect(queuedBefore).toHaveLength(2);
+
+    // Bot 调用 mode="archive", scope="failed" 一键归档全部出错派工，同时清掉它们的积压旧回报，不动已完成子会话
+    const res = await host.steerWorker(parent, { mode: "archive", scope: "failed" });
+    expect(res.delivery).toBe("archived");
+    expect(res.archived.map((x: any) => x.sessionId).sort()).toEqual([f1.sessionId, f2.sessionId].sort());
+    expect(host.j.session({ topicId, sessionId: f1.sessionId }).archived).toBe(true);
+    expect(host.j.session({ topicId, sessionId: f2.sessionId }).archived).toBe(true);
+    expect(host.j.session({ topicId, sessionId: ok3.sessionId }).archived).toBeFalsy();
+    expect(host.j.session({ topicId, sessionId: parent.sessionId }).reportQueue).toBeUndefined();
   });
 });

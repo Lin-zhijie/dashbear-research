@@ -139,6 +139,72 @@ async function fetchModels(urls, key) {
   if (!ids.length) throw Error("没有返回可识别的模型 ID，请手动添加。");
   return ids.slice(0, 1000);
 }
+async function testEndpoint(urls, key) {
+  const [url, anthropic] = listEndpoint(urls);
+  const headers = anthropic
+    ? { "x-api-key": key, "anthropic-version": "2023-06-01" }
+    : { Authorization: "Bearer " + key };
+  const started = performance.now();
+  const displayUrl = (() => {
+    try {
+      const parsed = new URL(url);
+      return parsed.origin + parsed.pathname;
+    } catch {
+      return url;
+    }
+  })();
+  const ms = () => Math.max(1, Math.round(performance.now() - started));
+  let res;
+  try {
+    res = await fetch(url, { headers, redirect: "error", signal: AbortSignal.timeout(10000) });
+  } catch (err) {
+    const timeout = err?.name === "TimeoutError" || err?.name === "AbortError";
+    return {
+      ok: false,
+      latencyMs: ms(),
+      endpoint: displayUrl,
+      message: timeout ? "连接超时（10s），请检查网络或代理" : "无法连接服务，请检查 Base URL 与网络",
+    };
+  }
+  const latencyMs = ms();
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => {});
+    const detail =
+      res.status === 401 || res.status === 403
+        ? "API Key 无效或无权限"
+        : res.status === 404 || res.status === 405
+          ? "未提供模型列表接口，可尝试实际对话验证"
+          : res.status === 429
+            ? "请求过于频繁或额度受限"
+            : res.status >= 500
+              ? "服务端暂时异常"
+              : "请求被拒绝";
+    return {
+      ok: false,
+      status: res.status,
+      latencyMs,
+      endpoint: displayUrl,
+      message: `HTTP ${res.status} · ${detail}`,
+    };
+  }
+  let modelCount;
+  try {
+    const body = await res.json();
+    const rows = Array.isArray(body) ? body : (body?.data ?? body?.models);
+    if (Array.isArray(rows)) modelCount = rows.length;
+  } catch {}
+  return {
+    ok: true,
+    status: res.status,
+    latencyMs,
+    endpoint: displayUrl,
+    ...(typeof modelCount === "number" ? { modelCount } : {}),
+    message:
+      typeof modelCount === "number"
+        ? `连通正常 · ${latencyMs} ms · 检测到 ${modelCount} 个模型`
+        : `连通正常 · ${latencyMs} ms`,
+  };
+}
 // Windows DPAPI protects only the key entered for this profile. The CLI invokes
 // its documented credential helper. No token in argv, config or plaintext file.
 const unwrap =
@@ -311,7 +377,7 @@ function describeModel(agent, raw) {
   };
 }
 
-function render(original, p) {
+function render(original, p, { ignoreProcessEnv = false } = {}) {
   const q = JSON.stringify;
   const raw = original ?? "";
   if (p.agent === "claude") {
@@ -320,7 +386,7 @@ function render(original, p) {
     if (errors.length || !obj || Array.isArray(obj) || typeof obj !== "object")
       throw Error("Claude Code 配置解析失败");
     const auth = helper(p.id);
-    if (["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"].some((k) => obj.env?.[k] || process.env[k]))
+    if (["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"].some((k) => obj.env?.[k] || (!ignoreProcessEnv && process.env[k])))
       throw Error("已有 Anthropic 凭据覆盖，未更改地址。请先在原渠道处理。");
     const changes = [
       [["env", "ANTHROPIC_BASE_URL"], p.url],
@@ -386,47 +452,105 @@ function render(original, p) {
     throw Error("配置包含不支持的结构，未修改");
   return next;
 }
+function sanitizeSessionEnv(agent, envObj, provider) {
+  if (!envObj || typeof envObj !== "object" || !provider || provider === "current") return envObj;
+  if (agent === "claude") {
+    for (const k of Object.keys(envObj)) {
+      if (claudeOverride.test(k.toUpperCase())) delete envObj[k];
+    }
+  } else if (agent === "codex" && provider !== "official") {
+    for (const k of Object.keys(envObj)) {
+      if (k.toUpperCase() === "OPENAI_BASE_URL") delete envObj[k];
+    }
+  }
+  return envObj;
+}
+function codexAppServerArgs(selected) {
+  const id = "dashbear_" + selected.id.replaceAll("-", "");
+  const auth = helper(selected.id);
+  const q = JSON.stringify;
+  return [
+    "-c", "model_provider=" + q(id),
+    "-c", `model_providers.${id}.name=` + q(selected.name),
+    "-c", `model_providers.${id}.base_url=` + q(selected.urls.codex),
+    "-c", `model_providers.${id}.wire_api="responses"`,
+    "-c", `model_providers.${id}.auth.command=` + q(auth.command),
+    "-c", `model_providers.${id}.auth.args=` + q(auth.args),
+  ];
+}
 // Per-process overlays are content addressed and contain a reference to the
 // existing DPAPI helper only. Never mutate global settings or export a key
 // through the environment, IPC, shell arguments or a transcript.
-async function sessionRoute(dir, agent, profiles, provider, model, location = target) {
+async function sessionRoute(
+  dir,
+  agent,
+  profiles,
+  provider,
+  model,
+  location = target,
+  { isolatedEnv = false, codexMode = "cli" } = {},
+) {
   const globalPath = location(agent);
   if (provider === "current") return [];
   if (!provider) throw Error("请明确选择服务商或当前 CLI 配置");
-  if (typeof model !== "string" || (model && !/^[a-z0-9][a-z0-9_./:+-]{0,127}$/i.test(model)))
+  if (typeof model !== "string" || (model && !/^[a-z0-9][a-z0-9_./:+@[\]-]{0,127}$/i.test(model)))
     throw Error("模型 ID 格式不支持");
   const official = provider === "official";
-  const selected = profiles.find(p => p.id === provider);
+  const selected = profiles.find((p) => p.id === provider);
   if (!official && (!selected?.urls[agent] || !selected.models.includes(model)))
     throw Error("该供应商未提供所选 CLI 或模型，请重新选择。");
   const raw = await read(globalPath, null);
-  const global = describeModel(agent, raw);
   const args = model ? ["--model", model] : [];
   if (agent === "claude") {
-    const env = claudeConfig(raw).env || {};
-    if (Object.keys(process.env).some(k => claudeOverride.test(k) && process.env[k]) ||
-      Object.keys(env).some(k => claudeOverride.test(k) && k !== "ANTHROPIC_BASE_URL" && env[k]))
+    if (!isolatedEnv && Object.keys(process.env).some((k) => claudeOverride.test(k.toUpperCase()) && process.env[k]))
       throw Error("已有 Claude 凭据或路由覆盖，请先核对环境与设置。");
-  }
-  if (official) {
-    if (agent === "codex") {
-      const cfg = parse(raw ?? "");
-      if (process.env.OPENAI_BASE_URL || cfg.openai_base_url || cfg.model_providers?.openai)
-        throw Error("请先核对官方服务地址覆盖。");
-      if (global.custom && !model) throw Error("当前默认模型来自其他供应商，请填入官方模型 ID。");
-      return ["-c", "model_provider=openai", ...args];
+    let userCfg = null;
+    try {
+      userCfg = claudeConfig(raw);
+    } catch {
+      userCfg = null;
     }
-    if (!global.custom) return args;
-    // Do not inherit the saved provider's helper on the official endpoint.
-    return ["--setting-sources", "project,local", ...args];
+    // Isolate ~/.claude/settings.json whenever user-level settings carry any
+    // routing/credential/model override (or cannot be parsed), so per-session
+    // routes never leak tokens or model aliases from global Claude settings.
+    const userHasConflict =
+      !userCfg ||
+      !!userCfg.apiKeyHelper ||
+      Object.keys(userCfg.env || {}).some((k) => claudeOverride.test(k.toUpperCase()) && userCfg.env[k]);
+    if (official) {
+      if (!userHasConflict) return args;
+      return ["--setting-sources", "project,local", ...args];
+    }
+    const body = render(
+      "",
+      { ...selected, agent, model, url: selected.urls[agent] },
+      { ignoreProcessEnv: isolatedEnv },
+    );
+    const name = "dashbear-" + hash(body).slice(0, 24);
+    const file = path.join(dir, "profiles", name + ".json");
+    if ((await read(file, null)) !== body) await writeAtomic(file, body);
+    const route = ["--settings", file];
+    if (userHasConflict) route.push("--setting-sources", "project,local");
+    return [...route, ...args];
+  }
+  const global = describeModel(agent, raw);
+  if (official) {
+    const cfg = parse(raw ?? "");
+    if ((!isolatedEnv && process.env.OPENAI_BASE_URL) || cfg.openai_base_url || cfg.model_providers?.openai)
+      throw Error("请先核对官方服务地址覆盖。");
+    if (global.custom && !model) throw Error("当前默认模型来自其他供应商，请填入官方模型 ID。");
+    return ["-c", "model_provider=openai", ...args];
+  }
+  // Codex CLI forbids --profile on `codex app-server`; pass per-process -c
+  // provider config referencing only the DPAPI helper (no plaintext secret).
+  if (codexMode === "app-server") {
+    return [...codexAppServerArgs(selected), ...args];
   }
   const body = render("", { ...selected, agent, model, url: selected.urls[agent] });
   const name = "dashbear-" + hash(body).slice(0, 24);
-  const codex = agent === "codex";
-  const file = codex ? path.join(path.dirname(globalPath), name + ".config.toml") :
-    path.join(dir, "profiles", name + ".json");
-  if (await read(file, null) !== body) await writeAtomic(file, body);
-  return [codex ? "--profile" : "--settings", codex ? name : file, ...args];
+  const file = path.join(path.dirname(globalPath), name + ".config.toml");
+  if ((await read(file, null)) !== body) await writeAtomic(file, body);
+  return ["--profile", name, ...args];
 }
 
 function makeProviders(dir, storage, check = inspect, location = target, seal = protect) {
@@ -456,18 +580,22 @@ function makeProviders(dir, storage, check = inspect, location = target, seal = 
         items: data.items.map(profile),
         active: Object.fromEntries(Object.entries(data.active).map(([k, v]) => [k, v.id])),
       };
-    if (action === "models") {
-      if (!d.id) return fetchModels(routes(d), checkKey(d.key));
-      const existing = data.items.find((item) => item.id === d.id);
-      if (!existing || !/^[0-9a-f-]{36}$/.test(existing.id)) throw Error("供应商不存在");
-      const urls = routes(existing);
-      let key;
-      try {
-        key = checkKey(await powershell(unwrap.replace("PROFILE", existing.id)));
-      } catch {
-        throw Error("无法读取已保存的密钥，请重新添加供应商。");
+    if (action === "models" || action === "test") {
+      let urls, key;
+      if (!d.id) {
+        urls = routes(d);
+        key = checkKey(d.key);
+      } else {
+        const existing = data.items.find((item) => item.id === d.id);
+        if (!existing || !/^[0-9a-f-]{36}$/.test(existing.id)) throw Error("供应商不存在");
+        urls = routes(existing);
+        try {
+          key = checkKey(await powershell(unwrap.replace("PROFILE", existing.id)));
+        } catch {
+          throw Error("无法读取已保存的密钥，请重新添加供应商。");
+        }
       }
-      return fetchModels(urls, key);
+      return action === "test" ? testEndpoint(urls, key) : fetchModels(urls, key);
     }
     if (action === "edit") {
       const item = data.items.find((v) => v.id === d.id);
@@ -616,10 +744,19 @@ function makeProviders(dir, storage, check = inspect, location = target, seal = 
   }
   let queue = Promise.resolve();
   return (action, d) => {
-    if (action === "models") return run(action, d);
+    if (action === "models" || action === "test") return run(action, d);
     const r = queue.then(() => run(action, d));
     queue = r.catch(() => {});
     return r;
   };
 }
-module.exports = { sessionRoute, makeProviders, render, validate, inspect, describeModel };
+module.exports = {
+  sessionRoute,
+  sanitizeSessionEnv,
+  makeProviders,
+  render,
+  validate,
+  inspect,
+  describeModel,
+  testEndpoint,
+};

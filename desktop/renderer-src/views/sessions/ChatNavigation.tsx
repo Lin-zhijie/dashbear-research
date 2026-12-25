@@ -7,10 +7,13 @@ import {
   compareWorkersStable,
   dispatcherOf,
   filterSubchats,
+  isCompletedNoticeSession,
   isDispatchedWorker,
   isLiveWorker,
+  isWorkingSession,
   scopeOf,
   sessionDisplayState,
+  type SessionDisplayState,
 } from "./logic.js";
 
 const shortDate = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric" });
@@ -39,16 +42,60 @@ function PlusIcon() {
   );
 }
 
-function badge(s?: ChatSession) {
-  if (!s || s.archived) return "";
-  const st = sessionDisplayState(s);
-  if (st.kind === "asking_bot") return "请示中";
-  if (st.kind === "needs_you") return "待处理";
-  if (st.kind === "failed") return st.label;
-  if (st.kind === "queued") return st.label;
-  if (st.kind === "running") return "生成中";
-  if (st.kind === "unread") return st.label;
-  return "";
+function DoneCheckIcon() {
+  return (
+    <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3.2 8.4l3.1 3.1 6.5-6.8" />
+    </svg>
+  );
+}
+
+function activityAttr(st?: SessionDisplayState): string | undefined {
+  if (!st) return undefined;
+  if (st.kind === "running" || st.kind === "asking_bot") return "working";
+  if (st.kind === "completed") return "completed";
+  if (st.kind === "needs_you") return "needs_you";
+  if (st.kind === "failed") return "failed";
+  return undefined;
+}
+
+function StatusPill({ state, compact }: { state?: SessionDisplayState; compact?: boolean }) {
+  if (!state) return null;
+  if (state.kind === "needs_you") {
+    return <span className="bc-status-pill is-warn" data-state="needs_you">待处理</span>;
+  }
+  if (state.kind === "asking_bot") {
+    return <span className="bc-status-pill is-asking" data-state="asking_bot">请示中</span>;
+  }
+  if (state.kind === "running") {
+    return (
+      <span className={"bc-status-pill is-working" + (compact ? " is-compact" : "")} data-state="replying">
+        <i aria-hidden="true" />
+        工作中
+      </span>
+    );
+  }
+  if (state.kind === "completed") {
+    return (
+      <span className="bc-status-pill is-completed" data-state="completed">
+        <DoneCheckIcon />
+        已完成
+      </span>
+    );
+  }
+  if (state.kind === "failed") {
+    return <span className="bc-status-pill is-failed" data-state="failed">{state.label}</span>;
+  }
+  if (state.kind === "queued") {
+    return <span className="bc-status-pill is-queued" data-state="queued">{state.label}</span>;
+  }
+  return null;
+}
+
+function hasStatusPill(st?: SessionDisplayState) {
+  return Boolean(
+    st && (st.kind === "needs_you" || st.kind === "asking_bot" || st.kind === "running" || st.kind === "completed" || st.kind === "failed" || st.kind === "queued"),
+  );
 }
 
 type Navigation = {
@@ -84,10 +131,21 @@ function Row({
   const [editing, edit] = useState(false);
   const [menu, show] = useState<HTMLButtonElement>();
   const close = useCallback(() => show(undefined), []);
-  const notice = badge(s);
+  const displayState = sessionDisplayState(s);
+  const workerDotState = displayState.dotState;
+  const activity = s.archived ? undefined : activityAttr(displayState);
   const origin = s.source && (s.source.aside ? "旁问来自 " : "分支来自 ") + s.source.title;
+  const stateNote =
+    displayState.kind === "completed"
+      ? "工作已完成，点击查看"
+      : displayState.kind === "running"
+        ? "工作中"
+        : displayState.kind === "needs_you"
+          ? "待处理"
+          : undefined;
   const label = [
     s.title,
+    stateNote,
     originLabel ? "派工来源：" + originLabel : undefined,
     s.roleName,
     origin,
@@ -95,8 +153,6 @@ function Row({
   ]
     .filter(Boolean)
     .join(" · ");
-  const displayState = sessionDisplayState(s);
-  const workerDotState = displayState.dotState;
   return (
     <div className={"bc-entry" + (workerStyle ? " is-worker" : "")}>
       {editing ? (
@@ -127,6 +183,7 @@ function Row({
             className={"bc-row" + (workerStyle ? " is-worker" : "")}
             data-role={s.role}
             aria-current={chosen}
+            data-activity={activity}
             title={label}
             onClick={() => open(s)}
           >
@@ -164,10 +221,8 @@ function Row({
               )}
               {s.archived ? (
                 <em>恢复</em>
-              ) : workerStyle && displayState.kind === "running" ? (
-                <time>{age(s.updatedAt)}</time>
-              ) : notice ? (
-                <em data-state={displayState.dotState}>{notice}</em>
+              ) : hasStatusPill(displayState) ? (
+                <StatusPill state={displayState} compact={workerStyle} />
               ) : (
                 <time>{age(s.updatedAt)}</time>
               )}
@@ -231,6 +286,7 @@ function Results({
   const [doneOpen, setDoneOpen] = useState(false);
   const [originFilter, setOriginFilter] = useState("all");
   const [resuming, setResuming] = useState(false);
+  const [archivingInterrupted, setArchivingInterrupted] = useState(false);
   const query = search ? value.trim() : "";
   const [result, update] = useState<{ query: string; hits: Set<string> }>();
   const [, tick] = useState(0);
@@ -301,7 +357,7 @@ function Results({
   const waitingWorkers = dispatched.filter((s) => sessionDisplayState(s).needsUserAttention).length;
   const failedWorkers = dispatched.filter((s) => sessionDisplayState(s).kind === "failed").length;
   const handleResumeInterrupted = useCallback(async () => {
-    if (resuming) return;
+    if (resuming || archivingInterrupted) return;
     setResuming(true);
     try {
       await window.dashbear.chat.resumeInterruptedWorkers({ topicId: bot.topicId });
@@ -310,7 +366,18 @@ function Results({
     } finally {
       setResuming(false);
     }
-  }, [bot.topicId, fail, resuming]);
+  }, [archivingInterrupted, bot.topicId, fail, resuming]);
+  const handleArchiveInterrupted = useCallback(async () => {
+    if (!archiveMany || resuming || archivingInterrupted || !resumableWorkers.length) return;
+    setArchivingInterrupted(true);
+    try {
+      await archiveMany(resumableWorkers);
+    } catch (err) {
+      fail(err);
+    } finally {
+      setArchivingInterrupted(false);
+    }
+  }, [archiveMany, archivingInterrupted, fail, resumableWorkers, resuming]);
 
   // 若历史派工来自 ≥2 位不同发起者（如课题 Bot + 文献专家），展开时提供轻筛选胶囊。
   const doneOrigins = Array.from(
@@ -416,15 +483,28 @@ function Results({
           {dispatchOpen && (
             <div className="bc-dispatch-body">
               {resumableWorkers.length > 0 && (
-                <button
-                  type="button"
-                  className="bc-resume-bar"
-                  disabled={resuming}
-                  title="将全部因重启或出错中断的派工子会话恢复推进，完成后仍会自动向父 Bot 回报"
-                  onClick={() => void handleResumeInterrupted()}
-                >
-                  <span>{resuming ? "正在恢复…" : `一键恢复中断派工 · ${resumableWorkers.length}`}</span>
-                </button>
+                <div className="bc-resume-actions">
+                  <button
+                    type="button"
+                    className="bc-resume-bar"
+                    disabled={resuming || archivingInterrupted}
+                    title="将全部因重启或出错中断的派工子会话恢复推进，完成后仍会自动向父 Bot 回报"
+                    onClick={() => void handleResumeInterrupted()}
+                  >
+                    <span>{resuming ? "正在恢复…" : `恢复中断 · ${resumableWorkers.length}`}</span>
+                  </button>
+                  {archiveMany && (
+                    <button
+                      type="button"
+                      className="bc-dismiss-bar"
+                      disabled={resuming || archivingInterrupted}
+                      title={`将全部 ${resumableWorkers.length} 条出错或中断的派工一键收纳进「已归档」，并自动清理其积压的旧回报`}
+                      onClick={() => void handleArchiveInterrupted()}
+                    >
+                      <span>{archivingInterrupted ? "归档中…" : "一键归档"}</span>
+                    </button>
+                  )}
+                </div>
               )}
               {liveWorkers.map((s) => row(s, { workerStyle: true }))}
               {doneWorkers.length > 0 && (
@@ -518,11 +598,15 @@ export function ChatNavigation({ bot, rows, dispatchers, current, legacy, annota
   const chosen = !!main && current === main.sessionId;
   const children = rows.filter((s) => s.role === "subchat" && s.topicId === bot?.topicId);
   const hasChildren = !!bot && children.length > 0;
-  const notice = badge(main);
+  const mainState = main && !main.archived ? sessionDisplayState(main) : undefined;
+  const mainActivity = activityAttr(mainState);
+  const mainHasPill = hasStatusPill(mainState);
   const pending = children.reduce(
     (n, s) => n + (sessionDisplayState(s).needsUserAttention ? s.pendingCount || 1 : 0),
     0,
   );
+  const workingChildren = children.filter((s) => !s.archived && isWorkingSession(s)).length;
+  const completedChildren = children.filter((s) => isCompletedNoticeSession(s)).length;
   useEffect(() => {
     if (current && current !== bot?.homeChatId) {
       collapse(false);
@@ -530,6 +614,13 @@ export function ChatNavigation({ bot, rows, dispatchers, current, legacy, annota
     }
   }, [current, bot?.homeChatId]);
   if (hidden) return null;
+  const homeTitle = [
+    bot?.title || "课题 Bot",
+    mainState?.kind === "completed" ? "工作已完成，点击查看" : mainState?.kind === "running" ? "工作中" : undefined,
+    annotations ? annotations + " 条待发批注" : undefined,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   return (
     <>
       <div className="db-nav-group-head bc-nav-head">
@@ -542,7 +633,23 @@ export function ChatNavigation({ bot, rows, dispatchers, current, legacy, annota
               onClick={() => collapse(!collapsed)}
             >
               会话 {collapsed ? <ChevronRightIcon size={11} /> : <ChevronDownIcon size={11} />}
-              {collapsed && pending > 0 && <span className="db-nav-badge">{pending}</span>}
+              {collapsed && (pending > 0 || workingChildren > 0 || completedChildren > 0) && (
+                <span className="bc-fold-summary">
+                  {pending > 0 && <span className="bc-fold-pill is-warn" title={`${pending} 项待处理`}>{pending}</span>}
+                  {workingChildren > 0 && (
+                    <span className="bc-fold-pill is-working" title={`${workingChildren} 个子会话工作中`}>
+                      <i aria-hidden="true" />
+                      {workingChildren}
+                    </span>
+                  )}
+                  {completedChildren > 0 && (
+                    <span className="bc-fold-pill is-completed" title={`${completedChildren} 个子会话已完成`}>
+                      <DoneCheckIcon />
+                      {completedChildren}
+                    </span>
+                  )}
+                </span>
+              )}
             </button>
             <button
               ref={searchButton}
@@ -570,10 +677,11 @@ export function ChatNavigation({ bot, rows, dispatchers, current, legacy, annota
       <button
         className={"db-nav-item bc-home" + (chosen ? " is-active" : "")}
         data-nav-module="sessions"
+        data-activity={mainActivity}
         data-pending-annotations={annotations || undefined}
         data-return-bot={legacy ? "" : undefined}
         aria-current={chosen}
-        title={(bot?.title || "课题 Bot") + (annotations ? " · " + annotations + " 条待发批注" : "")}
+        title={homeTitle}
         onClick={home}
       >
         <span className="db-nav-item-left">
@@ -582,7 +690,11 @@ export function ChatNavigation({ bot, rows, dispatchers, current, legacy, annota
           </span>
           <strong className="db-nav-item-label">{bot?.title || "课题 Bot"}</strong>
         </span>
-        {(notice || annotations > 0) && <span className="db-nav-badge">{notice || annotations + " 条批注"}</span>}
+        {mainHasPill ? (
+          <StatusPill state={mainState} />
+        ) : (
+          annotations > 0 && <span className="db-nav-badge">{annotations} 条批注</span>
+        )}
       </button>
       {hasChildren && !collapsed && (
         <div className="bc-nav">

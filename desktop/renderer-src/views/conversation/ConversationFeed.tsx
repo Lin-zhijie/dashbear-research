@@ -32,6 +32,27 @@ function stripMarkdownPreview(raw: string): string {
 
 function parseSubsessionReceipt(text: string): ParsedReceipt | null {
   const trimmed = text.trim();
+  const batchMatch = /^【子会话批量回报（共\s*(\d+)\s*条）】[^\n]*\s*([\s\S]*)$/.exec(trimmed);
+  if (batchMatch) {
+    const count = Number(batchMatch[1]) || 0;
+    const body = (batchMatch[2] || "").trim();
+    const hasApproval = body.includes("【子会话审批请求】");
+    const errCount = (body.match(/已中断出错。/g) || []).length;
+    const okCount = (body.match(/已完成本轮执行。/g) || []).length;
+    const summaryParts = [
+      okCount ? `${okCount} 条已完成` : "",
+      errCount ? `${errCount} 条中断` : "",
+      hasApproval ? "含权限代审" : "",
+    ].filter(Boolean);
+    return {
+      kind: hasApproval ? "approval" : "report",
+      ok: errCount === 0,
+      title: `子会话批量回报 · ${count} 条`,
+      preview: summaryParts.join(" · ") || "点击展开查看合并回报详情",
+      body: body || trimmed,
+    };
+  }
+
   const reportMatch = /^【子会话自动回报】执行者「([^」]+)」(?:（([^）]+)）)?已(完成本轮执行|中断出错)。\s*([\s\S]*)$/.exec(trimmed);
   if (reportMatch) {
     const title = reportMatch[1]!.trim();

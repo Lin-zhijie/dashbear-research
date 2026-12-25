@@ -224,9 +224,19 @@ class RpcAdapter {
     this.mcpServers = Object.entries(this.roleTools?.servers || {}).map(([name, config]) => ({
       ...config, name, env: Object.entries(config.env).map(([name, value]) => ({ name, value })),
     }));
+    const codexRouteArgs = [];
+    if (this.codex && Array.isArray(spec.args)) {
+      for (let i = 0; i < spec.args.length; i++) {
+        if (spec.args[i] === "--model") {
+          i++;
+          continue;
+        }
+        codexRouteArgs.push(spec.args[i]);
+      }
+    }
     spec.args = this.codex
       ? [
-          ...spec.args.filter((_, i) => i < spec.args.indexOf("--model") || !spec.args.includes("--model")),
+          ...codexRouteArgs,
           ...(this.roleTools ? ["-c", "features.apps=false", "-c", "features.plugins=false",
             "-c", "features.skill_mcp_dependency_install=false"] : []),
           "app-server",

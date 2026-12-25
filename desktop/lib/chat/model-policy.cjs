@@ -330,7 +330,16 @@ function resolveDispatchSelection(
     } else {
       matchedProfile = candidates.find((item) => item.urls?.codex || item.urls?.claude);
       if (matchedProfile) {
-        provider = matchedProfile.urls?.codex ? "codex" : "claude";
+        const hasAvail = availableProviders instanceof Set && availableProviders.size > 0;
+        const codexOk = !!matchedProfile.urls?.codex && (!hasAvail || availableProviders.has("codex"));
+        const claudeOk = !!matchedProfile.urls?.claude && (!hasAvail || availableProviders.has("claude"));
+        provider = codexOk
+          ? "codex"
+          : claudeOk
+            ? "claude"
+            : matchedProfile.urls?.codex
+              ? "codex"
+              : "claude";
       }
     }
     if (!matchedProfile) {
@@ -355,14 +364,36 @@ function resolveDispatchSelection(
     };
   }
 
+  let resolvedModel = rawModel;
+  let fallbackReason;
+  if (matchedProfile) {
+    const profileModels = Array.isArray(matchedProfile.models) ? matchedProfile.models : [];
+    if (!resolvedModel) {
+      resolvedModel = profileModels[0];
+    } else if (!profileModels.includes(resolvedModel)) {
+      const ci = profileModels.find((m) => m.toLowerCase() === resolvedModel.toLowerCase());
+      if (ci) {
+        resolvedModel = ci;
+      } else if (profileModels[0]) {
+        fallbackReason = `供应商「${matchedProfile.name}」未登记模型「${resolvedModel}」，已自动改用「${profileModels[0]}」`;
+        resolvedModel = profileModels[0];
+      } else {
+        return {
+          route: fallbackBase,
+          fallbackReason: `供应商「${matchedProfile.name}」未配置可用模型，已自动回退至默认线路`,
+        };
+      }
+    }
+  }
+
   const explicit = {
     provider,
     ...(matchedProfile ? { profileId: matchedProfile.id } : {}),
-    ...(rawModel ? { model: rawModel } : matchedProfile?.models?.[0] ? { model: matchedProfile.models[0] } : {}),
+    ...(resolvedModel ? { model: resolvedModel } : {}),
     ...(rawEffort ? { effort: rawEffort } : {}),
   };
   const route = resolveSelection(p, { explicit, roleId, tier, topicBot });
-  return { route, requestedApplied: true };
+  return { route, requestedApplied: true, ...(fallbackReason ? { fallbackReason } : {}) };
 }
 
 const PROVIDER_LABELS = {

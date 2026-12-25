@@ -55,6 +55,7 @@ const {
 const embeddedPlugins = require("./lib/embedded-plugins.cjs").createEmbeddedPlugins();
 const { getPluginGuidanceSnapshots, invokePluginAction, listPlugins, reloadPlugins } = embeddedPlugins;
 let refreshChatRoles, closeChatHost;
+let lastEmbeddedGeneration = 0;
 async function chatSources() {
   const options = await pluginOptions();
   return embeddedPlugins.expertSources(configSummary?.plugins?.enabled,options);
@@ -436,7 +437,14 @@ function watchKernelInstance() {
 }
 
 function publishState() {
-  if (kernelProcess) embeddedPlugins.observe(kernelProcess.snapshot(configSummary));
+  if (kernelProcess) {
+    embeddedPlugins.observe(kernelProcess.snapshot(configSummary));
+    const gen = embeddedPlugins.generation;
+    if (gen > lastEmbeddedGeneration) {
+      lastEmbeddedGeneration = gen;
+      void refreshChatRoles?.().catch(() => {});
+    }
+  }
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send("manager:state", snapshot());
   }

@@ -71,6 +71,18 @@ export function mergeSessions(initial: ChatSession[], updates: ChatSession[]) {
 export function isDispatchedWorker(s: ChatSession) {
   return s.role === "subchat" && !s.residentPage && Boolean(s.reportToParent || s.assignment || s.proposalId);
 }
+/** 任意 AI（课题 Bot、自建子会话、派工子 Agent、插件常驻专家）是否正处于工作中。 */
+export function isWorkingSession(s: ChatSession) {
+  if (s.archived || s.role === "worker") return false;
+  return s.status === "replying" || s.workerState === "running" || s.workerState === "asking_bot";
+}
+/** 非派工普通会话（课题主聊天与主人自建子会话）是否已工作完成且尚待主人查看；派工子 Agent 严格排除。 */
+export function isCompletedNoticeSession(s: ChatSession) {
+  if (s.archived || s.role === "worker" || s.residentPage) return false;
+  if (isDispatchedWorker(s)) return false;
+  if (s.status !== "idle" || s.pendingCount || s.workerState === "failed") return false;
+  return Boolean(s.unread && s.unread > 0);
+}
 export type SessionDisplayKind =
   | "archived"
   | "needs_you"
@@ -78,13 +90,13 @@ export type SessionDisplayKind =
   | "running"
   | "failed"
   | "queued"
-  | "unread"
+  | "completed"
   | "idle";
 export type SessionDisplayState = {
   kind: SessionDisplayKind;
   label: string;
-  dotState: "needs_you" | "asking_bot" | "replying" | "failed" | "unread" | "idle";
-  cls: "is-warn" | "is-asking" | "is-live" | "is-failed" | "is-idle";
+  dotState: "needs_you" | "asking_bot" | "replying" | "failed" | "completed" | "idle";
+  cls: "is-warn" | "is-asking" | "is-live" | "is-failed" | "is-done" | "is-idle";
   /** 是否真正需要研究者亲自介入（排除正在由上级 Bot 代审的 asking_bot） */
   needsUserAttention: boolean;
   /** 派工子会话是否应保留在「派工执行」活跃区，而不折叠进「已完成派工」 */
@@ -126,7 +138,7 @@ export function sessionDisplayState(s: ChatSession): SessionDisplayState {
   if (s.status === "replying" || s.workerState === "running") {
     return {
       kind: "running",
-      label: "动工中",
+      label: dispatched ? "动工中" : "工作中",
       dotState: "replying",
       cls: "is-live",
       needsUserAttention: false,
@@ -153,15 +165,15 @@ export function sessionDisplayState(s: ChatSession): SessionDisplayState {
       isActiveWorker: true,
     };
   }
-  // 自动回报的派工子会话不靠 unread 滞留活跃区；普通会话与用户手动接管后的会话正常提示未读。
-  if (s.unread && !(dispatched && s.reportToParent)) {
+  // 派工子 Agent 不做工作完成提示；普通会话（课题主聊天与主人自建子会话）工作完成后展示醒目的完成态提示。
+  if (isCompletedNoticeSession(s)) {
     return {
-      kind: "unread",
-      label: (s.unread > 99 ? "99+" : s.unread) + " 未读",
-      dotState: "unread",
-      cls: "is-idle",
+      kind: "completed",
+      label: "已完成",
+      dotState: "completed",
+      cls: "is-done",
       needsUserAttention: false,
-      isActiveWorker: !dispatched,
+      isActiveWorker: false,
     };
   }
   return {
