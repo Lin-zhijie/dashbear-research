@@ -185,6 +185,7 @@ export interface ChatSession extends ChatScope, ChatSelection {
   reportToParent?: boolean;
   workerState?: "running" | "asking_bot" | "needs_you" | "settled" | "failed";
   interruptedByRestart?: boolean;
+  pluginUpdateRequired?: boolean;
   createdAt?: number;
   reportedAt?: number;
   parentSessionId?: string;

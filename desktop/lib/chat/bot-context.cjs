@@ -335,6 +335,10 @@ function claudeOptions(s, { skipSystemPrompt = false } = {}) {
   };
 }
 
+function shortHash(text) {
+  return createHash("sha256").update(String(text || "")).digest("hex").slice(0, 16);
+}
+
 // Append-Only 增量上下文块：只随当前轮用户消息前置发送，永不改写 System Prompt 前缀。
 // 覆盖：系统升级热补丁、SOUL.md 个人偏好（首轮/修改/清空/压缩重灌）、可委派角色目录、工作区清单与会话标签。
 function contextBlocks(adapter, text) {
@@ -342,22 +346,36 @@ function contextBlocks(adapter, text) {
   if (/^\s*\//.test(text) || s.discovery || !s.role) return [];
   const blocks = [];
   const sysText = instructions(s);
-  const sysVer = s.guidance?.systemVersion || (sysText ? createHash("sha256").update(sysText).digest("hex").slice(0, 16) : "");
+  const sysVer = s.guidance?.systemVersion || (sysText ? shortHash(sysText) : "");
+  const heldSystem =
+    adapter.lastSystemVersion ??
+    adapter.prefixWrittenVersion ??
+    s.deliveredSystemVersion ??
+    s.nativePrefixVersion;
 
   if (!adapter.codex && s.provider !== "claude" && !adapter.roleSent) {
-    if (sysText) blocks.push({ type: "text", text: format.acpBlock(sysText) });
-    adapter.roleSent = true;
-    if (sysVer) {
-      adapter.prefixWrittenVersion = sysVer;
-      adapter.lastSystemVersion = sysVer;
-      adapter.pendingSystemVersion = sysVer;
+    // 非 Codex/Claude（如 agy/ACP）恢复已有 nativeId 时，核对持久化版本号：
+    // 未压缩且版本一致则跳过 5-10KB 整段重灌；仅首次、压缩重置后或规则变化时下发。
+    const needsFullAcpBlock = !s.nativeId || !heldSystem || adapter.compactedReset === true;
+    if (sysText) {
+      if (needsFullAcpBlock) {
+        blocks.push({ type: "text", text: format.acpBlock(sysText) });
+        if (sysVer) {
+          adapter.prefixWrittenVersion = sysVer;
+          adapter.lastSystemVersion = sysVer;
+          adapter.pendingSystemVersion = sysVer;
+        }
+      } else if (sysVer && heldSystem !== sysVer) {
+        blocks.push({ type: "text", text: format.systemRulesUpdateBlock(sysText) });
+        adapter.lastSystemVersion = sysVer;
+        adapter.pendingSystemVersion = sysVer;
+      } else if (sysVer) {
+        adapter.lastSystemVersion = sysVer;
+      }
     }
+    adapter.roleSent = true;
+    adapter.compactedReset = false;
   } else if (sysText && sysVer) {
-    const heldSystem =
-      adapter.lastSystemVersion ??
-      adapter.prefixWrittenVersion ??
-      s.deliveredSystemVersion ??
-      s.nativePrefixVersion;
     if ((heldSystem && heldSystem !== sysVer) || (!heldSystem && s.nativeId)) {
       blocks.push({ type: "text", text: format.systemRulesUpdateBlock(sysText) });
       adapter.lastSystemVersion = sysVer;
@@ -384,9 +402,18 @@ function contextBlocks(adapter, text) {
 
   if (receiver(s) && Array.isArray(s.guidance?.experts)) {
     const expertsJson = canonicalExperts(s.guidance.experts);
-    if (expertsJson !== adapter.lastExperts) {
-      blocks.push({ type: "text", text: format.expertsBlock(expertsJson, adapter.lastExperts !== undefined) });
+    const expertsHash = shortHash(expertsJson);
+    const heldExperts =
+      adapter.lastExpertsHash !== undefined
+        ? adapter.lastExpertsHash
+        : adapter.lastExperts !== undefined
+          ? shortHash(adapter.lastExperts)
+          : s.deliveredExpertsHash;
+    if (expertsHash !== heldExperts) {
+      blocks.push({ type: "text", text: format.expertsBlock(expertsJson, heldExperts !== undefined) });
       adapter.lastExperts = expertsJson;
+      adapter.lastExpertsHash = expertsHash;
+      adapter.pendingExpertsHash = expertsHash;
     }
   }
   if (receiver(s) && s.guidance?.routing) {
@@ -405,9 +432,20 @@ function contextBlocks(adapter, text) {
   }
   if (s.role !== "home") {
     const manifestJson = canonicalManifest(s);
-    if (manifestJson && manifestJson !== adapter.lastManifest) {
-      blocks.push({ type: "text", text: format.manifestBlock(manifestJson, adapter.lastManifest !== undefined) });
-      adapter.lastManifest = manifestJson;
+    if (manifestJson) {
+      const manifestHash = shortHash(manifestJson);
+      const heldManifest =
+        adapter.lastManifestHash !== undefined
+          ? adapter.lastManifestHash
+          : adapter.lastManifest !== undefined
+            ? shortHash(adapter.lastManifest)
+            : s.deliveredManifestHash;
+      if (manifestHash !== heldManifest) {
+        blocks.push({ type: "text", text: format.manifestBlock(manifestJson, heldManifest !== undefined) });
+        adapter.lastManifest = manifestJson;
+        adapter.lastManifestHash = manifestHash;
+        adapter.pendingManifestHash = manifestHash;
+      }
     }
   }
   if (s.topicCreator || s.guidance?.id === "topic-creator") {
@@ -420,20 +458,47 @@ function contextBlocks(adapter, text) {
     }
   }
   const labels = JSON.stringify(adapter.labels);
-  if (labels && labels !== adapter.lastLabels) {
-    blocks.push({ type: "text", text: format.labelsBlock(labels) });
-    adapter.lastLabels = labels;
+  if (labels) {
+    const labelsHash = shortHash(labels);
+    const heldLabels =
+      adapter.lastLabelsHash !== undefined
+        ? adapter.lastLabelsHash
+        : adapter.lastLabels !== undefined
+          ? shortHash(adapter.lastLabels)
+          : s.deliveredLabelsHash;
+    if (labelsHash !== heldLabels) {
+      blocks.push({ type: "text", text: format.labelsBlock(labels) });
+      adapter.lastLabels = labels;
+      adapter.lastLabelsHash = labelsHash;
+      adapter.pendingLabelsHash = labelsHash;
+    }
   }
   return blocks;
 }
 
 function resetDeltaState(adapter) {
   adapter.lastLabels = undefined;
+  adapter.lastLabelsHash = undefined;
   adapter.lastExperts = undefined;
+  adapter.lastExpertsHash = undefined;
   adapter.lastManifest = undefined;
+  adapter.lastManifestHash = undefined;
   adapter.lastSoulKey = undefined;
   adapter.lastPolicyKey = undefined;
   adapter.lastCreatorContext = undefined;
+  adapter.lastSystemVersion = undefined;
+  adapter.prefixWrittenVersion = undefined;
+  adapter.compactedReset = true;
+  const s = adapter.session;
+  if (s) {
+    delete s.deliveredSystemVersion;
+    delete s.nativePrefixVersion;
+    delete s.deliveredExpertsHash;
+    delete s.deliveredLabelsHash;
+    delete s.deliveredManifestHash;
+    delete s.deliveredSoulKey;
+    delete s.deliveredPolicyKey;
+  }
 }
 
 function delegationRequest(text) {

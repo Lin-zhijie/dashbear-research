@@ -60,6 +60,10 @@ const proposal = {
         type: "string",
         description: "可选：推理强度（如 low / medium / high / xhigh）",
       },
+      idempotencyKey: {
+        type: "string",
+        description: "可选：跨轮派工幂等键（1-160 字符）。相同键若已有运行中或刚完工的子会话，将直接复用而不重复创建覆写",
+      },
     },
     required: ["roleId", "task"],
     additionalProperties: false,
@@ -360,6 +364,7 @@ async function dispatch(s, binding, params, signal) {
       profileId,
       model,
       effort,
+      idempotencyKey,
     } = params.arguments || {};
     const validOptStr = (v, max = 160) =>
       v === undefined || (typeof v === "string" && !!v.trim() && v.length <= max && !/[\0\r\n]/.test(v));
@@ -379,6 +384,7 @@ async function dispatch(s, binding, params, signal) {
       !validOptStr(profileId, 160) ||
       !validOptStr(model, 256) ||
       !validOptStr(effort, 64) ||
+      !validOptStr(idempotencyKey, 160) ||
       Object.keys(params.arguments).some((key) => !Object.hasOwn(proposal.inputSchema.properties, key))
     )
       return fail("请指定目录中的专家 ID 和具体任务。");
@@ -414,6 +420,7 @@ async function dispatch(s, binding, params, signal) {
         profileId,
         model,
         effort,
+        ...(idempotencyKey ? { idempotencyKey: idempotencyKey.trim() } : {}),
       });
       if (receipt?.dispatched) {
         const d = receipt.dispatched;
@@ -424,6 +431,17 @@ async function dispatch(s, binding, params, signal) {
         ]
           .filter(Boolean)
           .join("，");
+        if (receipt.reused || d.reused) {
+          return {
+            content: [
+              {
+                type: "text",
+                text:
+                  `检测到同目标子会话「${d.title}」（sessionId: ${d.sessionId}，角色: ${d.roleName}，当前状态: ${d.workerState || d.status || "running"}${scopeBits ? `，${scopeBits}` : ""}），已直接复用防重（${d.reusedReason || "幂等防重"}），未重复创建新会话，避免并发覆写。如需补充要求或唤醒，请改用 dashbear_steer_worker。`,
+              },
+            ],
+          };
+        }
         return {
           content: [
             {
@@ -460,6 +478,9 @@ function roleServer(s, binding) {
 }
 
 const loaded = new Map();
+function clearLoadedPlugins() {
+  loaded.clear();
+}
 async function expertBinding(s) {
   const { id, pluginRoot, pluginVersion, entry, topicRoot, residentRoot, taskId, libraryMode, libraryFolder } = s.guidance;
   const unavailable = "专家已停用或版本有变，请重新核对插件和会话。";
@@ -688,4 +709,4 @@ async function roleTools(s, { deferTransport = false } = {}) {
     throw error;
   }
 }
-module.exports = { roleTools, collaboration, proposal };
+module.exports = { roleTools, collaboration, proposal, clearLoadedPlugins };

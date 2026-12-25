@@ -130,6 +130,9 @@ function create(host, home, d, fields, roles, binding) {
       child.proposalId = request;
       child.draft.text = d.assignment;
     }
+    if (typeof d.dispatchKey === "string" && d.dispatchKey.trim()) {
+      child.dispatchKey = d.dispatchKey.trim();
+    }
     if (request)
       j.db.prepare("INSERT INTO session_creations VALUES(?,?,?)").run(topic, request, child.sessionId);
     j.update(child);
@@ -229,7 +232,21 @@ async function connection(host, s, live) {
     checkTurn();
     return host.steerWorker(s, input);
   };
-  output.onProposeExpert = ({ roleId, title, task, runId, inputs, tier, provider, profileId, model, effort }) => {
+  output.onProposeExpert = ({
+    roleId,
+    title,
+    task,
+    runId,
+    artifactRef,
+    artifactRefs,
+    inputs,
+    tier,
+    provider,
+    profileId,
+    model,
+    effort,
+    idempotencyKey,
+  }) => {
     checkTurn();
     if (
       !g.experts.some((r) => r.id === roleId) ||
@@ -240,7 +257,23 @@ async function connection(host, s, live) {
       throw Error("会话或目标专家不可用");
     if (runId !== undefined && (typeof runId !== "string" || !/^run_[\da-f-]{36}$/i.test(runId)))
       throw Error("无效任务");
-    const expertProposal = { roleId, task: task.trim(), runId, inputs: assignment.inputList(inputs, runId) };
+    const normalizedArtifactRefs = [
+      ...(typeof artifactRef === "string" && artifactRef.trim() ? [artifactRef.trim()] : []),
+      ...(Array.isArray(artifactRefs)
+        ? artifactRefs.filter((item) => typeof item === "string" && item.trim()).map((item) => item.trim())
+        : []),
+    ];
+    const uniqueArtifactRefs = [...new Set(normalizedArtifactRefs)];
+    const cleanIdempotencyKey =
+      typeof idempotencyKey === "string" && idempotencyKey.trim() ? idempotencyKey.trim() : undefined;
+    const expertProposal = {
+      roleId,
+      task: task.trim(),
+      runId,
+      ...(uniqueArtifactRefs.length ? { artifactRefs: uniqueArtifactRefs } : {}),
+      ...(cleanIdempotencyKey ? { idempotencyKey: cleanIdempotencyKey } : {}),
+      inputs: assignment.inputList(inputs, runId),
+    };
     if (output.proposalTurn !== s.turnId) {
       output.proposalTurn = s.turnId;
       output.proposals = new Set();
@@ -255,15 +288,18 @@ async function connection(host, s, live) {
           title,
           task: task.trim(),
           runId,
+          ...(uniqueArtifactRefs.length ? { artifactRefs: uniqueArtifactRefs } : {}),
           inputs,
           tier,
           provider,
           profileId,
           model,
           effort,
+          ...(cleanIdempotencyKey ? { idempotencyKey: cleanIdempotencyKey } : {}),
         })
         .then((dispatched) => ({
           dispatched,
+          reused: Boolean(dispatched?.reused),
         }));
     }
     host.j.message(s, {
@@ -280,6 +316,9 @@ async function sync(host, { revision, sources, force }) {
   host.roleRevision = revision;
   if (force) host.roles.signature = undefined;
   if (!host.roles.setSources(sources) && !force) return;
+  try {
+    require("./role-tools.cjs").clearLoadedPlugins?.();
+  } catch {}
   const roles = await host.roles.list(true);
   const experts = roles
     .filter((r) => r.available && (r.pluginRoot || r.id === "general"))

@@ -485,14 +485,16 @@ function buildRoutingContext({ policy, providerStatuses = [], catalogsByProvider
   return { key, text, empty: false };
 }
 
-/** 为主 Bot 生成精简的 1-2 行模型偏好提示（绝不含密钥）。 */
-function policyBrief(policy) {
+/** 为主 Bot 生成精简的 1-2 行模型偏好提示（绝不含密钥），动态兼容任意已注册插件角色。 */
+function policyBrief(policy, roleNames = {}) {
   const p = sanitizePolicy(policy);
   const parts = [];
-  const names = { core: "课题Bot", general: "通用执行", literature: "文献", diagram: "绘图", news: "新闻", fast: "快速核查" };
-  for (const [k, label] of Object.entries(names)) {
-    const r = p.rolePolicies[k];
-    if (r) parts.push(`${label}=${r.provider}/${r.model || "默认"}${r.effort ? `(${r.effort})` : ""}`);
+  const builtinNames = { core: "课题Bot", general: "通用执行", fast: "快速核查" };
+  const mergedNames = { ...builtinNames, ...(roleNames && typeof roleNames === "object" ? roleNames : {}) };
+  for (const [k, r] of Object.entries(p.rolePolicies || {})) {
+    if (!r || typeof r !== "object" || !r.provider) continue;
+    const label = mergedNames[k] || k;
+    parts.push(`${label}=${r.provider}/${r.model || "默认"}${r.effort ? `(${r.effort})` : ""}`);
   }
   return parts.length ? `当前角色默认指定：${parts.join("，")}。` : "";
 }

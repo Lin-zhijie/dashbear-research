@@ -514,7 +514,7 @@ class Host {
   }
   async dispatchWorker(
     parentSession,
-    { roleId, title, task, runId, artifactRef, artifactRefs, inputs, tier, provider, profileId, model, effort },
+    { roleId, title, task, runId, artifactRef, artifactRefs, inputs, tier, provider, profileId, model, effort, idempotencyKey },
   ) {
     const bot = this.j.bot(parentSession.topicId);
     const roles = await this.roles.list(true);
@@ -522,6 +522,82 @@ class Host {
     const role = roles.find((r) => r.id === roleId);
     if (!role?.available || roleId === "core") throw Error(role?.reason || "目标专家不可用");
     const home = this.j.session({ topicId: bot.topicId, sessionId: bot.homeChatId });
+    const cleanTask = String(task || "").trim();
+    const childTitle = label(
+      title || `${role.name} · ${Array.from(cleanTask.replace(/\s+/g, " ")).slice(0, 18).join("")}`,
+    );
+    const normalizedRefs = [
+      ...(typeof artifactRef === "string" && artifactRef.trim() ? [artifactRef.trim()] : []),
+      ...(Array.isArray(artifactRefs) ? artifactRefs.map((x) => String(x || "").trim()).filter(Boolean) : []),
+    ].sort();
+    const cleanIdempotencyKey =
+      typeof idempotencyKey === "string" && idempotencyKey.trim() ? idempotencyKey.trim() : undefined;
+    const dispatchKey =
+      cleanIdempotencyKey ||
+      crypto
+        .createHash("sha256")
+        .update(
+          JSON.stringify({
+            topicId: bot.topicId,
+            roleId,
+            runId: runId || "",
+            artifactRefs: normalizedRefs,
+            title: title ? childTitle : "",
+            task: title ? "" : cleanTask.slice(0, 2000),
+          }),
+        )
+        .digest("hex")
+        .slice(0, 24);
+    // 跨轮持久化幂等与活跃同目标防重，防止重启/重派导致并发覆写已验收产物。
+    const recentWindowMs = 15 * 60 * 1000;
+    const nowMs = Date.now();
+    const topicRows = this.j.db.prepare("SELECT id, data FROM sessions WHERE topic=?").all(bot.topicId);
+    for (const row of topicRows) {
+      let existing;
+      try {
+        existing = this.j.cache.get(row.id) || JSON.parse(row.data);
+      } catch {
+        continue;
+      }
+      if (!existing || existing.archived || existing.role !== "subchat" || existing.residentPage) continue;
+      const isLive = existing.status !== "idle" || existing.workerState === "running";
+      const isRecentSettled =
+        existing.workerState === "settled" &&
+        typeof existing.reportedAt === "number" &&
+        nowMs - existing.reportedAt < recentWindowMs;
+      const isActiveOrValidIdempotent =
+        Boolean(cleanIdempotencyKey) &&
+        existing.workerState !== "failed" &&
+        existing.workerState !== "superseded";
+      const sameDispatchKey = existing.dispatchKey && existing.dispatchKey === dispatchKey;
+      const sameActiveTitle =
+        isLive &&
+        existing.parentSessionId === parentSession.sessionId &&
+        existing.roleId === roleId &&
+        Boolean(title) &&
+        existing.title === childTitle;
+      const shouldReuse =
+        (sameDispatchKey && (isLive || isRecentSettled || isActiveOrValidIdempotent)) || sameActiveTitle;
+      if (shouldReuse) {
+        return {
+          sessionId: existing.sessionId,
+          title: existing.title,
+          roleId: existing.roleId || roleId,
+          roleName: existing.roleName || role.name,
+          provider: existing.provider,
+          model: existing.model || "默认模型",
+          status: existing.status,
+          workerState: existing.workerState,
+          reused: true,
+          reusedReason: isLive
+            ? "同目标子会话仍在运行中"
+            : cleanIdempotencyKey
+              ? `命中幂等键 ${cleanIdempotencyKey}`
+              : "同目标子会话刚刚完成验收",
+          ...(existing.currentRunId ? { runId: existing.currentRunId } : runId ? { runId } : {}),
+        };
+      }
+    }
     const requestId = crypto.randomUUID();
     const localProfiles = await profiles(this.dir).catch(() => []);
     const availableProviders = this.providersCache?.items?.length
@@ -535,10 +611,6 @@ class Host {
       profiles: localProfiles,
       availableProviders,
     });
-    const cleanTask = String(task || "").trim();
-    const childTitle = label(
-      title || `${role.name} · ${Array.from(cleanTask.replace(/\s+/g, " ")).slice(0, 18).join("")}`,
-    );
     const binding = await assignment.initial(this, home, {
       ...(runId ? { runIds: [runId], currentRunId: runId } : {}),
       ...(artifactRef !== undefined ? { artifactRef } : {}),
@@ -553,7 +625,7 @@ class Host {
     const childPermission = permissionsFor(resolved.provider).includes(desiredPermission)
       ? desiredPermission
       : "default";
-    const child = this.create(
+    const created = this.create(
       bot,
       {
         ...resolved,
@@ -561,6 +633,7 @@ class Host {
         roleId,
         title: childTitle,
         assignment: cleanTask,
+        dispatchKey,
         parentSessionId: parentSession.sessionId,
         reportToParent: true,
         requestId,
@@ -569,6 +642,10 @@ class Host {
       roles,
       binding,
     );
+    const child = this.j.session({ topicId: bot.topicId, sessionId: created.sessionId });
+    child.dispatchKey = dispatchKey;
+    child.workerState = "running";
+    this.j.update(child);
     const expertProposal = {
       roleId,
       task: cleanTask,
@@ -685,6 +762,9 @@ class Host {
     if (!current || current.status !== "idle" || current.archived) return;
     delete current.interruptedByRestart;
     current.workerState = "failed";
+    if (/插件入口或清单已更新|原角色已停用|专家已停用或版本有变/.test(reason)) {
+      current.pluginUpdateRequired = true;
+    }
     current.unread = 0;
     const text = `${prefix}：${reason}`;
     const last = this.j.db
@@ -706,6 +786,7 @@ class Host {
     const dedupKey = child.turnId || (outcome.ok ? "ok" : "fail:" + clean(String(outcome.error || ""), 200));
     if (!skipDedup) {
       if (child.turnId && child.lastReportedTurnId === child.turnId) return;
+      if (child.lastReportedOutcomeKey && child.lastReportedOutcomeKey === dedupKey) return;
       if (this.reportingGuards.get(child.sessionId) === dedupKey) return;
       this.reportingGuards.set(child.sessionId, dedupKey);
       if (this.reportingGuards.size > 512) {
@@ -753,6 +834,7 @@ class Host {
     });
     if (delivered && !skipDedup) {
       child.lastReportedTurnId = targetTurnId;
+      child.lastReportedOutcomeKey = dedupKey;
       this.j.save(child);
     } else if (!delivered && !skipDedup && this.reportingGuards.get(child.sessionId) === dedupKey) {
       this.reportingGuards.delete(child.sessionId);
@@ -1206,26 +1288,46 @@ class Host {
       const rows = j.db
         .prepare("SELECT id, data FROM sessions WHERE topic=?")
         .all(topicId);
-      const targets = [];
+      const allSubchats = [];
       for (const row of rows) {
         const raw = JSON.parse(row.data);
         const s = j.cache.get(row.id) || raw;
+        if (!s.archived && s.role === "subchat" && !s.residentPage) {
+          allSubchats.push(s);
+        }
+      }
+      const targets = [];
+      const skipped = [];
+      for (const s of allSubchats) {
         if (
-          !s.archived &&
-          s.role === "subchat" &&
-          !s.residentPage &&
           s.parentSessionId &&
           s.reportToParent &&
           s.status === "idle" &&
           (s.workerState === "failed" || s.interruptedByRestart)
         ) {
-          targets.push(s);
+          // 权威存活/替代对账：若同 dispatchKey 或同 roleId+title 已有更新的活跃/已完工子会话，跳过复活防幽灵覆写。
+          const superseded = allSubchats.some(
+            (other) =>
+              other.sessionId !== s.sessionId &&
+              (other.status !== "idle" || other.workerState === "running" || other.workerState === "settled") &&
+              ((s.dispatchKey && other.dispatchKey === s.dispatchKey) ||
+                (s.roleId && other.roleId === s.roleId && s.title && other.title === s.title && (other.updatedAt || 0) >= (s.updatedAt || 0))),
+          );
+          if (superseded) {
+            delete s.interruptedByRestart;
+            s.workerState = "superseded";
+            j.update(s);
+            skipped.push({ sessionId: s.sessionId, title: s.title, reason: "已被同目标更新会话接替" });
+          } else {
+            targets.push(s);
+          }
         }
       }
       const resumed = [];
       for (const target of targets) {
         delete target.userOwned;
         delete target.interruptedByRestart;
+        delete target.pluginUpdateRequired;
         target.workerState = "running";
         j.update(target);
         resumed.push({ sessionId: target.sessionId, title: target.title });
@@ -1248,7 +1350,7 @@ class Host {
           this.failWorkerStart(target, err, "恢复派工启动失败", { notifyParent: false });
         });
       }
-      return { count: resumed.length, resumed };
+      return { count: resumed.length, resumed, ...(skipped.length ? { skipped } : {}) };
     }
     const bot = isCreator ? undefined : j.bot(topicId, cwd);
     if (op === "openResident") return require("./residents.cjs").open(this, bot, d);
@@ -1548,6 +1650,9 @@ class Host {
             s.nativeTools = s.previousRoute.nativeTools;
             s.deliveredSoulKey = s.previousRoute.deliveredSoulKey;
             s.deliveredPolicyKey = s.previousRoute.deliveredPolicyKey;
+            s.deliveredExpertsHash = s.previousRoute.deliveredExpertsHash;
+            s.deliveredLabelsHash = s.previousRoute.deliveredLabelsHash;
+            s.deliveredManifestHash = s.previousRoute.deliveredManifestHash;
             s.nativePrefixVersion = s.previousRoute.nativePrefixVersion;
             s.deliveredSystemVersion = s.previousRoute.deliveredSystemVersion;
             s.pendingPrefixRefresh = s.previousRoute.pendingPrefixRefresh;
@@ -1563,6 +1668,9 @@ class Host {
                 nativeTools: s.nativeTools,
                 deliveredSoulKey: s.deliveredSoulKey,
                 deliveredPolicyKey: s.deliveredPolicyKey,
+                deliveredExpertsHash: s.deliveredExpertsHash,
+                deliveredLabelsHash: s.deliveredLabelsHash,
+                deliveredManifestHash: s.deliveredManifestHash,
                 nativePrefixVersion: s.nativePrefixVersion,
                 deliveredSystemVersion: s.deliveredSystemVersion,
                 pendingPrefixRefresh: s.pendingPrefixRefresh,
@@ -1574,6 +1682,9 @@ class Host {
             delete s.checkpoint;
             delete s.deliveredSoulKey;
             delete s.deliveredPolicyKey;
+            delete s.deliveredExpertsHash;
+            delete s.deliveredLabelsHash;
+            delete s.deliveredManifestHash;
             delete s.nativePrefixVersion;
             delete s.deliveredSystemVersion;
             delete s.pendingPrefixRefresh;

@@ -350,6 +350,19 @@ function Results({
   const resumableWorkers = dispatched.filter(
     (s) => s.status === "idle" && (s.workerState === "failed" || s.interruptedByRestart),
   );
+  const pluginReloadWorkers = dispatched.filter((s) => Boolean(s.pluginUpdateRequired));
+  const [reloadingPlugins, setReloadingPlugins] = useState(false);
+  const handleReloadPlugins = useCallback(async () => {
+    if (reloadingPlugins) return;
+    setReloadingPlugins(true);
+    try {
+      await window.dashbear.reloadPlugins?.();
+    } catch (err) {
+      fail(err);
+    } finally {
+      setReloadingPlugins(false);
+    }
+  }, [fail, reloadingPlugins]);
   const currentInDone = Boolean(current && doneWorkers.some((s) => s.sessionId === current));
   useEffect(() => {
     if (currentInDone) {
@@ -492,6 +505,21 @@ function Results({
 
           {dispatchOpen && (
             <div className="bc-dispatch-body">
+              {pluginReloadWorkers.length > 0 && (
+                <div className="bc-resume-actions">
+                  <button
+                    type="button"
+                    className="bc-resume-bar"
+                    disabled={reloadingPlugins}
+                    title="检测到已更新的插件入口或清单导致派工被拦截，点击立即重载插件并刷新角色"
+                    onClick={() => void handleReloadPlugins()}
+                  >
+                    <span>
+                      {reloadingPlugins ? "正在重载插件…" : `插件已更新被拦截（${pluginReloadWorkers.length}）· 一键重载`}
+                    </span>
+                  </button>
+                </div>
+              )}
               {resumableWorkers.length > 0 && (
                 <div className="bc-resume-actions">
                   <button

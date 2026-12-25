@@ -2,6 +2,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { postCommand } from "../protocol/operation-client.js";
 import { commands, kebab, isRequired } from "./commands.js";
+import { runPluginSubcommand } from "./plugin-dispatch.js";
 
 type Data = Record<string, unknown>;
 interface Field { type?: string; description?: string; properties?: Record<string, Field>; }
@@ -21,7 +22,7 @@ function fail(code: number, message: string): never {
 function help(prefix: string) {
   const available = [...commands].filter(([command]) => !prefix || command === prefix || command.startsWith(prefix + " "));
   if (!available.length) fail(2, "未知命令，请用 dashbear --help");
-  const usage = "dashbear <group> <action> [--input path|-] [--json] [--out path]  |  schema <group> <action>  |  doctor";
+  const usage = "dashbear <group> <action> [--input path|-] [--json] [--out path]  |  plugin list|<id> <args...>  |  schema <group> <action>  |  doctor";
   const entries = available.map(([command, name]) => {
     const { input, description } = CLI_CATALOG[name]!;
     const flags = Object.keys(input.properties ?? {}).filter(key => key !== "direction")
@@ -102,6 +103,10 @@ async function parse(command: string, spec: Spec, flags: string[]) {
 
 async function main() {
   process.exitCode = 2;
+  if (argv[0] === "plugin") {
+    process.exitCode = runPluginSubcommand(argv.slice(1), print);
+    return;
+  }
   const args = argv.filter(a => a !== "--json");
   if (args[0] === "--version") { print({ version: CLI_VERSION }); return; }
   if (!args.length || args.includes("--help") || args.includes("-h")) {

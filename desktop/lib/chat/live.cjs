@@ -87,6 +87,7 @@ class Live {
         s.unread = 0;
         s.workerState = "settled";
         delete s.interruptedByRestart;
+        delete s.pluginUpdateRequired;
         s.reportedAt = Date.now();
       } else {
         s.unread++;
@@ -110,6 +111,18 @@ class Live {
         s.deliveredPolicyKey = this.adapter.pendingPolicyKey;
         delete this.adapter.pendingPolicyKey;
       }
+      if (this.adapter?.pendingExpertsHash !== undefined) {
+        s.deliveredExpertsHash = this.adapter.pendingExpertsHash;
+        delete this.adapter.pendingExpertsHash;
+      }
+      if (this.adapter?.pendingLabelsHash !== undefined) {
+        s.deliveredLabelsHash = this.adapter.pendingLabelsHash;
+        delete this.adapter.pendingLabelsHash;
+      }
+      if (this.adapter?.pendingManifestHash !== undefined) {
+        s.deliveredManifestHash = this.adapter.pendingManifestHash;
+        delete this.adapter.pendingManifestHash;
+      }
       if (this.adapter?.pendingSystemVersion) {
         s.deliveredSystemVersion = this.adapter.pendingSystemVersion;
         if (this.adapter.prefixWrittenVersion === this.adapter.pendingSystemVersion) {
@@ -117,7 +130,11 @@ class Live {
           delete s.pendingPrefixRefresh;
         }
         delete this.adapter.pendingSystemVersion;
-      } else if (!s.nativePrefixVersion && this.connection?.guidance?.systemVersion) {
+      } else if (
+        (this.adapter?.codex || s.provider === "claude") &&
+        !s.nativePrefixVersion &&
+        this.connection?.guidance?.systemVersion
+      ) {
         s.nativePrefixVersion = this.connection.guidance.systemVersion;
         s.deliveredSystemVersion = this.connection.guidance.systemVersion;
       }
