@@ -48,7 +48,10 @@ function readLocalPluginConfig(): { pluginPaths: string[]; enabled?: string[] } 
       if (p.trim()) candidates.push(path.resolve(p.trim()));
     }
   }
-  return { pluginPaths: [...new Set(candidates)], enabled };
+  return {
+    pluginPaths: [...new Set(candidates)],
+    ...(enabled !== undefined ? { enabled } : {}),
+  };
 }
 
 function assertInside(root: string, target: string): string {
