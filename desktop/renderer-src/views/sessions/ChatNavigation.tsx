@@ -118,6 +118,7 @@ function Row({
   s,
   chosen,
   originLabel,
+  showOriginTag,
   workerStyle,
   open,
   archive,
@@ -126,6 +127,7 @@ function Row({
   s: ChatSession;
   chosen: boolean;
   originLabel?: string;
+  showOriginTag?: boolean;
   workerStyle?: boolean;
 } & Pick<Navigation, "open" | "archive" | "fail">) {
   const [editing, edit] = useState(false);
@@ -146,7 +148,7 @@ function Row({
   const label = [
     s.title,
     stateNote,
-    originLabel ? "派工来源：" + originLabel : undefined,
+    originLabel ? "由 " + originLabel + " 派发" : undefined,
     s.roleName,
     origin,
     dateTime.format(s.updatedAt),
@@ -194,9 +196,8 @@ function Row({
                   data-state={workerDotState}
                   aria-hidden="true"
                 />
-              ) : null}
-              {s.roleIcon ? (
-                <RoleIcon name={s.roleName} icon={s.roleIcon} size={workerStyle ? 16 : 19} />
+              ) : s.roleIcon ? (
+                <RoleIcon name={s.roleName} icon={s.roleIcon} size={18} />
               ) : origin ? (
                 <span className="bc-chat-icon" aria-label={origin}><GitBranchIcon size={14} /></span>
               ) : (
@@ -214,14 +215,14 @@ function Row({
                   {s.linkedArtifacts[0].key}
                 </span>
               )}
-              {originLabel && !s.archived && (
+              {showOriginTag && originLabel && !s.archived && (
                 <span className="bc-origin-tag" title={"由 " + originLabel + " 派发"}>
                   {originLabel}
                 </span>
               )}
               {s.archived ? (
                 <em>恢复</em>
-              ) : hasStatusPill(displayState) ? (
+              ) : hasStatusPill(displayState) && !(workerStyle && displayState.kind === "running") ? (
                 <StatusPill state={displayState} compact={workerStyle} />
               ) : (
                 <time>{age(s.updatedAt)}</time>
@@ -283,7 +284,14 @@ function Results({
   const [doneShown, revealDone] = useState(doneBatch);
   const [restorable, revealArchive] = useState(batch);
   const [dispatchOpen, setDispatchOpen] = useState(true);
-  const [doneOpen, setDoneOpen] = useState(false);
+  const [doneOpen, setDoneOpen] = useState(() =>
+    Boolean(
+      current &&
+        rows.some(
+          (s) => s.sessionId === current && !s.archived && isDispatchedWorker(s) && !isLiveWorker(s),
+        ),
+    ),
+  );
   const [originFilter, setOriginFilter] = useState("all");
   const [resuming, setResuming] = useState(false);
   const [archivingInterrupted, setArchivingInterrupted] = useState(false);
@@ -399,12 +407,14 @@ function Results({
   function row(s: ChatSession, opts?: { workerStyle?: boolean }) {
     const dispatchedItem = isDispatchedWorker(s);
     const originInfo = dispatchedItem ? resolveOrigin(s) : undefined;
+    const isForeignDispatcher = Boolean(originInfo && originInfo.id !== bot.homeChatId);
     return (
       <Row
         key={s.sessionId}
         s={s}
         chosen={current === s.sessionId}
         originLabel={originInfo?.name}
+        showOriginTag={isForeignDispatcher}
         workerStyle={opts?.workerStyle}
         open={open}
         archive={archive}

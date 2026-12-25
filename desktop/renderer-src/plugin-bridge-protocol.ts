@@ -29,7 +29,15 @@ export const PLUGIN_BRIDGE_METHODS = [
 export type PluginBridgeMethod = (typeof PLUGIN_BRIDGE_METHODS)[number];
 
 /** 宿主 → 插件：可广播的事件清单。 */
-export const HOST_TO_PLUGIN_EVENTS = ["theme", "refresh", "scope", "nav-apply", "open-object"] as const;
+export const HOST_TO_PLUGIN_EVENTS = [
+  "theme",
+  "refresh",
+  "scope",
+  "nav-apply",
+  "open-object",
+  "inspector-sync",
+  "inspector-action",
+] as const;
 
 export type HostToPluginEvent = (typeof HOST_TO_PLUGIN_EVENTS)[number];
 
@@ -41,6 +49,8 @@ export const PLUGIN_TO_HOST_EVENTS = [
   "state-snapshot",
   "document-selection",
   "page-context",
+  "inspector-sync",
+  "inspector-action",
 ] as const;
 
 export type PluginToHostEvent = (typeof PLUGIN_TO_HOST_EVENTS)[number];
@@ -72,6 +82,8 @@ export interface PluginBridgeInitPayload {
   refreshToken: number;
   /** 课题工作区资产 URL 前缀：dashbear-plugin://<pluginId>/<scopeId>/ */
   assetUrlBase: string;
+  /** 宿主是否已在右侧栏为该插件挂载独立检视器（manifest.ui.inspector）。 */
+  hostInspector?: boolean;
   /** 恢复现场用；首次进入无现场时省略。 */
   navRequest?: PluginBridgeNavRequest;
 }

@@ -90,6 +90,13 @@ export interface PluginLinkRegistration {
   extensions?: string[];
 }
 
+export interface PluginUiInspectorRegistration {
+  /** 宿主右侧栏标签中展示的检视面板名称（如「图示详情」） */
+  label: string;
+  /** 检视面板 iframe 附加查询串（如 ?mode=embedded&panel=inspector） */
+  query?: string;
+}
+
 export interface PluginUiRegistration {
   links?: PluginLinkRegistration[];
   /** 宿主承载方式；目前只支持 iframe（方案 A） */
@@ -100,6 +107,8 @@ export interface PluginUiRegistration {
   entryHtml: string;
   /** 嵌入模式附加的查询串（如 ?mode=embedded） */
   embedQuery?: string;
+  /** 可选：将插件详情/检视面板挂靠到宿主右侧栏统一标签与上下分栏体系 */
+  inspector?: PluginUiInspectorRegistration;
 }
 
 export interface PluginStandaloneRegistration {

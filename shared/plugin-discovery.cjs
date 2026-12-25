@@ -89,6 +89,21 @@ function validateManifest(raw) {
       if (raw.ui.mode !== "iframe") errors.push("ui.mode 目前只支持 iframe");
       if (typeof raw.ui.distDir !== "string" || raw.ui.distDir.trim() === "") errors.push("ui.distDir 必须是非空字符串");
       if (typeof raw.ui.entryHtml !== "string" || raw.ui.entryHtml.trim() === "") errors.push("ui.entryHtml 必须是非空字符串");
+      if (raw.ui.inspector !== undefined) {
+        if (!raw.ui.inspector || typeof raw.ui.inspector !== "object" || Array.isArray(raw.ui.inspector)) {
+          errors.push("ui.inspector 必须是对象");
+        } else {
+          if (typeof raw.ui.inspector.label !== "string" || raw.ui.inspector.label.trim() === "" || raw.ui.inspector.label.trim().length > 32) {
+            errors.push("ui.inspector.label 必须是 1-32 字的非空字符串");
+          }
+          if (
+            raw.ui.inspector.query !== undefined &&
+            (typeof raw.ui.inspector.query !== "string" || /[\0\r\n]/.test(raw.ui.inspector.query) || /^[a-z][a-z0-9+.-]*:/i.test(raw.ui.inspector.query.trim()))
+          ) {
+            errors.push("ui.inspector.query 必须是合法的查询串");
+          }
+        }
+      }
     }
   }
   if (raw.installer !== undefined && raw.installer !== "./scripts/setup.mjs") {

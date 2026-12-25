@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { watchDocumentSelection, type DocumentSelection } from "@dashbear/document-kit";
 import type { PageContext } from "../page-chat-types.js";
 import type { TopicRecord } from "../types.js";
@@ -12,6 +12,7 @@ type PageEvents = {
   onLocated?: (seq: number, key?: string, error?: string) => void;
   toolHost: ToolHost | null;
   setToolLabel: (label: string) => void;
+  revealTool: () => void;
 };
 const Page = createContext<PageEvents | null>(null);
 export const usePageEvents = () => useContext(Page);
@@ -56,11 +57,13 @@ export function PageWorkspace({topic,pageId,visible,enabled=true,label,title,ori
   const [selection,select] = useState<string>();
   const [toolHost,setToolHost] = useState<ToolHost | null>(null);
   const [toolLabel,setToolLabel] = useState("");
+  const [revealToolSeq,setRevealToolSeq] = useState(0);
+  const revealTool = useCallback(()=>setRevealToolSeq(n=>n+1),[]);
   const key = object?.key ?? "@page";
   // 从会话携带进入插件页时保持原会话稳定陪伴，不因用户在同一插件页内切换论文或图示而自动消失。
   const matches = visible && enabled && !!origin;
   const [result,refresh] = useState(0);
-  const events = useMemo(()=>({report,result,link,onLocated,toolHost,setToolLabel}),[result,link,onLocated,toolHost]);
+  const events = useMemo(()=>({report,result,link,onLocated,toolHost,setToolLabel,revealTool}),[result,link,onLocated,toolHost,revealTool]);
   const surface = useRef<HTMLDivElement>(null);
   const plugin = pageId.startsWith("plugin:");
   useLayoutEffect(()=>{
@@ -100,6 +103,7 @@ export function PageWorkspace({topic,pageId,visible,enabled=true,label,title,ori
         <div className="db-topic-slot" ref={surface}>{children}</div>
       </Page.Provider>
       {visible && enabled && <RightSidebar key={pageId} toolLabel={toolLabel} setToolHost={setToolHost}
+          revealToolSeq={revealToolSeq}
           origin={matches ? origin : undefined} originMessageId={originMessageId}
           visitSeq={visitSeq} locating={!!link} dismiss={onDismissOrigin}
           topicId={topic.id} workspaceRoot={topic.workspaceRoot} pageId={pageId}

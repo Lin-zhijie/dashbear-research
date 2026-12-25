@@ -139,23 +139,26 @@
   color: var(--db-ink);
 }
 
-/* ===== Global rail + current workspace ===== */
+/* ===== Unified single-column sidebar (Plan A) ===== */
 .db-sidebar {
-  --rail-width: 45px;
+  --rail-width: 0px;
   position: relative;
   display: flex;
   min-height: 0;
-  padding: 1px 0 10px;
+  padding: 0;
   background: var(--db-bg-sidebar);
   user-select: none;
 }
 
 .db-sidebar-panes {
   display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
   container: sidebar / inline-size;
 }
 
-.db-sidebar.is-collapsed :is(.db-sidebar-scroll, .db-side-edge) {
+.db-sidebar.is-collapsed :is(.db-sidebar-scroll, .db-sidebar-footer, .db-side-edge) {
   display: none;
 }
 
@@ -244,7 +247,7 @@
   min-height: 0;
   flex: 1;
   overflow-y: auto;
-  padding: 4px 11px 10px;
+  padding: 6px 10px 10px;
   scrollbar-width: none;
 }
 
@@ -252,35 +255,75 @@
   display: flex;
   align-items: center;
   min-width: 0;
-  height: 28px;
-  margin: 19px 0 3px;
-  padding: 0 4px 0 9px;
+  height: 24px;
+  margin: 12px 0 3px;
+  padding: 0 4px 0 8px;
   gap: 2px;
   color: var(--db-ink-muted);
-  font-size: 12.5px;
+  font-size: 11.5px;
   font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+.db-nav-group-head.db-nav-group-first {
+  margin-top: 2px;
 }
 
 .db-topic-nav {
-  padding-top: 10px;
+  padding-top: 2px;
+}
+
+.db-nav-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+}
+
+.db-nav-section {
+  margin-top: 4px;
+}
+
+.db-sidebar-sep {
+  height: 1px;
+  margin: 10px 6px 4px;
+  background: color-mix(in srgb, var(--db-border-subtle) 85%, transparent);
 }
 
 .db-nav-item {
   width: 100%;
-  height: 33px;
+  height: 30px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 0 10px 0 9px;
+  gap: 6px;
+  padding: 0 8px;
   border-radius: 7px;
   border: none;
   background: transparent;
   color: var(--db-ink-secondary);
-  font-size: 14px;
+  font-size: 13px;
   cursor: pointer;
   text-align: left;
   transition: background 110ms ease, color 110ms ease;
+}
+
+.db-nav-tile {
+  height: 30px;
+  padding: 0 8px;
+  font-size: 12.5px;
+}
+
+.db-nav-tile .db-nav-item-left {
+  gap: 7px;
+}
+
+.db-nav-work-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--db-work-dot);
+  animation: db-work-ring 1.8s ease-out infinite;
+  flex: none;
 }
 
 .db-nav-item:enabled:hover:not(.is-active) {
@@ -297,9 +340,100 @@
 .db-nav-item-left {
   display: inline-flex;
   align-items: center;
-  gap: 11px;
+  gap: 9px;
   min-width: 0;
   flex: 1;
+}
+
+/* Unified bottom footer bar inside single-column sidebar */
+.db-sidebar-footer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 7px 10px 9px;
+  border-top: 1px solid color-mix(in srgb, var(--db-border-subtle) 85%, transparent);
+}
+
+.db-sidebar-settings-btn {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--db-ink-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.db-sidebar-settings-btn:hover,
+.db-sidebar-settings-btn.is-active {
+  background: var(--db-bg-hover);
+  color: var(--db-ink);
+}
+
+.db-sidebar-settings-icon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  color: var(--db-ink-muted);
+}
+
+.db-sidebar-settings-btn:is(:hover, .is-active) .db-sidebar-settings-icon {
+  color: var(--db-ink);
+}
+
+.db-sidebar-settings-icon .db-dot,
+.db-settings-trigger-btn .db-dot {
+  position: absolute;
+  right: -2px;
+  top: -1px;
+  width: 6px;
+  height: 6px;
+  box-shadow: 0 0 0 2px var(--db-bg-sidebar);
+}
+
+.db-settings-trigger-btn {
+  position: relative;
+}
+
+.db-sidebar-settings-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.db-sidebar-footer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.db-sidebar-footer-actions .db-icon-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+}
+
+.db-topbar-utils {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
 }
 
 .db-nav-item-label {
@@ -494,15 +628,20 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* ===== Main Content Canvas (Pure White in Light Mode) ===== */
+/* ===== Main Content Canvas (Floating Pure White Card on Soft Gray Shell) ===== */
 .db-main {
-  border-top-left-radius: 13px;
   min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: var(--db-bg-surface);
+  padding: 0 8px 8px 0;
+  background: var(--db-bg-sidebar);
   overflow: hidden;
+}
+
+.db-main.is-full {
+  grid-column: 1 / -1;
+  padding-left: 8px;
 }
 
 .db-topbar {
@@ -510,7 +649,7 @@
   container: topicbar / inline-size;
   min-width: 0;
   /* 右侧留出系统窗口按钮。 */
-  padding: 0 calc(10px + var(--db-titlebar-reserve, 0px)) 0 8px;
+  padding: 0 calc(10px + var(--db-titlebar-reserve, 0px)) 0 10px;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -536,11 +675,10 @@
 }
 
 .db-topbar-right {
-  /* 插件入口和右侧栏开关按需出现，前后两格始终留在同一位置。 */
-  display: grid;
-  grid-template-columns: 164px auto auto 28px;
+  display: flex;
   align-items: center;
-  gap: 2px;
+  justify-content: flex-end;
+  gap: 4px;
   flex: none;
 }
 .db-topbar-plugin { display: flex; justify-content: flex-end; min-width: 0; height: 28px; }
@@ -549,16 +687,16 @@
 .db-topbar-plugin span { overflow: hidden; text-overflow: ellipsis; }
 
 .db-stage {
-  border: solid var(--db-border);
-  border-width: 1px 0 0 1px;
-  border-top-left-radius: inherit;
+  border: 1px solid var(--db-border);
+  border-radius: 12px;
   flex: 1;
   min-height: 0;
   position: relative;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
   background: var(--db-bg-surface);
+  overflow: hidden;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
 }
 
 .db-topic-slot {

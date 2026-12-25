@@ -105,6 +105,18 @@
   font-weight: 600;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08), 0 0 0 1px color-mix(in srgb, var(--line) 80%, transparent);
 }
+.db-right-seg-pill button[role="tab"].is-bottom-docked {
+  color: var(--fg-2);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+.db-right-body > iframe.db-plugin-inspector-iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+  background: var(--bg);
+}
 .db-right-tab-label {
   overflow: hidden;
   text-overflow: ellipsis;

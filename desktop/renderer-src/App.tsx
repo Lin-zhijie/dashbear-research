@@ -1,13 +1,10 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  ActivityIcon,
   ArrowLeftIcon,
   ArrowRightIcon,
-  BlocksIcon,
   BookOpenIcon,
   BrandMark,
   CloseIcon,
-  CpuIcon,
   ExternalLinkIcon,
   FolderIcon,
   GitBranchIcon,
@@ -18,15 +15,12 @@ import {
   MoonIcon,
   OverviewIcon,
   PinIcon,
-  PlugIcon,
   RefreshIcon,
   ReportIcon,
   SearchIcon,
   SettingsIcon,
   SidebarToggleIcon,
   SunIcon,
-  TerminalIcon,
-  WrenchIcon,
 } from "./icons.js";
 import {
   readTitleBarColors,
@@ -104,19 +98,11 @@ import { PluginHostView } from "./views/PluginHostView.js";
 import { useResourceNavigation, linkedLocation, type PageVisit } from "./resource-navigation.js";
 import { PageWorkspace, RightSidebarToggle } from "./views/PageWorkspace.js";
 import { GuidanceView } from "./views/GuidanceView.js";
-import { SettingsView } from "./views/SettingsView.js";
-
-const globalNavGroups = [
-  [["kernel", CpuIcon]],
-  [["mcp", PlugIcon], ["agents", WrenchIcon], ["plugins", BlocksIcon]],
-  [["guidance", BookOpenIcon], ["tools", TerminalIcon]],
-  [["diagnostics", ActivityIcon]],
-] as const;
+import { SettingsModal, type SettingsSectionId } from "./views/SettingsModal.js";
 
 const MAX_ALIVE_TOPICS = 3;
 const Sessions = React.lazy(() => import("./views/Sessions.js"));
 const Feedback = React.lazy(() => import("./views/Feedback.js"));
-const AgentManager = React.lazy(() => import("./views/LocalTools.js").then(m => ({default:m.AgentManager})));
 /** 跨所有课题的插件 iframe LRU 上限：超出即卸载最久未访问的 iframe。 */
 const MAX_ALIVE_PLUGIN_IFRAMES = 4;
 
@@ -488,6 +474,8 @@ export const App: React.FC = () => {
   const [pluginsRevision, setPluginsRevision] = useState(0);
   const [activeTopicId, setActiveTopicId] = useState<string | null>(null);
   const [globalView, setGlobalView] = useState<GlobalViewId | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSectionId>("appearance");
   const [agentTarget, setAgentTarget] = useState("");
 
   // Per-topic session map + LRU Keep-Alive pool (max 3 mounted topics)
@@ -601,10 +589,10 @@ export const App: React.FC = () => {
   const [switcherQuery, setSwitcherQuery] = useState("");
   const switcherInputRef = useRef<HTMLInputElement>(null);
 
-  // Sidebar width & smooth drag-resize
+  // Sidebar width & smooth drag-resize (Plan A unified single column)
   const [sidebarWidth, setSidebarWidth] = useState(() => {
     const saved = Number(window.localStorage.getItem("dashbear.sidebarWidth"));
-    return Number.isFinite(saved) && saved >= 200 && saved <= 380 ? saved : 288;
+    return Number.isFinite(saved) && saved >= 220 && saved <= 380 ? saved : 260;
   });
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
     try { return window.localStorage.getItem("dashbear.sidebarCollapsed") === "true"; } catch { return false; }
@@ -698,7 +686,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
       if (!sideDragging.current) return;
-      const next = Math.min(380, Math.max(200, e.clientX));
+      const next = Math.min(380, Math.max(220, e.clientX));
       setSidebarWidth(next);
       window.localStorage.setItem("dashbear.sidebarWidth", String(next));
     };
@@ -1004,9 +992,15 @@ export const App: React.FC = () => {
 
   const openGlobalView = useCallback(
     (view: GlobalViewId) => {
-      dismissOrigin();
-      setGlobalView(view);
-      commitHistory(buildGlobalLocation(view), "push");
+      if (view === "guidance") {
+        setSettingsOpen(false);
+        dismissOrigin();
+        setGlobalView("guidance");
+        commitHistory(buildGlobalLocation("guidance"), "push");
+        return;
+      }
+      setSettingsSection(view);
+      setSettingsOpen(true);
     },
     [buildGlobalLocation, commitHistory, dismissOrigin],
   );
@@ -1857,14 +1851,19 @@ export const App: React.FC = () => {
               </button>
             )}
           </div>
-          <button type="button" className="db-btn db-btn-ghost" title="问题反馈" aria-label="问题反馈"
-            data-testid="feedback-open" onClick={() => setShowFeedback(true)}>
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-              strokeWidth="1.7" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
-              <path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-9l-6 4v-4a2 2 0 0 1-1-2V6a2 2 0 0 1 2-2Z" />
-              <path d="M8 9h8m-8 4h5" />
-            </svg>
-            <span>问题反馈</span>
+          <button
+            type="button"
+            className="db-icon-btn"
+            data-testid="topic-switcher-trigger"
+            title="搜索切换课题 (Ctrl+K)"
+            aria-label="搜索切换课题"
+            aria-keyshortcuts="Control+k"
+            onClick={() => {
+              setSwitcherOpen(true);
+              setSwitcherQuery("");
+            }}
+          >
+            <SearchIcon size={15} />
           </button>
           <button
             type="button"
@@ -1880,196 +1879,178 @@ export const App: React.FC = () => {
             <RefreshIcon size={14} />
             <span>刷新</span>
           </button>
+          {(!hasSidebar || sidebarCollapsed) && (
+            <div className="db-topbar-utils">
+              <AgentUsageWidget />
+              <button
+                type="button"
+                className="db-icon-btn"
+                data-testid="topbar-theme-toggle"
+                onClick={() => setTheme(resolvedDark ? "light" : "dark")}
+                title={resolvedDark ? "切换浅色主题" : "切换深色主题"}
+              >
+                {resolvedDark ? <SunIcon size={15} /> : <MoonIcon size={15} />}
+              </button>
+              <button
+                type="button"
+                className={`db-icon-btn db-settings-trigger-btn ${settingsOpen ? "active" : ""}`}
+                data-testid="sidebar-settings-open"
+                onClick={() => openGlobalView("appearance")}
+                title={`设置与管理 · 内核${kernelDescription}`}
+                aria-label="设置与管理"
+              >
+                <SettingsIcon size={15} />
+                <span aria-hidden="true" className={`db-dot is-${kernelState}`} />
+              </button>
+            </div>
+          )}
           <RightSidebarToggle />
         </div>
       </header>
 
-      <aside
-        className={`db-sidebar ${sidebarCollapsed ? "is-collapsed" : ""} ${isResizingSide ? "is-resizing" : ""}`}
-        data-testid={hasSidebar ? "sidebar" : "global-rail"}
-      >
-        <div className="db-rail">
-          <div data-testid="sidebar-global-nav" className="db-global-nav">
-            {globalNavGroups.map(group => (
-              <div key={group[0][0]} className="db-global-group">
-                {group.map(([id, Icon]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    className={`db-nav-item ${globalView === id ? "is-active" : ""}`}
-                    data-nav-global={id}
-                    aria-current={globalView === id ? "page" : undefined}
-                    aria-label={globalViewTitles[id]}
-                    aria-description={id === "kernel" ? kernelDescription : undefined}
-                    onClick={() => {
-                      if (id === "agents") setAgentTarget("");
-                      openGlobalView(id);
-                    }}
-                  >
-                    <span className="db-nav-item-left">
-                      <span className="db-nav-icon"><Icon size={18} /></span>
-                      <span className="db-nav-item-label" data-description={id === "kernel" ? kernelDescription : undefined}>{globalViewTitles[id]}</span>
-                    </span>
-                    {id === "kernel" && <span aria-hidden="true" className={`db-dot is-${kernelState}`} />}
-                  </button>
-                ))}
-              </div>
-            ))}
-          </div>
-
-          <div className="db-footer-actions">
-            <AgentUsageWidget />
-            <button
-              type="button"
-              className="db-icon-btn"
-              data-testid="topbar-theme-toggle"
-              onClick={() => setTheme(resolvedDark ? "light" : "dark")}
-              title={resolvedDark ? "切换浅色主题" : "切换深色主题"}
-            >
-              {resolvedDark ? <SunIcon size={15} /> : <MoonIcon size={15} />}
-            </button>
-            <button
-              type="button"
-              className={`db-icon-btn ${globalView === "appearance" ? "active" : ""}`}
-              data-nav-global="appearance"
-              onClick={() => openGlobalView("appearance")}
-              title="外观与通用设置"
-            >
-              <SettingsIcon size={15} />
-            </button>
-          </div>
-        </div>
-        {/* 课题切换时整块挂载到目标宽度。只有手动折叠同一块侧栏才改变其宽度。 */}
-        {hasSidebar && (
-          <div className="db-sidebar-panes" id="workspace-sidebar"
-            style={{ width: sidebarCollapsed ? 0 : `calc(${sidebarWidth}px - var(--rail-width))` }}>
-            {activeTopic && <div className="db-sidebar-scroll" hidden={inGuidance}>
-              {!inGuidance && topicSearch}
-              <div data-testid="sidebar-workspace-nav">
-                <nav className="db-topic-nav" aria-label="课题导航">
-                  {[
-                    { id: "overview" as TopicModuleId, label: "概览", icon: <OverviewIcon size={15} /> },
-                    { id: "tasks" as TopicModuleId, label: "任务", icon: <ListChecksIcon size={15} /> },
-                    { id: "reports" as TopicModuleId, label: "报告", icon: <ReportIcon size={15} /> },
-                    { id: "files" as TopicModuleId, label: "文件", icon: <FolderIcon size={15} /> },
-                    { id: "git" as TopicModuleId, label: "Git", icon: <GitBranchIcon size={15} /> },
-                  ].map(item => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      className={`db-nav-item ${!globalView && activeSession?.activeModule === item.id ? "is-active" : ""}`}
-                      data-nav-module={item.id}
-                      aria-current={!globalView && activeSession?.activeModule === item.id ? "page" : undefined}
-                      onClick={() => handleSelectModule(item.id)}
-                    >
-                      <span className="db-nav-item-left">
-                        <span className="db-nav-icon">{item.icon}</span>
-                        <span className="db-nav-item-label">{item.label}</span>
-                      </span>
-                    </button>
-                  ))}
-                  {enabledPlugins.length > 0 && (
-                    <div role="group" aria-label="研究工具">
-                      <div className="db-nav-group-head">
-                        <span className="db-nav-group-label">研究工具</span>
-                      </div>
-                      {enabledPlugins.map(p => {
-                        const modId: TopicModuleId = `plugin:${p.manifest.id}`;
-                        const activeTopicActivity = summarizeTopicActivity(topicActivity, activeTopic.id);
-                        const pluginWorking = activeTopicActivity.workingResidentPages.includes(modId);
-                        return (
-                          <button
-                            key={p.manifest.id}
-                            type="button"
-                            className={`db-nav-item ${!globalView && activeSession?.activeModule === modId ? "is-active" : ""}`}
-                            data-nav-module={modId}
-                            data-activity={pluginWorking ? "working" : undefined}
-                            aria-current={!globalView && activeSession?.activeModule === modId ? "page" : undefined}
-                            title={pluginWorking ? `${p.manifest.displayName} · 专家工作中` : p.manifest.displayName}
-                            onClick={() => handleSelectModule(modId)}
-                          >
-                            <span className="db-nav-item-left">
-                              <span className="db-nav-icon"><ModuleIcon name={p.manifest.uiIcon} /></span>
-                              <span className="db-nav-item-label">{p.manifest.displayName}</span>
-                            </span>
-                            {pluginWorking ? (
-                              <span className="db-nav-working" title="专家工作中">
-                                <i aria-hidden="true" />
-                                工作中
-                              </span>
-                            ) : (
-                              p.manifest.standaloneName !== p.manifest.displayName &&
-                              <span className="db-nav-badge">{p.manifest.standaloneName}</span>
-                            )}
-                          </button>
-                        );
-                      })}
+      {hasSidebar && (
+        <aside
+          className={`db-sidebar ${sidebarCollapsed ? "is-collapsed" : ""} ${isResizingSide ? "is-resizing" : ""}`}
+          data-testid="sidebar"
+        >
+          <div
+            className="db-sidebar-panes"
+            id="workspace-sidebar"
+            style={{ width: sidebarCollapsed ? 0 : `${sidebarWidth}px` }}
+          >
+            {activeTopic && (
+              <div className="db-sidebar-scroll" hidden={inGuidance}>
+                <div data-testid="sidebar-workspace-nav">
+                  <nav className="db-topic-nav" aria-label="课题导航">
+                    <div className="db-nav-group-head db-nav-group-first">
+                      <span className="db-nav-group-label">课题工作区</span>
                     </div>
-                  )}
-                  <React.Suspense fallback={pendingBot}>
-                    <Sessions
-                      key={activeTopic.id}
-                      topic={activeTopic}
-                      active={!globalView && activeSession?.activeModule === "sessions"}
-                      stage={sessionStage}
-                      sidebarCollapsed={sidebarCollapsed}
-                      chatJump={chatJump?.topicId === activeTopic.id ? chatJump : undefined}
-                      syncPending={syncPending}
-                      source={readingSource}
-                      openRun={(runId, docPath) => {
-                        dismissOrigin();
-                        if (runId) {
-                          updateTopicSession(activeTopic.id, { activeModule: "tasks", focusRunId: runId });
-                          commitHistory(buildTopicLocation(activeTopic.id, "tasks", { tasks: { runId, docPath: docPath || "README.md", detailTab: "files" } }), "push");
-                        } else {
-                          handleSelectModule("tasks");
-                        }
-                      }}
-                      openFile={(filePath) => {
-                        dismissOrigin();
-                        setGlobalView(null);
-                        updateTopicSession(activeTopic.id, { activeModule: "files", filePath });
-                        commitHistory(buildTopicLocation(activeTopic.id, "files", { filePath }), "push");
-                      }}
-                      openPlugin={(item, sessionId) => {
-                        setGlobalView(null);
-                        const mod = ("plugin:" + item.pluginId) as TopicModuleId;
-                        const loc = linkedLocation(activeTopic.id, mod, {
-                          key: item.key,
-                          kind: item.objectKind,
-                          path: item.path,
-                          page: item.page,
-                          anchor: item.anchor,
-                        });
-                        if (sessionId) {
-                          commitHistory({ kind: "topic", topicId: activeTopic.id, module: "sessions", chat: { sessionId } }, "replace");
-                          restoreVisit(loc, { sessionId });
-                        } else {
-                          restoreVisit(loc);
-                        }
-                        commitHistory(loc, "push");
-                        applyLocation(loc);
-                      }}
-                      jump={note => {
-                        if (!note.path) return;
-                        const filePath = note.path;
-                        dismissOrigin();
-                        setGlobalView(null);
-                        updateTopicSession(activeTopic.id, { activeModule: "files", filePath });
-                        commitHistory(buildTopicLocation(activeTopic.id,"files",{filePath}),"push");
-                        cancelReveal.current?.();
-                        cancelReveal.current = revealReference(activeTopic.id, note,
-                          () => showToast("已尝试打开来源，未找到完全匹配的原文。", true));
-                      }}
-                      refreshToken={activeSession?.refreshToken ?? 0}
-                      activate={() => handleSelectModule("sessions")}
-                      configure={agent => { setAgentTarget(agent); openGlobalView("agents"); }}
-                      notify={showToast}
-                    />
-                  </React.Suspense>
-                </nav>
+                    <div className="db-nav-grid db-workspace-grid">
+                      {[
+                        { id: "overview" as TopicModuleId, label: "概览", icon: <OverviewIcon size={14} /> },
+                        { id: "tasks" as TopicModuleId, label: "任务", icon: <ListChecksIcon size={14} /> },
+                        { id: "reports" as TopicModuleId, label: "报告", icon: <ReportIcon size={14} /> },
+                        { id: "files" as TopicModuleId, label: "文件", icon: <FolderIcon size={14} /> },
+                        { id: "git" as TopicModuleId, label: "Git", icon: <GitBranchIcon size={14} /> },
+                      ].map(item => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          className={`db-nav-item db-nav-tile ${!globalView && activeSession?.activeModule === item.id ? "is-active" : ""}`}
+                          data-nav-module={item.id}
+                          aria-current={!globalView && activeSession?.activeModule === item.id ? "page" : undefined}
+                          onClick={() => handleSelectModule(item.id)}
+                        >
+                          <span className="db-nav-item-left">
+                            <span className="db-nav-icon">{item.icon}</span>
+                            <span className="db-nav-item-label">{item.label}</span>
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+
+                    {enabledPlugins.length > 0 && (
+                      <div role="group" aria-label="研究工具" className="db-nav-section">
+                        <div className="db-nav-group-head">
+                          <span className="db-nav-group-label">研究工具</span>
+                        </div>
+                        <div className="db-nav-grid db-tools-grid">
+                          {enabledPlugins.map(p => {
+                            const modId: TopicModuleId = `plugin:${p.manifest.id}`;
+                            const activeTopicActivity = summarizeTopicActivity(topicActivity, activeTopic.id);
+                            const pluginWorking = activeTopicActivity.workingResidentPages.includes(modId);
+                            return (
+                              <button
+                                key={p.manifest.id}
+                                type="button"
+                                className={`db-nav-item db-nav-tile ${!globalView && activeSession?.activeModule === modId ? "is-active" : ""}`}
+                                data-nav-module={modId}
+                                data-activity={pluginWorking ? "working" : undefined}
+                                aria-current={!globalView && activeSession?.activeModule === modId ? "page" : undefined}
+                                title={pluginWorking ? `${p.manifest.displayName} · 专家工作中` : p.manifest.displayName}
+                                onClick={() => handleSelectModule(modId)}
+                              >
+                                <span className="db-nav-item-left">
+                                  <span className="db-nav-icon"><ModuleIcon name={p.manifest.uiIcon} /></span>
+                                  <span className="db-nav-item-label">{p.manifest.displayName}</span>
+                                </span>
+                                {pluginWorking && (
+                                  <span className="db-nav-work-dot" title="专家工作中" aria-label="专家工作中" />
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="db-sidebar-sep" aria-hidden="true" />
+
+                    <React.Suspense fallback={pendingBot}>
+                      <Sessions
+                        key={activeTopic.id}
+                        topic={activeTopic}
+                        active={!globalView && activeSession?.activeModule === "sessions"}
+                        stage={sessionStage}
+                        sidebarCollapsed={sidebarCollapsed}
+                        chatJump={chatJump?.topicId === activeTopic.id ? chatJump : undefined}
+                        syncPending={syncPending}
+                        source={readingSource}
+                        openRun={(runId, docPath) => {
+                          dismissOrigin();
+                          if (runId) {
+                            updateTopicSession(activeTopic.id, { activeModule: "tasks", focusRunId: runId });
+                            commitHistory(buildTopicLocation(activeTopic.id, "tasks", { tasks: { runId, docPath: docPath || "README.md", detailTab: "files" } }), "push");
+                          } else {
+                            handleSelectModule("tasks");
+                          }
+                        }}
+                        openFile={(filePath) => {
+                          dismissOrigin();
+                          setGlobalView(null);
+                          updateTopicSession(activeTopic.id, { activeModule: "files", filePath });
+                          commitHistory(buildTopicLocation(activeTopic.id, "files", { filePath }), "push");
+                        }}
+                        openPlugin={(item, sessionId) => {
+                          setGlobalView(null);
+                          const mod = ("plugin:" + item.pluginId) as TopicModuleId;
+                          const loc = linkedLocation(activeTopic.id, mod, {
+                            key: item.key,
+                            kind: item.objectKind,
+                            path: item.path,
+                            page: item.page,
+                            anchor: item.anchor,
+                          });
+                          if (sessionId) {
+                            commitHistory({ kind: "topic", topicId: activeTopic.id, module: "sessions", chat: { sessionId } }, "replace");
+                            restoreVisit(loc, { sessionId });
+                          } else {
+                            restoreVisit(loc);
+                          }
+                          commitHistory(loc, "push");
+                          applyLocation(loc);
+                        }}
+                        jump={note => {
+                          if (!note.path) return;
+                          const filePath = note.path;
+                          dismissOrigin();
+                          setGlobalView(null);
+                          updateTopicSession(activeTopic.id, { activeModule: "files", filePath });
+                          commitHistory(buildTopicLocation(activeTopic.id,"files",{filePath}),"push");
+                          cancelReveal.current?.();
+                          cancelReveal.current = revealReference(activeTopic.id, note,
+                            () => showToast("已尝试打开来源，未找到完全匹配的原文。", true));
+                        }}
+                        refreshToken={activeSession?.refreshToken ?? 0}
+                        activate={() => handleSelectModule("sessions")}
+                        configure={agent => { setAgentTarget(agent); openGlobalView("agents"); }}
+                        notify={showToast}
+                      />
+                    </React.Suspense>
+                  </nav>
+                </div>
               </div>
-            </div>}
+            )}
             {/* 保持课题和会话挂载，两个目录分别保留自己的滚动位置。 */}
             {inGuidance && (
               <div className="db-sidebar-scroll db-guidance-nav" data-testid="guidance-sidebar">
@@ -2083,17 +2064,45 @@ export const App: React.FC = () => {
                 <div ref={setGuidanceSidebar} />
               </div>
             )}
-          </div>
-        )}
-        {hasSidebar && <div
-          className={`db-side-edge ${isResizingSide ? "is-dragging" : ""}`}
-          data-testid="sidebar-resizer"
-          onMouseDown={beginSideResize}
-          title="拖拽调整侧栏宽度"
-        />}
-      </aside>
 
-      <main className="db-main">
+            <div className="db-sidebar-footer" data-testid="sidebar-footer">
+              <button
+                type="button"
+                className={`db-sidebar-settings-btn ${settingsOpen ? "is-active" : ""}`}
+                data-testid="sidebar-settings-open"
+                onClick={() => openGlobalView("appearance")}
+                title={`设置与管理 · 内核${kernelDescription}`}
+              >
+                <span className="db-sidebar-settings-icon">
+                  <SettingsIcon size={15} />
+                  <span aria-hidden="true" className={`db-dot is-${kernelState}`} />
+                </span>
+                <span className="db-sidebar-settings-label">设置与管理</span>
+              </button>
+              <div className="db-sidebar-footer-actions">
+                <AgentUsageWidget />
+                <button
+                  type="button"
+                  className="db-icon-btn"
+                  data-testid="topbar-theme-toggle"
+                  onClick={() => setTheme(resolvedDark ? "light" : "dark")}
+                  title={resolvedDark ? "切换浅色主题" : "切换深色主题"}
+                >
+                  {resolvedDark ? <SunIcon size={15} /> : <MoonIcon size={15} />}
+                </button>
+              </div>
+            </div>
+          </div>
+          <div
+            className={`db-side-edge ${isResizingSide ? "is-dragging" : ""}`}
+            data-testid="sidebar-resizer"
+            onMouseDown={beginSideResize}
+            title="拖拽调整侧栏宽度"
+          />
+        </aside>
+      )}
+
+      <main className={`db-main ${!hasSidebar || sidebarCollapsed ? "is-full" : ""}`}>
         <div className="db-stage">
           <RenderErrorBoundary>
             {/* Keep-Alive LRU Topic Workspace Pool */}
@@ -2172,39 +2181,41 @@ export const App: React.FC = () => {
                 onToast={showToast}
               />
             )}
-            {globalView === "agents" && (
-              <React.Suspense fallback={<div className="db-page-scroll">正在打开 {globalViewTitles.agents}…</div>}>
-                <AgentManager key={agentTarget} agent={agentTarget}/>
-              </React.Suspense>
-            )}
-            {globalView && globalView !== "guidance" && globalView !== "agents" && (
-              <SettingsView
-                onOpenGuidance={()=>openGlobalView("guidance")}
-                state={managerState}
-                plugins={plugins}
-                section={globalView}
-                toolsNavRequest={
-                  navApply && navApply.location.kind === "global" && navApply.location.view === "tools"
-                    ? { seq: navApply.seq, sub: navApply.location.tools }
-                    : null
-                }
-                onToolsNavChange={(sub, mode) => recordGlobalSub("tools", { tools: sub }, mode)}
-                theme={theme}
-                accent={accent}
-                onThemeChange={setTheme}
-                onAccentChange={setAccent}
-                onPluginsUpdated={next => {
-                  setPlugins(next);
-                  setPluginsRevision(value => value + 1);
-                  void refreshTopicsAndPlugins();
-                }}
-                onStateUpdated={setManagerState}
-                onToast={showToast}
-              />
-            )}
           </RenderErrorBoundary>
         </div>
       </main>
+
+      <SettingsModal
+        open={settingsOpen}
+        section={settingsSection}
+        agentTarget={agentTarget}
+        state={managerState}
+        plugins={plugins}
+        toolsNavRequest={
+          navApply && navApply.location.kind === "global" && navApply.location.view === "tools"
+            ? { seq: navApply.seq, sub: navApply.location.tools }
+            : null
+        }
+        onToolsNavChange={(sub, mode) => recordGlobalSub("tools", { tools: sub }, mode)}
+        theme={theme}
+        accent={accent}
+        onThemeChange={setTheme}
+        onAccentChange={setAccent}
+        onSelectSection={next => {
+          if (next === "agents") setAgentTarget("");
+          setSettingsSection(next);
+        }}
+        onOpenGuidance={() => openGlobalView("guidance")}
+        onOpenFeedback={() => setShowFeedback(true)}
+        onClose={() => setSettingsOpen(false)}
+        onPluginsUpdated={next => {
+          setPlugins(next);
+          setPluginsRevision(value => value + 1);
+          void refreshTopicsAndPlugins();
+        }}
+        onStateUpdated={setManagerState}
+        onToast={showToast}
+      />
 
       {showFeedback && (
         <React.Suspense fallback={null}>

@@ -34,6 +34,14 @@ import {
   type ArtifactTabItem,
   type PaneTab,
 } from "./session-pane-bus.js";
+import { computeTopTabClick } from "../right-split-dock.js";
+import {
+  SplitDockBottomHeader,
+  SplitDockDivider,
+  SplitDockDropOverlay,
+  SplitVerticalIcon,
+  useRightSplitDock,
+} from "../RightSplitDock.js";
 import SessionConsole from "../SessionConsole.js";
 import "./session-right-pane.css";
 
@@ -208,6 +216,8 @@ export function SessionRightPane({
 }: Props) {
   const initial = getSessionPaneSnapshot(topic.id, session.sessionId);
   const [tab, setTabState] = useState<PaneTab>(initial.tab);
+  const [bottomTab, setBottomTabState] = useState<PaneTab | null>(initial.bottomTab);
+  const [splitRatio, setSplitRatioState] = useState<number>(initial.splitRatio);
   const [percent, setPercent] = useState(() => {
     const saved = Number(localStorage.getItem(WIDTH_KEY));
     return saved >= 25 && saved <= 74 ? saved : 40;
@@ -224,7 +234,6 @@ export function SessionRightPane({
   const [boardSeq, setBoardSeq] = useState(0);
   const artifactDragIdxRef = useRef<number | null>(null);
   const [artifactDragOverIdx, setArtifactDragOverIdx] = useState<number | null>(null);
-  const bodyRef = useRef<HTMLDivElement>(null);
 
   const scopeRef = useRef({ topicId: topic.id, sessionId: session.sessionId });
   scopeRef.current = { topicId: topic.id, sessionId: session.sessionId };
@@ -232,6 +241,14 @@ export function SessionRightPane({
   const setTab = useCallback((next: PaneTab) => {
     setTabState(next);
     patchSessionPaneSnapshot(scopeRef.current.topicId, scopeRef.current.sessionId, { tab: next });
+  }, []);
+  const persistSplit = useCallback((nextBottom: PaneTab | null, nextRatio: number) => {
+    setBottomTabState(nextBottom);
+    setSplitRatioState(nextRatio);
+    patchSessionPaneSnapshot(scopeRef.current.topicId, scopeRef.current.sessionId, {
+      bottomTab: nextBottom,
+      splitRatio: nextRatio,
+    });
   }, []);
   const setFilePath = useCallback((next: string) => {
     setFilePathState(next);
@@ -272,6 +289,8 @@ export function SessionRightPane({
   useEffect(() => {
     const snap = getSessionPaneSnapshot(topic.id, session.sessionId);
     setTabState(snap.tab);
+    setBottomTabState(snap.bottomTab);
+    setSplitRatioState(snap.splitRatio);
     const validFile =
       snap.filePath && editors.tabs.some((t) => t.path === snap.filePath)
         ? snap.filePath
@@ -284,11 +303,38 @@ export function SessionRightPane({
     setShellIdState(snap.shellId);
   }, [topic.id, session.sessionId, editors]);
 
+  const tabIds = useMemo<PaneTab[]>(
+    () => ["board", "files", "terminal", ...artifacts.map((a): PaneTab => `artifact:${a.id}`)],
+    [artifacts],
+  );
+
+  const split = useRightSplitDock<PaneTab>({
+    storageKey: `dashbear.splitDock.sessionPane:${topic.id}:${session.sessionId}`,
+    tabIds,
+    topTab: tab,
+    setTopTab: setTab,
+    bottomTabOverride: bottomTab,
+    ratioOverride: splitRatio,
+    onPersist: persistSplit,
+  });
+
+  const activeTopTab = split.resolved.topTab;
+  const activeBottomTab = split.resolved.bottomTab;
+  const isSplit = split.resolved.isSplit;
+
+  const activateTab = useCallback(
+    (target: PaneTab) => {
+      if (isSplit && target === activeBottomTab) return;
+      setTab(target);
+    },
+    [isSplit, activeBottomTab, setTab],
+  );
+
   useEffect(() => {
-    if (tab === "files" && !filePath && editors.tabs.length > 0) {
+    if ((activeTopTab === "files" || activeBottomTab === "files") && !filePath && editors.tabs.length > 0) {
       setFilePath(editors.tabs[0]!.path);
     }
-  }, [tab, filePath, editors.tabs.length, setFilePath]);
+  }, [activeTopTab, activeBottomTab, filePath, editors.tabs.length, setFilePath]);
 
   // Listen to session-pane link requests (file / run / artifact / terminal / board)
   useEffect(() => {
@@ -299,26 +345,26 @@ export function SessionRightPane({
         editors.open(req.path);
         setFilePath(req.path);
         setFileRevealSeq((n) => n + 1);
-        setTab("files");
+        activateTab("files");
         if (req.anchor) setFileAnchor((prev) => ({ seq: (prev?.seq ?? 0) + 1, value: req.anchor! }));
       } else if (req.kind === "run") {
         setSelectedRunId(req.runId);
         setRunDocPath(req.path || "README.md");
         setDrillInitialTab(req.path ? "doc" : "overview");
-        setTab("board");
+        activateTab("board");
       } else if (req.kind === "artifact") {
         setArtifacts((prev) => {
           const exists = prev.find((x) => x.id === req.item.id);
           return exists ? prev.map((x) => (x.id === req.item.id ? req.item : x)) : [...prev, req.item];
         });
-        setTab(`artifact:${req.item.id}`);
+        activateTab(`artifact:${req.item.id}`);
       } else if (req.kind === "terminal") {
-        setTab("terminal");
+        activateTab("terminal");
       } else if (req.kind === "board") {
-        setTab("board");
+        activateTab("board");
       }
     });
-  }, [topic.id, editors, onToggleOpen, setArtifacts, setFilePath, setRunDocPath, setSelectedRunId, setTab]);
+  }, [topic.id, editors, onToggleOpen, setArtifacts, setFilePath, setRunDocPath, setSelectedRunId, activateTab]);
 
   const [counts, setCounts] = useState({ attention: 0, active: 0 });
   const handleCounts = useCallback(
@@ -359,13 +405,117 @@ export function SessionRightPane({
 
   const closeArtifact = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
+    const key: PaneTab = `artifact:${id}`;
     setArtifacts((prev) => prev.filter((x) => x.id !== id));
-    if (tab === `artifact:${id}`) setTab("board");
+    if (bottomTab === key) persistSplit(null, splitRatio);
+    if (tab === key) setTab(bottomTab && bottomTab !== key ? bottomTab : "board");
   };
 
-  const activeArtifact = tab.startsWith("artifact:")
-    ? artifacts.find((x) => `artifact:${x.id}` === tab)
-    : undefined;
+  const tabMeta = (id: PaneTab): { label: string; icon?: React.ReactNode } => {
+    if (id === "board") return { label: "任务" };
+    if (id === "files") return { label: "文件", icon: <FileIcon size={12} /> };
+    if (id === "terminal") return { label: "终端", icon: <TerminalIcon size={12} /> };
+    const art = artifacts.find((x) => `artifact:${x.id}` === id);
+    return { label: art?.preview.title || "产物预览" };
+  };
+
+  const handleTopTabClick = (clicked: PaneTab) => {
+    const next = computeTopTabClick(tabIds, activeTopTab, activeBottomTab, clicked);
+    setTab(next.topTab);
+    if (next.bottomTab !== activeBottomTab) {
+      persistSplit(next.bottomTab, splitRatio);
+    }
+  };
+
+  const renderPanel = (panelTab: PaneTab) => {
+    if (panelTab === "board") {
+      return (
+        <RunBoardTab
+          topic={topic}
+          currentSessionId={session.sessionId}
+          sessions={sessions}
+          linkedRuns={(session.linkedRuns ?? []).map((r) => r.id)}
+          selectedRunId={selectedRunId}
+          docPath={runDocPath}
+          initialDrillTab={drillInitialTab}
+          refreshToken={refreshToken + boardSeq}
+          onSelectRun={(id, initialTab = "overview") => {
+            setSelectedRunId(id);
+            setDrillInitialTab(initialTab);
+            setRunDocPath("README.md");
+          }}
+          onSelectDoc={setRunDocPath}
+          onSelectSession={onSelectSession}
+          onRefresh={() => setBoardSeq((n) => n + 1)}
+          onOpenRunPage={onOpenRunPage}
+          onOpenFile={(p, anchor) => {
+            editors.open(p);
+            setFilePath(p);
+            setFileRevealSeq((n) => n + 1);
+            activateTab("files");
+            if (anchor) setFileAnchor((prev) => ({ seq: (prev?.seq ?? 0) + 1, value: anchor }));
+          }}
+          onCounts={handleCounts}
+          onNotify={onNotify}
+        />
+      );
+    }
+    if (panelTab === "files") {
+      return (
+        <div className="srp-files-wrap">
+          <Suspense fallback={<div className="db-empty">正在打开文件工作区…</div>}>
+            <TopicFilesView
+              topic={topic}
+              visible={open && (activeTopTab === "files" || activeBottomTab === "files")}
+              refreshToken={refreshToken}
+              path={filePath}
+              onNavigate={(p) => setFilePath(p)}
+              onToast={onNotify}
+              embedded={{
+                editors,
+                treeOpen: fileTreeOpen,
+                onToggleTree: () => setFileTreeOpen((v) => !v),
+                onOpenFullPage: (p) => onOpenFilePage(p),
+                anchor: fileAnchor,
+                revealSeq: fileRevealSeq,
+              }}
+            />
+          </Suspense>
+        </div>
+      );
+    }
+    if (panelTab === "terminal") {
+      return (
+        <EmbeddedTerminalTab
+          topic={topic}
+          shellId={shellId}
+          onShellId={setShellId}
+          onNotify={onNotify}
+        />
+      );
+    }
+    const art = panelTab.startsWith("artifact:")
+      ? artifacts.find((x) => `artifact:${x.id}` === panelTab)
+      : undefined;
+    if (art) {
+      return (
+        <ArtifactPreviewTab
+          topic={topic}
+          item={art}
+          refreshToken={refreshToken}
+          onOpenPluginPage={() => onOpenPluginPage(art)}
+          onOpenFile={(relPath) => {
+            editors.open(relPath);
+            setFilePath(relPath);
+            setFileRevealSeq((n) => n + 1);
+            activateTab("files");
+          }}
+          onNotify={onNotify}
+        />
+      );
+    }
+    return null;
+  };
 
   return (
     <>
@@ -393,15 +543,23 @@ export function SessionRightPane({
         }}
       />
       <aside className="srp" aria-label="会话工作区侧栏" data-testid="session-right-pane" style={{ width: `${percent}%` }}>
-        <div className="srp-head">
+        <div
+          className={`srp-head ${split.dropZone === "top" ? "db-split-head-drop-active" : ""}`}
+          onDragOver={split.onTopBarDragOver}
+          onDrop={split.onTopBarDrop}
+        >
           <div className="srp-tabs" role="tablist" aria-label="工作区标签">
             <button
               type="button"
               role="tab"
-              aria-selected={tab === "board"}
-              className={`srp-tab ${tab === "board" ? "is-active" : ""}`}
+              aria-selected={activeTopTab === "board"}
+              className={`srp-tab ${activeTopTab === "board" ? "is-active" : ""} ${activeBottomTab === "board" ? "is-bottom-docked" : ""}`}
               data-testid="srp-tab-board"
-              onClick={() => setTab("board")}
+              title="点击切换；向下拖到侧栏下半区可上下分栏"
+              draggable={split.canSplit}
+              onDragStart={(e) => split.startTabDrag("board", e, "top")}
+              onDragEnd={split.endTabDrag}
+              onClick={() => handleTopTabClick("board")}
             >
               <span className="srp-tab-label">任务</span>
               {(counts.attention > 0 || counts.active > 0) && (
@@ -409,30 +567,41 @@ export function SessionRightPane({
                   {counts.attention > 0 ? counts.attention : counts.active}
                 </span>
               )}
+              {activeBottomTab === "board" && <span className="db-tab-bottom-badge">下</span>}
             </button>
             <button
               type="button"
               role="tab"
-              aria-selected={tab === "files"}
-              className={`srp-tab ${tab === "files" ? "is-active" : ""}`}
+              aria-selected={activeTopTab === "files"}
+              className={`srp-tab ${activeTopTab === "files" ? "is-active" : ""} ${activeBottomTab === "files" ? "is-bottom-docked" : ""}`}
               data-testid="srp-tab-files"
-              onClick={() => setTab("files")}
+              title="点击切换；向下拖到侧栏下半区可上下分栏"
+              draggable={split.canSplit}
+              onDragStart={(e) => split.startTabDrag("files", e, "top")}
+              onDragEnd={split.endTabDrag}
+              onClick={() => handleTopTabClick("files")}
             >
               <FileIcon size={13} />
               <span className="srp-tab-label">文件</span>
               {hasDirtyFiles && <span className="srp-tab-dot is-dirty" title="有未保存更改" />}
+              {activeBottomTab === "files" && <span className="db-tab-bottom-badge">下</span>}
             </button>
             <button
               type="button"
               role="tab"
-              aria-selected={tab === "terminal"}
-              className={`srp-tab ${tab === "terminal" ? "is-active" : ""}`}
+              aria-selected={activeTopTab === "terminal"}
+              className={`srp-tab ${activeTopTab === "terminal" ? "is-active" : ""} ${activeBottomTab === "terminal" ? "is-bottom-docked" : ""}`}
               data-testid="srp-tab-terminal"
-              onClick={() => setTab("terminal")}
+              title="点击切换；向下拖到侧栏下半区可上下分栏"
+              draggable={split.canSplit}
+              onDragStart={(e) => split.startTabDrag("terminal", e, "top")}
+              onDragEnd={split.endTabDrag}
+              onClick={() => handleTopTabClick("terminal")}
             >
               <TerminalIcon size={13} />
               <span className="srp-tab-label">终端</span>
               {shellId && <span className="srp-tab-dot is-live" title="终端运行中" />}
+              {activeBottomTab === "terminal" && <span className="db-tab-bottom-badge">下</span>}
             </button>
             {artifacts.map((item, idx) => {
               const key: PaneTab = `artifact:${item.id}`;
@@ -441,14 +610,15 @@ export function SessionRightPane({
                   key={item.id}
                   type="button"
                   role="tab"
-                  aria-selected={tab === key}
-                  className={`srp-tab ${tab === key ? "is-active" : ""} ${artifactDragOverIdx === idx ? "is-drag-over" : ""}`}
-                  title={`${item.pluginName} · ${item.preview.title}`}
+                  aria-selected={activeTopTab === key}
+                  className={`srp-tab ${activeTopTab === key ? "is-active" : ""} ${activeBottomTab === key ? "is-bottom-docked" : ""} ${artifactDragOverIdx === idx ? "is-drag-over" : ""}`}
+                  title={`${item.pluginName} · ${item.preview.title}（左右拖可排序，向下拖可上下分栏）`}
                   draggable
                   onDragStart={(e) => {
                     artifactDragIdxRef.current = idx;
                     e.dataTransfer.effectAllowed = "move";
                     e.dataTransfer.setData("text/plain", item.id);
+                    split.startTabDrag(key, e, "top");
                   }}
                   onDragOver={(e) => {
                     if (artifactDragIdxRef.current === null) return;
@@ -460,11 +630,13 @@ export function SessionRightPane({
                     if (artifactDragOverIdx === idx) setArtifactDragOverIdx(null);
                   }}
                   onDrop={(e) => {
+                    if (artifactDragIdxRef.current === null) return;
                     e.preventDefault();
                     const from = artifactDragIdxRef.current;
                     artifactDragIdxRef.current = null;
                     setArtifactDragOverIdx(null);
-                    if (from !== null && from !== idx) {
+                    split.endTabDrag();
+                    if (from !== idx) {
                       setArtifacts((prev) => {
                         if (from < 0 || idx < 0 || from >= prev.length || idx >= prev.length) return prev;
                         const next = [...prev];
@@ -478,10 +650,12 @@ export function SessionRightPane({
                   onDragEnd={() => {
                     artifactDragIdxRef.current = null;
                     setArtifactDragOverIdx(null);
+                    split.endTabDrag();
                   }}
-                  onClick={() => setTab(key)}
+                  onClick={() => handleTopTabClick(key)}
                 >
                   <span className="srp-tab-label">{item.preview.title}</span>
+                  {activeBottomTab === key && <span className="db-tab-bottom-badge">下</span>}
                   <span
                     role="button"
                     aria-label={`关闭 ${item.preview.title}`}
@@ -494,87 +668,66 @@ export function SessionRightPane({
               );
             })}
           </div>
+          {split.canSplit && (
+            <button
+              type="button"
+              className="db-split-toggle-btn srp-split-toggle"
+              aria-pressed={isSplit}
+              aria-label={isSplit ? "合并上下分栏" : "上下分栏显示"}
+              title={isSplit ? "合并回单栏（也可把下半区标题拖回顶栏）" : "上下分栏显示（也可直接把任意标签拖到下半区）"}
+              data-testid="srp-split-toggle"
+              onClick={split.toggleSplit}
+            >
+              <SplitVerticalIcon size={14} />
+            </button>
+          )}
         </div>
 
-        <div className="srp-body" ref={bodyRef}>
-          {tab === "board" && (
-            <RunBoardTab
-              topic={topic}
-              currentSessionId={session.sessionId}
-              sessions={sessions}
-              linkedRuns={(session.linkedRuns ?? []).map((r) => r.id)}
-              selectedRunId={selectedRunId}
-              docPath={runDocPath}
-              initialDrillTab={drillInitialTab}
-              refreshToken={refreshToken + boardSeq}
-              onSelectRun={(id, initialTab = "overview") => {
-                setSelectedRunId(id);
-                setDrillInitialTab(initialTab);
-                setRunDocPath("README.md");
-              }}
-              onSelectDoc={setRunDocPath}
-              onSelectSession={onSelectSession}
-              onRefresh={() => setBoardSeq((n) => n + 1)}
-              onOpenRunPage={onOpenRunPage}
-              onOpenFile={(p, anchor) => {
-                editors.open(p);
-                setFilePath(p);
-                setFileRevealSeq((n) => n + 1);
-                setTab("files");
-                if (anchor) setFileAnchor((prev) => ({ seq: (prev?.seq ?? 0) + 1, value: anchor }));
-              }}
-              onCounts={handleCounts}
-              onNotify={onNotify}
-            />
+        <div
+          className={`srp-body db-split-body ${split.dragging ? "is-dragging-tab" : ""}`}
+          ref={split.bodyRef}
+          onDragOver={split.onBodyDragOver}
+          onDragLeave={split.onBodyDragLeave}
+          onDrop={split.onBodyDrop}
+        >
+          <div
+            className="db-split-pane"
+            data-testid="srp-pane-top"
+            style={{ flex: isSplit ? `${split.ratio} 1 0` : "1 1 0" }}
+          >
+            {renderPanel(activeTopTab)}
+          </div>
+
+          {isSplit && activeBottomTab && (
+            <>
+              <SplitDockDivider
+                containerRef={split.bodyRef}
+                ratio={split.ratio}
+                onRatioChange={split.setRatio}
+              />
+              <SplitDockBottomHeader
+                tabId={activeBottomTab}
+                label={tabMeta(activeBottomTab).label}
+                icon={tabMeta(activeBottomTab).icon}
+                onStartDrag={split.startTabDrag}
+                onEndDrag={split.endTabDrag}
+                onSwap={split.swapPanes}
+                onMerge={() => split.mergeToTop(false)}
+              />
+              <div
+                className="db-split-pane"
+                data-testid="srp-pane-bottom"
+                style={{ flex: `${1 - split.ratio} 1 0` }}
+              >
+                {renderPanel(activeBottomTab)}
+              </div>
+            </>
           )}
 
-          {tab === "files" && (
-            <div className="srp-files-wrap">
-              <Suspense fallback={<div className="db-empty">正在打开文件工作区…</div>}>
-                <TopicFilesView
-                  topic={topic}
-                  visible={open && tab === "files"}
-                  refreshToken={refreshToken}
-                  path={filePath}
-                  onNavigate={(p) => setFilePath(p)}
-                  onToast={onNotify}
-                  embedded={{
-                    editors,
-                    treeOpen: fileTreeOpen,
-                    onToggleTree: () => setFileTreeOpen((v) => !v),
-                    onOpenFullPage: (p) => onOpenFilePage(p),
-                    anchor: fileAnchor,
-                    revealSeq: fileRevealSeq,
-                  }}
-                />
-              </Suspense>
-            </div>
-          )}
-
-          {tab === "terminal" && (
-            <EmbeddedTerminalTab
-              topic={topic}
-              shellId={shellId}
-              onShellId={setShellId}
-              onNotify={onNotify}
-            />
-          )}
-
-          {activeArtifact && (
-            <ArtifactPreviewTab
-              topic={topic}
-              item={activeArtifact}
-              refreshToken={refreshToken}
-              onOpenPluginPage={() => onOpenPluginPage(activeArtifact)}
-              onOpenFile={(relPath) => {
-                editors.open(relPath);
-                setFilePath(relPath);
-                setFileRevealSeq((n) => n + 1);
-                setTab("files");
-              }}
-              onNotify={onNotify}
-            />
-          )}
+          <SplitDockDropOverlay
+            zone={split.dropZone}
+            label={split.dragging ? tabMeta(split.dragging.tabId).label : undefined}
+          />
         </div>
       </aside>
     </>

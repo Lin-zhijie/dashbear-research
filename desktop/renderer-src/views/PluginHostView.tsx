@@ -1,5 +1,6 @@
 import { requestLink } from "../links.js";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { PluginDescriptor, TopicRecord } from "../types.js";
 import { pluginContext, usePageEvents } from "./PageWorkspace.js";
 import {
@@ -104,17 +105,27 @@ export const PluginHostView: React.FC<Props> = ({
   const report = page?.report;
   useEffect(() => () => report?.(null), [report, alive]);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const inspectorIframeRef = useRef<HTMLIFrameElement | null>(null);
   const instanceIdRef = useRef<string>("");
   if (instanceIdRef.current === "") {
     instanceIdRef.current = createInstanceId(pluginId);
   }
   const instanceId = instanceIdRef.current;
+  const inspectorInstanceIdRef = useRef<string>("");
+  if (inspectorInstanceIdRef.current === "") {
+    inspectorInstanceIdRef.current = createInstanceId(pluginId + "-inspector");
+  }
+  const inspectorInstanceId = inspectorInstanceIdRef.current;
   const [ready, setReady] = useState(0);
+  const [inspectorReady, setInspectorReady] = useState(0);
+  const lastInspectorSyncRef = useRef<unknown>(undefined);
   const opening = useRef<{requestId:string;seq:number;confirmed?:string} | null>(null);
   const materialKey = useRef<string | undefined>(undefined);
   useEffect(()=>{
     if (!alive) {
       setReady(0);
+      setInspectorReady(0);
+      lastInspectorSyncRef.current = undefined;
       materialKey.current = undefined;
       opening.current = null;
     }
@@ -123,6 +134,19 @@ export const PluginHostView: React.FC<Props> = ({
 
   const ui = plugin.manifest.ui;
   const hasIframeUi = ui?.mode === "iframe" && typeof ui.entryHtml === "string";
+  const inspector = hasIframeUi && ui?.inspector?.label?.trim() ? ui.inspector : undefined;
+  const setToolLabel = page?.setToolLabel;
+
+  // 若插件在清单中声明了 ui.inspector，自动向宿主右侧栏登记通用检视标签（零具体插件硬编码）。
+  useEffect(() => {
+    if (!setToolLabel) return;
+    if (!inspector) {
+      setToolLabel("");
+      return;
+    }
+    setToolLabel(inspector.label.trim());
+    return () => setToolLabel("");
+  }, [setToolLabel, inspector?.label]);
 
   const scope = useMemo(
     () => ({
@@ -152,6 +176,18 @@ export const PluginHostView: React.FC<Props> = ({
     });
   }, [hasIframeUi, ui, pluginId, instanceId, initialColors, pluginsRevision]);
 
+  const inspectorEmbedUrl = useMemo(() => {
+    if (!hasIframeUi || !ui || !inspector) return "";
+    return buildPluginEmbedUrl({
+      pluginId,
+      entryHtml: ui.entryHtml,
+      instanceId: inspectorInstanceId,
+      ...initialColors,
+      embedQuery: inspector.query ?? ui.embedQuery,
+      reloadToken: pluginsRevision,
+    });
+  }, [hasIframeUi, ui, inspector, pluginId, inspectorInstanceId, initialColors, pluginsRevision]);
+
   const postToPlugin = useCallback(
     (message: Record<string, unknown>) => {
       const target = iframeRef.current?.contentWindow;
@@ -162,6 +198,15 @@ export const PluginHostView: React.FC<Props> = ({
     [instanceId],
   );
 
+  const postToInspector = useCallback(
+    (message: Record<string, unknown>) => {
+      const target = inspectorIframeRef.current?.contentWindow;
+      if (!target) return;
+      target.postMessage({ protocol: PLUGIN_BRIDGE_PROTOCOL, instanceId: inspectorInstanceId, ...message }, "*");
+    },
+    [inspectorInstanceId],
+  );
+
   const sendInit = useCallback(() => {
     const payload: PluginBridgeInitPayload = {
       scope,
@@ -170,6 +215,7 @@ export const PluginHostView: React.FC<Props> = ({
       title: topic.title,
       refreshToken: version,
       assetUrlBase,
+      ...(inspector ? { hostInspector: true } : {}),
     };
     // The iframe can reload independently between host renders. Read the
     // latest full workspace snapshot at its ready handshake.
@@ -186,11 +232,28 @@ export const PluginHostView: React.FC<Props> = ({
     topic.title,
     version,
     assetUrlBase,
+    inspector,
     readCachedState,
     page?.link,
     navRequest,
     postToPlugin,
   ]);
+
+  const sendInspectorInit = useCallback(() => {
+    const payload: PluginBridgeInitPayload = {
+      scope,
+      theme,
+      accent,
+      title: topic.title,
+      refreshToken: version,
+      assetUrlBase,
+      hostInspector: true,
+    };
+    postToInspector({ type: "init", payload });
+    if (lastInspectorSyncRef.current !== undefined) {
+      postToInspector({ type: "event", event: "inspector-sync", payload: lastInspectorSyncRef.current });
+    }
+  }, [scope, theme, accent, topic.title, version, assetUrlBase, postToInspector]);
 
   const handleBridgeRequest = useCallback(
     async (reqId: string, method: string, params: unknown): Promise<unknown> => {
@@ -384,6 +447,15 @@ export const PluginHostView: React.FC<Props> = ({
         onHistoryTrigger(direction, source);
         return;
       }
+      if (event === "inspector-sync") {
+        lastInspectorSyncRef.current = payload;
+        postToInspector({ type: "event", event: "inspector-sync", payload });
+        const focus = Boolean((payload as { focus?: unknown } | null)?.focus);
+        if (focus && visible) {
+          page?.revealTool?.();
+        }
+        return;
+      }
       if (event === "shortcut") {
         const input = (payload ?? {}) as { key?: string };
         if (typeof input.key === "string" && input.key.length > 0) {
@@ -391,35 +463,59 @@ export const PluginHostView: React.FC<Props> = ({
         }
       }
     },
-    [onPluginNavigate, onPluginStateSnapshot, onHistoryTrigger, onShortcut, topic.id, visible, pluginId, report, page?.link?.seq, page?.onLocated],
+    [onPluginNavigate, onPluginStateSnapshot, onHistoryTrigger, onShortcut, topic.id, visible, pluginId, report, page?.link?.seq, page?.onLocated, page?.revealTool, postToInspector],
   );
 
   useEffect(() => {
     if (!alive) return;
     const onMessage = (event: MessageEvent) => {
-      // 多课题 Keep-Alive 隔离：必须同时匹配来源窗口与 instanceId。
-      if (!iframeRef.current || event.source !== iframeRef.current.contentWindow) return;
       const message = event.data;
       if (!isPluginBridgeMessage(message)) return;
-      if (message.instanceId !== instanceId) return;
+      const fromMain =
+        !!iframeRef.current &&
+        event.source === iframeRef.current.contentWindow &&
+        message.instanceId === instanceId;
+      const fromInspector =
+        !!inspector &&
+        !!inspectorIframeRef.current &&
+        event.source === inspectorIframeRef.current.contentWindow &&
+        message.instanceId === inspectorInstanceId;
+      // 多课题 Keep-Alive 隔离：必须同时匹配来源窗口与 instanceId。
+      if (!fromMain && !fromInspector) return;
+      const reply = fromInspector ? postToInspector : postToPlugin;
       if (message.type === "ready") {
-        opening.current = null;
-        materialKey.current = undefined;
-        setReady(n=>n+1);
-        sendInit();
+        if (fromInspector) {
+          setInspectorReady(n => n + 1);
+          sendInspectorInit();
+        } else {
+          opening.current = null;
+          materialKey.current = undefined;
+          setReady(n=>n+1);
+          sendInit();
+        }
         return;
       }
       if (message.type === "event") {
+        if (fromInspector) {
+          if (message.event === "inspector-action") {
+            postToPlugin({ type: "event", event: "inspector-action", payload: message.payload });
+          } else if (message.event === "open-link") {
+            handleBridgeEvent(message.event, message.payload);
+          } else if (message.event === "shortcut") {
+            handleBridgeEvent(message.event, message.payload);
+          }
+          return;
+        }
         handleBridgeEvent(message.event, message.payload);
         return;
       }
       if (message.type === "req") {
         void handleBridgeRequest(message.reqId, message.method, message.params).then(
           result => {
-            postToPlugin({ type: "res", reqId: message.reqId, ok: true, result });
+            reply({ type: "res", reqId: message.reqId, ok: true, result });
           },
           error => {
-            postToPlugin({
+            reply({
               type: "res",
               reqId: message.reqId,
               ok: false,
@@ -435,20 +531,24 @@ export const PluginHostView: React.FC<Props> = ({
     return () => {
       window.removeEventListener("message", onMessage);
     };
-  }, [alive, instanceId, sendInit, handleBridgeRequest, handleBridgeEvent, postToPlugin]);
+  }, [alive, instanceId, inspector, inspectorInstanceId, sendInit, sendInspectorInit, handleBridgeRequest, handleBridgeEvent, postToPlugin, postToInspector]);
 
-  // 主题 / 强调色 / 刷新令牌变化时同步给插件。
+  // 主题 / 强调色 / 刷新令牌变化时同步给插件（含挂靠检视器）。
   useEffect(() => {
-    if (!alive || !ready) return;
-    postToPlugin({ type: "event", event: "theme", payload: { theme, accent } });
-  }, [alive, ready, theme, accent, postToPlugin]);
+    if (!alive) return;
+    if (ready) postToPlugin({ type: "event", event: "theme", payload: { theme, accent } });
+    if (inspectorReady) postToInspector({ type: "event", event: "theme", payload: { theme, accent } });
+  }, [alive, ready, inspectorReady, theme, accent, postToPlugin, postToInspector]);
 
   useEffect(() => {
     // init 已包含当前版本。后台的多次更新合并到下次显示时交付。
     if (!alive || !ready || !visible || sentVersion.current === version) return;
     sentVersion.current = version;
     postToPlugin({ type: "event", event: "refresh", payload: { refreshToken: version } });
-  }, [alive, ready, visible, version, postToPlugin]);
+    if (inspectorReady) {
+      postToInspector({ type: "event", event: "refresh", payload: { refreshToken: version } });
+    }
+  }, [alive, ready, inspectorReady, visible, version, postToPlugin, postToInspector]);
   useEffect(() => {
     if (!alive || !ready || !visible || !page?.link) {
       opening.current = null;
@@ -488,9 +588,12 @@ export const PluginHostView: React.FC<Props> = ({
   useEffect(() => {
     if (visible && !prevVisibleRef.current && alive && ready) {
       postToPlugin({ type: "event", event: "refresh", payload: { reason: "tab-visible" } });
+      if (inspectorReady) {
+        postToInspector({ type: "event", event: "refresh", payload: { reason: "tab-visible" } });
+      }
     }
     prevVisibleRef.current = visible;
-  }, [visible, alive, ready, postToPlugin]);
+  }, [visible, alive, ready, inspectorReady, postToPlugin, postToInspector]);
 
   if (!hasIframeUi) {
     const tools = plugin.manifest.layer1?.tools ?? [];
@@ -630,6 +733,20 @@ export const PluginHostView: React.FC<Props> = ({
           <span>该插件视图已从内存中释放，重新进入即可恢复现场。</span>
         </div>
       )}
+      {alive && inspector && page?.toolHost?.element
+        ? createPortal(
+            <iframe
+              ref={inspectorIframeRef}
+              className="db-plugin-inspector-iframe"
+              title={`${plugin.manifest.displayName} · ${inspector.label}`}
+              src={inspectorEmbedUrl}
+              data-testid={"plugin-inspector-iframe-" + pluginId}
+              data-instance-id={inspectorInstanceId}
+              allow="clipboard-read; clipboard-write"
+            />,
+            page.toolHost.element,
+          )
+        : null}
     </div>
   );
 };

@@ -21,10 +21,10 @@
 
 .db-usage-popover {
   position: fixed;
-  left: 52px;
-  bottom: 10px;
+  left: 12px;
+  bottom: 52px;
   width: 356px;
-  max-width: calc(100vw - 64px);
+  max-width: calc(100vw - 24px);
   max-height: min(76vh, 620px);
   z-index: 950;
   display: flex;
@@ -40,6 +40,13 @@
   color: var(--fg);
   overflow: hidden;
   animation: db-usage-pop-in 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.db-topbar .db-usage-popover {
+  left: auto;
+  right: 12px;
+  bottom: auto;
+  top: 48px;
 }
 
 [data-theme="dark"] .db-usage-popover {

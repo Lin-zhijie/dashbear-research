@@ -182,14 +182,15 @@
 .bc-row {
   position: relative;
   width: 100%;
-  height: 34px;
+  height: 31px;
   color: var(--fg-2);
-  font-size: 13.5px;
-  line-height: 22px;
+  font-size: 13px;
+  line-height: 20px;
   padding-right: 8px;
+  border-radius: 7px;
   transition: background-color 120ms ease, color 120ms ease;
 }
-.bc-row-top { gap: 9px; }
+.bc-row-top { gap: 8px; }
 .bc-row-top > img { flex: none; margin-inline: -1px; }
 .bc-nav .bc-row[aria-current="true"] { background: var(--sel); color: var(--fg); }
 .bc-row b { font-weight: 400; }
@@ -414,9 +415,9 @@
   flex-direction: column;
   gap: 1px;
   margin-top: 2px;
-  padding-left: 7px;
-  margin-left: 7px;
-  border-left: 1px solid color-mix(in srgb, var(--line-2) 82%, transparent);
+  padding-left: 6px;
+  margin-left: 0;
+  border-left: 0;
 }
 .bc-resume-actions {
   display: flex;
@@ -477,12 +478,12 @@
 }
 .bc-row.is-worker {
   height: 31px;
-  padding: 4px 7px;
-  font-size: 12.5px;
+  padding: 4px 8px;
+  font-size: 13px;
   line-height: 20px;
 }
 .bc-row.is-worker .bc-row-top {
-  gap: 6px;
+  gap: 8px;
 }
 .bc-worker-dot {
   width: 6px;

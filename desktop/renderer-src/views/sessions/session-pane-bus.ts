@@ -53,6 +53,8 @@ export type PaneTab = "board" | "files" | "terminal" | `artifact:${string}`;
 
 export interface SessionPaneSnapshot {
   tab: PaneTab;
+  bottomTab: PaneTab | null;
+  splitRatio: number;
   filePath: string;
   fileTreeOpen: boolean;
   selectedRunId: string | null;
@@ -69,6 +71,8 @@ let hydrated = false;
 function defaultSnapshot(): SessionPaneSnapshot {
   return {
     tab: "board",
+    bottomTab: null,
+    splitRatio: 0.5,
     filePath: "",
     fileTreeOpen: true,
     selectedRunId: null,
@@ -104,8 +108,27 @@ function sanitizeSnapshot(raw: unknown): SessionPaneSnapshot {
     tab.startsWith("artifact:") && !artifacts.some((a) => `artifact:${a.id}` === tab)
       ? "board"
       : tab;
+  const rawBottom =
+    s.bottomTab === "board" ||
+    s.bottomTab === "files" ||
+    s.bottomTab === "terminal" ||
+    (typeof s.bottomTab === "string" && s.bottomTab.startsWith("artifact:"))
+      ? (s.bottomTab as PaneTab)
+      : null;
+  const resolvedBottom: PaneTab | null =
+    rawBottom &&
+    rawBottom !== resolvedTab &&
+    (!rawBottom.startsWith("artifact:") || artifacts.some((a) => `artifact:${a.id}` === rawBottom))
+      ? rawBottom
+      : null;
+  const splitRatio =
+    typeof s.splitRatio === "number" && Number.isFinite(s.splitRatio)
+      ? Math.max(0.22, Math.min(0.78, Math.round(s.splitRatio * 1000) / 1000))
+      : 0.5;
   return {
     tab: resolvedTab,
+    bottomTab: resolvedBottom,
+    splitRatio,
     filePath: typeof s.filePath === "string" ? s.filePath : "",
     fileTreeOpen: typeof s.fileTreeOpen === "boolean" ? s.fileTreeOpen : true,
     selectedRunId: typeof s.selectedRunId === "string" ? s.selectedRunId : null,
@@ -140,6 +163,8 @@ function persistSnapshots() {
     for (const [k, v] of entries) {
       out[k] = {
         tab: v.tab,
+        bottomTab: v.bottomTab,
+        splitRatio: v.splitRatio,
         filePath: v.filePath,
         fileTreeOpen: v.fileTreeOpen,
         selectedRunId: v.selectedRunId,
