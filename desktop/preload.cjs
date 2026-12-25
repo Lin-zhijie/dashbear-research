@@ -149,6 +149,7 @@ contextBridge.exposeInMainWorld("dashbear", {
   listTopicArtifacts: request => ipcRenderer.invoke("manager:list-topic-artifacts", request),
   resolveArtifactWorkspace: request => ipcRenderer.invoke("manager:resolve-artifact-workspace", request),
   resolvePluginAsset: request => ipcRenderer.invoke("manager:resolve-plugin-asset", request),
+  listPluginBacklinks: request => ipcRenderer.invoke("manager:list-plugin-backlinks", request),
   pluginFsRead: request => ipcRenderer.invoke("manager:plugin-fs-read", request),
   pluginFsWrite: request => ipcRenderer.invoke("manager:plugin-fs-write", request),
   pluginFsOpen: request => ipcRenderer.invoke("manager:plugin-fs-open", request),

@@ -1562,6 +1562,84 @@ function registerIpc() {
     }
     return result;
   });
+  ipcMain.handle("manager:list-plugin-backlinks", async (_event, request) => {
+    const input = plainObject(request, "跨插件反链查询参数无效");
+    const topic = await managerTopic(input.topicId);
+    const targetPluginId = typeof input.targetPluginId === "string" ? input.targetPluginId.trim() : "";
+    const targetKind = typeof input.targetKind === "string" ? input.targetKind.trim() : "";
+    const targetKey = typeof input.targetKey === "string" ? input.targetKey.trim() : "";
+    if (!targetPluginId) throw new Error("缺少 targetPluginId");
+    if (!configSummary) configSummary = await getConfigSummary();
+    const opts = await pluginOptions();
+    const entries = await listPlugins(configSummary?.plugins?.enabled, { ...opts, metadataOnly: true });
+    const scope = {
+      scopeId: topic.id,
+      workspaceRoot: topic.workspaceRoot,
+      displayName: topic.title,
+    };
+    const collected = [];
+    const seen = new Set();
+    for (const entry of entries) {
+      if (!entry.enabled || !entry.manifest?.id) continue;
+      const refAction = entry.manifest.artifactWorkspace?.referencesAction;
+      if (typeof refAction !== "string" || !refAction.trim()) continue;
+      try {
+        const raw = await invokePluginAction(
+          entry.manifest.id,
+          scope,
+          refAction.trim(),
+          {
+            targetPluginId,
+            ...(targetKind ? { targetKind } : {}),
+            ...(targetKey ? { targetKey } : {}),
+          },
+          opts,
+        );
+        const list = Array.isArray(raw?.items) ? raw.items : Array.isArray(raw) ? raw : [];
+        for (const item of list) {
+          if (!item || typeof item !== "object") continue;
+          const tPlugin = typeof item.targetPluginId === "string" ? item.targetPluginId.trim() : "";
+          const tKey = typeof item.targetKey === "string" ? item.targetKey.trim() : "";
+          const tKind = typeof item.targetKind === "string" ? item.targetKind.trim() : "";
+          const sKey = typeof item.sourceKey === "string" ? item.sourceKey.trim() : "";
+          if (!tPlugin || !tKey || !sKey) continue;
+          if (tPlugin !== targetPluginId) continue;
+          if (targetKind && tKind && tKind !== targetKind) continue;
+          if (targetKey && tKey !== targetKey) continue;
+          const sPlugin = entry.manifest.id;
+          const sKind = typeof item.sourceKind === "string" && item.sourceKind.trim() ? item.sourceKind.trim() : "object";
+          const dedupKey = `${sPlugin}:${sKind}:${sKey}->${tPlugin}:${tKind}:${tKey}`;
+          if (seen.has(dedupKey)) continue;
+          seen.add(dedupKey);
+          collected.push({
+            sourcePluginId: sPlugin,
+            sourcePluginName: entry.manifest.displayName || sPlugin,
+            sourceKind: sKind,
+            sourceKey: sKey,
+            sourceTitle: typeof item.sourceTitle === "string" && item.sourceTitle.trim() ? item.sourceTitle.trim() : sKey,
+            sourceUri:
+              typeof item.sourceUri === "string" && item.sourceUri.startsWith("dashbear://plugin/")
+                ? item.sourceUri
+                : `dashbear://plugin/${encodeURIComponent(sPlugin)}/${encodeURIComponent(sKind)}/${encodeURIComponent(sKey)}`,
+            targetPluginId: tPlugin,
+            targetKind: tKind || "object",
+            targetKey: tKey,
+            targetUri:
+              typeof item.targetUri === "string" && item.targetUri.startsWith("dashbear://plugin/")
+                ? item.targetUri
+                : `dashbear://plugin/${encodeURIComponent(tPlugin)}/${encodeURIComponent(tKind || "object")}/${encodeURIComponent(tKey)}`,
+            ...(typeof item.role === "string" && item.role ? { role: item.role } : {}),
+            ...(typeof item.label === "string" && item.label ? { label: item.label } : {}),
+            ...(typeof item.updatedAt === "string" && item.updatedAt ? { updatedAt: item.updatedAt } : {}),
+          });
+        }
+      } catch {
+        // 单个插件读取反链异常不阻塞其他插件结果
+      }
+    }
+    collected.sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+    return { items: collected };
+  });
   ipcMain.handle("manager:plugin-fs-read", async (_event, request) => {
     const input = plainObject(request, "插件文件读取参数无效");
     const pluginId = typeof input.pluginId === "string" ? input.pluginId.trim() : "";

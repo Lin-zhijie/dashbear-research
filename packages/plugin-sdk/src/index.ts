@@ -135,6 +135,26 @@ export interface PluginArtifactWorkspaceRegistration {
   listAction?: string;
   /** 解析单个产物的活态引用/嵌入快照的只读桥接动作名（推荐 "object.asset"） */
   assetAction?: string;
+  /** 列出当前课题下该插件产物对外引用其他插件对象的只读桥接动作名（推荐 "object.references"） */
+  referencesAction?: string;
+}
+
+export interface ArtifactOutgoingReference {
+  /** 发起引用的源插件与对象信息 */
+  sourcePluginId: string;
+  sourcePluginName?: string;
+  sourceKind: string;
+  sourceKey: string;
+  sourceTitle: string;
+  sourceUri: string;
+  /** 被引用的目标插件与对象信息 */
+  targetPluginId: string;
+  targetKind: string;
+  targetKey: string;
+  targetUri: string;
+  role?: string;
+  label?: string;
+  updatedAt?: string;
 }
 
 export interface ArtifactAssetEmbed {

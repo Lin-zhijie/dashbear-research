@@ -24,6 +24,7 @@ export const PLUGIN_BRIDGE_METHODS = [
   "host.openPluginLink",
   "host.resolvePluginObject",
   "host.listPluginObjects",
+  "host.listPluginBacklinks",
 ] as const;
 
 export type PluginBridgeMethod = (typeof PLUGIN_BRIDGE_METHODS)[number];

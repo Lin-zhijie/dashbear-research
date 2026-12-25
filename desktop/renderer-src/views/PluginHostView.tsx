@@ -372,6 +372,26 @@ export const PluginHostView: React.FC<Props> = ({
             ...(typeof input.limit === "number" ? { limit: input.limit } : {}),
           });
         }
+        case "host.listPluginBacklinks": {
+          const input = (params ?? {}) as {
+            targetPluginId?: string;
+            targetKind?: string;
+            targetKey?: string;
+          };
+          return window.dashbear.listPluginBacklinks({
+            topicId: topic.id,
+            targetPluginId:
+              typeof input.targetPluginId === "string" && input.targetPluginId.trim()
+                ? input.targetPluginId.trim()
+                : pluginId,
+            ...(typeof input.targetKind === "string" && input.targetKind.trim()
+              ? { targetKind: input.targetKind.trim() }
+              : {}),
+            ...(typeof input.targetKey === "string" && input.targetKey.trim()
+              ? { targetKey: input.targetKey.trim() }
+              : {}),
+          });
+        }
         default:
           throw new Error("宿主未实现的方法：" + method);
       }

@@ -393,6 +393,26 @@ export interface DashBearBridge {
     uri: string;
     includeEmbedBytes?: boolean;
   }) => Promise<PluginAssetSnapshot | null>;
+  listPluginBacklinks: (request: {
+    topicId: string;
+    targetPluginId: string;
+    targetKind?: string;
+    targetKey?: string;
+  }) => Promise<{ items: Array<{
+    sourcePluginId: string;
+    sourcePluginName?: string;
+    sourceKind: string;
+    sourceKey: string;
+    sourceTitle: string;
+    sourceUri: string;
+    targetPluginId: string;
+    targetKind: string;
+    targetKey: string;
+    targetUri: string;
+    role?: string;
+    label?: string;
+    updatedAt?: string;
+  }> }>;
   pluginFsRead: (request: { pluginId: string; topicId: string; relativePath: string }) => Promise<{ exists: boolean; content: string }>;
   pluginFsWrite: (request: { pluginId: string; topicId: string; relativePath: string; content: string }) => Promise<{ saved: boolean; bytes: number }>;
   pluginFsOpen: (request: { pluginId: string; topicId: string; relativePath?: string }) => Promise<{ ok: boolean }>;

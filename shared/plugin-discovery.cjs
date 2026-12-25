@@ -148,6 +148,11 @@ function validateManifest(raw) {
       (typeof raw.artifactWorkspace.assetAction !== "string" || raw.artifactWorkspace.assetAction.trim() === "")
     ) {
       errors.push("artifactWorkspace.assetAction 必须是非空字符串");
+    } else if (
+      raw.artifactWorkspace.referencesAction !== undefined &&
+      (typeof raw.artifactWorkspace.referencesAction !== "string" || raw.artifactWorkspace.referencesAction.trim() === "")
+    ) {
+      errors.push("artifactWorkspace.referencesAction 必须是非空字符串");
     }
   }
   return { ok: errors.length === 0, errors };
