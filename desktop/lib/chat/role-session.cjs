@@ -139,14 +139,49 @@ function create(host, home, d, fields, roles, binding) {
 
 // 给适配器一个连接视图。cwd、插件路径和动态回调绝不进入可序列化的消息投影。
 async function connection(host, s, live) {
+  if (s.topicCreator) {
+    if (live && !live.closed && !live.reconnect) {
+      return live.connection;
+    }
+    await live?.close();
+    const [roles, souls] = await Promise.all([
+      host.roles.list(true).catch(() => []),
+      readSouls(host.dir, undefined, "core").catch(() => undefined),
+    ]);
+    const core = roles.find((r) => r.id === "core");
+    const g = {
+      ...(core || {}),
+      id: "topic-creator",
+      version: core?.version || "1",
+      roleVersion: core?.version || "1",
+      ...(souls ? { souls } : {}),
+    };
+    const output = Object.create(s);
+    Object.assign(output, { cwd: s.cwd, guidance: g });
+    g.systemVersion = systemPrefixVersion(output);
+    g.version = g.systemVersion;
+    const generation = s.generation + 1;
+    const valid = () =>
+      !host.closed &&
+      s.generation === generation &&
+      host.live.get(s.sessionId)?.connection === output &&
+      !host.live.get(s.sessionId)?.closed;
+    output.onCreateTopic = async (validated) => {
+      if (!valid() || s.status === "idle" || !s.turnId) throw Error("当前轮次已结束，无法执行建课题操作");
+      return host.executeCreateTopic(s, validated);
+    };
+    return output;
+  }
   const signature = host.roles.signature;
   const g = await selected(host, s);
   // 从课题根读取偏好，不能用子会话的私有 cwd。轮内只使用原快照。
   // SOUL.md 与系统规则热更新一律走 Append-Only 增量上下文块，不导致活连接断线或破坏 KV 缓存前缀。
-  g.souls = await readSouls(host.dir, s.cwd, g.id);
-  if (receiver(s) && typeof host.routingSnapshot === "function") {
-    g.routing = await host.routingSnapshot();
-  }
+  const [souls, routing] = await Promise.all([
+    readSouls(host.dir, s.cwd, g.id),
+    receiver(s) && typeof host.routingSnapshot === "function" ? host.routingSnapshot() : Promise.resolve(undefined),
+  ]);
+  g.souls = souls;
+  if (routing !== undefined) g.routing = routing;
   g.roleVersion = g.version;
   if (signature !== host.roles.signature || host.closed) throw Error("插件或聊天宿主已变化，请重试");
   if (live && !live.closed && !live.reconnect && !s.pendingPrefixRefresh) {
@@ -189,6 +224,10 @@ async function connection(host, s, live) {
   output.onReviewWorkerApproval = async (input) => {
     checkTurn();
     return host.reviewWorkerApproval(s, input);
+  };
+  output.onSteerWorker = async (input) => {
+    checkTurn();
+    return host.steerWorker(s, input);
   };
   output.onProposeExpert = ({ roleId, title, task, runId, inputs, tier, provider, profileId, model, effort }) => {
     checkTurn();

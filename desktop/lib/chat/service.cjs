@@ -1,8 +1,8 @@
 // 服务状态与科研任务分开保存。仅解释原协议的显式信号，不根据报错正文或上下文占用推算额度。
 function acpModes(data, provider) {
-  if (!["opencode", "agy"].includes(provider)) return [];
+  if (!["opencode", "agy", "mcode"].includes(provider)) return [];
   const config = data.configOptions?.find((c) => c.id === "mode" && c.category === "mode");
-  const values = config?.options?.map((o) => o.value) || [];
+  const values = config?.options?.map((o) => o.value) || data.modes?.availableModes?.map((m) => m.id) || [];
   const normal = provider === "opencode" ? "build" : "default";
   return values.includes("plan") && values.includes(normal) ? [normal, "plan"] : [];
 }
@@ -42,7 +42,7 @@ function limits(provider, raw) {
 }
 function reason(error, provider) {
   // ACP 的认证码只在 ACP 端解释。输出上限与上下文已满需要不同的处理动作。
-  if (["agy", "opencode", "dsh"].includes(provider) && error?.code === -32000) return "auth";
+  if (["agy", "mcode", "opencode", "dsh"].includes(provider) && error?.code === -32000) return "auth";
   if (error?.acpStop === "cancelled") return "stopped";
   if (
     ["max_tokens", "max_turn_requests"].includes(error?.acpStop) ||

@@ -12,55 +12,81 @@ import {
   CloseIcon,
   ActivityIcon,
 } from "../../icons.js";
-import type { ChatMessage, ChatSnapshot, ChatScope, ChatAttachment } from "../../chat-types.js";
+import type { ChatMessage, ChatSnapshot, ChatScope, ChatAttachment, Quote } from "../../chat-types.js";
 import { ConversationFeed } from "../conversation/ConversationFeed.js";
 import { MessageActions, type Insert } from "./MessageActions.js";
 import { providers, scopeOf, turns, branchName } from "./logic.js";
 const chat = window.dashbear.chat;
 
+export type OptimisticSend = {
+  clientOperationId: string;
+  text: string;
+  attachments: ChatAttachment[];
+  quote?: Quote;
+  notes?: ChatNote[];
+  reading?: string;
+};
+
+export function isImageAttachment(file: ChatAttachment) {
+  return /^image\/(png|jpeg|webp|gif)$/.test(file.mime);
+}
+
 // 仅对可见的图片按需取得缩略图。文本作为纯文本显示，任意附件只允许用户主动保存。
 export function FileChip({
   scope,
   file,
+  gallery,
+  compact,
   remove,
   annotate,
 }: {
   annotate?: () => void;
   scope: ChatScope;
   file: ChatAttachment;
+  gallery?: ChatAttachment[];
+  compact?: boolean;
   remove?: () => void;
 }) {
   const [content, set] = useState<{ url: string; text?: string; modal: boolean }>();
+  const [modalContent, setModalContent] = useState<{ url: string; text?: string; fileId: string }>();
   const [saving, lock] = useState(false);
   const ticket = useRef(0);
+  const modalTicket = useRef(0);
   const [error, report] = useState("");
+  const [modalError, setModalError] = useState("");
   const [open, show] = useState(false);
   const [visible, observe] = useState(false);
   const chip = useRef<HTMLSpanElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
-  const picture = /^image\/(png|jpeg|webp|gif)$/.test(file.mime);
+  const picture = isImageAttachment(file);
+  const items = picture && gallery && gallery.length > 0 ? gallery : [file];
+  const initialIndex = Math.max(0, items.findIndex((item) => item.id === file.id));
+  const [activeIndex, setActiveIndex] = useState(initialIndex);
+  const activeFile = open ? (items[activeIndex] || file) : file;
+  const activePicture = isImageAttachment(activeFile);
   const textFile =
     /^text\/|^application\/json/.test(file.mime) || /\.(md|txt|csv|log|json)$/i.test(file.name);
   useEffect(() => {
     if (!picture) return;
     const watcher = new IntersectionObserver(([entry]) => observe(entry.isIntersecting));
-    watcher.observe(chip.current!);
+    if (chip.current) watcher.observe(chip.current);
     return () => watcher.disconnect();
   }, [picture]);
   // 缩略图、弹窗与另存分别按需核验。旧消息缺少摘要时显式传空，不以当前索引推断原件。
-  function read() {
-    return chat.readAttachment({ ...scope, id: file.id, expectedSha256: file.sha256 ?? null });
+  function read(target: ChatAttachment = file) {
+    return chat.readAttachment({ ...scope, id: target.id, expectedSha256: target.sha256 ?? null });
+  }
+  function errorText(e: unknown) {
+    const reason = String(e);
+    return reason.includes("附件未验证")
+      ? "附件未验证 · 缺少原始摘要，无法预览或另存"
+      : reason.includes("附件校验失败")
+        ? "附件校验失败 · 本机副本与原件不一致，已停止预览和另存"
+        : "附件不可用 · 本机副本缺失、已变化或没有读取权限";
   }
   function unavailable(e: unknown) {
     set(undefined);
-    const reason = String(e);
-    report(
-      reason.includes("附件未验证")
-        ? "附件未验证 · 缺少原始摘要，无法预览或另存"
-        : reason.includes("附件校验失败")
-          ? "附件校验失败 · 本机副本与原件不一致，已停止预览和另存"
-          : "附件不可用 · 本机副本缺失、已变化或没有读取权限",
-    );
+    report(errorText(e));
   }
   const needed = visible || open;
   useEffect(() => {
@@ -69,7 +95,7 @@ export function FileChip({
     let url = "";
     report("");
     lock(false);
-    void read()
+    void read(file)
       .then((bytes) => {
         if (request !== ticket.current) return;
         // 非图片只展示纯文本，绝不执行附件中的标记。
@@ -89,25 +115,73 @@ export function FileChip({
       set(undefined);
     };
   }, [scope.topicId, scope.sessionId, file.id, file.sha256, needed, open]);
+
+  // 灯箱切换到画廊其他图片时，按需读取当前激活图片。
+  useEffect(() => {
+    if (!open) {
+      setModalContent(undefined);
+      setModalError("");
+      return;
+    }
+    if (activeFile.id === file.id) {
+      setModalContent(undefined);
+      setModalError("");
+      return;
+    }
+    const req = ++modalTicket.current;
+    let url = "";
+    setModalError("");
+    void read(activeFile)
+      .then((bytes) => {
+        if (req !== modalTicket.current) return;
+        if (activePicture) {
+          url = URL.createObjectURL(new Blob([Uint8Array.from(bytes)], { type: activeFile.mime }));
+        }
+        setModalContent({ url, fileId: activeFile.id });
+      })
+      .catch((e) => {
+        if (req === modalTicket.current) {
+          setModalContent(undefined);
+          setModalError(errorText(e));
+        }
+      });
+    return () => {
+      ++modalTicket.current;
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [open, activeFile.id, activeFile.sha256, scope.topicId, scope.sessionId]);
+
+  const stepGallery = (delta: -1 | 1) => {
+    if (items.length <= 1) return;
+    setActiveIndex((prev) => (prev + delta + items.length) % items.length);
+  };
+
   async function saveCopy() {
     if (saving) return;
     const request = ticket.current;
     lock(true);
     try {
       // 即便在预览后磁盘副本变化，也只下载本次核验通过的字节。
-      const bytes = await read();
+      const bytes = await read(activeFile);
       if (request !== ticket.current || !dialog.current?.open) return;
       const a = document.createElement("a");
-      a.download = file.name;
+      a.download = activeFile.name;
       a.href = URL.createObjectURL(new Blob([Uint8Array.from(bytes)], { type: "application/octet-stream" }));
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     } catch (e) {
-      if (request === ticket.current) unavailable(e);
+      if (request === ticket.current) {
+        if (activeFile.id === file.id) unavailable(e);
+        else setModalError(errorText(e));
+      }
     } finally {
       if (request === ticket.current) lock(false);
     }
   }
+  const activeUrl = activeFile.id === file.id ? content?.url : modalContent?.fileId === activeFile.id ? modalContent.url : undefined;
+  const activeErr = activeFile.id === file.id ? error : modalError;
+  const activeReady = activeFile.id === file.id ? !!content?.modal : modalContent?.fileId === activeFile.id;
+
   // 草稿区的普通文件仍只有移除动作，不改变输入区的 Tab 顺序。
   if (remove && !picture)
     return (
@@ -119,22 +193,149 @@ export function FileChip({
         </button>
       </span>
     );
+
+  const openModal = () => {
+    setActiveIndex(initialIndex);
+    show(true);
+    dialog.current?.showModal();
+  };
+
+  const lightbox = (
+    <dialog
+      ref={dialog}
+      className="bc-zoom"
+      aria-label={activeFile.name}
+      onClose={() => show(false)}
+      onKeyDown={(e) => {
+        if (items.length > 1 && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+          e.preventDefault();
+          stepGallery(e.key === "ArrowLeft" ? -1 : 1);
+        }
+      }}
+      onClick={(e) => {
+        if (e.target === dialog.current) dialog.current.close();
+      }}
+    >
+      <header>
+        <b>{activeFile.name}</b>
+        {items.length > 1 && (
+          <span className="bc-zoom-counter">
+            {activeIndex + 1} / {items.length}
+          </span>
+        )}
+        <span>{activeFile.size.toLocaleString()} B</span>
+        {activeReady && activePicture && !activeErr && annotate && activeFile.id === file.id && (
+          <button
+            className="bc-save-copy"
+            onClick={() => {
+              dialog.current?.close();
+              annotate();
+            }}
+          >
+            标记图片
+          </button>
+        )}
+        {activeReady && (
+          <button className="bc-save-copy" disabled={saving} onClick={() => void saveCopy()}>
+            {saving ? "核验中…" : "另存为"}
+          </button>
+        )}
+        <button aria-label="关闭预览" onClick={() => dialog.current?.close()}>
+          <CloseIcon />
+        </button>
+      </header>
+      <div className="bc-zoom-stage">
+        {items.length > 1 && (
+          <button
+            type="button"
+            className="bc-zoom-nav is-prev"
+            aria-label="上一张"
+            title="上一张 (←)"
+            onClick={(e) => {
+              e.stopPropagation();
+              stepGallery(-1);
+            }}
+          >
+            ‹
+          </button>
+        )}
+        {activeErr ? (
+          <p role="alert">{activeErr}</p>
+        ) : !activeReady ? (
+          <p>正在读取本机附件…</p>
+        ) : activePicture && activeUrl ? (
+          <img src={activeUrl} alt={activeFile.name} onClick={() => dialog.current?.close()} />
+        ) : activeFile.id === file.id && content?.text !== undefined ? (
+          <pre>
+            {content.text}
+            {file.size > 65536 && "\n…仅显示前 64 KiB"}
+          </pre>
+        ) : (
+          <p>此类型不支持内嵌预览，可另存后用本机应用打开。</p>
+        )}
+        {items.length > 1 && (
+          <button
+            type="button"
+            className="bc-zoom-nav is-next"
+            aria-label="下一张"
+            title="下一张 (→)"
+            onClick={(e) => {
+              e.stopPropagation();
+              stepGallery(1);
+            }}
+          >
+            ›
+          </button>
+        )}
+      </div>
+    </dialog>
+  );
+
+  // 图片统一以干净缩略图呈现，不再展示冗余的 image.png 文件名。
+  if (picture) {
+    return (
+      <span className={`bc-img-tile ${compact ? "is-compact" : ""}`} ref={chip} title={error || file.name}>
+        <button
+          type="button"
+          data-file-id={file.id}
+          className="bc-img-open"
+          aria-label={"预览 " + file.name}
+          onClick={openModal}
+        >
+          {content && !error ? (
+            <img src={content.url} alt="" onError={() => report("图片无法解码，可另存原件")} />
+          ) : (
+            <span className="bc-img-placeholder">{error ? "!" : "…"}</span>
+          )}
+        </button>
+        {remove && (
+          <button
+            type="button"
+            className="bc-img-remove"
+            aria-label={"移除 " + file.name}
+            title="移除图片"
+            onClick={(e) => {
+              e.stopPropagation();
+              remove();
+            }}
+          >
+            <CloseIcon size={11} />
+          </button>
+        )}
+        {lightbox}
+      </span>
+    );
+  }
+
   return (
     <span className="bc-chip" ref={chip} title={error || file.name}>
       <button
         data-file-id={file.id}
         className="bc-file-open"
         aria-label={"预览 " + file.name}
-        onClick={() => {
-          show(true);
-          dialog.current?.showModal();
-        }}
+        onClick={openModal}
       >
-        {picture && content && !error ? (
-          <img src={content.url} alt="" onError={() => report("图片无法解码，可另存原件")} />
-        ) : (
-          <FileIcon />
-        )}
+        <FileIcon />
         <span>
           {error ? "无法预览 · " : ""}
           {file.name}
@@ -145,53 +346,7 @@ export function FileChip({
           <CloseIcon />
         </button>
       )}
-      <dialog
-        ref={dialog}
-        className="bc-zoom"
-        aria-label={file.name}
-        onClose={() => show(false)}
-        onClick={(e) => {
-          if (e.target === dialog.current) dialog.current.close();
-        }}
-      >
-        <header>
-          <b>{file.name}</b>
-          <span>{file.size.toLocaleString()} B</span>
-          {content?.modal && picture && !error && annotate && (
-            <button
-              className="bc-save-copy"
-              onClick={() => {
-                dialog.current?.close();
-                annotate();
-              }}
-            >
-              标记图片
-            </button>
-          )}
-          {content?.modal && (
-            <button className="bc-save-copy" disabled={saving} onClick={() => void saveCopy()}>
-              {saving ? "核验中…" : "另存为"}
-            </button>
-          )}
-          <button aria-label="关闭预览" onClick={() => dialog.current?.close()}>
-            <CloseIcon />
-          </button>
-        </header>
-        {error ? (
-          <p role="alert">{error}</p>
-        ) : !content?.modal ? (
-          <p>正在读取本机附件…</p>
-        ) : picture ? (
-          <img src={content.url} alt={file.name} onClick={() => dialog.current?.close()} />
-        ) : content.text !== undefined ? (
-          <pre>
-            {content.text}
-            {file.size > 65536 && "\n…仅显示前 64 KiB"}
-          </pre>
-        ) : (
-          <p>此类型不支持内嵌预览，可另存后用本机应用打开。</p>
-        )}
-      </dialog>
+      {lightbox}
     </span>
   );
 }
@@ -209,17 +364,27 @@ const SessionMessage = memo(function SessionMessage({
   insert: (v: Insert) => void;
   locate: (note: ChatNote) => void;
 }) {
+  const imageAttachments = (m.attachments || []).filter(isImageAttachment);
+  const otherAttachments = (m.attachments || []).filter((f) => !isImageAttachment(f));
   const chip = (file: ChatAttachment) => (
     <FileChip
       key={file.id}
       scope={scope}
       file={file}
+      gallery={isImageAttachment(file) ? imageAttachments : undefined}
+      compact={imageAttachments.length > 6}
       annotate={() =>
         insert({ note: { target: { kind: "image", messageId: m.id, source: file, x: -1, y: -1 } } })
       }
     />
   );
-  if (m.type === "media") return <div>{m.attachments?.map(chip)}</div>;
+  if (m.type === "media")
+    return (
+      <div className="bc-media-grid">
+        {imageAttachments.length > 0 && <div className="bc-user-img-grid is-left">{imageAttachments.map(chip)}</div>}
+        {otherAttachments.length > 0 && <div className="bc-user-file-row is-left">{otherAttachments.map(chip)}</div>}
+      </div>
+    );
   if (m.agent) {
     const a = m.agent;
     return (
@@ -267,7 +432,12 @@ const SessionMessage = memo(function SessionMessage({
       <div className="bc-user-group">
         {hasMeta && (
           <div className="bc-user-meta">
-            {m.attachments?.map(chip)}
+            {imageAttachments.length > 0 && (
+              <div className="bc-user-img-grid">{imageAttachments.map(chip)}</div>
+            )}
+            {otherAttachments.length > 0 && (
+              <div className="bc-user-file-row">{otherAttachments.map(chip)}</div>
+            )}
             {batch ? (
               <details className="ld-sent" data-no-annotation="">
                 <summary>{batch.notes.length} 条批注</summary>
@@ -310,6 +480,7 @@ const SessionMessage = memo(function SessionMessage({
 
 export function Timeline({
   snapshot: s,
+  optimistic,
   listener,
   insert,
   branch,
@@ -320,6 +491,7 @@ export function Timeline({
   fail,
 }: {
   snapshot: ChatSnapshot;
+  optimistic?: OptimisticSend;
   listener: Parameters<typeof useHistory>[3];
   insert: (v: Insert) => void;
   branch: (id: string) => void;
@@ -354,7 +526,35 @@ export function Timeline({
     looking,
     dismissSearch,
   } = useHistory(s, scope, anchor, listener, fail);
-  const messages = page.messages;
+  const showOptimistic =
+    !!optimistic &&
+    !page.later &&
+    !page.messages.some((m) => m.clientOperationId === optimistic.clientOperationId);
+  const messages = React.useMemo<ChatMessage[]>(() => {
+    if (!showOptimistic || !optimistic) return page.messages;
+    const synthetic: ChatMessage = {
+      id: "opt-" + optimistic.clientOperationId,
+      turnId: "opt-" + optimistic.clientOperationId,
+      type: "user",
+      text: optimistic.text,
+      attachments: optimistic.attachments.length ? optimistic.attachments : undefined,
+      quote: optimistic.quote,
+      notes: optimistic.notes,
+      reading: optimistic.reading,
+      clientOperationId: optimistic.clientOperationId,
+      delivery: "stored",
+      createdAt: Date.now(),
+    };
+    return [...page.messages, synthetic];
+  }, [page.messages, showOptimistic, optimistic]);
+  useEffect(() => {
+    if (!showOptimistic) return;
+    const el = pane.current;
+    if (el) {
+      pin(true);
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    }
+  }, [showOptimistic, optimistic?.clientOperationId]);
   // 保持历史行的回调稳定，流式更新时只刷新发生变化的消息。
   const reader = useRef(load);
   const suppressUnpinUntil = useRef(0);
@@ -448,7 +648,26 @@ export function Timeline({
         proposals.get(m.id));
     const canCheckLimit =
       !!s.session.serviceLimit || (s.session.provider === "codex" && !s.session.profileId);
-    if (m.type !== "user" && m.type !== "assistant")
+    if (m.type === "notice" && typeof m.text === "string" && m.text.startsWith("已按角色提交工作台工具")) {
+      return null;
+    }
+    if (m.type !== "user" && m.type !== "assistant") {
+      const isRecoveryNotice =
+        m.type === "notice" &&
+        (!!m.recovery || /连接已结束|连接中断|未决请求已失效/.test(m.text || ""));
+      const isLatestItem = !page.later && i === messages.length - 1;
+      const recoveryLabel =
+        m.recovery === "stopped"
+          ? "已停止生成"
+          : m.recovery === "quota"
+            ? "当前线路额度受限"
+            : m.recovery === "auth"
+              ? "账号登录状态需要核对"
+              : m.recovery === "context"
+                ? "上下文接近上限"
+                : m.recovery === "output"
+                  ? "单轮输出已达上限"
+                  : "连接已中断";
       return (
         <div key={m.id} data-history={m.id}>
           {m.type === "notice" && m.switchDivider ? (
@@ -491,55 +710,44 @@ export function Timeline({
                 </button>
               </div>
             )
-          ) : m.type === "notice" &&
-          !page.later &&
-          i === messages.length - 1 &&
-          (m.recovery || /连接已结束|连接中断/.test(m.text)) ? (
-            <div key={m.id}>
-              {body}
-              <p className="bc-resume-note">
-                {providers[s.session.provider]} · {s.session.title} ·{" "}
-                {s.session.nativeId ? "沿用原会话" : "无原生接续标识，请补充上下文"}
-                {m.recovery === "quota" &&
-                  (canCheckLimit ? " · 在服务状态中核对限额" : " · 请在原客户端查看限额")}
-              </p>
-              {(m.recovery === "quota" || m.recovery === "disconnect" || m.recovery === "auth") && (
-                <button
-                  onClick={() => {
-                    void chat.switchToFallback(scope).catch(fail);
-                  }}
-                >
-                  一键切至下一顺位模型
-                </button>
-              )}
-              {m.recovery === "quota" && canCheckLimit && (
-                <button onClick={() => insert({ service: true })}>核对限额与重置时间</button>
-              )}
-              {m.recovery === "context" &&
-                s.session.nativeId &&
-                ["claude", "codex"].includes(s.session.provider) &&
-                !s.draft.text &&
-                !s.draft.attachmentIds.length &&
-                !s.draft.notes?.length &&
-                !s.draft.quote && (
-                  <button onClick={() => insert({ append: "/compact" })}>填入压缩命令</button>
+          ) : isRecoveryNotice ? (
+            <div className="bc-ended-divider" role="status" title={m.text}>
+              <span className="bc-switch-line" />
+              <span className="bc-ended-pill">
+                <span>
+                  {recoveryLabel}
+                  {isLatestItem && s.session.status === "idle" ? " · 点击右下角 ▶ 继续" : ""}
+                </span>
+                {isLatestItem && (m.recovery === "quota" || m.recovery === "disconnect" || m.recovery === "auth") && (
+                  <button
+                    type="button"
+                    className="bc-ended-action"
+                    onClick={() => {
+                      void chat.switchToFallback(scope).catch(fail);
+                    }}
+                  >
+                    切换备选模型
+                  </button>
                 )}
-              <button
-                onClick={() =>
-                  insert({
-                    append:
-                      m.recovery === "output"
-                        ? "请核对上轮进度，只继续下一个未完成的步骤，简短汇报后暂停。"
-                        : m.recovery === "stopped"
-                          ? "先汇报停止前已完成的步骤和待确认事项，等我确认后再执行。"
-                          : m.recovery === "context"
-                            ? "请仅列出已完成的步骤和剩余事项，暂不执行新操作。"
-                            : "请核对上轮已完成的步骤，从中断的位置继续，不要重复执行已完成的操作。",
-                  })
-                }
-              >
-                继续 · 填入草稿
-              </button>
+                {isLatestItem && m.recovery === "quota" && canCheckLimit && (
+                  <button type="button" className="bc-ended-action" onClick={() => insert({ service: true })}>
+                    查看限额
+                  </button>
+                )}
+                {isLatestItem &&
+                  m.recovery === "context" &&
+                  s.session.nativeId &&
+                  ["claude", "codex"].includes(s.session.provider) &&
+                  !s.draft.text &&
+                  !s.draft.attachmentIds.length &&
+                  !s.draft.notes?.length &&
+                  !s.draft.quote && (
+                    <button type="button" className="bc-ended-action" onClick={() => insert({ append: "/compact" })}>
+                      压缩上下文
+                    </button>
+                  )}
+              </span>
+              <span className="bc-switch-line" />
             </div>
           ) : (
             <>
@@ -599,8 +807,12 @@ export function Timeline({
           )}
         </div>
       );
+    }
     const group = groups.get(m.turnId),
       user = m.type === "user";
+    const turnHasFollowup =
+      user &&
+      messages.slice(i + 1).some((next) => next.turnId === m.turnId && next.type !== "user");
     const controls =
       user || (group?.last === m.id && !(turn === m.turnId && s.session.status !== "idle"));
     const reason =
@@ -635,10 +847,16 @@ export function Timeline({
                 : "确认中"}
           </small>
         )}
-        {m.delivery === "unknown" && (
-          <small role="status">投递结果未知，请核对服务记录，未重发</small>
+        {m.delivery === "unknown" && !turnHasFollowup && (
+          <small
+            className="bc-delivery-muted"
+            role="status"
+            title="投递结果未收到明确回执，系统未自动重发"
+          >
+            发送未确认
+          </small>
         )}
-        {m.delivery === "dismissed" && <small>已放弃投递</small>}
+        {m.delivery === "dismissed" && <small className="bc-delivery-muted">已取消发送</small>}
       </MessageActions>
     );
   }
@@ -699,7 +917,7 @@ export function Timeline({
           ref={pane}
           onClickCapture={event => {
             const trigger = (event.target as Element).closest(
-              ".ct-work summary, .ct-work > button, .bc-request-record > summary",
+              ".ct-work summary, .ct-work > button, .bc-request-record > summary, .ct-receipt > summary",
             );
             if (!trigger) return;
             const el = event.currentTarget;
@@ -794,9 +1012,22 @@ export function Timeline({
               later={page.later}
               scope={() => scope}
               active={m => !!m.turnId && m.turnId === s.session.activeTurnId}
-              canUpgradePermission={s.session.provider === "codex"}
+              canUpgradePermission={s.session.permission !== "fullAccess"}
               decorate={decorate}
             />
+            {(showOptimistic ||
+              (s.session.status === "replying" &&
+                !page.later &&
+                messages[messages.length - 1]?.type === "user")) && (
+              <div className="bc-thinking-row" role="status" aria-live="polite">
+                <span className="bc-thinking-dots" aria-hidden="true">
+                  <i />
+                  <i />
+                  <i />
+                </span>
+                <span>正在思考…</span>
+              </div>
+            )}
             {page.later && (
               <button disabled={busy} onClick={() => void load("after")}>
                 加载较新消息
@@ -805,36 +1036,24 @@ export function Timeline({
           </div>
         </div>
       </div>
-      {(away || s.session.status !== "idle") && (
+      {(away || waiting) && (
         <div className="bc-running">
           {away && (
             <button className="bc-bottom" onClick={bottom}>
               ↓ 回到底部
             </button>
           )}
-          {s.session.status !== "idle" && (
-            <>
-              <span className="bc-dot" data-state={s.session.status} />
-              {waiting ? (
-                <button
-                  className="bc-go-request"
-                  aria-keyshortcuts="Alt+J"
-                  title={request?.title || "转到待答"}
-                  onClick={() => void goToRequest()}
-                >
-                  <b>待答 · Alt J</b>
-                  <span>{request?.title}</span>
-                </button>
-              ) : (
-                "正在生成"
-              )}
-              <button
-                disabled={!turn}
-                onClick={() => turn && void chat.stopTurn({ ...scope, turnId: turn }).catch(fail)}
-              >
-                ■ 停止生成
-              </button>
-            </>
+          {waiting && (
+            <button
+              className="bc-go-request"
+              aria-keyshortcuts="Alt+J"
+              title={request?.title || "转到待答"}
+              onClick={() => void goToRequest()}
+            >
+              <span className="bc-dot" data-state="needs_you" />
+              <b>待答 · Alt J</b>
+              <span>{request?.title}</span>
+            </button>
           )}
         </div>
       )}

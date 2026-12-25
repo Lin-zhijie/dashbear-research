@@ -86,6 +86,7 @@ class Live {
         // 派工子会话完工向父 Bot 自动回报，不给子会话自身制造“未读”骚扰。
         s.unread = 0;
         s.workerState = "settled";
+        delete s.interruptedByRestart;
         s.reportedAt = Date.now();
       } else {
         s.unread++;
@@ -131,6 +132,8 @@ class Live {
     }
     // 若此会话是上级 Bot 且刚结束一轮审阅却未代放某些高危子会话审批，立刻将对方转为待研究者确认。
     this.host.releaseUnsettledApprovals?.(s);
+    // 若此会话是由 AI 建课题晋升而来的主 Bot，本轮收尾后刷新为正式课题工作区与课题 Bot 前缀。
+    this.host.onTurnSettled?.(s, this);
     // 空闲释放 CLI，下次凭原生 ID 恢复。无身份时不声称已保存远端上下文。
     this.host.advance(s);
     this.timer = setTimeout(() => this.close(), 15 * 60 * 1000);
@@ -541,6 +544,8 @@ class Live {
       if (managedWorker) {
         s.unread = 0;
         s.workerState = recovery === "stopped" ? "settled" : "failed";
+        if (recovery === "disconnect") s.interruptedByRestart = true;
+        else delete s.interruptedByRestart;
         s.reportedAt = Date.now();
       } else {
         s.unread++;
@@ -548,6 +553,7 @@ class Live {
       this.j.update(s);
     }
     this.host.releaseUnsettledApprovals?.(s);
+    this.host.onTurnSettled?.(s, this);
     this.closing = (async () => {
       if (this.adapter.active)
         await timeout(

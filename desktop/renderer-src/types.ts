@@ -19,7 +19,7 @@ export type {
 export type ThemeMode = "system" | "light" | "dark";
 export type AccentMode = "graphite" | "indigo" | "emerald";
 
-export type TopicModuleId = "overview" | "tasks" | "files" | "git" | "sessions" | `plugin:${string}`;
+export type TopicModuleId = "overview" | "tasks" | "reports" | "files" | "git" | "sessions" | `plugin:${string}`;
 export const globalViewTitles = {
   kernel: "内核服务",
   mcp: "AI 客户端接入",
@@ -110,6 +110,22 @@ export interface PluginDescriptor {
   loadError?: string;
 }
 
+export interface DirectoryInspection {
+  exists: boolean;
+  isDirectory: boolean;
+  canonicalPath?: string;
+  isEmpty: boolean;
+  fileCount: number;
+  dirCount: number;
+  hasGit: boolean;
+  hasTopicAuth: boolean;
+  existingTopic?: { id: string; title: string };
+  looksLikeTopicsParent: boolean;
+  sampleEntries: Array<{ name: string; directory: boolean }>;
+  devModeBase?: string;
+  outsideDevBase?: boolean;
+}
+
 export interface TopicWorkspaceSession {
   topicId: string;
   activeModule: TopicModuleId;
@@ -121,6 +137,111 @@ export interface TopicWorkspaceSession {
 
 export interface TopicFileRequest { topicId: string; relativePath: string }
 export interface TopicFileEntry { name: string; directory: boolean; link: boolean }
+
+export type TopicReportKind = "markdown" | "pdf" | "html" | "slides" | "doc" | "text" | "bundle";
+export interface TopicReportOutlineItem { level: number; text: string; id: string }
+export interface TopicReportReference { kind: "run" | "plugin" | "file" | "external"; label: string; href: string }
+export interface TopicReportAsset {
+  name: string;
+  relativePath: string;
+  ext: string;
+  category: "image" | "pdf" | "slides" | "doc" | "data" | "html" | "markdown" | "other";
+  size: number;
+  updatedAt: string;
+}
+export interface TopicReportStats {
+  images: number;
+  tables: number;
+  runs: number;
+  plugins: number;
+  files: number;
+  external: number;
+  links: number;
+}
+export interface TopicReportItem {
+  key: string;
+  isBundle: boolean;
+  kind: TopicReportKind;
+  fileName: string;
+  primaryPath: string | null;
+  containerPath: string;
+  title: string;
+  date: string;
+  hasExplicitDate: boolean;
+  updatedAt: string;
+  size: number;
+  excerpt: string;
+  outline: TopicReportOutlineItem[];
+  wordCount: number;
+  readingMinutes: number;
+  stats: TopicReportStats;
+  references: TopicReportReference[];
+  assets: TopicReportAsset[];
+  imageAssetCount: number;
+}
+export interface TopicReportsSummary {
+  total: number;
+  markdownCount: number;
+  pdfCount: number;
+  bundleCount: number;
+  totalWords: number;
+  totalAssets: number;
+  totalEvidenceLinks: number;
+  latestDate: string | null;
+  months: Array<{ month: string; count: number }>;
+}
+export interface TopicReportsPayload {
+  exists: boolean;
+  directory: string;
+  items: TopicReportItem[];
+  summary: TopicReportsSummary;
+}
+
+export interface AgentUsageWindow {
+  id: string;
+  group?: string;
+  name: string;
+  usedPercent: number;
+  remainingPercent: number;
+  windowMinutes?: number;
+  resetsAt?: number;
+}
+export interface AgentUsageBalance {
+  kind: "unlimited" | "credits";
+  amount?: number;
+  label: string;
+}
+export interface AgentExtraUsage {
+  kind: "extra_usage";
+  currencyCode: string;
+  used: number;
+  limit: number;
+  usedPercent: number | null;
+}
+export interface AgentPrepaidBalance {
+  currencyCode: string;
+  total: number;
+  granted: number;
+  toppedUp: number;
+}
+export interface AgentUsageItem {
+  provider: string;
+  name: string;
+  installed: boolean;
+  status: "ok" | "unavailable" | "error";
+  planType?: string;
+  message?: string;
+  windows: AgentUsageWindow[];
+  balance?: AgentUsageBalance | null;
+  extraUsage?: AgentExtraUsage | null;
+  prepaidBalances?: AgentPrepaidBalance[];
+  localSpend?: { currencyCode: string; totalCost: number } | null;
+  updatedAt: number;
+}
+export interface AgentUsageSnapshot {
+  items: AgentUsageItem[];
+  checkedAt: number;
+}
 export interface TopicFilePreview {
   kind: "directory" | "markdown" | "code" | "image" | "pdf" | "binary";
   relativePath: string;
@@ -174,6 +295,9 @@ export interface DashBearBridge {
   appUpdate: (action: AppUpdateAction) => Promise<AppUpdateState>;
   onAppUpdate: (callback: (state: AppUpdateState) => void) => () => void;
   listTopicFiles: (request: TopicFileRequest) => Promise<TopicFileEntry[]>;
+  listTopicReports: (topicId: string) => Promise<TopicReportsPayload>;
+  ensureReportsDir: (topicId: string) => Promise<string>;
+  getAgentUsage: (options?: { force?: boolean }) => Promise<AgentUsageSnapshot>;
   saveTopicFile: (request: TopicFileRequest & { expectedHash: string; content: string }) => Promise<{ hash: string; size: number }>;
   readTopicFile: (request: TopicFileRequest & { full?: boolean; forceText?: boolean }) => Promise<TopicFilePreview>;
   openTopicFile: (request: TopicFileRequest & { action: "default" | "choose" }) => Promise<void>;
@@ -251,6 +375,24 @@ export interface DashBearBridge {
   savePluginGuidanceEntry: (request: PluginGuidanceSaveRequest) => Promise<PluginGuidanceMutationResult>;
   resetPluginGuidanceEntry: (request: PluginGuidanceResetRequest) => Promise<PluginGuidanceMutationResult>;
   pluginInvoke: (request: { pluginId: string; topicId: string; action: string; payload?: unknown }) => Promise<any>;
+  listTopicArtifacts: (request: {
+    topicId: string;
+    pluginId?: string;
+    query?: string;
+    limit?: number;
+  }) => Promise<ArtifactWorkspaceItem[]>;
+  resolveArtifactWorkspace: (request: {
+    topicId: string;
+    pluginId: string;
+    kind: string;
+    key: string;
+    path?: string;
+  }) => Promise<ArtifactWorkspaceDetail | undefined>;
+  resolvePluginAsset: (request: {
+    topicId: string;
+    uri: string;
+    includeEmbedBytes?: boolean;
+  }) => Promise<PluginAssetSnapshot | null>;
   pluginFsRead: (request: { pluginId: string; topicId: string; relativePath: string }) => Promise<{ exists: boolean; content: string }>;
   pluginFsWrite: (request: { pluginId: string; topicId: string; relativePath: string; content: string }) => Promise<{ saved: boolean; bytes: number }>;
   pluginFsOpen: (request: { pluginId: string; topicId: string; relativePath?: string }) => Promise<{ ok: boolean }>;
@@ -268,6 +410,7 @@ export interface DashBearBridge {
   importGuidanceMarkdown: () => Promise<GuidanceImportMarkdownResult>;
   listInteractions: (limit?: number) => Promise<any>;
   chooseRoot: (title?: string) => Promise<string | undefined>;
+  inspectDirectory: (dirPath: string) => Promise<DirectoryInspection>;
   addPlugin: () => Promise<{ state: ManagerState; plugins: PluginDescriptor[]; installed: string[] } | undefined>;
   openConfig: () => Promise<void>;
   /** 同步窗口标题栏（系统窗口按钮区域）配色；仅 Windows 生效，其它平台返回 applied=false。 */
@@ -285,6 +428,58 @@ declare global {
   interface Window {
     dashbear: DashBearBridge;
   }
+}
+
+export interface ArtifactWorkspaceItem {
+  id: string;
+  pluginId: string;
+  pluginName?: string;
+  kind: string;
+  key: string;
+  title: string;
+  relativeDir: string;
+  readmePath: string;
+  readmeExists: boolean;
+  updatedAt?: string;
+  recentSummary?: string;
+}
+
+export interface ArtifactWorkspaceDetail extends ArtifactWorkspaceItem {
+  absoluteDir: string;
+  recordPath?: string;
+  subdirs?: Array<{ name: string; purpose: string; exists: boolean }>;
+  linkedRunIds?: string[];
+}
+
+export interface PluginAssetSnapshot {
+  uri: string;
+  pluginId: string;
+  pluginName?: string;
+  kind: string;
+  key: string;
+  title: string;
+  revisionSha256: string;
+  updatedAt?: string;
+  workspaceDir?: string;
+  readmePath?: string;
+  embed?: {
+    mime: string;
+    relativePath: string;
+    widthPx?: number;
+    heightPx?: number;
+    stale?: boolean;
+    bytesBase64?: string;
+    bytesSha256?: string;
+  };
+  citation?: {
+    formattedGb7714?: string;
+    authors?: string[];
+    year?: string | number;
+    venue?: string;
+    doi?: string;
+    pdfPath?: string;
+    summary?: string;
+  };
 }
 
 export interface RunSettings {

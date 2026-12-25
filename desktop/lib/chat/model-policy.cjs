@@ -12,10 +12,12 @@ const DEFAULT_POLICY = Object.freeze({
     wakeupParent: true,
     workerPermission: "inherit",
     botApproval: true,
+    runningSendMode: "queue",
   },
   routing: {
     enabled: true,
     instructions: "",
+    rules: [],
   },
   agentDefaults: {},
   rolePolicies: {},
@@ -58,6 +60,29 @@ function sanitizeRoute(raw) {
   };
 }
 
+function sanitizeRule(raw, idx = 0) {
+  if (!raw || typeof raw !== "object") return null;
+  const provider = providers.includes(raw.provider) ? raw.provider : undefined;
+  if (!provider) return null;
+  const id = cleanStr(raw.id, 64) || `rule-${idx + 1}`;
+  const model = cleanStr(raw.model, 256);
+  const profileId =
+    cleanStr(raw.profileId, 64) && ["codex", "claude"].includes(provider) && /^[\da-f-]{36}$/i.test(raw.profileId)
+      ? raw.profileId
+      : undefined;
+  const effort = cleanStr(raw.effort, 64);
+  const tendency = cleanMultiline(raw.tendency, 1000);
+  return {
+    id,
+    enabled: raw.enabled !== false,
+    provider,
+    ...(model ? { model } : {}),
+    ...(profileId ? { profileId } : {}),
+    ...(effort ? { effort } : {}),
+    tendency,
+  };
+}
+
 function sanitizePolicy(raw) {
   const input = raw && typeof raw === "object" ? raw : {};
   const validWorkerPerm = ["inherit", "autoReview", "fullAccess", "default"].includes(
@@ -65,15 +90,21 @@ function sanitizePolicy(raw) {
   )
     ? input.dispatch.workerPermission
     : "inherit";
+  const runningSendMode = input.dispatch?.runningSendMode === "steer" ? "steer" : "queue";
   const dispatch = {
     autoStart: input.dispatch?.autoStart !== false,
     wakeupParent: input.dispatch?.wakeupParent !== false,
     workerPermission: validWorkerPerm,
     botApproval: input.dispatch?.botApproval !== false,
+    runningSendMode,
   };
+  const rules = Array.isArray(input.routing?.rules)
+    ? input.routing.rules.map((r, i) => sanitizeRule(r, i)).filter(Boolean).slice(0, 32)
+    : [];
   const routing = {
     enabled: input.routing?.enabled !== false,
     instructions: cleanMultiline(input.routing?.instructions, 8000),
+    rules,
   };
   const agentDefaults = {};
   if (input.agentDefaults && typeof input.agentDefaults === "object") {
@@ -338,6 +369,7 @@ const PROVIDER_LABELS = {
   codex: "Codex",
   claude: "Claude Code",
   agy: "Antigravity",
+  mcode: "MiniMax Code",
   dsh: "DSH",
   opencode: "OpenCode",
 };
@@ -374,10 +406,25 @@ function buildRoutingContext({ policy, providerStatuses = [], catalogsByProvider
     }
   }
 
+  const activeRules = (p.routing.rules || []).filter((r) => r.enabled);
+  const compiledRules = activeRules.map((r) => {
+    const provLabel = PROVIDER_LABELS[r.provider] || r.provider;
+    const prof = r.profileId ? profiles.find((x) => x && x.id === r.profileId) : null;
+    const targetName = prof ? `${provLabel} · 内部供应商「${prof.name}」` : provLabel;
+    const params = [
+      `provider=${r.provider}`,
+      ...(r.profileId ? [`profileId="${r.profileId}"`] : []),
+      ...(r.model ? [`model="${r.model}"`] : []),
+      ...(r.effort ? [`effort="${r.effort}"`] : []),
+    ].join(", ");
+    const tendency = r.tendency || "按场景按需调用";
+    return `- ${targetName}${r.model ? ` / ${r.model}` : ""}${r.effort ? `（${r.effort}）` : ""} [${params}]：${tendency}`;
+  });
+  const hasRules = Boolean(p.routing.enabled && compiledRules.length > 0);
   const hasStrategy = Boolean(p.routing.enabled && p.routing.instructions);
   const hasCustomProfiles = profiles.length > 0;
   const brief = policyBrief(p);
-  if (!hasStrategy && !hasCustomProfiles && !brief && !poolLines.length) {
+  if (!hasRules && !hasStrategy && !hasCustomProfiles && !brief && !poolLines.length) {
     return { key: "empty", text: "", empty: true };
   }
 
@@ -387,10 +434,13 @@ function buildRoutingContext({ policy, providerStatuses = [], catalogsByProvider
   if (brief) {
     lines.push(brief);
   }
-  if (hasStrategy) {
+  if (hasRules || hasStrategy) {
+    const sections = [];
+    if (hasRules) sections.push(compiledRules.join("\n"));
+    if (hasStrategy) sections.push(p.routing.instructions);
     lines.push(
-      "研究者自定义调度策略（优先级：本轮用户口头点名 > 课题 SOUL.md 显式限制 > 以下策略 > 角色/助手默认）：\n" +
-        p.routing.instructions,
+      "研究者自定义模型调用倾向与策略（非强制顺序，按任务场景择优选用；优先级：本轮用户口头点名 > 课题 SOUL.md 显式限制 > 以下倾向 > 角色/助手默认）：\n" +
+        sections.join("\n\n"),
     );
   }
   if (p.routing.enabled) {

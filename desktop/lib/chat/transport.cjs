@@ -5,12 +5,52 @@ const fs = require("node:fs"),
 const { spawn, execFile } = require("node:child_process");
 const { nativeCodex, storeCodex } = require("../codex-cli.cjs");
 const { makeProviders, sessionRoute } = require("../workbench-providers.cjs");
-const providers = ["codex", "claude", "agy", "dsh", "opencode"];
+const providers = ["codex", "claude", "agy", "mcode", "dsh", "opencode"];
 const win = process.platform === "win32";
+function resolveSystemNode(cmdFile) {
+  const dirs = [
+    ...(cmdFile ? [path.dirname(cmdFile)] : []),
+    ...(process.env.PATH || "").split(path.delimiter),
+    process.env.NVM_SYMLINK,
+    process.env.VOLTA_HOME && path.join(process.env.VOLTA_HOME, "bin"),
+    process.env.FNM_MULTISHELL_PATH,
+    process.env.ProgramFiles && path.join(process.env.ProgramFiles, "nodejs"),
+    process.env["ProgramFiles(x86)"] && path.join(process.env["ProgramFiles(x86)"], "nodejs"),
+    path.join(os.homedir(), ".nvm/current/bin"),
+    path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData/Local"), "Programs/nodejs"),
+  ].filter((d) => d && path.isAbsolute(d));
+  const exe = win ? "node.exe" : "node";
+  for (const d of dirs) {
+    const candidate = path.join(d, exe);
+    if (fs.existsSync(candidate)) {
+      try {
+        if (fs.statSync(candidate).isFile()) return candidate;
+      } catch {}
+    }
+  }
+  return process.versions?.electron ? undefined : process.execPath;
+}
+function resolveMcodeCli(cmdFile) {
+  const base = path.dirname(cmdFile);
+  for (const rel of ["node_modules/@minimax-ai/code/cli.js", "node_modules/@minimax-ai/code/dist/cli.js"]) {
+    const full = path.join(base, rel);
+    if (fs.existsSync(full)) return full;
+  }
+  try {
+    const body = fs.readFileSync(cmdFile, "utf8");
+    const match = body.match(/%dp0%[\\/]([^"\r\n]+\.(?:m?js|cjs))/i);
+    if (match) {
+      const full = path.join(base, match[1]);
+      if (fs.existsSync(full)) return full;
+    }
+  } catch {}
+  return undefined;
+}
 function env() {
   const out = { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: "true" };
   for (const k of Object.keys(out))
-    if (/^(ELECTRON_RUN_AS_NODE|NODE_CHANNEL_|DASHBEAR_.*TOKEN|CLAUDECODE)/i.test(k)) delete out[k];
+    if (/^(ELECTRON_RUN_AS_NODE|NODE_CHANNEL_|NODE_OPTIONS|V8_COMPILE_CACHE|DASHBEAR_.*TOKEN|FOLIO_.*TOKEN|CLAUDECODE)/i.test(k))
+      delete out[k];
   return out;
 }
 async function binary(provider, dir) {
@@ -44,6 +84,9 @@ async function binary(provider, dir) {
         path.dirname(file),
         "node_modules/opencode-ai/node_modules/opencode-windows-" + process.arch + "/bin/opencode.exe",
       );
+    if (win && provider === "mcode" && file?.endsWith(".cmd")) {
+      if (resolveMcodeCli(file)) return file;
+    }
     if (!file || (win && !/\.exe$/i.test(file))) continue;
     try {
       fs.accessSync(file, fs.constants.X_OK);
@@ -57,6 +100,16 @@ async function binary(provider, dir) {
 async function invocation(provider, dir) {
   const file = await binary(provider, dir),
     childEnv = env();
+  if (provider === "mcode" && win && file?.endsWith(".cmd")) {
+    const cliJs = resolveMcodeCli(file);
+    if (cliJs) {
+      // MiniMax Code 依赖原生 better-sqlite3（按系统 Node ABI 编译），必须使用系统 node.exe；
+      // 找不到系统 Node 时明确报错，绝不静默降级到 ABI 不兼容的 Electron 进程。
+      const sysNode = resolveSystemNode(file);
+      if (!sysNode) throw Error("未找到系统 Node.js，无法启动 MiniMax Code（请确认 node 已安装并在 PATH 中）");
+      return { file: sysNode, env: childEnv, prefix: [cliJs] };
+    }
+  }
   if (provider === "dsh") {
     delete childEnv.DSH_PERMISSION_MODE;
     if (!file && win) {
@@ -114,9 +167,10 @@ async function profiles(dir) {
 }
 // 仅使用宿主核对过的目录。原生会话始终保留自己的 cwd，额外目录沿用客户端的授权方式。
 const runRoots = (g) => (g.runs || []).map((run) => run.directoryPath);
+const artifactRoots = (g) => (g.artifacts || []).map((item) => item.directoryPath);
 function additionalDirectories({ cwd, guidance: g, discovery }) {
   if (discovery || !g) return [];
-  return [...new Set([g.topicRoot, g.residentRoot, ...runRoots(g)])]
+  return [...new Set([g.topicRoot, g.residentRoot, ...runRoots(g), ...artifactRoots(g)])]
     .filter((dir) => dir && path.isAbsolute(dir) && dir !== cwd);
 }
 async function launch(session, dir) {
@@ -143,6 +197,8 @@ async function launch(session, dir) {
       if (topicRoot) spec.env.DASHBEAR_EXPERT_TOPIC_ROOT = topicRoot;
       if (residentRoot) spec.env.DASHBEAR_EXPERT_RESIDENT_ROOT = residentRoot;
       spec.env.DASHBEAR_EXPERT_RUN_ROOTS = JSON.stringify(runRoots(session.guidance));
+      const aRoots = artifactRoots(session.guidance);
+      if (aRoots.length) spec.env.DASHBEAR_EXPERT_ARTIFACT_ROOTS = JSON.stringify(aRoots);
     }
   }
   return { ...spec, args };
@@ -187,14 +243,49 @@ async function terminate(child) {
   if (child.exitCode === null && !child.signalCode) child.kill();
   await timeout(exited, 500).catch(() => {});
 }
+function sanitizeDiag(raw) {
+  return String(raw || "")
+    .replace(/[\r\n]+/g, " ")
+    .replace(/(bearer\s+|sk-|ark-|token[=:]\s*|api[_-]?key[=:]\s*)[^\s"',;]+/gi, "$1***")
+    .trim()
+    .slice(0, 260);
+}
+function rpcErrorDetail(err, stderrTail) {
+  const base = err?.message || "CLI 请求失败";
+  const data = err?.data;
+  const extra =
+    typeof data === "string"
+      ? data
+      : typeof data?.message === "string"
+        ? data.message
+        : typeof data?.details === "string"
+          ? data.details
+          : "";
+  const isGeneric = /^(internal error|server error|unknown error)$/i.test(String(base).trim());
+  if (extra && !base.includes(extra)) return `${base}: ${sanitizeDiag(extra)}`;
+  if (isGeneric && stderrTail) {
+    const lastLine = stderrTail
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .pop();
+    if (lastLine) return `${base} (${sanitizeDiag(lastLine)})`;
+  }
+  return base;
+}
 function connect({ file, args, env }, cwd, onFrame, onExit) {
   const child = spawn(file, args, {
     cwd,
     env,
     windowsHide: true,
     detached: !win,
-    stdio: ["pipe", "pipe", "ignore"],
+    stdio: ["pipe", "pipe", "pipe"],
   });
+  let stderrTail = "";
+  child.stderr?.on("data", (chunk) => {
+    stderrTail = (stderrTail + chunk.toString("utf8")).slice(-2048);
+  });
+  child.stderr?.on("error", () => {});
   const pending = new Map();
   let next = 0,
     closed = false;
@@ -206,7 +297,14 @@ function connect({ file, args, env }, cwd, onFrame, onExit) {
     onExit(error);
   }
   child.once("error", end);
-  child.once("close", (code) => end(Error("CLI 已退出 (" + code + ")")));
+  child.once("close", (code) => {
+    const lastErr = stderrTail
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .pop();
+    end(Error("CLI 已退出 (" + code + ")" + (lastErr ? " · " + sanitizeDiag(lastErr) : "")));
+  });
   child.stdin.on("error", end);
   child.stdout.on("error", end);
   const lines = require("node:readline").createInterface({ input: child.stdout, crlfDelay: Infinity });
@@ -216,7 +314,15 @@ function connect({ file, args, env }, cwd, onFrame, onExit) {
       const frame = JSON.parse(line);
       if (frame.method) return onFrame(frame);
       const waiter = pending.get(frame.id);
-      if (waiter) frame.error ? waiter.reject(Object.assign(Error(frame.error.message), {code:frame.error.code, codexErrorInfo:frame.error.data?.codexErrorInfo})) : waiter.resolve(frame.result);
+      if (waiter)
+        frame.error
+          ? waiter.reject(
+              Object.assign(Error(rpcErrorDetail(frame.error, stderrTail)), {
+                code: frame.error.code,
+                codexErrorInfo: frame.error.data?.codexErrorInfo,
+              }),
+            )
+          : waiter.resolve(frame.result);
     } catch (error) {
       end(error);
     }
@@ -243,8 +349,20 @@ function connect({ file, args, env }, cwd, onFrame, onExit) {
       return terminate(child).finally(() => {
         child.stdin?.destroy();
         child.stdout?.destroy();
+        child.stderr?.destroy();
       });
     },
   };
 }
-module.exports = { providers, listProviders, launch, profiles, connect, timeout, terminate, additionalDirectories };
+module.exports = {
+  providers,
+  invocation,
+  listProviders,
+  launch,
+  profiles,
+  connect,
+  timeout,
+  terminate,
+  additionalDirectories,
+  rpcErrorDetail,
+};

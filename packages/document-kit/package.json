@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./markdown": "./src/markdown.ts",
+    "./mermaid": "./src/mermaid.ts",
     "./paths": "./src/paths.ts",
     "./code": "./src/CodeEditor.tsx",
     "./pdf-assets": "./src/pdf-assets.mjs",
@@ -48,6 +49,8 @@
     }
   },
   "dependencies": {
+    "katex": "0.19.1",
+    "mermaid": "13.0.0",
     "pdfjs-dist": "6.4.299"
   }
 }

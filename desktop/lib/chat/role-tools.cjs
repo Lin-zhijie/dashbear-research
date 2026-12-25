@@ -8,18 +8,30 @@ const internal = require("./internal-tools.cjs");
 const { fail } = internal;
 const { getConfigSummary } = require("../config.cjs");
 const { receiver } = require("./residents.cjs");
+const { CREATE_TOPIC_TOOL, validateCreateTopicArgs } = require("./topic-creator.cjs");
 const { assertInside, discoverPlugins, loadDiscoveredPlugin } = require("../../../shared/plugin-discovery.cjs");
 const proposal = {
   name: "dashbear_propose_expert",
   description:
-    "派发一名独立执行者子会话到后台异步执行任务（默认自动直启，返回 sessionId 后可一句话报备并立刻结束本轮；完成后宿主会自动回报唤醒你核验；若研究者关闭了自动直启则提交确认卡）。适用于专业领域工作、多文件改动、长耗时或可并行交付；可关联本课题已有 Run、指定 artifacts/ 重点文件及模型档位 tier。",
+    "派发一名独立执行者子会话到后台异步执行任务（默认自动直启，返回 sessionId 后可一句话报备并立刻结束本轮；完成后宿主会自动回报唤醒你核验；若研究者关闭了自动直启则提交确认卡）。支持双轴派工：代码/跨产物任务关联通用 Run（runId），单产物精修/精读/采编直接关联产物工作区（artifactRef / artifactRefs），亦可双轴并挂。",
   inputSchema: {
     type: "object",
     properties: {
       roleId: { type: "string", description: "当前专家目录中的稳定 ID 或通用助手 general" },
       title: { type: "string", description: "简短清晰的子会话标题（选填，便于任务看板识别）" },
       task: { type: "string", description: "交付目标、材料要求与验收标准。" },
-      runId: { type: "string", description: "已准备好的本课题任务 ID" },
+      runId: { type: "string", description: "可选：已准备好的本课题通用 Run ID" },
+      artifactRef: {
+        type: "string",
+        description:
+          "可选：目标产物工作区引用，格式为 dashbear://plugin/<插件>/<类型>/<标识> 或 <插件>:<类型>:<标识>（单产物任务优先传入）",
+      },
+      artifactRefs: {
+        type: "array",
+        maxItems: 6,
+        items: { type: "string" },
+        description: "可选：多个关联产物工作区引用（最多 6 项）",
+      },
       inputs: {
         type: "array",
         maxItems: 12,
@@ -33,8 +45,8 @@ const proposal = {
       },
       provider: {
         type: "string",
-        enum: ["codex", "claude", "agy", "dsh", "opencode"],
-        description: "可选：按调度策略显式指定执行助手（如 codex / claude / agy / opencode / dsh）",
+        enum: ["codex", "claude", "agy", "mcode", "dsh", "opencode"],
+        description: "可选：按调度策略显式指定执行助手（如 codex / claude / agy / mcode / opencode / dsh）",
       },
       profileId: {
         type: "string",
@@ -66,6 +78,25 @@ const reviewApproval = {
       reason: { type: "string", description: "简明审查理由（记录在子会话审计日志中）" },
     },
     required: ["sessionId", "requestId", "decision", "reason"],
+    additionalProperties: false,
+  },
+};
+const steerWorker = {
+  name: "dashbear_steer_worker",
+  description:
+    "向你派出的子会话实时发送插话、补充要求或打断指令。默认 mode=\"steer\"：优先走原生轮内实时插话（不丢当前进度）；若该子会话助手不支持轮内插话，宿主会自动安全打断当前轮并立即投递新指令；mode=\"interrupt\" 强制打断当前轮并立即执行新指令；mode=\"queue\" 等当前轮完成后排队执行。子会话当前空闲时会直接唤醒新轮次。",
+  inputSchema: {
+    type: "object",
+    properties: {
+      sessionId: { type: "string", description: "目标子会话 sessionId（须为当前会话派发的子会话）" },
+      message: { type: "string", description: "要实时传达的补充要求、纠偏或打断指令（1–8000 字符）" },
+      mode: {
+        type: "string",
+        enum: ["steer", "interrupt", "queue"],
+        description: "可选：steer（默认，优先轮内插话、不支持时自动打断重发）、interrupt（强制打断重发）、queue（排到当前轮末尾）",
+      },
+    },
+    required: ["sessionId", "message"],
     additionalProperties: false,
   },
 };
@@ -103,9 +134,13 @@ async function collaborate(s, args) {
 // A session has a single dispatcher. Native tools and client compatibility
 // adapters use the exact same role checks and return the same receipts.
 async function definitions(s, binding, signal) {
+  if (s.guidance?.id === "topic-creator") {
+    return s.onCreateTopic ? [CREATE_TOPIC_TOOL] : [];
+  }
   const tools = await internal.catalog(binding, signal);
   if (receiver(s) && s.onProposeExpert) tools.push(proposal);
   if (receiver(s) && s.onReviewWorkerApproval) tools.push(reviewApproval);
+  if (receiver(s) && s.onSteerWorker) tools.push(steerWorker);
   if (receiver(s) && s.onPageCollaboration) tools.push(collaboration);
   if (binding.expert) tools.push(...binding.expert.list());
   return tools;
@@ -114,6 +149,43 @@ async function definitions(s, binding, signal) {
 async function dispatch(s, binding, params, signal) {
   const args = params.arguments ?? {};
   if (!args || typeof args !== "object" || Array.isArray(args)) return fail("工具参数应为对象。");
+  if (params.name === CREATE_TOPIC_TOOL.name && s.guidance?.id === "topic-creator" && s.onCreateTopic) {
+    let validated;
+    try {
+      validated = validateCreateTopicArgs(args);
+    } catch (err) {
+      return fail(err?.message || "创建课题参数无效。");
+    }
+    try {
+      const receipt = await s.onCreateTopic(validated);
+      const t = receipt.topic;
+      if (receipt.promoted) {
+        return {
+          content: [
+            {
+              type: "text",
+              text:
+                `课题「${t.title}」（topicId: ${t.id}，工作区：${t.workspaceRoot}）已创建并登记成功！` +
+                (receipt.createdDirectory ? "已自动新建课题文件夹。" : "") +
+                (receipt.createdReadme ? "已写入初始 README.md。" : "") +
+                "当前对话已自动升级为该课题的唯一课题 Bot（主聊天）。若本轮研究者上传了本机附件，请顺手将其拷贝归入课题合适子目录并保留清晰文件名，随后简明汇报课题名称、目录、研究目标与落盘结果。",
+            },
+          ],
+        };
+      }
+      return {
+        content: [
+          {
+            type: "text",
+            text:
+              `目标目录 ${t.workspaceRoot} 已登记为现有课题「${t.title}」（topicId: ${t.id}），已完整保留该课题原有的主聊天历史，未做覆盖。请告知研究者可以直接点击进入原课题，或选择其他目录/子目录新建。`,
+          },
+        ],
+      };
+    } catch (err) {
+      return fail(err?.message || "创建课题失败，请核对目标目录与权限后重试。");
+    }
+  }
   if (params.name === collaboration.name && receiver(s) && s.onPageCollaboration) return collaborate(s, args);
   if (params.name === reviewApproval.name && receiver(s) && s.onReviewWorkerApproval) {
     const { sessionId, requestId, decision, reason } = params.arguments || {};
@@ -152,8 +224,59 @@ async function dispatch(s, binding, params, signal) {
       return fail(err?.message || "无法代审该子会话请求，请核对归属与状态。");
     }
   }
+  if (params.name === steerWorker.name && receiver(s) && s.onSteerWorker) {
+    const { sessionId, message, mode } = params.arguments || {};
+    if (
+      typeof sessionId !== "string" ||
+      !sessionId.trim() ||
+      typeof message !== "string" ||
+      !message.trim() ||
+      message.length > 8000 ||
+      message.includes("\0") ||
+      (mode !== undefined && !["steer", "interrupt", "queue"].includes(mode)) ||
+      Object.keys(params.arguments).some((key) => !Object.hasOwn(steerWorker.inputSchema.properties, key))
+    ) {
+      return fail("请提供有效的 sessionId、非空 message（≤8000 字符），mode 仅支持 steer / interrupt / queue。");
+    }
+    try {
+      const res = await s.onSteerWorker({
+        sessionId: sessionId.trim(),
+        message: message.trim(),
+        mode: mode || "steer",
+      });
+      const labels = {
+        steered: "已实时轮内插话（未打断当前进度）",
+        interrupted: "已打断当前轮并立即投递新指令",
+        queued: "已排入当前轮末尾，完成后自动执行",
+        sent: "目标子会话当前空闲，已直接发送唤醒",
+      };
+      return {
+        content: [
+          {
+            type: "text",
+            text: `已向子会话「${res.title}」传达指令：${labels[res.delivery] || res.delivery}。`,
+          },
+        ],
+      };
+    } catch (err) {
+      return fail(err?.message || "无法向目标子会话发送实时指令，请核对归属与状态。");
+    }
+  }
   if (params.name === proposal.name && receiver(s) && s.onProposeExpert) {
-    const { roleId, title, task, runId, inputs, tier, provider, profileId, model, effort } = params.arguments || {};
+    const {
+      roleId,
+      title,
+      task,
+      runId,
+      artifactRef,
+      artifactRefs,
+      inputs,
+      tier,
+      provider,
+      profileId,
+      model,
+      effort,
+    } = params.arguments || {};
     const validOptStr = (v, max = 160) =>
       v === undefined || (typeof v === "string" && !!v.trim() && v.length <= max && !/[\0\r\n]/.test(v));
     if (
@@ -162,8 +285,13 @@ async function dispatch(s, binding, params, signal) {
       !roleId.trim() ||
       !task.trim() ||
       !validOptStr(title, 160) ||
+      !validOptStr(artifactRef, 1024) ||
+      (artifactRefs !== undefined &&
+        (!Array.isArray(artifactRefs) ||
+          artifactRefs.length > 6 ||
+          artifactRefs.some((item) => typeof item !== "string" || !item.trim() || item.length > 1024 || /[\0\r\n]/.test(item)))) ||
       (tier !== undefined && !["flagship", "balanced", "fast"].includes(tier)) ||
-      (provider !== undefined && !["codex", "claude", "agy", "dsh", "opencode"].includes(provider)) ||
+      (provider !== undefined && !["codex", "claude", "agy", "mcode", "dsh", "opencode"].includes(provider)) ||
       !validOptStr(profileId, 160) ||
       !validOptStr(model, 256) ||
       !validOptStr(effort, 64) ||
@@ -185,12 +313,17 @@ async function dispatch(s, binding, params, signal) {
           )))
     )
       return fail("请指定已准备的任务，资料最多 12 项并使用任务成果目录内的相对文件名。");
+    const combinedArtifactRefs = [
+      ...(artifactRef ? [artifactRef.trim()] : []),
+      ...(Array.isArray(artifactRefs) ? artifactRefs.map((item) => item.trim()) : []),
+    ];
     try {
       const receipt = await s.onProposeExpert({
         roleId,
         title,
         task,
         runId,
+        ...(combinedArtifactRefs.length ? { artifactRefs: combinedArtifactRefs } : {}),
         inputs,
         tier,
         provider,
@@ -201,12 +334,18 @@ async function dispatch(s, binding, params, signal) {
       if (receipt?.dispatched) {
         const d = receipt.dispatched;
         const routeNote = d.routeLabel || `${d.provider}/${d.model}`;
+        const scopeBits = [
+          d.runId ? `通用任务: ${d.runId}` : "",
+          d.artifactLabel ? `产物工作区: ${d.artifactLabel}` : "",
+        ]
+          .filter(Boolean)
+          .join("，");
         return {
           content: [
             {
               type: "text",
               text:
-                `已直接启动独立执行子会话「${d.title}」（sessionId: ${d.sessionId}，角色: ${d.roleName}，线路: ${routeNote}${d.runId ? `，关联任务: ${d.runId}` : ""}），正在后台异步推进。` +
+                `已直接启动独立执行子会话「${d.title}」（sessionId: ${d.sessionId}，角色: ${d.roleName}，线路: ${routeNote}${scopeBits ? `，${scopeBits}` : ""}），正在后台异步推进。` +
                 (d.fallbackReason ? `（注：${d.fallbackReason}）` : "") +
                 "请用一两句话向研究者报备后立刻结束本轮，等待子会话完成后宿主自动回报唤醒你核验。",
             },
@@ -215,7 +354,7 @@ async function dispatch(s, binding, params, signal) {
       }
       return { content: [{ type: "text", text: "已提交委派建议，等待用户确认，执行者尚未接单。" }] };
     } catch {
-      return fail("无法提交委派建议，请检查专家是否可用以及当前轮次是否仍有效。");
+      return fail("无法提交委派建议，请检查专家是否可用、产物工作区是否有效以及当前轮次是否仍有效。");
     }
   }
   if (/^research_\w+$/.test(params.name))
@@ -273,7 +412,15 @@ async function expertBinding(s) {
   if (plugin.manifest.id !== id || plugin.manifest.version !== pluginVersion || !plugin.registerExpertTools)
     throw Error("插件未提供当前版本的专家工具。");
   loaded.set(fs.realpathSync(descriptor.entryPath), signature);
-  const scope = Object.freeze({ workspaceRoot, topicRoot, residentRoot, taskId, libraryMode, libraryFolder });
+  const scope = Object.freeze({
+    workspaceRoot,
+    topicRoot,
+    residentRoot,
+    artifactRoots: Object.freeze((s.guidance.artifacts || []).map((a) => a.directoryPath).filter(Boolean)),
+    taskId,
+    libraryMode,
+    libraryFolder,
+  });
   return { verify, descriptor, expert: internal.expertOperations(plugin, descriptor, scope) };
 }
 
@@ -386,7 +533,7 @@ async function pipe(s, binding) {
 
 async function roleTools(s, { deferTransport = false } = {}) {
   if (s.discovery || !s.guidance) return;
-  const binding = ["core", "general"].includes(s.guidance.id) ? {} : await expertBinding(s);
+  const binding = ["core", "general", "topic-creator"].includes(s.guidance.id) ? {} : await expertBinding(s);
   const cli = expertCommand(binding.descriptor);
   const bootstrap = binding.descriptor?.manifest.layer1.bootstrapTool.split("(")[0].trim();
   const lifetime = new AbortController();
@@ -434,6 +581,7 @@ async function roleTools(s, { deferTransport = false } = {}) {
       return { success: !result.isError, contentItems };
     },
     ready(names) {
+      if (s.guidance.id === "topic-creator") return names.includes(CREATE_TOPIC_TOOL.name);
       if (bootstrap && !names.includes(bootstrap)) return false;
       return names.includes("research_get_guidance") || (s.guidance.id !== "core" && binding.coreUnavailable);
     },

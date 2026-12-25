@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import type { ChatBot, ChatSelection, ChatSession, ChatRun } from "../../chat-types.js";
+import type { ChatArtifact, ChatBot, ChatSelection, ChatSession, ChatRun } from "../../chat-types.js";
 import { RoleDialog, RoleList, useRead } from "../RoleUI.js";
 import { ModelPicker } from "./ModelPicker.js";
 import { providers, scopeOf } from "./logic.js";
@@ -16,11 +16,14 @@ function useRunChoice(topicId: string, initial: ChatSession | NewChat) {
     const unchanged =
       baseline.currentRunId === next.currentRunId &&
       baseline.runs.length === next.runs.length &&
-      baseline.runs.every((r, i) => next.runs[i]?.id === r.id);
+      baseline.runs.every((r, i) => next.runs[i]?.id === r.id) &&
+      baseline.currentArtifactKey === next.currentArtifactKey &&
+      baseline.artifacts.length === next.artifacts.length &&
+      baseline.artifacts.every((a, i) => next.artifacts[i]?.id === a.id);
     setEdit(unchanged ? undefined : { choice: next, baseline });
   }
   async function resolve() {
-    let { runs, currentRunId } = choice;
+    let { runs, currentRunId, artifacts, currentArtifactKey } = choice;
     const draft = runs.find((r) => r.requestId);
     if (draft?.requestId) {
       const run = await chat.prepareRun({ topicId, title: draft.title.trim(), requestId: draft.requestId });
@@ -29,9 +32,14 @@ function useRunChoice(topicId: string, initial: ChatSession | NewChat) {
         .filter((item, index, all) => all.findIndex((r) => item.id === r.id) === index);
       if (currentRunId === draft.id) currentRunId = run.id;
       // 创建会话或保存关联失败时保留已建立的任务，重试无需再准备。
-      change({ runs, currentRunId });
+      change({ runs, currentRunId, artifacts, currentArtifactKey });
     }
-    return { runIds: runs.map((r) => r.id), ...(currentRunId && { currentRunId }) };
+    return {
+      runIds: runs.map((r) => r.id),
+      ...(currentRunId && { currentRunId }),
+      artifactRefs: artifacts.map((a) => a.id),
+      ...(currentArtifactKey && { currentArtifactKey }),
+    };
   }
   return {
     baseline,
@@ -260,8 +268,10 @@ export function WorkspaceDialog({
       lock(false);
     }
   }
-  function open(folder: "session" | "resident" | "run", runId?: string) {
-    void operate(() => chat.openOutput({ ...scope, folder, ...(runId && { runId }) }));
+  function open(folder: "session" | "resident" | "run" | "artifact", runId?: string, artifactKey?: string) {
+    void operate(() =>
+      chat.openOutput({ ...scope, folder, ...(runId && { runId }), ...(artifactKey && { artifactKey }) }),
+    );
   }
   function actions(run: ChatRun) {
     if (run.status !== "active" && run.status !== "archived") return null;
@@ -276,13 +286,23 @@ export function WorkspaceDialog({
       </>
     );
   }
+  function artifactActions(art: ChatArtifact) {
+    if (art.status !== "active" || !baseline.artifacts.some((a) => a.id === art.id)) return null;
+    return (
+      <button title={art.relativeDir || art.directoryPath || art.title} onClick={() => open("artifact", undefined, art.id)}>
+        目录 ↗
+      </button>
+    );
+  }
   async function save() {
-    const runs = await resolve();
+    const bound = await resolve();
     const updated = await chat.setSessionRuns({
       ...scope,
-      ...runs,
+      ...bound,
       expectedRunIds: baseline.runs.map((r) => r.id),
       expectedCurrentRunId: baseline.currentRunId ?? null,
+      expectedArtifactRefs: baseline.artifacts.map((a) => a.id),
+      expectedCurrentArtifactKey: baseline.currentArtifactKey ?? null,
     });
     saved(updated);
     close();
@@ -313,7 +333,13 @@ export function WorkspaceDialog({
           </details>
         )}
         {refresh.error && refresh.pending}
-        <RunPicker topicId={session.topicId} value={choice} change={change} actions={actions} />
+        <RunPicker
+          topicId={session.topicId}
+          value={choice}
+          change={change}
+          actions={actions}
+          artifactActions={artifactActions}
+        />
         {session.status !== "idle" && <small>当前轮次沿用原工作区，修改从下一轮生效。</small>}
       </fieldset>
       {error && <p role="alert">{error}</p>}

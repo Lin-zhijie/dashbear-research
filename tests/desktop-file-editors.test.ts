@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { dirty, FileEditors, editorsFor, forgetEditors, pruneSessionFiles, sessionFilesFor } from "../desktop/renderer-src/views/file-editors.js";
+import { dirty, FileEditors, editorsFor, forgetEditors, pruneSessionFiles, sessionEditableFilesFor, sessionFilesFor, _resetFileEditorsCacheForTests } from "../desktop/renderer-src/views/file-editors.js";
+import { getSessionPaneSnapshot, patchSessionPaneSnapshot, _resetSessionPaneCacheForTests } from "../desktop/renderer-src/views/sessions/session-pane-bus.js";
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -88,4 +89,106 @@ it("会话切换时合并在途读取，迟到结果不覆盖其他会话或回�
   expect(a.tabs[0]).toMatchObject({previewTop:350,text:""});
   expect(a.tabs[0]?.loading).toBeFalsy();
   forgetEditors("slow");
+});
+
+it("打开深层文件时自动登记所有父目录以便目录树展开定位", () => {
+  const group = new FileEditors();
+  group.open("reports/2026-12-24-rdma-800g-guideline-breakdown.md");
+  expect(group.expanded.has("reports/")).toBe(true);
+  group.open("./reports/bundle-a/assets/fig1.png");
+  expect(group.expanded.has("reports/bundle-a/")).toBe(true);
+  expect(group.expanded.has("reports/bundle-a/assets/")).toBe(true);
+  group.open("notes\\sub\\a.md");
+  expect(group.expanded.has("notes/")).toBe(true);
+  expect(group.expanded.has("notes/sub/")).toBe(true);
+});
+
+it("侧栏快照与编辑器标签/展开目录/阅读模式可跨重启完整恢复", () => {
+  const store = new Map<string, string>();
+  vi.stubGlobal("window", {
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v); },
+    },
+  });
+  _resetSessionPaneCacheForTests();
+  _resetFileEditorsCacheForTests();
+
+  patchSessionPaneSnapshot("t1", "s1", {
+    tab: "files",
+    filePath: "reports/2026-12-24-demo.md",
+    fileTreeOpen: false,
+    selectedRunId: "run_1",
+    runDocPath: "notes.md",
+    shellId: "pty_old",
+  });
+  const eds = sessionEditableFilesFor("t1", "s1");
+  const tab = eds.open("reports/2026-12-24-demo.md", true);
+  tab.mode = "split";
+  tab.previewTop = 240;
+  tab.pdfPage = 5;
+  eds.width = 280;
+  eds.treeOpen = false;
+  eds.treeFilter = "rdma";
+  eds.changed();
+
+  // Simulate full restart (clear RAM caches, keep localStorage)
+  forgetEditors("t1");
+  _resetSessionPaneCacheForTests();
+  _resetFileEditorsCacheForTests();
+
+  const restoredSnap = getSessionPaneSnapshot("t1", "s1");
+  expect(restoredSnap).toMatchObject({
+    tab: "files",
+    filePath: "reports/2026-12-24-demo.md",
+    fileTreeOpen: false,
+    selectedRunId: "run_1",
+    runDocPath: "notes.md",
+    shellId: null,
+  });
+
+  const restoredEds = sessionEditableFilesFor("t1", "s1");
+  expect(restoredEds.width).toBe(280);
+  expect(restoredEds.treeOpen).toBe(false);
+  expect(restoredEds.treeFilter).toBe("rdma");
+  expect(restoredEds.expanded.has("reports/")).toBe(true);
+  expect(restoredEds.tabs[0]).toMatchObject({
+    path: "reports/2026-12-24-demo.md",
+    pinned: true,
+    mode: "split",
+    previewTop: 240,
+    pdfPage: 5,
+  });
+
+  forgetEditors("t1");
+  _resetSessionPaneCacheForTests();
+  _resetFileEditorsCacheForTests();
+});
+
+it("支持拖拽调整标签顺序并保留持久化顺序", () => {
+  const store = new Map<string, string>();
+  vi.stubGlobal("window", {
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v); },
+    },
+  });
+  _resetFileEditorsCacheForTests();
+  const group = editorsFor("drag-topic");
+  group.open("a.md", true);
+  group.open("b.md", true);
+  group.open("c.md", true);
+  group.moveTab(2, 0);
+  expect(group.tabs.map(t => t.path)).toEqual(["c.md", "a.md", "b.md"]);
+  group.moveTab(0, 1);
+  expect(group.tabs.map(t => t.path)).toEqual(["a.md", "c.md", "b.md"]);
+  group.moveTab(-1, 1);
+  group.moveTab(0, 9);
+  expect(group.tabs.map(t => t.path)).toEqual(["a.md", "c.md", "b.md"]);
+
+  forgetEditors("drag-topic");
+  _resetFileEditorsCacheForTests();
+  expect(editorsFor("drag-topic").tabs.map(t => t.path)).toEqual(["a.md", "c.md", "b.md"]);
+  forgetEditors("drag-topic");
+  _resetFileEditorsCacheForTests();
 });

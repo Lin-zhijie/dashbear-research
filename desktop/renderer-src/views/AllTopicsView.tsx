@@ -22,11 +22,13 @@ interface Props extends TopicCollectionProps {
     workspaceRoot: string;
     idempotencyKey: string;
   }, categoryId: string) => Promise<TopicRecord>;
+  /** 打开 AI 帮忙新建课题对话窗口。 */
+  onCreateWithAi?: (categoryId: string) => void;
 }
 
 const EMPTY_DRAFT: TopicDraft = { title: "", goal: "", workspaceRoot: "" };
 
-export const AllTopicsView: React.FC<Props> = ({ onCreateTopic, ...collection }) => {
+export const AllTopicsView: React.FC<Props> = ({ onCreateTopic, onCreateWithAi, ...collection }) => {
   const [categoryId, setCategoryId] = useState(UNCATEGORIZED);
   const [createOpen, setCreateOpen] = useState(false);
   const [draft, setDraft] = useState<TopicDraft>(EMPTY_DRAFT);
@@ -202,19 +204,34 @@ export const AllTopicsView: React.FC<Props> = ({ onCreateTopic, ...collection })
             {submitError}
           </div>
         ) : null}
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-          <button type="button" className="db-btn" onClick={closeCreateDialog} disabled={creating}>
-            取消
-          </button>
-          <button
-            type="button"
-            className="db-btn db-btn-primary"
-            data-testid="create-topic-submit"
-            disabled={creating}
-            onClick={() => void handleCreate()}
-          >
-            {creating ? "创建中..." : "创建课题"}
-          </button>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+          {onCreateWithAi ? (
+            <button
+              type="button"
+              className="db-btn db-btn-ghost"
+              disabled={creating}
+              onClick={() => {
+                setCreateOpen(false);
+                onCreateWithAi(categoryId);
+              }}
+            >
+              改用 AI 一句话建课题 →
+            </button>
+          ) : <span />}
+          <div style={{ display: "flex", gap: 8 }}>
+            <button type="button" className="db-btn" onClick={closeCreateDialog} disabled={creating}>
+              取消
+            </button>
+            <button
+              type="button"
+              className="db-btn db-btn-primary"
+              data-testid="create-topic-submit"
+              disabled={creating}
+              onClick={() => void handleCreate()}
+            >
+              {creating ? "创建中..." : "创建课题"}
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -222,7 +239,7 @@ export const AllTopicsView: React.FC<Props> = ({ onCreateTopic, ...collection })
 
   return (
     <>
-      <TopicCollection {...collection} onCreate={openCreateDialog} />
+      <TopicCollection {...collection} onCreate={openCreateDialog} onCreateWithAi={onCreateWithAi} />
       {createDialog}
     </>
   );

@@ -21,6 +21,9 @@ export const PLUGIN_BRIDGE_METHODS = [
   "ui.toast",
   "host.openRun",
   "host.openFile",
+  "host.openPluginLink",
+  "host.resolvePluginObject",
+  "host.listPluginObjects",
 ] as const;
 
 export type PluginBridgeMethod = (typeof PLUGIN_BRIDGE_METHODS)[number];

@@ -20,7 +20,9 @@ function branchSeed(history, truncated) {
     : "";
 }
 function fileSuffix(files) {
-  return files.filter((f) => !f.image).map((f) => "\n本机附件 " + JSON.stringify(f.name) + " " + f.path).join("");
+  return files
+    .map((f) => (f.image ? "\n本机图片附件 " : "\n本机附件 ") + JSON.stringify(f.name) + " " + f.path)
+    .join("");
 }
 const labelsBlock = (labels) => "【会话标签更新】" + labels + "\n\n";
 const soulBlock = (text, updated = false) =>

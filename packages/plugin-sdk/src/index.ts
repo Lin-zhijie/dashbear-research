@@ -48,6 +48,8 @@ export interface ExpertWorkspaceScope {
   readonly topicRoot?: string;
   /** Absolute resident directory under topicRoot, shared across this plugin's sessions. */
   readonly residentRoot?: string;
+  /** Absolute directories of active artifact workspaces bound to this session. */
+  readonly artifactRoots?: readonly string[];
   /** Optional plugin task, resolved by the host before tool registration. */
   readonly taskId?: string;
   /** @deprecated Used only by older hosts without a residentRoot. */
@@ -117,6 +119,88 @@ export interface PluginOverviewRegistration {
   title?: string;
 }
 
+export interface PluginArtifactWorkspaceRegistration {
+  /** 解析单个产物定制化工作区的只读桥接动作名（推荐 "object.workspace"） */
+  action: string;
+  /** 列出当前课题下该插件全部产物工作区的只读桥接动作名（推荐 "object.workspaces"） */
+  listAction?: string;
+  /** 解析单个产物的活态引用/嵌入快照的只读桥接动作名（推荐 "object.asset"） */
+  assetAction?: string;
+}
+
+export interface ArtifactAssetEmbed {
+  mime: string;
+  relativePath: string;
+  widthPx?: number;
+  heightPx?: number;
+  stale?: boolean;
+  bytesBase64?: string;
+  bytesSha256?: string;
+}
+
+export interface ArtifactAssetCitation {
+  formattedGb7714?: string;
+  authors?: string[];
+  year?: string | number;
+  venue?: string;
+  doi?: string;
+  pdfPath?: string;
+  summary?: string;
+}
+
+export interface ArtifactAssetSnapshot {
+  uri: string;
+  pluginId: string;
+  pluginName?: string;
+  kind: string;
+  key: string;
+  title: string;
+  revisionSha256: string;
+  updatedAt?: string;
+  workspaceDir?: string;
+  readmePath?: string;
+  embed?: ArtifactAssetEmbed;
+  citation?: ArtifactAssetCitation;
+}
+
+export interface ArtifactWorkspaceSubdir {
+  name: string;
+  purpose: string;
+  exists: boolean;
+}
+
+export interface ArtifactWorkspaceDescriptor {
+  pluginId: string;
+  kind: string;
+  key: string;
+  title: string;
+  /** 相对课题根路径，必须严格位于 <workspaceDir>/ 内 */
+  relativeDir: string;
+  /** 经边界与符号链接校验的绝对目录路径 */
+  absoluteDir: string;
+  /** 相对课题根路径的 README.md 入口 */
+  readmePath: string;
+  readmeExists: boolean;
+  /** 相对课题根路径的 record.json 入口 */
+  recordPath: string;
+  subdirs: ArtifactWorkspaceSubdir[];
+  linkedRunIds?: string[];
+  recentSummary?: string;
+  updatedAt?: string;
+}
+
+export interface ArtifactWorkspaceSummary {
+  pluginId: string;
+  kind: string;
+  key: string;
+  title: string;
+  relativeDir: string;
+  readmePath: string;
+  readmeExists: boolean;
+  updatedAt?: string;
+  recentSummary?: string;
+}
+
 /** dashbear-plugin.json 注册清单（schemaVersion 1）。 */
 export interface PluginRegistrationManifest extends PluginManifest {
   schemaVersion: number;
@@ -125,6 +209,7 @@ export interface PluginRegistrationManifest extends PluginManifest {
   ui?: PluginUiRegistration;
   standalone?: PluginStandaloneRegistration;
   overview?: PluginOverviewRegistration;
+  artifactWorkspace?: PluginArtifactWorkspaceRegistration;
 }
 
 export interface PluginCliRegistration {
@@ -181,6 +266,8 @@ export interface PluginManifest {
   standalone?: PluginStandaloneRegistration;
   /** 课题概览通用扩展点 */
   overview?: PluginOverviewRegistration;
+  /** 以产物为中心的定制化工作区（Artifact Workspace）只读桥接声明 */
+  artifactWorkspace?: PluginArtifactWorkspaceRegistration;
 }
 
 export interface PluginGuidanceCategoryMeta {
@@ -273,6 +360,16 @@ export interface PluginHostBridge {
   readonly host?: {
     openRun?(runId: string): void;
     openFile?(relativePath: string): void;
+    openPluginLink?(uri: string, options?: { returnTo?: { label: string; uri: string } }): Promise<void>;
+    resolvePluginObject?(
+      uri: string,
+      options?: { includeEmbedBytes?: boolean },
+    ): Promise<ArtifactAssetSnapshot | null>;
+    listPluginObjects?(options?: {
+      pluginId?: string;
+      query?: string;
+      limit?: number;
+    }): Promise<ArtifactWorkspaceSummary[]>;
   };
 }
 

@@ -1,8 +1,11 @@
-// 关联是工作提示。真实位置由内核与磁盘登记提供，聊天界面只提交 ID。
+// 关联是工作提示。真实位置由内核、插件与磁盘登记提供，聊天界面只提交 ID 或产物引用。
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { assertInside } = require("../../../shared/plugin-discovery.cjs");
 const { removeManagedBlock } = require("../../../shared/agent-attachments.cjs");
+
+const ARTIFACT_ID_SEGMENT = /^[a-z0-9][a-z0-9-]{0,47}$/;
+const ARTIFACT_KEY_PATTERN = /^[\p{L}\p{N}_./-]{1,200}$/u;
 
 function parts(relative) {
   if (!relative) return [];
@@ -76,6 +79,93 @@ function inputList(list, runId) {
   ];
 }
 
+function artifactIdOf(pluginId, kind, key) {
+  return `${pluginId}:${kind}:${key}`;
+}
+
+function parseArtifactRef(raw) {
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > 1024) throw Error("产物工作区引用无效");
+    if (trimmed.startsWith("dashbear://plugin/")) {
+      let parsed;
+      try {
+        parsed = new URL(trimmed);
+      } catch {
+        throw Error("产物链接格式无效");
+      }
+      const segs = parsed.pathname.replace(/^\/+/, "").split("/").map((s) => decodeURIComponent(s));
+      const [pluginId, kind, ...rest] = segs;
+      const key = rest.join("/");
+      const relPath = parsed.searchParams.get("path") || undefined;
+      return normalizeArtifactRef({ pluginId, kind, key, path: relPath });
+    }
+    const colon = trimmed.split(":");
+    if (colon.length >= 3) {
+      const [pluginId, kind, ...rest] = colon;
+      return normalizeArtifactRef({ pluginId, kind, key: rest.join(":") });
+    }
+    throw Error("产物引用请使用 dashbear://plugin/<插件>/<类型>/<标识> 或 <插件>:<类型>:<标识>");
+  }
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    if (typeof raw.id === "string" && !raw.pluginId && !raw.kind && !raw.key) {
+      return parseArtifactRef(raw.id);
+    }
+    return normalizeArtifactRef(raw);
+  }
+  throw Error("产物工作区引用无效");
+}
+
+function normalizeArtifactRef(ref) {
+  const pluginId = typeof ref?.pluginId === "string" ? ref.pluginId.trim() : "";
+  const kind = typeof ref?.kind === "string" ? ref.kind.trim() : "";
+  const key = typeof ref?.key === "string" ? ref.key.trim() : "";
+  const relPath = typeof ref?.path === "string" && ref.path.trim() ? ref.path.trim() : undefined;
+  if (!ARTIFACT_ID_SEGMENT.test(pluginId) || !ARTIFACT_ID_SEGMENT.test(kind) || !ARTIFACT_KEY_PATTERN.test(key)) {
+    throw Error("产物工作区标识无效");
+  }
+  if (key.includes("..") || key.startsWith("/") || key.endsWith("/")) {
+    throw Error("产物工作区标识无效");
+  }
+  return {
+    id: artifactIdOf(pluginId, kind, key),
+    pluginId,
+    kind,
+    key,
+    ...(relPath ? { path: relPath } : {}),
+  };
+}
+
+function requestedArtifacts(d) {
+  if (!d) return undefined;
+  const hasField =
+    Object.hasOwn(d, "artifactRefs") ||
+    Object.hasOwn(d, "artifactRef") ||
+    Object.hasOwn(d, "linkedArtifacts");
+  if (!hasField) return undefined;
+  const rawList = Array.isArray(d.artifactRefs)
+    ? d.artifactRefs
+    : Array.isArray(d.linkedArtifacts)
+      ? d.linkedArtifacts
+      : d.artifactRef != null
+        ? [d.artifactRef]
+        : [];
+  if (rawList.length > 6) throw Error("单个会话最多同时关联 6 个产物工作区");
+  const seen = new Set();
+  const out = [];
+  for (const item of rawList) {
+    if (item == null || item === "") continue;
+    const norm = parseArtifactRef(item);
+    if (seen.has(norm.id)) continue;
+    seen.add(norm.id);
+    out.push(norm);
+  }
+  if (d.currentArtifactKey != null && d.currentArtifactKey !== "" && !seen.has(d.currentArtifactKey)) {
+    throw Error("请从已关联产物中选择当前产物工作区");
+  }
+  return out;
+}
+
 // 旧会话可能只存了 linkedRunId 或单个 boundRun。读取时投影，首次修改再改写，保留原目录中的文件。
 function links(s) {
   if (Array.isArray(s.linkedRuns)) return s.linkedRuns;
@@ -87,18 +177,40 @@ function links(s) {
     : [{ id, title: id, status: "unknown" }];
 }
 
+function artifactLinks(s) {
+  return Array.isArray(s.linkedArtifacts) ? s.linkedArtifacts : [];
+}
+
 function current(s) {
   return Array.isArray(s.linkedRuns) ? s.currentRunId : links(s)[0]?.id;
+}
+
+function currentArtifact(s) {
+  const list = artifactLinks(s);
+  if (!list.length) return undefined;
+  if (s.currentArtifactKey && list.some((a) => a.id === s.currentArtifactKey && a.status === "active")) {
+    return s.currentArtifactKey;
+  }
+  return list.find((a) => a.status === "active")?.id ?? s.currentArtifactKey;
 }
 
 function project(s) {
   const linkedRuns = links(s);
   const currentRunId = current(s);
+  const linkedArtifacts = artifactLinks(s);
+  const currentArtifactKey = currentArtifact(s);
   const inputRunId = s.inputRunId ?? (s.inputs?.length ? currentRunId : undefined);
   return {
-    linkedRuns, currentRunId, runIds: linkedRuns.map((r) => r.id),
+    linkedRuns,
+    currentRunId,
+    runIds: linkedRuns.map((r) => r.id),
+    linkedArtifacts,
+    currentArtifactKey,
+    artifactRefs: linkedArtifacts.map((a) => a.id),
     // 旧版入口仍可直接跳转到当前任务。
-    runId: currentRunId, linkedRunId: currentRunId, inputRunId,
+    runId: currentRunId,
+    linkedRunId: currentRunId,
+    inputRunId,
   };
 }
 
@@ -125,6 +237,32 @@ async function inspect(s, run, includeArchived = false) {
   return { id: run.id, title: marker.title || run.title || run.id, status: "active", directoryPath: root };
 }
 
+async function inspectArtifact(s, item) {
+  if (!item?.directoryPath) return;
+  const rel = path.relative(s.cwd, assertInside(s.cwd, item.directoryPath)).replaceAll("\\", "/");
+  if (!rel || rel.startsWith("runs/") || rel.startsWith(".")) return;
+  const root = await directory(s.cwd, rel);
+  const readmePath = item.readmePath || `${rel}/README.md`;
+  const readmeExists = await fs
+    .lstat(path.join(root, "README.md"))
+    .then((st) => st.isFile())
+    .catch(() => false);
+  return {
+    id: item.id || artifactIdOf(item.pluginId, item.kind, item.key),
+    pluginId: item.pluginId,
+    pluginName: item.pluginName || item.pluginId,
+    kind: item.kind,
+    key: item.key,
+    title: item.title || item.key,
+    relativeDir: rel,
+    directoryPath: root,
+    readmePath,
+    readmeExists,
+    ...(Array.isArray(item.subdirs) ? { subdirs: item.subdirs } : {}),
+    status: "active",
+  };
+}
+
 async function resolveOne(host, s, id, known, refresh) {
   // 常规投递只读已关联任务的标记。新增、迁移、恢复和显式刷新才向内核查询。
   if (known?.directoryPath) {
@@ -143,6 +281,27 @@ async function resolveOne(host, s, id, known, refresh) {
   throw Error("任务不属于当前课题、已归档或无法核实，请刷新后重试");
 }
 
+async function resolveArtifactOne(host, s, ref, known, refresh) {
+  if (known?.directoryPath && !refresh) {
+    const local = await inspectArtifact(s, known).catch(() => undefined);
+    if (local) return local;
+  }
+  const actual = await host?.lookupArtifact?.(s.topicId, ref);
+  if (actual?.absoluteDir || actual?.directoryPath) {
+    const active = await inspectArtifact(s, {
+      ...ref,
+      ...actual,
+      directoryPath: actual.absoluteDir || actual.directoryPath,
+      subdirs: Array.isArray(actual.subdirs)
+        ? actual.subdirs.map((sub) => (typeof sub === "string" ? sub : sub.name)).filter(Boolean)
+        : undefined,
+    }).catch(() => undefined);
+    if (active) return active;
+  }
+  if (known) return { ...known, status: "unavailable" };
+  throw Error(`产物工作区不可用或未就绪：${ref.id}`);
+}
+
 async function resolve(host, s, ids, refresh = false) {
   const old = new Map(links(s).map((run) => [run.id, run]));
   const result = [];
@@ -153,22 +312,48 @@ async function resolve(host, s, ids, refresh = false) {
   return result;
 }
 
+async function resolveArtifacts(host, s, refs, refresh = false) {
+  const old = new Map(artifactLinks(s).map((item) => [item.id, item]));
+  const result = [];
+  for (let i = 0; i < refs.length; i += 6) {
+    result.push(
+      ...await Promise.all(refs.slice(i, i + 6).map((ref) => resolveArtifactOne(host, s, ref, old.get(ref.id), refresh))),
+    );
+  }
+  return result;
+}
+
 async function initial(host, home, d) {
   const ids = requested(d);
+  const artRefs = requestedArtifacts(d) || [];
   // 兼容旧客户端把单个 ID 当作纯标签传入的情况，在核对前不赋予真实目录。
-  if (!host.lookupRun && d.linkedRunId && !d.runId && !d.runIds)
+  if (!host.lookupRun && d.linkedRunId && !d.runId && !d.runIds && !artRefs.length)
     return { linkedRunId: d.linkedRunId };
-  const linkedRuns = await resolve(host, home, ids);
+  const [linkedRuns, linkedArtifacts] = await Promise.all([
+    resolve(host, home, ids),
+    artRefs.length ? resolveArtifacts(host, home, artRefs) : Promise.resolve([]),
+  ]);
   const currentRunId = d.currentRunId ?? ids[0];
+  const currentArtifactKey = d.currentArtifactKey ?? linkedArtifacts.find((a) => a.status === "active")?.id;
   const inputRunId = d.inputRunId || d.runId || currentRunId;
   const inputs = inputList(d.inputs, inputRunId);
   if (inputs?.length && !ids.includes(inputRunId)) throw Error("请关联重点材料所在的任务");
-  return { linkedRuns, currentRunId, ...(inputs?.length ? { inputs, inputRunId } : {}) };
+  return {
+    linkedRuns,
+    currentRunId,
+    ...(linkedArtifacts.length ? { linkedArtifacts, currentArtifactKey } : {}),
+    ...(inputs?.length ? { inputs, inputRunId } : {}),
+  };
 }
 
 function activeRun(runs, wanted) {
   const active = runs.filter((r) => r.status === "active");
   return active.find((r) => r.id === wanted) ?? active[0];
+}
+
+function activeArtifact(items, wanted) {
+  const active = items.filter((a) => a.status === "active");
+  return active.find((a) => a.id === wanted) ?? active[0];
 }
 
 function activeRunRootsKey(runs) {
@@ -180,12 +365,25 @@ function activeRunRootsKey(runs) {
   );
 }
 
+function activeArtifactRootsKey(items) {
+  return JSON.stringify(
+    items
+      .filter((a) => a.status === "active" && a.directoryPath)
+      .map((a) => a.directoryPath)
+      .sort(),
+  );
+}
+
 function syncGuidance(s, g) {
   if (!g) return;
   const runs = links(s).filter((run) => run.status === "active" && run.directoryPath);
   g.runs = runs;
   const selected = runs.find((run) => run.id === current(s));
   g.currentRunId = selected?.id;
+  const artifacts = artifactLinks(s).filter((item) => item.status === "active" && item.directoryPath);
+  g.artifacts = artifacts;
+  const selectedArt = artifacts.find((item) => item.id === currentArtifact(s)) ?? artifacts[0];
+  g.currentArtifactKey = selectedArt?.id;
   const source = runs.find((run) => run.id === s.inputRunId);
   if (source && s.inputs?.length) {
     g.materials = s.inputs.map((file) => path.join(source.directoryPath, "artifacts", ...parts(file)));
@@ -197,21 +395,54 @@ function syncGuidance(s, g) {
 async function update(host, s, d, refresh = false) {
   if (s.role !== "subchat") throw Error("仅子会话可关联任务");
   const before = project(s);
-  const prevRoots = activeRunRootsKey(before.linkedRuns);
-  if (!d && !before.runIds.length) return;
+  const prevRunRoots = activeRunRootsKey(before.linkedRuns);
+  const prevArtifactRoots = activeArtifactRootsKey(before.linkedArtifacts);
+  const artReq = requestedArtifacts(d);
+  const hasRunEdit = Boolean(d && (d.runIds !== undefined || d.runId !== undefined || d.linkedRunId !== undefined || d.currentRunId !== undefined));
+  const hasArtifactEdit = artReq !== undefined || Boolean(d && Object.hasOwn(d, "currentArtifactKey"));
+  if (!d && !before.runIds.length && !before.artifactRefs.length) return;
   if (d && ((d.expectedRunIds && JSON.stringify(d.expectedRunIds) !== JSON.stringify(before.runIds)) ||
-      (d.expectedCurrentRunId !== undefined && d.expectedCurrentRunId !== (before.currentRunId ?? null))))
+      (d.expectedCurrentRunId !== undefined && d.expectedCurrentRunId !== (before.currentRunId ?? null)) ||
+      (d.expectedArtifactRefs && JSON.stringify(d.expectedArtifactRefs) !== JSON.stringify(before.artifactRefs)) ||
+      (d.expectedCurrentArtifactKey !== undefined && d.expectedCurrentArtifactKey !== (before.currentArtifactKey ?? null))))
     throw Error("其他窗口已更改关联，请重新打开工作区核对");
-  const ids = d ? requested(d) : before.runIds;
-  const runs = await resolve(host, s, ids, refresh);
+
+  const ids = hasRunEdit ? requested(d) : before.runIds;
+  const targetArtifactRefs = artReq !== undefined
+    ? artReq
+    : before.linkedArtifacts.map((a) => ({ id: a.id, pluginId: a.pluginId, kind: a.kind, key: a.key }));
+
+  const [runs, artifacts] = await Promise.all([
+    ids.length ? resolve(host, s, ids, refresh) : Promise.resolve([]),
+    targetArtifactRefs.length ? resolveArtifacts(host, s, targetArtifactRefs, refresh) : Promise.resolve([]),
+  ]);
   if (host.closed) throw Error("聊天宿主已退出");
-  const next = activeRun(runs, d?.currentRunId ?? before.currentRunId);
-  if (d?.currentRunId && next?.id !== d.currentRunId)
+  const nextRun = activeRun(runs, hasRunEdit ? (d.currentRunId ?? before.currentRunId) : before.currentRunId);
+  if (d?.currentRunId && nextRun?.id !== d.currentRunId)
     throw Error("当前任务不可用，请选择其他任务");
-  if (s.linkedRuns && next?.id === before.currentRunId && JSON.stringify(runs) === JSON.stringify(before.linkedRuns))
-    return;
+  const wantedArtifact = hasArtifactEdit ? (d.currentArtifactKey ?? before.currentArtifactKey) : before.currentArtifactKey;
+  const nextArt = activeArtifact(artifacts, wantedArtifact);
+  if (d?.currentArtifactKey && nextArt?.id !== d.currentArtifactKey)
+    throw Error("当前产物工作区不可用，请选择其他产物");
+
+  const runsUnchanged =
+    Boolean(s.linkedRuns) &&
+    nextRun?.id === before.currentRunId &&
+    JSON.stringify(runs) === JSON.stringify(before.linkedRuns);
+  const artsUnchanged =
+    nextArt?.id === before.currentArtifactKey &&
+    JSON.stringify(artifacts) === JSON.stringify(before.linkedArtifacts);
+  if (runsUnchanged && artsUnchanged) return;
+
   s.linkedRuns = runs;
-  s.currentRunId = next?.id;
+  s.currentRunId = nextRun?.id;
+  if (artifacts.length) {
+    s.linkedArtifacts = artifacts;
+    s.currentArtifactKey = nextArt?.id;
+  } else {
+    delete s.linkedArtifacts;
+    delete s.currentArtifactKey;
+  }
   delete s.runId;
   delete s.linkedRunId;
   delete s.boundRun;
@@ -221,26 +452,35 @@ async function update(host, s, d, refresh = false) {
     delete s.inputRunId;
   }
   // 工作区清单走增量上下文块，不改写系统前缀。
-  // 仅插件专家因活跃 Run 路径集合变化、需刷新子进程 DASHBEAR_EXPERT_RUN_ROOTS 环境变量时才重连；
-  // 切换默认任务、更新材料或通用会话变更均不重连，下一轮自动增量下发最新清单。
+  // 仅插件专家因活跃 Run 或产物工作区路径集合变化、需刷新子进程环境变量时才重连；
+  // 切换默认任务/产物、更新材料或通用会话变更均不重连，下一轮自动增量下发最新清单。
   const live = host.live.get(s.sessionId);
   if (live && !live.closed) {
     const g = live.connection?.guidance;
     const isPluginExpert = g && !["core", "general"].includes(g.id);
-    if (isPluginExpert && prevRoots !== activeRunRootsKey(runs)) {
+    if (
+      isPluginExpert &&
+      (prevRunRoots !== activeRunRootsKey(runs) || prevArtifactRoots !== activeArtifactRootsKey(artifacts))
+    ) {
       live.reconnect = true;
     }
   }
   host.j.update(s);
 }
 
-async function open(dir, s, folder, role, runId) {
+async function open(dir, s, folder, role, runId, artifactKey) {
   if (s.role !== "subchat") throw Error("仅子会话有独立工作区");
   if (folder === "resident" && role?.workspaceDir) return directory(s.cwd, role.workspaceDir, "create");
   if (folder === "run") {
     const run = links(s).find((r) => r.id === runId);
     const active = run && await inspect(s, run).catch(() => undefined);
     if (!active) throw Error("关联任务不可用，请刷新工作区");
+    return active.directoryPath;
+  }
+  if (folder === "artifact") {
+    const art = artifactLinks(s).find((a) => a.id === artifactKey);
+    const active = art && await inspectArtifact(s, art).catch(() => undefined);
+    if (!active) throw Error("关联产物工作区不可用，请刷新工作区");
     return active.directoryPath;
   }
   if (folder === "session") return workspace(dir, s);
@@ -260,15 +500,38 @@ async function prepare(dir, s, g, { preview = false } = {}) {
   // 投递前 update 已刷新关联。预览只核对已知位置的标记，不触发内核查询、回写或重连。
   const binding = preview ? project(s) : s;
   const runs = preview ? await resolve(undefined, s, binding.runIds) : links(s);
-  if (preview && runs.some((run) => run.status === "unavailable"))
-    g.previewWarning = "部分关联任务的目录未能在本机核实，发送时会重新查询。";
+  const artifacts = preview
+    ? await resolveArtifacts(
+        undefined,
+        s,
+        binding.linkedArtifacts.map((a) => ({ id: a.id, pluginId: a.pluginId, kind: a.kind, key: a.key })),
+      )
+    : artifactLinks(s);
+  if (preview && (runs.some((run) => run.status === "unavailable") || artifacts.some((a) => a.status === "unavailable")))
+    g.previewWarning = "部分关联任务或产物工作区的目录未能在本机核实，发送时会重新查询。";
   g.runs = runs.filter((run) => run.status === "active" && run.directoryPath);
   const selected = preview ? activeRun(g.runs, binding.currentRunId) : g.runs.find((run) => run.id === current(s));
   g.currentRunId = selected?.id;
+  g.artifacts = artifacts.filter((a) => a.status === "active" && a.directoryPath);
+  const selectedArt = preview
+    ? activeArtifact(g.artifacts, binding.currentArtifactKey)
+    : g.artifacts.find((a) => a.id === currentArtifact(s));
+  g.currentArtifactKey = selectedArt?.id;
   const source = g.runs.find((run) => run.id === binding.inputRunId);
   if (source && s.inputs?.length)
     g.materials = s.inputs.map((file) => path.join(source.directoryPath, "artifacts", ...parts(file)));
   return root;
 }
 
-module.exports = { initial, project, update, syncGuidance, open, prepare, inputList, userRules };
+module.exports = {
+  initial,
+  project,
+  update,
+  syncGuidance,
+  open,
+  prepare,
+  inputList,
+  userRules,
+  parseArtifactRef,
+  requestedArtifacts,
+};

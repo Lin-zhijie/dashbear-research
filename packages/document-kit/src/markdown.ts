@@ -1,3 +1,5 @@
+import katex from "katex";
+
 export interface TocHeading {
   id: string;
   level: number;
@@ -33,6 +35,7 @@ export interface MarkdownImageSource {
 type InlineSegment =
   | { kind: "text"; text: string }
   | { kind: "code"; text: string }
+  | { kind: "math"; tex: string }
   | { kind: "link"; label: string; target: string }
   | { kind: "image"; alt: string; src: string; width?: number };
 
@@ -49,9 +52,25 @@ const INLINE_TOKEN_PATTERN = new RegExp(
     String.raw`\[(` + NESTED_LABEL + String.raw`)\]\(\s*` + LINK_TARGET + LINK_TITLE + String.raw`\s*\)`,
     // 内嵌 HTML <img>：只取 src/alt 和数字宽度
     String.raw`<img\b[^>]*>`,
+    // 行内 LaTeX：\(...\) 与严格 $...$（避开价格 $100 与代码块）
+    String.raw`\\\(([^\n]+?)\\\)`,
+    String.raw`(?<![\\$])\$(?!\s)((?:\\.|[^$\\\n])+?)(?<!\s)\$(?![0-9$])`,
   ].join("|"),
   "gi",
 );
+
+function renderMath(tex: string, displayMode: boolean): string {
+  try {
+    return katex.renderToString(tex, {
+      displayMode,
+      throwOnError: false,
+      strict: "ignore",
+      trust: false,
+    });
+  } catch {
+    return escapeHtml(displayMode ? `$$${tex}$$` : `$${tex}$`);
+  }
+}
 
 const MAX_INLINE_DEPTH = 3;
 
@@ -89,13 +108,17 @@ function splitInlineSegments(line: string): InlineSegment[] {
     if (match.index > lastIndex) {
       segments.push({ kind: "text", text: line.slice(lastIndex, match.index) });
     }
-    const [full, codeFence, codeBody, imageAlt, imageTarget, linkLabel, linkTarget] = match;
+    const [full, codeFence, codeBody, imageAlt, imageTarget, linkLabel, linkTarget, parenMath, dollarMath] = match;
     if (codeFence !== undefined) {
       segments.push({ kind: "code", text: codeBody ?? "" });
     } else if (imageTarget !== undefined) {
       segments.push({ kind: "image", alt: imageAlt ?? "", src: stripAngleBrackets(imageTarget) });
     } else if (linkTarget !== undefined) {
       segments.push({ kind: "link", label: linkLabel ?? "", target: stripAngleBrackets(linkTarget) });
+    } else if (parenMath !== undefined) {
+      segments.push({ kind: "math", tex: parenMath });
+    } else if (dollarMath !== undefined) {
+      segments.push({ kind: "math", tex: dollarMath });
     } else {
       const parsed = parseHtmlImgTag(full);
       if (parsed) segments.push({ kind: "image", ...parsed });
@@ -228,19 +251,23 @@ function renderInline(raw: string, options?: MarkdownRenderOptions, depth = 0): 
   const out: string[] = [];
   // 先转义正文，再用正文无法生成的占位符跨行内代码与链接匹配强调，确保 **[链接](...)** 正常加粗且代码星号保持字面量。
   const codes: string[] = [];
+  const maths: string[] = [];
   const links: string[] = [];
   let pending = "";
   function flush() {
     let codeIndex = 0;
+    let mathIndex = 0;
     let linkIndex = 0;
     if (pending) {
       out.push(
         renderEmphasis(pending)
           .replaceAll("<code/>", () => codes[codeIndex++]!)
+          .replaceAll("<math/>", () => maths[mathIndex++]!)
           .replaceAll("<link/>", () => links[linkIndex++]!),
       );
     }
     codes.length = 0;
+    maths.length = 0;
     links.length = 0;
     pending = "";
   }
@@ -252,6 +279,11 @@ function renderInline(raw: string, options?: MarkdownRenderOptions, depth = 0): 
     if (segment.kind === "code") {
       pending += "<code/>";
       codes.push(`<code>${escapeHtml(segment.text)}</code>`);
+      continue;
+    }
+    if (segment.kind === "math") {
+      pending += "<math/>";
+      maths.push(renderMath(segment.tex, false));
       continue;
     }
     if (segment.kind === "link") {
@@ -276,7 +308,7 @@ function renderInline(raw: string, options?: MarkdownRenderOptions, depth = 0): 
 // 围栏内的内容整体保留为纯文本。渲染、引用检查和图片收集共用边界与原文行号。
 function documentLines(markdown: string) {
   const lines = String(markdown ?? "").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").split("\n");
-  const result: { line: number; text: string; code: boolean }[] = [];
+  const result: { line: number; text: string; code: boolean; lang?: string; math?: boolean }[] = [];
   let comment = false;
   for (let i = 0; i < lines.length; i++) {
     const line = i + 1;
@@ -287,23 +319,57 @@ function documentLines(markdown: string) {
       text = comment ? "" : text.slice(end + 3);
     }
     const open = /^( {0,3})(`{3,}|~{3,})(.*)$/.exec(text);
-    if (!open || (open[2]![0] === "`" && open[3]!.includes("`"))) {
-      result.push({ line, text, code: false });
+    if (open && !(open[2]![0] === "`" && open[3]!.includes("`"))) {
+      const marker = open[2]!;
+      const indent = open[1]!.length;
+      const lang = open[3]!.trim().split(/\s+/)[0]?.toLowerCase() || "";
+      const body: string[] = [];
+      while (++i < lines.length) {
+        const raw = lines[i]!;
+        const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(raw);
+        if (close?.[1]?.startsWith(marker)) break;
+        let offset = 0;
+        while (offset < indent && raw[offset] === " ") offset++;
+        body.push(raw.slice(offset));
+      }
+      result.push({ line, text: body.join("\n"), code: true, ...(lang ? { lang } : {}) });
       continue;
     }
 
-    const marker = open[2]!;
-    const indent = open[1]!.length;
-    const body: string[] = [];
-    while (++i < lines.length) {
-      const raw = lines[i]!;
-      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(raw);
-      if (close?.[1]?.startsWith(marker)) break;
-      let offset = 0;
-      while (offset < indent && raw[offset] === " ") offset++;
-      body.push(raw.slice(offset));
+    const trimmed = text.trim();
+    // Single-line display math: $$...$$ or \[...\]
+    const singleDollar = /^\$\$(.+?)\$\$$/.exec(trimmed);
+    if (singleDollar) {
+      result.push({ line, text: singleDollar[1]!.trim(), code: false, math: true });
+      continue;
     }
-    result.push({ line, text: body.join("\n"), code: true });
+    const singleBracket = /^\\\[(.+?)\\\]$/.exec(trimmed);
+    if (singleBracket) {
+      result.push({ line, text: singleBracket[1]!.trim(), code: false, math: true });
+      continue;
+    }
+    // Multi-line display math: $$ ... $$ or \[ ... \]
+    if (trimmed === "$$" || trimmed === "\\[") {
+      const endMarker = trimmed === "$$" ? "$$" : "\\]";
+      const body: string[] = [];
+      let closed = false;
+      const startIndex = i;
+      while (++i < lines.length) {
+        const raw = lines[i]!;
+        if (raw.trim() === endMarker) {
+          closed = true;
+          break;
+        }
+        body.push(raw);
+      }
+      if (closed) {
+        result.push({ line, text: body.join("\n").trim(), code: false, math: true });
+        continue;
+      }
+      i = startIndex;
+    }
+
+    result.push({ line, text, code: false });
   }
   return result;
 }
@@ -334,8 +400,8 @@ export function collectMarkdownImageSources(markdown: string): MarkdownImageSour
     }
   };
 
-  for (const { text, code } of lines) {
-    if (!code) scan(text, 0);
+  for (const { text, code, math } of lines) {
+    if (!code && !math) scan(text, 0);
   }
   return sources;
 }
@@ -344,8 +410,8 @@ export function collectMarkdownImageSources(markdown: string): MarkdownImageSour
 export function inspectMarkdown(markdown: string) {
   const references: Array<{ line: number; target: string; kind: "link" | "image" }> = [];
   const headings: Array<{ line: number; level: number; text: string }> = [];
-  for (const { line, text: raw, code } of documentLines(markdown)) {
-    if (code) continue;
+  for (const { line, text: raw, code, math } of documentLines(markdown)) {
+    if (code || math) continue;
     const heading = /^(#{1,6})\s+(.+)$/.exec(raw);
     if (heading && heading[2]!.trim()) {
       headings.push({ line, level: heading[1]!.length, text: heading[2]!.trim() });
@@ -377,10 +443,24 @@ export function renderMarkdownWithToc(
   };
 
   for (let i = 0; i < lines.length; i++) {
-    const { text: line, code } = lines[i]!;
+    const { text: line, code, lang, math } = lines[i]!;
     if (code) {
       closeList();
-      out.push(`<pre><code>${escapeHtml(line)}</code></pre>`);
+      if (lang === "mermaid" && !options?.passive) {
+        out.push(
+          `<div class="db-md-mermaid" data-mermaid-pending="1">` +
+            `<pre class="db-md-mermaid-source"><code class="language-mermaid">${escapeHtml(line)}</code></pre>` +
+            `</div>`,
+        );
+      } else {
+        const langAttr = lang && /^[a-z0-9_+-]+$/i.test(lang) ? ` data-lang="${escapeHtml(lang)}"` : "";
+        out.push(`<pre${langAttr}><code>${escapeHtml(line)}</code></pre>`);
+      }
+      continue;
+    }
+    if (math) {
+      closeList();
+      out.push(`<div class="db-md-math-block">${renderMath(line, true)}</div>`);
       continue;
     }
     if (!line.trim()) {

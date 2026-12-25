@@ -20,6 +20,7 @@ import {
   PinIcon,
   PlugIcon,
   RefreshIcon,
+  ReportIcon,
   SearchIcon,
   SettingsIcon,
   SidebarToggleIcon,
@@ -83,9 +84,13 @@ import {
   type TopicBrowseSession,
 } from "./topic-library.js";
 import { AllTopicsView } from "./views/AllTopicsView.js";
+import { AiTopicCreatorModal } from "./views/AiTopicCreatorModal.js";
+import type { TopicCreatedFrame } from "./chat-types.js";
 import { canCloseEditors, forgetEditors } from "./views/file-editors.js";
 import { TopicFilesView } from "./views/TopicFilesView.js";
+import { TopicReportsView } from "./views/TopicReportsView.js";
 import { TopicOverviewView } from "./views/TopicOverviewView.js";
+import { AgentUsageWidget } from "./views/AgentUsageWidget.js";
 import { TasksView } from "./views/TasksView.js";
 import { GitHistoryView } from "./views/GitHistoryView.js";
 import { PluginHostView } from "./views/PluginHostView.js";
@@ -170,6 +175,7 @@ interface TopicSlotProps {
     module: TopicModuleId,
     sub?: {
       tasks?: TasksSubRoute;
+      reportKey?: string;
       filePath?: string;
       git?: GitSubRoute;
       pluginState?: Record<string, unknown>;
@@ -272,15 +278,32 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
   }, [onUpdateSession, onNavigateTopicLocation]);
 
   const handleNavigateModule = useCallback(
-    (mod: TopicModuleId, opts?: { tasksQueue?: string }) => {
+    (mod: TopicModuleId, opts?: { tasksQueue?: string; reportKey?: string }) => {
       if (opts?.tasksQueue) setTasksQueueHint(opts.tasksQueue);
       onUpdateSession({ activeModule: mod });
       onNavigateTopicLocation(
         mod,
-        mod === "tasks" && opts?.tasksQueue ? { tasks: { queue: opts.tasksQueue } } : undefined,
+        mod === "tasks" && opts?.tasksQueue
+          ? { tasks: { queue: opts.tasksQueue } }
+          : mod === "reports" && opts?.reportKey
+            ? { reportKey: opts.reportKey }
+            : undefined,
       );
     },
     [onUpdateSession, onNavigateTopicLocation],
+  );
+
+  const handleAskBotFromReports = useCallback(
+    (prompt: string) => {
+      const text = prompt.trim();
+      if (text && navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(text).catch(() => undefined);
+        onToast("已复制提示词，可在课题 Bot 对话框粘贴发送");
+      }
+      onUpdateSession({ activeModule: "sessions" });
+      onNavigateTopicLocation("sessions");
+    },
+    [onUpdateSession, onNavigateTopicLocation, onToast],
   );
 
   const active = session.activeModule;
@@ -308,6 +331,10 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
   const tasksNavRequest =
     topicLoc && topicLoc.location.module === "tasks"
       ? { seq: topicLoc.seq, sub: topicLoc.location.tasks }
+      : null;
+  const reportsNavRequest =
+    topicLoc && topicLoc.location.module === "reports"
+      ? { seq: topicLoc.seq, reportKey: topicLoc.location.reportKey }
       : null;
   const gitNavRequest =
     topicLoc && topicLoc.location.module === "git"
@@ -349,6 +376,24 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
             onNavChange={(sub, mode) => onNavigateTopicLocation("tasks", { tasks: sub }, mode)}
             refreshToken={tokenFor("tasks")}
             onFocusConsumed={() => onUpdateSession({ focusRunId: null })}
+            onToast={onToast}
+          />
+        </div>
+      )}
+
+      {mountedModules.has("reports") && (
+        <div className={`db-topic-slot ${active === "reports" ? "" : "is-hidden"}`}>
+          <TopicReportsView
+            topic={topic}
+            visible={visible && active === "reports"}
+            refreshToken={tokenFor("reports")}
+            navRequest={reportsNavRequest}
+            onNavChange={(reportKey, mode) =>
+              onNavigateTopicLocation("reports", { reportKey }, mode)
+            }
+            onOpenFile={openTopicFile}
+            onOpenRun={handleOpenRun}
+            onAskBot={handleAskBotFromReports}
             onToast={onToast}
           />
         </div>
@@ -439,7 +484,30 @@ export const App: React.FC = () => {
   const [agentTarget, setAgentTarget] = useState("");
 
   // Per-topic session map + LRU Keep-Alive pool (max 3 mounted topics)
-  const [sessions, setSessions] = useState<Record<string, TopicWorkspaceSession>>({});
+  const [sessions, setSessions] = useState<Record<string, TopicWorkspaceSession>>(() => {
+    try {
+      const raw = window.localStorage.getItem("dashbear.topicSessions.v1");
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object") return {};
+      const out: Record<string, TopicWorkspaceSession> = {};
+      for (const [id, v] of Object.entries(parsed)) {
+        if (!v || typeof v !== "object") continue;
+        const s = v as Partial<TopicWorkspaceSession>;
+        out[id] = {
+          topicId: id,
+          activeModule: typeof s.activeModule === "string" ? (s.activeModule as TopicModuleId) : "overview",
+          focusRunId: null,
+          ...(typeof s.filePath === "string" ? { filePath: s.filePath } : {}),
+          refreshToken: 1,
+          lastActiveAt: typeof s.lastActiveAt === "number" ? s.lastActiveAt : Date.now(),
+        };
+      }
+      return out;
+    } catch {
+      return {};
+    }
+  });
   const [aliveTopicIds, setAliveTopicIds] = useState<string[]>([]);
 
   // VSCode 式课题页签：已打开页签的顺序、当前页签（null = 全部课题页面）与置顶课题
@@ -448,6 +516,11 @@ export const App: React.FC = () => {
   const [topicLibrary, setTopicLibrary] = useState(() => parseTopicLibrary(localStorage.getItem(TOPIC_LIBRARY_KEY)));
   const topicBrowse = useRef<TopicBrowseSession>({ query: "", filter: null, scrollTop: 0 });
   const [topicReadFailed, setTopicReadFailed] = useState(false);
+  const [aiCreator, setAiCreator] = useState<{ open: boolean; minimized: boolean; categoryId: string }>({
+    open: false,
+    minimized: false,
+    categoryId: UNCATEGORIZED,
+  });
   const topicIndex = useMemo(() => buildTopicIndex(topics, topicLibrary, pinnedTopicIds),
     [topics, topicLibrary, pinnedTopicIds]);
   /** 页签状态只在首次拿到真实课题列表后恢复一次；之后的刷新只剔除已不存在的课题。 */
@@ -526,7 +599,28 @@ export const App: React.FC = () => {
     const saved = Number(window.localStorage.getItem("dashbear.sidebarWidth"));
     return Number.isFinite(saved) && saved >= 200 && saved <= 380 ? saved : 288;
   });
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    try { return window.localStorage.getItem("dashbear.sidebarCollapsed") === "true"; } catch { return false; }
+  });
+  useEffect(() => {
+    try { window.localStorage.setItem("dashbear.sidebarCollapsed", String(sidebarCollapsed)); } catch {}
+  }, [sidebarCollapsed]);
+  useEffect(() => {
+    try {
+      const entries = Object.entries(sessions)
+        .sort(([, a], [, b]) => b.lastActiveAt - a.lastActiveAt)
+        .slice(0, 50);
+      const out: Record<string, { activeModule: TopicModuleId; filePath?: string; lastActiveAt: number }> = {};
+      for (const [id, s] of entries) {
+        out[id] = {
+          activeModule: s.activeModule,
+          ...(s.filePath !== undefined ? { filePath: s.filePath } : {}),
+          lastActiveAt: s.lastActiveAt,
+        };
+      }
+      window.localStorage.setItem("dashbear.topicSessions.v1", JSON.stringify(out));
+    } catch {}
+  }, [sessions]);
   const [guidanceSidebar, setGuidanceSidebar] = useState<HTMLDivElement | null>(null);
   const [sessionStage, setSessionStage] = useState<HTMLDivElement | null>(null);
   const [isResizingSide, setIsResizingSide] = useState(false);
@@ -651,6 +745,7 @@ export const App: React.FC = () => {
       module: TopicModuleId,
       subOverride?: {
         tasks?: TasksSubRoute;
+        reportKey?: string;
         filePath?: string;
         git?: GitSubRoute;
         pluginState?: Record<string, unknown>;
@@ -666,6 +761,8 @@ export const App: React.FC = () => {
       if (module === "tasks") {
         const merged = { ...cached?.tasks, ...subOverride?.tasks };
         if (Object.keys(merged).length > 0) loc.tasks = merged;
+      } else if (module === "reports") {
+        if (subOverride?.reportKey) loc.reportKey = subOverride.reportKey;
       } else if (module === "files") {
         loc.filePath = subOverride?.filePath ?? sessionsRef.current[topicId]?.filePath ?? "";
       } else if (module === "git") {
@@ -948,6 +1045,7 @@ export const App: React.FC = () => {
       module: TopicModuleId,
       sub?: {
         tasks?: TasksSubRoute;
+        reportKey?: string;
         filePath?: string;
         git?: GitSubRoute;
         pluginState?: Record<string, unknown>;
@@ -1146,7 +1244,7 @@ export const App: React.FC = () => {
 
   const readingSource = globalView ? globalViewTitles[globalView]
     : plugins.find(p => activeSession?.activeModule === "plugin:" + p.manifest.id)?.manifest.displayName
-      ?? ({ overview: "概览", tasks: "任务", files: "文件", git: "Git", sessions: "课题 Bot" } as Record<string, string>)[activeSession?.activeModule ?? ""]
+      ?? ({ overview: "概览", tasks: "任务", reports: "报告", files: "文件", git: "Git", sessions: "课题 Bot" } as Record<string, string>)[activeSession?.activeModule ?? ""]
       ?? activeTopic?.title ?? "课题";
   const cancelReveal = useRef<(() => void) | undefined>(undefined);
   // 课题第一次激活时只建立本机主聊天指针。后台失败由打开会话时重新查询和展示。
@@ -1156,7 +1254,7 @@ export const App: React.FC = () => {
   const syncPending = useCallback((rows: import("./chat-types.js").ChatSession[]) => {
     showPendingChats((old) => {
       const topicId = rows[0]?.topicId;
-      if (!topicId) return old;
+      if (!topicId || topicId.startsWith("__topic_creator__:")) return old;
       const counts = old[topicId] || {};
       let next = counts;
       for (const row of rows) {
@@ -1220,6 +1318,52 @@ export const App: React.FC = () => {
     },
     [refreshTopics, selectTopic, showToast],
   );
+  const handleAiTopicReady = useCallback(
+    (frame: TopicCreatedFrame, { autoEnter }: { autoEnter: boolean }) => {
+      const topic = frame.topic;
+      if (!topic?.id) return;
+      setTopics(prev => (prev.some(t => t.id === topic.id) ? prev : [topic, ...prev]));
+      if (!frame.reused && frame.categoryId) {
+        setTopicLibrary(prev => ({
+          ...prev,
+          categories: moveTopic(prev.categories, topic.id, frame.categoryId!),
+        }));
+      }
+      void refreshTopics(true);
+      if (autoEnter) {
+        setAiCreator({ open: false, minimized: false, categoryId: UNCATEGORIZED });
+        selectTopic(topic.id, "sessions");
+        const targetSessionId = frame.homeChatId || frame.existingHomeChatId;
+        if (targetSessionId) routeChat({ topicId: topic.id, sessionId: targetSessionId });
+        showToast(
+          frame.promoted
+            ? `课题「${topic.title}」已建好，主 Bot 已无缝接续`
+            : `已打开已有课题「${topic.title}」`,
+        );
+      } else {
+        showToast(
+          frame.promoted
+            ? `课题「${topic.title}」已在后台建好，可随时进入主 Bot`
+            : `已找到已有课题「${topic.title}」`,
+        );
+      }
+    },
+    [refreshTopics, selectTopic, showToast],
+  );
+
+  const handleEnterAiTopic = useCallback(
+    (frame: TopicCreatedFrame) => {
+      const topic = frame.topic;
+      if (!topic?.id) return;
+      setTopics(prev => (prev.some(t => t.id === topic.id) ? prev : [topic, ...prev]));
+      setAiCreator({ open: false, minimized: false, categoryId: UNCATEGORIZED });
+      selectTopic(topic.id, "sessions");
+      const targetSessionId = frame.homeChatId || frame.existingHomeChatId;
+      if (targetSessionId) routeChat({ topicId: topic.id, sessionId: targetSessionId });
+    },
+    [selectTopic],
+  );
+
   const handleRenameTopic = async (topic: TopicRecord, title: string) => {
     const { topic: updated } = await window.dashbear.renameTopic({
       topicId: topic.id, expectedVersion: topic.version, title,
@@ -1702,6 +1846,7 @@ export const App: React.FC = () => {
           </div>
 
           <div className="db-footer-actions">
+            <AgentUsageWidget />
             <button
               type="button"
               className="db-icon-btn"
@@ -1733,6 +1878,7 @@ export const App: React.FC = () => {
                   {[
                     { id: "overview" as TopicModuleId, label: "概览", icon: <OverviewIcon size={15} /> },
                     { id: "tasks" as TopicModuleId, label: "任务", icon: <ListChecksIcon size={15} /> },
+                    { id: "reports" as TopicModuleId, label: "报告", icon: <ReportIcon size={15} /> },
                     { id: "files" as TopicModuleId, label: "文件", icon: <FolderIcon size={15} /> },
                     { id: "git" as TopicModuleId, label: "Git", icon: <GitBranchIcon size={15} /> },
                   ].map(item => (
@@ -1924,6 +2070,9 @@ export const App: React.FC = () => {
                 onRefresh={() => void refreshTopics(true)}
                 onOpenMcp={() => openGlobalView("mcp")}
                 onCreateTopic={handleCreateTopic}
+                onCreateWithAi={cat =>
+                  setAiCreator({ open: true, minimized: false, categoryId: cat || UNCATEGORIZED })
+                }
                 onRenameTopic={handleRenameTopic}
               />
             )}
@@ -1980,6 +2129,18 @@ export const App: React.FC = () => {
           <Feedback close={() => setShowFeedback(false)} />
         </React.Suspense>
       )}
+      <AiTopicCreatorModal
+        open={aiCreator.open}
+        minimized={aiCreator.minimized}
+        categoryId={aiCreator.categoryId}
+        onClose={() => setAiCreator({ open: false, minimized: false, categoryId: UNCATEGORIZED })}
+        onMinimize={() => setAiCreator(prev => ({ ...prev, open: false, minimized: true }))}
+        onRestore={() => setAiCreator(prev => ({ ...prev, open: true, minimized: false }))}
+        onOpenExistingTopic={topicId => selectTopic(topicId, "sessions")}
+        onTopicReady={handleAiTopicReady}
+        onEnterTopic={handleEnterAiTopic}
+        onToast={showToast}
+      />
       {/* ===== Topic Quick Switcher Modal (Ctrl+K / All Topics) ===== */}
       {switcherOpen && (
         <div className="db-modal-backdrop" onClick={() => setSwitcherOpen(false)}>

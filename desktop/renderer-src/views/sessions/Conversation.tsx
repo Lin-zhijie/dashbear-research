@@ -4,7 +4,7 @@ import type { TopicRecord } from "../../types.js";
 import { displaySession, providers } from "./logic.js";
 import { BranchDialog, type Insert } from "./MessageActions.js";
 import { workspaceLabel } from "./RoleActions.js";
-import { Timeline } from "./Timeline.js";
+import { Timeline, type OptimisticSend } from "./Timeline.js";
 import { Composer } from "./Composer.js";
 import type { Actions } from "./Workbench.js";
 import type { PageContext } from "../../page-chat-types.js";
@@ -45,7 +45,17 @@ export default function Conversation({
     [disconnect, setDisconnect] = useState("");
   const offline = !!disconnect;
   const [insertion, insert] = useState<Insert>(),
-    [offer, confirm] = useState<BranchOffer & { slash: boolean }>();
+    [offer, confirm] = useState<BranchOffer & { slash: boolean }>(),
+    [optimistic, setOptimistic] = useState<OptimisticSend>();
+  useEffect(() => {
+    setOptimistic(undefined);
+  }, [id]);
+  useEffect(() => {
+    if (!optimistic || !snapshot) return;
+    if (snapshot.messages.some((m) => m.clientOperationId === optimistic.clientOperationId)) {
+      setOptimistic(undefined);
+    }
+  }, [optimistic, snapshot]);
   async function branch(messageId: string, slash = false) {
     try {
       const result = await chat.getBranchOffer({ topicId: topic.id, sessionId: id, messageId });
@@ -116,6 +126,7 @@ export default function Conversation({
             pendingJump={preview ? undefined : pendingJump}
             anchor={anchor}
             snapshot={view}
+            optimistic={optimistic}
             title={topic.title}
             fail={fail}
           />
@@ -130,6 +141,7 @@ export default function Conversation({
             insertion={insertion}
             branch={branch}
             snapshot={view}
+            onOptimistic={setOptimistic}
             path={snapshot.session.role === "home" ? topic.workspaceRoot : workspaceLabel(snapshot.session)}
             select={select}
             create={create}

@@ -26,11 +26,16 @@ const { installSelectedPlugins } = require("./lib/plugin-install.cjs");
 const { KernelProcess } = require("./lib/kernel-process.cjs");
 const { callTool, listTools, resetClients } = require("./lib/mcp-client.cjs");
 const { listActiveTopics } = require("./lib/topic-list.cjs");
+const { createAgentUsageService } = require("./lib/agent-usage.cjs");
 const { readInteractionHistory } = require("./lib/interactions.cjs");
 const {
   readTopicReadme,
   writeTopicReadme,
 } = require("./lib/topic-readme.cjs");
+const {
+  listTopicReports,
+  ensureReportsDir,
+} = require("./lib/topic-reports.cjs");
 const {
   listTopicFiles,
   saveTopicFile,
@@ -57,6 +62,200 @@ async function chatSources() {
 async function chatRunTool(name,input) {
   const {endpoint,token} = await getUserUiRuntimeCredentials();
   return callTool(endpoint,token,name,input);
+}
+
+async function resolveDevTopicsBase() {
+  if (!development) return null;
+  const dir = path.join(development, "topics");
+  await fs.mkdir(dir, { recursive: true }).catch(() => {});
+  try {
+    return await fs.realpath(dir);
+  } catch {
+    return path.resolve(dir);
+  }
+}
+
+function isInsideOrEqual(base, target) {
+  const rel = path.relative(base, target);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+function isStrictlyInside(base, target) {
+  const rel = path.relative(base, target);
+  return Boolean(rel) && rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel);
+}
+
+async function inspectCandidateDirectory(rawPath) {
+  const devBase = await resolveDevTopicsBase();
+  const input = typeof rawPath === "string" ? rawPath.trim() : "";
+  if (!input || input.length > 2048 || /[\0\r\n]/.test(input) || !path.isAbsolute(input)) {
+    return {
+      exists: false,
+      isDirectory: false,
+      isEmpty: true,
+      fileCount: 0,
+      dirCount: 0,
+      hasGit: false,
+      hasTopicAuth: false,
+      looksLikeTopicsParent: false,
+      sampleEntries: [],
+      ...(devBase ? { devModeBase: devBase } : {}),
+    };
+  }
+  const resolved = path.resolve(input);
+  let canonicalPath = resolved;
+  let exists = false;
+  let isDirectory = false;
+  try {
+    const stat = await fs.stat(resolved);
+    exists = true;
+    isDirectory = stat.isDirectory();
+    if (isDirectory) canonicalPath = await fs.realpath(resolved);
+  } catch {}
+  const outsideDevBase = Boolean(devBase && !isInsideOrEqual(devBase, canonicalPath));
+  if (!exists || !isDirectory) {
+    return {
+      exists,
+      isDirectory,
+      canonicalPath,
+      isEmpty: true,
+      fileCount: 0,
+      dirCount: 0,
+      hasGit: false,
+      hasTopicAuth: false,
+      looksLikeTopicsParent: false,
+      sampleEntries: [],
+      ...(devBase ? { devModeBase: devBase, outsideDevBase } : {}),
+    };
+  }
+  const noise = new Set([".DS_Store", "Thumbs.db", "desktop.ini"]);
+  let fileCount = 0;
+  let dirCount = 0;
+  let hasGit = false;
+  let hasTopicAuth = false;
+  let looksLikeTopicsParent = Boolean(devBase && path.relative(devBase, canonicalPath) === "");
+  const sampleEntries = [];
+  const childDirs = [];
+  try {
+    const entries = await fs.readdir(canonicalPath, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.name === ".git") {
+        hasGit = true;
+        continue;
+      }
+      if (entry.name === ".dashbear") {
+        try {
+          await fs.access(path.join(canonicalPath, ".dashbear", "topic-auth.json"));
+          hasTopicAuth = true;
+        } catch {}
+        continue;
+      }
+      if (noise.has(entry.name)) continue;
+      if (entry.isDirectory()) {
+        dirCount++;
+        if (childDirs.length < 12 && !entry.name.startsWith(".")) childDirs.push(entry.name);
+      } else {
+        fileCount++;
+      }
+      if (!entry.name.startsWith(".") && sampleEntries.length < 24) {
+        sampleEntries.push({ name: entry.name, directory: entry.isDirectory() });
+      }
+    }
+  } catch {}
+  sampleEntries.sort((a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name));
+  if (!looksLikeTopicsParent && !hasTopicAuth && childDirs.length > 0) {
+    for (const dirName of childDirs) {
+      try {
+        await fs.access(path.join(canonicalPath, dirName, ".dashbear", "topic-auth.json"));
+        looksLikeTopicsParent = true;
+        break;
+      } catch {}
+    }
+  }
+  let existingTopic;
+  try {
+    const credentials = await getRuntimeCredentials();
+    const { items } = await listActiveTopics(credentials.endpoint, credentials.token);
+    const key = canonicalPath.toLowerCase();
+    const matched = (items || []).find((t) => {
+      if (!t?.workspaceRoot) return false;
+      return path.resolve(t.workspaceRoot).toLowerCase() === key;
+    });
+    if (matched) existingTopic = { id: matched.id, title: matched.title };
+  } catch {}
+  return {
+    exists: true,
+    isDirectory: true,
+    canonicalPath,
+    isEmpty: fileCount === 0 && dirCount === 0 && !hasGit,
+    fileCount,
+    dirCount,
+    hasGit,
+    hasTopicAuth,
+    ...(existingTopic ? { existingTopic } : {}),
+    looksLikeTopicsParent,
+    sampleEntries: sampleEntries.slice(0, 8),
+    ...(devBase ? { devModeBase: devBase, outsideDevBase } : {}),
+  };
+}
+
+async function createTopicForAi(request) {
+  const input = plainObject(request, "创建课题参数无效");
+  const title = optionalText(input.title, "课题名称", 120);
+  const goal = optionalText(input.goal, "研究目标", 4000);
+  const rawWorkspace = requiredText(input.workspaceRoot, "工作区目录", 2048);
+  const idempotencyKey = requiredText(input.idempotencyKey, "创建幂等键", 200);
+  if (!path.isAbsolute(rawWorkspace)) throw new Error("工作区目录必须是绝对路径");
+  const targetPath = path.resolve(rawWorkspace);
+  const devBase = await resolveDevTopicsBase();
+  if (devBase && !isStrictlyInside(devBase, targetPath)) {
+    throw new Error("开发模式只允许在测试课题目录下新建子目录：" + devBase);
+  }
+  let createdDirectory = false;
+  let exists = false;
+  try {
+    const stat = await fs.stat(targetPath);
+    if (!stat.isDirectory()) throw new Error("目标路径已存在且不是文件夹：" + targetPath);
+    exists = true;
+  } catch (err) {
+    if (err?.code !== "ENOENT") throw err;
+  }
+  if (!exists) {
+    if (input.createDirectory !== true) {
+      throw new Error("目标目录不存在：" + targetPath + "。如需自动新建文件夹，请开启 createDirectory。");
+    }
+    await fs.mkdir(targetPath, { recursive: true });
+    createdDirectory = true;
+  }
+  const canonicalTarget = await fs.realpath(targetPath);
+  if (devBase && !isStrictlyInside(devBase, canonicalTarget)) {
+    throw new Error("开发模式只允许在测试课题目录下新建子目录：" + devBase);
+  }
+  let createdReadme = false;
+  if (input.initReadme !== false) {
+    const readmePath = path.join(canonicalTarget, "README.md");
+    const defaultBody = `# ${title || path.basename(canonicalTarget)}\n\n${goal ? goal + "\n" : ""}`;
+    const body =
+      typeof input.readmeContent === "string" && input.readmeContent.trim()
+        ? input.readmeContent.slice(0, 32000)
+        : defaultBody;
+    try {
+      await fs.writeFile(readmePath, body, { encoding: "utf8", flag: "wx" });
+      createdReadme = true;
+    } catch (err) {
+      if (err?.code !== "EEXIST") throw err;
+    }
+  }
+  const credentials = await getUserUiRuntimeCredentials();
+  const created = await callTool(credentials.endpoint, credentials.token, "research_create_topic", {
+    title,
+    goal,
+    reuseExisting: true,
+    workspaceRoot: canonicalTarget,
+    preferences: {},
+    idempotencyKey,
+  });
+  return { ...created, createdDirectory, createdReadme };
 }
 
 protocol.registerSchemesAsPrivileged([
@@ -1011,8 +1210,15 @@ function registerIpc() {
     const file = await resolveWorkspacePath(await topicRoot(topicId), relativePath);
     if (!file.exists || !file.isFile) throw Error("目标文件不存在或不是普通文件。");
   });
+  const agentUsage = createAgentUsageService(path.join(app.getPath("userData"), "workbench"));
+  ipcMain.handle("manager:get-agent-usage", (_event, options) =>
+    agentUsage.getUsage({ force: Boolean(options?.force) }));
   ipcMain.handle("manager:list-topic-files", async (_event, { topicId, relativePath }) =>
     listTopicFiles(await topicRoot(topicId), relativePath));
+  ipcMain.handle("manager:list-topic-reports", async (_event, topicId) =>
+    listTopicReports(await topicRoot(topicId)));
+  ipcMain.handle("manager:ensure-reports-dir", async (_event, topicId) =>
+    ensureReportsDir(await topicRoot(topicId)));
   ipcMain.handle("manager:read-topic-file", async (_event, request) =>
     readTopicFile(await topicRoot(request.topicId), request.relativePath, request));
   ipcMain.handle("manager:save-topic-file", async (_event, request) =>
@@ -1075,6 +1281,107 @@ function registerIpc() {
     }
     return { ok: true, relativePath: resolved.relativePath };
   });
+  async function resolveTopicArtifactWorkspace(topic, ref) {
+    if (!topic?.workspaceRoot || !ref?.pluginId || !ref?.key) return undefined;
+    if (!configSummary) configSummary = await getConfigSummary();
+    const opts = await pluginOptions();
+    const entries = await listPlugins(configSummary?.plugins?.enabled, { ...opts, metadataOnly: true });
+    const entry = entries.find((item) => item.enabled && item.manifest?.id === ref.pluginId);
+    const aw = entry?.manifest?.artifactWorkspace;
+    if (!entry || !aw?.action) return undefined;
+    const scope = {
+      scopeId: topic.id,
+      workspaceRoot: topic.workspaceRoot,
+      displayName: topic.title,
+    };
+    const raw = await invokePluginAction(
+      ref.pluginId,
+      scope,
+      aw.action,
+      {
+        kind: ref.kind || "",
+        key: ref.key,
+        ...(ref.path ? { path: ref.path } : {}),
+      },
+      opts,
+    );
+    if (!raw || typeof raw !== "object") return undefined;
+    const candidateDir =
+      typeof raw.absoluteDir === "string" && raw.absoluteDir
+        ? raw.absoluteDir
+        : typeof raw.relativeDir === "string" && raw.relativeDir
+          ? path.resolve(topic.workspaceRoot, raw.relativeDir)
+          : "";
+    if (!candidateDir) return undefined;
+    const pluginRoot = path.resolve(topic.workspaceRoot, entry.manifest.workspaceDir);
+    const safeDir = require("../shared/plugin-discovery.cjs").assertInside(pluginRoot, candidateDir);
+    const relativeDir = path.relative(topic.workspaceRoot, safeDir).replaceAll("\\", "/");
+    return {
+      ...raw,
+      pluginId: entry.manifest.id,
+      pluginName: entry.manifest.displayName || entry.manifest.id,
+      kind: String(raw.kind || ref.kind || "item"),
+      key: String(raw.key || ref.key),
+      title: String(raw.title || raw.key || ref.key),
+      relativeDir,
+      absoluteDir: safeDir,
+      readmePath: typeof raw.readmePath === "string" && raw.readmePath ? raw.readmePath : `${relativeDir}/README.md`,
+      readmeExists: Boolean(raw.readmeExists),
+    };
+  }
+
+  async function listTopicArtifactWorkspaces(topic, { pluginId, query, limit } = {}) {
+    if (!topic?.workspaceRoot) return [];
+    if (!configSummary) configSummary = await getConfigSummary();
+    const opts = await pluginOptions();
+    const entries = await listPlugins(configSummary?.plugins?.enabled, { ...opts, metadataOnly: true });
+    const targets = entries.filter(
+      (item) =>
+        item.enabled &&
+        item.manifest?.artifactWorkspace?.listAction &&
+        (!pluginId || item.manifest.id === pluginId),
+    );
+    const scope = {
+      scopeId: topic.id,
+      workspaceRoot: topic.workspaceRoot,
+      displayName: topic.title,
+    };
+    const batches = await Promise.all(
+      targets.map(async (entry) => {
+        try {
+          const res = await invokePluginAction(
+            entry.manifest.id,
+            scope,
+            entry.manifest.artifactWorkspace.listAction,
+            { query: query || "", limit: limit || 40 },
+            opts,
+          );
+          const list = Array.isArray(res) ? res : Array.isArray(res?.items) ? res.items : [];
+          return list
+            .filter((item) => item && typeof item.key === "string" && item.key)
+            .map((item) => ({
+              id: `${entry.manifest.id}:${item.kind || "item"}:${item.key}`,
+              pluginId: entry.manifest.id,
+              pluginName: entry.manifest.displayName || entry.manifest.id,
+              kind: String(item.kind || "item"),
+              key: String(item.key),
+              title: String(item.title || item.key),
+              relativeDir: String(item.relativeDir || ""),
+              readmePath: String(item.readmePath || (item.relativeDir ? `${item.relativeDir}/README.md` : "")),
+              readmeExists: Boolean(item.readmeExists),
+              updatedAt: typeof item.updatedAt === "string" ? item.updatedAt : undefined,
+              recentSummary: typeof item.recentSummary === "string" ? item.recentSummary : undefined,
+            }));
+        } catch {
+          return [];
+        }
+      }),
+    );
+    const merged = batches.flat();
+    merged.sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+    return limit ? merged.slice(0, limit) : merged;
+  }
+
   // 模块化插件通用桥接：桌面外壳不硬编码任何具体领域插件逻辑
   ipcMain.handle("manager:list-plugins", async () => {
     if (!configSummary) configSummary = await getConfigSummary();
@@ -1170,6 +1477,82 @@ function registerIpc() {
       displayName: topic.title,
     };
     return invokePluginAction(pluginId, scope, action, input.payload, await pluginOptions());
+  });
+  ipcMain.handle("manager:list-topic-artifacts", async (_event, request) => {
+    const input = plainObject(request, "产物工作区列表参数无效");
+    const topic = await managerTopic(input.topicId);
+    return listTopicArtifactWorkspaces(topic, {
+      pluginId: typeof input.pluginId === "string" ? input.pluginId.trim() : undefined,
+      query: typeof input.query === "string" ? input.query.trim() : undefined,
+      limit: typeof input.limit === "number" ? input.limit : undefined,
+    });
+  });
+  ipcMain.handle("manager:resolve-artifact-workspace", async (_event, request) => {
+    const input = plainObject(request, "产物工作区查询参数无效");
+    const topic = await managerTopic(input.topicId);
+    return resolveTopicArtifactWorkspace(topic, {
+      pluginId: typeof input.pluginId === "string" ? input.pluginId.trim() : "",
+      kind: typeof input.kind === "string" ? input.kind.trim() : "",
+      key: typeof input.key === "string" ? input.key.trim() : "",
+      path: typeof input.path === "string" ? input.path.trim() : undefined,
+    });
+  });
+  ipcMain.handle("manager:resolve-plugin-asset", async (_event, request) => {
+    const input = plainObject(request, "跨插件资产查询参数无效");
+    const topic = await managerTopic(input.topicId);
+    const uri = typeof input.uri === "string" ? input.uri.trim() : "";
+    if (!uri.startsWith("dashbear://plugin/")) throw new Error("资产 URI 必须以 dashbear://plugin/ 开头");
+    const parsed = new URL(uri);
+    const segs = parsed.pathname.replace(/^\/+/, "").split("/").map(s => decodeURIComponent(s));
+    const [pluginId, kind, ...rest] = segs;
+    const key = rest.join("/");
+    const relPath = parsed.searchParams.get("path") || undefined;
+    if (!pluginId || !kind || !key) throw new Error("无效的资产 URI");
+    if (!configSummary) configSummary = await getConfigSummary();
+    const opts = await pluginOptions();
+    const entries = await listPlugins(configSummary?.plugins?.enabled, { ...opts, metadataOnly: true });
+    const entry = entries.find(item => item.enabled && item.manifest?.id === pluginId);
+    if (!entry) return null;
+    const action = entry.manifest?.artifactWorkspace?.assetAction || "object.asset";
+    const scope = {
+      scopeId: topic.id,
+      workspaceRoot: topic.workspaceRoot,
+      displayName: topic.title,
+    };
+    const raw = await invokePluginAction(pluginId, scope, action, { kind, key, ...(relPath ? { path: relPath } : {}) }, opts);
+    if (!raw || typeof raw !== "object") return null;
+    const pluginRoot = path.resolve(topic.workspaceRoot, entry.manifest.workspaceDir);
+    const { assertInside } = require("../shared/plugin-discovery.cjs");
+    const result = {
+      ...raw,
+      uri: typeof raw.uri === "string" && raw.uri ? raw.uri : uri,
+      pluginId: entry.manifest.id,
+      pluginName: entry.manifest.displayName || entry.manifest.id,
+      kind: String(raw.kind || kind),
+      key: String(raw.key || key),
+      title: String(raw.title || key),
+    };
+    if (result.workspaceDir && typeof result.workspaceDir === "string") {
+      const safeWs = assertInside(pluginRoot, path.resolve(topic.workspaceRoot, result.workspaceDir));
+      result.workspaceDir = path.relative(topic.workspaceRoot, safeWs).replaceAll("\\", "/");
+    }
+    if (result.embed && typeof result.embed === "object" && typeof result.embed.relativePath === "string") {
+      const safeEmbed = assertInside(pluginRoot, path.resolve(topic.workspaceRoot, result.embed.relativePath));
+      const rel = path.relative(topic.workspaceRoot, safeEmbed).replaceAll("\\", "/");
+      const embed = { ...result.embed, relativePath: rel };
+      if (input.includeEmbedBytes) {
+        try {
+          const st = await fs.lstat(safeEmbed);
+          if (st.isFile() && !st.isSymbolicLink() && st.size <= 16 * 1024 * 1024) {
+            const buf = await fs.readFile(safeEmbed);
+            embed.bytesBase64 = buf.toString("base64");
+            embed.bytesSha256 = require("node:crypto").createHash("sha256").update(buf).digest("hex");
+          }
+        } catch {}
+      }
+      result.embed = embed;
+    }
+    return result;
   });
   ipcMain.handle("manager:plugin-fs-read", async (_event, request) => {
     const input = plainObject(request, "插件文件读取参数无效");
@@ -1430,6 +1813,9 @@ function registerIpc() {
     });
     return result.canceled ? undefined : result.filePaths[0];
   });
+  ipcMain.handle("manager:inspect-directory", async (_event, dirPath) => {
+    return inspectCandidateDirectory(dirPath);
+  });
   ipcMain.handle("manager:add-plugin", async event => {
     if (event.senderFrame !== mainWindow.webContents.mainFrame || installing) throw Error("无法开始安装");
     installing = true;
@@ -1616,8 +2002,17 @@ if (selectedRoot !== projectRoot) {
     registerPluginUiProtocol();
     registerIpc();
     require("./lib/workbench.cjs").registerWorkbench(require("electron"), () => mainWindow, managerTopic);
+    const lookupTopicArtifact = async (topicId, ref) => {
+      const topic = await managerTopic(topicId);
+      return resolveTopicArtifactWorkspace(topic, ref);
+    };
     closeChatHost = require("./lib/chat/ipc.cjs").registerChat({app, ipcMain, shell}, () => mainWindow,
-      managerTopic, { sources:chatSources, runTool:chatRunTool });
+      managerTopic, {
+        sources: chatSources,
+        runTool: chatRunTool,
+        createTopic: createTopicForAi,
+        lookupArtifact: lookupTopicArtifact,
+      });
     refreshChatRoles = closeChatHost.refreshRoles;
     if (windowsInstall && !smokeScreenshot) {
       await ensureLocalConfig(projectRoot).catch(showControlError);

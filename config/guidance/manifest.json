@@ -92,6 +92,40 @@
       ]
     },
     {
+      "id": "gent_usage_major_report",
+      "categoryId": "gcat_dashbear_usage",
+      "slug": "major-reports",
+      "title": "课题重大报告规范",
+      "summary": "需要汇总多个 Run 编写课题级里程碑、路线拍板、申报/结题或组会重大报告并写入课题 reports/ 时读取；普通单 Run 日常记录时跳过。",
+      "file": "usage/major-reports.md",
+      "taskTypes": [
+        "general",
+        "dashbear_usage",
+        "reporting",
+        "milestone"
+      ],
+      "stages": [
+        "reporting",
+        "wrapup"
+      ],
+      "artifactTypes": [
+        "major-report",
+        "report",
+        "proposal"
+      ],
+      "triggers": [
+        "撰写课题级重大报告或里程碑总汇报",
+        "向课题根目录 reports/ 落盘正式报告",
+        "汇总多个 Run 的结论与证据面向人汇报"
+      ],
+      "prerequisites": [],
+      "acceptanceChecks": [
+        "仅在跨 Run 综合汇报或研究者明确指定时写入 reports/",
+        "采用 YYYY-MM-DD-主题 命名，轻报告单文件、重报告同名子目录",
+        "引用底层 Run 与插件证据链接而不重复复制大体积原始资产"
+      ]
+    },
+    {
       "id": "gent_usage_quality_standards",
       "categoryId": "gcat_dashbear_usage",
       "slug": "quality-standards",

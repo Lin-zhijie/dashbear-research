@@ -44,6 +44,19 @@ interface Props {
 
 let instanceCounter = 0;
 
+type CrossPluginReturn = {
+  topicId: string;
+  targetPluginId: string;
+  label: string;
+  uri: string;
+};
+let activeReturnBanner: CrossPluginReturn | null = null;
+const returnListeners = new Set<() => void>();
+function setReturnBanner(next: CrossPluginReturn | null) {
+  activeReturnBanner = next;
+  returnListeners.forEach(fn => fn());
+}
+
 function createInstanceId(pluginId: string): string {
   instanceCounter += 1;
   const random = Math.random().toString(36).slice(2, 10);
@@ -248,6 +261,54 @@ export const PluginHostView: React.FC<Props> = ({
           }
           return { ok: true };
         }
+        case "host.openPluginLink": {
+          const input = (params ?? {}) as {
+            uri?: string;
+            returnTo?: { label?: string; uri?: string };
+          };
+          const uri = typeof input.uri === "string" ? input.uri.trim() : "";
+          if (!uri.startsWith("dashbear://plugin/")) throw new Error("无效的插件对象链接");
+          const targetPluginId = uri.slice("dashbear://plugin/".length).split("/")[0] || "";
+          if (
+            input.returnTo &&
+            typeof input.returnTo.label === "string" &&
+            input.returnTo.label.trim() &&
+            typeof input.returnTo.uri === "string" &&
+            input.returnTo.uri.startsWith("dashbear://plugin/")
+          ) {
+            setReturnBanner({
+              topicId: topic.id,
+              targetPluginId,
+              label: input.returnTo.label.trim(),
+              uri: input.returnTo.uri.trim(),
+            });
+          } else {
+            setReturnBanner(null);
+          }
+          requestLink({ topicId: topic.id, href: uri });
+          return { ok: true };
+        }
+        case "host.resolvePluginObject": {
+          const input = (params ?? {}) as { uri?: string; includeEmbedBytes?: boolean };
+          const uri = typeof input.uri === "string" ? input.uri.trim() : "";
+          if (!uri.startsWith("dashbear://plugin/")) throw new Error("无效的插件对象链接");
+          return window.dashbear.resolvePluginAsset({
+            topicId: topic.id,
+            uri,
+            includeEmbedBytes: Boolean(input.includeEmbedBytes),
+          });
+        }
+        case "host.listPluginObjects": {
+          const input = (params ?? {}) as { pluginId?: string; query?: string; limit?: number };
+          return window.dashbear.listTopicArtifacts({
+            topicId: topic.id,
+            ...(typeof input.pluginId === "string" && input.pluginId.trim()
+              ? { pluginId: input.pluginId.trim() }
+              : {}),
+            ...(typeof input.query === "string" && input.query.trim() ? { query: input.query.trim() } : {}),
+            ...(typeof input.limit === "number" ? { limit: input.limit } : {}),
+          });
+        }
         default:
           throw new Error("宿主未实现的方法：" + method);
       }
@@ -414,6 +475,23 @@ export const PluginHostView: React.FC<Props> = ({
     });
   }, [alive, ready, navRequest, postToPlugin]);
 
+  const [returnBanner, setLocalReturnBanner] = useState<CrossPluginReturn | null>(() => activeReturnBanner);
+  useEffect(() => {
+    const sync = () => setLocalReturnBanner(activeReturnBanner);
+    returnListeners.add(sync);
+    return () => {
+      returnListeners.delete(sync);
+    };
+  }, []);
+
+  const prevVisibleRef = useRef(visible);
+  useEffect(() => {
+    if (visible && !prevVisibleRef.current && alive && ready) {
+      postToPlugin({ type: "event", event: "refresh", payload: { reason: "tab-visible" } });
+    }
+    prevVisibleRef.current = visible;
+  }, [visible, alive, ready, postToPlugin]);
+
   if (!hasIframeUi) {
     const tools = plugin.manifest.layer1?.tools ?? [];
     return (
@@ -475,12 +553,67 @@ export const PluginHostView: React.FC<Props> = ({
     );
   }
 
+  const showReturnBar =
+    visible &&
+    returnBanner &&
+    returnBanner.topicId === topic.id &&
+    returnBanner.targetPluginId === pluginId;
+
   return (
     <div
       className="db-page-fixed"
       data-testid={"view-plugin-" + pluginId}
       data-plugin-host={pluginId}
+      style={{ position: "relative" }}
     >
+      {showReturnBar ? (
+        <div
+          style={{
+            position: "absolute",
+            top: 10,
+            right: 16,
+            zIndex: 40,
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 8,
+            padding: "6px 12px",
+            borderRadius: 999,
+            background: "var(--card, #fff)",
+            border: "1px solid var(--line, #dedee0)",
+            boxShadow: "var(--shadow-sm, 0 2px 8px rgba(20, 22, 30, 0.08))",
+            fontSize: 12,
+          }}
+        >
+          <button
+            type="button"
+            className="db-btn db-btn-primary"
+            style={{ padding: "3px 10px", fontSize: 12, borderRadius: 999 }}
+            onClick={() => {
+              const targetUri = returnBanner.uri;
+              setReturnBanner(null);
+              requestLink({ topicId: topic.id, href: targetUri });
+            }}
+          >
+            ← 返回 {returnBanner.label}
+          </button>
+          <button
+            type="button"
+            aria-label="关闭返回提示"
+            style={{
+              border: 0,
+              background: "transparent",
+              color: "var(--muted, #64748b)",
+              cursor: "pointer",
+              padding: "0 2px",
+              fontSize: 14,
+              lineHeight: 1,
+            }}
+            onClick={() => setReturnBanner(null)}
+          >
+            ×
+          </button>
+        </div>
+      ) : null}
       {alive ? (
         <iframe
           ref={iframeRef}

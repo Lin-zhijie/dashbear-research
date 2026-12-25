@@ -8,24 +8,56 @@
   padding: 20px 0;
   font-size: 13px;
 }
-.mp-toast-bar {
-  position: sticky;
-  top: 4px;
-  z-index: 4;
-  display: flex;
-  justify-content: flex-end;
+.mp-toast-bar,
+.wb .mp-toast-bar[role="status"] {
+  position: fixed;
+  left: 50%;
+  bottom: 26px;
+  transform: translateX(-50%);
+  z-index: 60;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
   pointer-events: none;
-  margin-bottom: -10px;
+  animation: mp-toast-in 0.18s ease-out;
 }
 .mp-status {
-  padding: 4px 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 16px;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 550;
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 12%, var(--bg));
-  border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+  color: color-mix(in srgb, #059669 82%, var(--fg));
+  background: color-mix(in srgb, #10b981 12%, var(--card, #ffffff));
+  border: 1px solid color-mix(in srgb, #10b981 30%, transparent);
+  box-shadow: 0 6px 20px rgba(16, 185, 129, 0.14), 0 1px 4px rgba(0, 0, 0, 0.06);
+  backdrop-filter: blur(10px);
+}
+.mp-status::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #10b981;
+  flex: none;
+}
+@keyframes mp-toast-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 6px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
 }
 
 .mp-card {
@@ -88,6 +120,89 @@
   font-weight: 550;
   cursor: pointer;
   flex: none;
+}
+
+.mp-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mp-add-rule-btn {
+  height: 29px;
+  padding: 0 12px;
+  font-size: 12px;
+  border-radius: 999px;
+}
+.mp-rules-empty {
+  padding: 16px 14px;
+  border-radius: 10px;
+  border: 1px dashed var(--line);
+  background: color-mix(in srgb, var(--bg) 75%, transparent);
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.55;
+}
+.mp-rules-empty p {
+  margin: 0;
+}
+.mp-rules-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.mp-rule-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 11px;
+  background: var(--bg);
+  border: 1px solid var(--line-2);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
+  transition: border-color 0.16s, opacity 0.16s;
+}
+.mp-rule-card:hover {
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
+}
+.mp-rule-card.is-muted {
+  opacity: 0.56;
+}
+.mp-rule-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mp-rule-toggle {
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  flex: none;
+}
+.mp-rule-agent-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+.mp-rule-agent-sel {
+  min-width: 128px;
+}
+.mp-rule-model-wrap {
+  flex: 1 1 280px;
+  min-width: 0;
+}
+.mp-rule-tendency {
+  display: flex;
+  padding-left: 22px;
+}
+.mp-tendency-input {
+  width: 100%;
+  font-size: 12.5px;
+}
+.mp-notes-fold {
+  margin-top: 2px;
 }
 
 .mp-toolbar-row {

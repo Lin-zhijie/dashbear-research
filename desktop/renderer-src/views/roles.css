@@ -248,3 +248,28 @@
   overflow-wrap: anywhere;
 }
 .db-role-dialog .db-run-results small { flex: none; }
+.db-role-dialog .db-axis-tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  width: fit-content;
+}
+.db-role-dialog .db-axis-tabs button {
+  padding: 5px 12px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.db-role-dialog .db-axis-tabs button.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}

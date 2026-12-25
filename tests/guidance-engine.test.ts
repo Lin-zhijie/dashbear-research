@@ -453,7 +453,7 @@ describe("Guidance Engine: manifest sync, override/reset, and real-time flow", (
     };
 
     try {
-      // 1. 验证仓库真实的 config/guidance/manifest.json 已同步全部 10 条主干通用内置指导（文献 Playbook 已迁入插件）。
+      // 1. 验证仓库真实的 config/guidance/manifest.json 已同步全部 11 条主干通用内置指导（文献 Playbook 已迁入插件，新增课题重大报告规范）。
       const initialBootstrap = structuredContent<{
         philosophy: string;
         entryIndex: Array<{ id: string; categoryId: string; builtin: boolean }>;
@@ -461,9 +461,10 @@ describe("Guidance Engine: manifest sync, override/reset, and real-time flow", (
         name: "research_get_guidance",
         arguments: { category: "bootstrap", entryIds: [] },
       }));
-      expect(initialBootstrap.entryIndex).toHaveLength(10);
+      expect(initialBootstrap.entryIndex).toHaveLength(11);
       expect(initialBootstrap.entryIndex.some(e => e.id === BUILTIN_PHILOSOPHY_ENTRY_ID)).toBe(true);
       expect(initialBootstrap.entryIndex.some(e => e.id === "gent_usage_narrative_report")).toBe(true);
+      expect(initialBootstrap.entryIndex.some(e => e.id === "gent_usage_major_report")).toBe(true);
       expect(initialBootstrap.entryIndex.some(e => e.id === "gent_wf_research_ideation")).toBe(true);
       expect(initialBootstrap.entryIndex.some(e => e.id === "gent_wf_code_change")).toBe(true);
       expect(initialBootstrap.entryIndex.some(e => e.id === "gent_wf_literature_survey")).toBe(false);

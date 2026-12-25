@@ -145,6 +145,10 @@
   color: var(--db-ink);
   background: var(--db-bg-surface);
 }
+.db-editor-tab.is-drag-over {
+  background: var(--db-bg-active);
+  box-shadow: inset 2px 0 0 var(--db-accent);
+}
 .db-open-editors .db-editor-tab { height: var(--editor-row); padding-left: 15px; }
 .db-open-editors .is-active { background: var(--db-bg-active); }
 .db-editor-label {

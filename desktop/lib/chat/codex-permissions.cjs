@@ -7,8 +7,17 @@ const policies = {
   readOnly: ask,
 };
 
+const providerPermissions = {
+  codex: Object.keys(policies),
+  agy: ["default", "autoReview", "fullAccess"],
+  mcode: ["default", "autoReview", "fullAccess"],
+  claude: ["default", "autoReview", "fullAccess"],
+  dsh: ["default", "fullAccess"],
+  opencode: ["default", "fullAccess"],
+};
+
 function permissionsFor(provider) {
-  return provider === "codex" ? Object.keys(policies) : ["default"];
+  return providerPermissions[provider] || ["default"];
 }
 
 function threadPolicy(permission = "default") {

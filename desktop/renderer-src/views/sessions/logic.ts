@@ -29,6 +29,7 @@ export const providers: Record<ChatProvider, string> = {
   codex: "Codex",
   claude: "Claude Code",
   agy: "Antigravity",
+  mcode: "MiniMax Code",
   dsh: "DSH",
   opencode: "OpenCode",
 };
@@ -48,6 +49,14 @@ export function sortedSessions(items: ChatSession[], home: string) {
       b.updatedAt - a.updatedAt ||
       a.sessionId.localeCompare(b.sessionId),
   );
+}
+/** 派工/动工会话固定排序：不随每秒工具调用刷新 updatedAt 而跳动，两侧面板保持完全一致。 */
+export function compareWorkersStable(a: ChatSession, b: ChatSession) {
+  const ca = typeof a.createdAt === "number" ? a.createdAt : 0;
+  const cb = typeof b.createdAt === "number" ? b.createdAt : 0;
+  if (ca && cb && ca !== cb) return ca - cb;
+  if (ca !== cb) return ca ? -1 : 1;
+  return a.title.localeCompare(b.title, "zh-CN") || a.sessionId.localeCompare(b.sessionId);
 }
 // 初始列表请求期间可能已收到较新的摘要。按水位合并，避免逐行扫描整张列表。
 export function mergeSessions(initial: ChatSession[], updates: ChatSession[]) {
@@ -127,7 +136,7 @@ export function sessionDisplayState(s: ChatSession): SessionDisplayState {
   if (s.workerState === "failed") {
     return {
       kind: "failed",
-      label: "出错",
+      label: s.interruptedByRestart ? "已中断" : "出错",
       dotState: "failed",
       cls: "is-failed",
       needsUserAttention: false,

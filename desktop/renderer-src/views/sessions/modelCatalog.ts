@@ -16,7 +16,7 @@ const recentSnapshots = new Map<string, SnapshotEntry>();
 const freshMs = 60_000;
 const previewMs = 4 * freshMs;
 const snapshotMaxAgeMs = 24 * 60 * 60_000;
-const snapshotStorageKey = "dashbear.modelCatalogSnapshot.v1";
+const snapshotStorageKey = "dashbear.modelCatalogSnapshot.v2";
 let snapshotsLoaded = false;
 let revision = 0;
 const listeners = new Set<() => void>();
@@ -54,6 +54,25 @@ function saveSnapshot(provider: ChatProvider, profileId: string | undefined, mod
   recentSnapshots.set(exactKey, entry);
   if (!profileId) recentSnapshots.set(provider, entry);
   persistSnapshots();
+}
+
+/** 将设置页或其他面板探测到的模型目录同步回全站共享快照，供聊天模型选择器立即可用。 */
+export function syncCatalogSnapshot(
+  provider: ChatProvider,
+  models: { id: string; label?: string; group?: string; profileId?: string; efforts?: string[] }[],
+) {
+  if (!Array.isArray(models) || !models.length) return;
+  saveSnapshot(
+    provider,
+    undefined,
+    models.map((m) => ({
+      id: m.id,
+      label: m.label || m.id,
+      ...(m.group ? { group: m.group } : {}),
+      ...(m.profileId ? { profileId: m.profileId } : {}),
+      efforts: Array.isArray(m.efforts) ? m.efforts : [],
+    })),
+  );
 }
 
 export function recentModels(provider: ChatProvider, profileId?: string): ModelCatalog | undefined {

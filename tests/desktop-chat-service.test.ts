@@ -137,13 +137,14 @@ describe("服务状态和原连接子任务", () => {
     expect(turn).not.toHaveProperty("sandboxPolicy");
     expect((await snap()).messages.some((m: any) => m.text?.includes("当前沙箱只读"))).toBe(true);
   });
-  it("请求批准仅允许用户确认本次变更，等待期间不能自行改成完全访问", async () => {
+  it("请求批准未传 approvePending 时，热切权限不绕过当前待答审批", async () => {
     await send();
     frame("item/fileChange/requestApproval", { threadId: "main", turnId: "native-turn" }, 8);
     const { request } = (await snap()).messages.at(-1);
     expect(request.options.map((o: any) => o.id)).toEqual(["decline", "accept"]);
     expect(responses).toHaveLength(0);
-    await expect(call("setOption", { permission: "fullAccess" })).rejects.toThrow();
+    await call("setOption", { permission: "fullAccess" });
+    expect(responses).toHaveLength(0);
     await call("respond", { requestId: request.requestId, optionId: "accept" });
     expect(responses).toEqual([[8, { decision: "accept" }]]);
   });

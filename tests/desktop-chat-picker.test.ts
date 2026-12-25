@@ -76,7 +76,7 @@ it("跨助手预览只使用目标目录，不带入原生身份、供应商、�
     provider: "claude",
     ...defaults,
     permission: "default",
-    permissions: ["default"],
+    permissions: ["default", "autoReview", "fullAccess"],
     workMode: undefined,
     models: [model("claude"), { id: "shared", profileId: claude, group: "乙" }],
   });
@@ -150,21 +150,24 @@ it("一次选择助手、模型和强度，同线路恢复默认保留工作模�
   expect(await call("setOption", { provider: "codex", ...defaults })).toMatchObject(defaults);
 });
 
-it("Codex 的四种权限可切换保存，非法值和非 Codex 非默认权限被拒绝", async () => {
+it("Codex 与多客户端权限可切换保存，非法值与不支持的权限被拒绝", async () => {
   const permissions = ["default", "autoReview", "fullAccess", "readOnly"];
   expect(await call("getOptions")).toMatchObject({
     provider: "codex",
     permission: "default",
     permissions,
   });
-  expect((await call("getOptions", { provider: "claude" })).permissions).toEqual(["default"]);
+  expect((await call("getOptions", { provider: "claude" })).permissions).toEqual([
+    "default",
+    "autoReview",
+    "fullAccess",
+  ]);
   for (const permission of permissions) {
     expect(await call("setOption", { permission })).toMatchObject({ permission });
     expect((await call("getSnapshot")).session.permission).toBe(permission);
   }
   await expect(call("setOption", { permission: "unrestricted" })).rejects.toThrow();
-  for (const permission of permissions.slice(1))
-    await expect(call("setOption", { provider: "claude", permission })).rejects.toThrow();
+  await expect(call("setOption", { provider: "claude", permission: "readOnly" })).rejects.toThrow();
   expect((await call("getSnapshot")).session).toMatchObject({
     provider: "codex",
     permission: "readOnly",
@@ -192,7 +195,7 @@ it("仅更改权限不探测模型目录，新供应商和其他助手不继承�
   expect(await call("getOptions")).toMatchObject({
     provider: "claude",
     permission: "default",
-    permissions: ["default"],
+    permissions: ["default", "autoReview", "fullAccess"],
   });
 });
 

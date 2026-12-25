@@ -9,6 +9,7 @@ const PROVIDER_NAMES = {
   codex: "Codex",
   claude: "Claude",
   agy: "Antigravity",
+  mcode: "MiniMax Code",
   dsh: "DeepSeek Harness",
   opencode: "OpenCode",
 };

@@ -2,8 +2,9 @@
 const path = require("node:path"),
   fs = require("node:fs/promises");
 const { fork } = require("node:child_process");
+const { isCreatorTopicId } = require("./topic-creator.cjs");
 const operations = new Set(
-    "listRoles saveRole readSouls saveSoul previewRole openOutput prepareRun setSessionRuns refreshSessionRuns listProviders listModelCatalog getModelPolicy saveModelPolicy switchToFallback listBotSessions openResident pageChat searchSessions configureBot createSession selectSession renameSession archiveSession restoreSession getSnapshot readHistory listChildTasks readChildHistory findMessages getBranchOffer branchSession markRead getReceipt dismissDelivery saveDraft queueMessage steerMessage sendMessage stopTurn respond getOptions stopAgent serviceStatus setOption getContextUsage uploadAttachment readAttachment removeAttachment".split(
+    "listRoles saveRole readSouls saveSoul previewRole openOutput prepareRun setSessionRuns refreshSessionRuns listProviders listModelCatalog getModelPolicy saveModelPolicy switchToFallback openTopicCreator updateTopicCreatorContext discardTopicCreator listBotSessions openResident pageChat searchSessions configureBot createSession selectSession renameSession archiveSession restoreSession resumeInterruptedWorkers getSnapshot readHistory listChildTasks readChildHistory findMessages getBranchOffer branchSession markRead getReceipt dismissDelivery saveDraft queueMessage steerMessage sendMessage stopTurn respond getOptions stopAgent serviceStatus setOption getContextUsage uploadAttachment readAttachment removeAttachment".split(
     " ",
   ),
 );
@@ -30,7 +31,7 @@ async function chatScope(lookup, id) {
 async function scopeRoot(lookup, id) {
   return (await chatScope(lookup, id)).cwd;
 }
-function registerChat({ app, ipcMain, shell }, window, lookup, { sources = async () => [], runTool } = {}) {
+function registerChat({ app, ipcMain, shell }, window, lookup, { sources = async () => [], runTool, createTopic, lookupArtifact } = {}) {
   let child,
     next = 0,
     closing = false;
@@ -61,8 +62,35 @@ function registerChat({ app, ipcMain, shell }, window, lookup, { sources = async
     }
     worker.once("exit", gone);
     worker.once("error", gone);
-    worker.on("message", async ({ id, value, error, frame, lookupRun }) => {
+    worker.on("message", async ({ id, value, error, frame, lookupRun, lookupArtifact: artifactReq, createTopic: createReq }) => {
       if (worker !== child) return;
+      if (artifactReq) {
+        let record;
+        if (typeof lookupArtifact === "function") {
+          try {
+            record = await lookupArtifact(artifactReq.topicId, artifactReq.ref);
+          } catch {
+            record = undefined;
+          }
+        }
+        if (child === worker && worker.connected) worker.send({ artifactLookupId: id, artifactRecord: record }, () => {});
+        return;
+      }
+      if (createReq) {
+        if (typeof createTopic !== "function") {
+          if (child === worker && worker.connected)
+            worker.send({ createTopicId: id, topicError: "当前宿主未启用 AI 建课题能力" }, () => {});
+          return;
+        }
+        try {
+          const topicResult = await createTopic(createReq);
+          if (child === worker && worker.connected) worker.send({ createTopicId: id, topicResult }, () => {});
+        } catch (err) {
+          if (child === worker && worker.connected)
+            worker.send({ createTopicId: id, topicError: err?.message || String(err) }, () => {});
+        }
+        return;
+      }
       if (lookupRun) {
         // 内核凭据留在主进程。目录只从当前课题内的登记记录取得。
         const { topicId, runId } = lookupRun;
@@ -126,8 +154,23 @@ function registerChat({ app, ipcMain, shell }, window, lookup, { sources = async
       "switchToFallback",
     ].includes(op);
     const topicId = typeof input === "string" ? input : input?.topicId;
+    const creatorOp = ["openTopicCreator", "updateTopicCreatorContext", "discardTopicCreator"].includes(op);
+    const isCreator = creatorOp || isCreatorTopicId(topicId);
     const reading = op === "listBotSessions" || op === "getOptions" || (op === "pageChat" && input?.action === "read");
-    const scope = needsTopic ? await (reading ? readScope(topicId) : chatScope(lookup, topicId)) : undefined;
+    let scope;
+    if (isCreator) {
+      if (op === "openTopicCreator" || op === "updateTopicCreatorContext") {
+        const candidate = typeof input?.creatorContext?.folderPath === "string" ? input.creatorContext.folderPath.trim() : "";
+        if (candidate && path.isAbsolute(candidate)) {
+          try {
+            const stat = await fs.stat(candidate);
+            if (stat.isDirectory()) scope = { cwd: await fs.realpath(candidate) };
+          } catch {}
+        }
+      }
+    } else if (needsTopic) {
+      scope = await (reading ? readScope(topicId) : chatScope(lookup, topicId));
+    }
     if (op === "prepareRun") {
       const title = typeof input.title === "string" ? input.title.trim() : "";
       if (!title || title.length > 160 || !/^[\w:-]{1,160}$/.test(input.requestId || ""))

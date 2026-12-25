@@ -1,18 +1,27 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 // 先接收帧再读水位。快照覆盖的旧帧去重，切页时调用返回的清理函数。
-const chat = Object.fromEntries("listRoles saveRole readSouls saveSoul previewRole openOutput setSessionRuns refreshSessionRuns prepareRun listProviders listModelCatalog getModelPolicy saveModelPolicy switchToFallback listBotSessions openResident pageChat searchSessions configureBot createSession selectSession renameSession archiveSession restoreSession getSnapshot readHistory listChildTasks readChildHistory findMessages getBranchOffer branchSession markRead getReceipt dismissDelivery saveDraft queueMessage steerMessage sendMessage stopTurn respond getOptions stopAgent serviceStatus setOption getContextUsage uploadAttachment readAttachment removeAttachment"
+const chat = Object.fromEntries("listRoles saveRole readSouls saveSoul previewRole openOutput setSessionRuns refreshSessionRuns prepareRun listProviders listModelCatalog getModelPolicy saveModelPolicy switchToFallback openTopicCreator updateTopicCreatorContext discardTopicCreator listBotSessions openResident pageChat searchSessions configureBot createSession selectSession renameSession archiveSession restoreSession resumeInterruptedWorkers getSnapshot readHistory listChildTasks readChildHistory findMessages getBranchOffer branchSession markRead getReceipt dismissDelivery saveDraft queueMessage steerMessage sendMessage stopTurn respond getOptions stopAgent serviceStatus setOption getContextUsage uploadAttachment readAttachment removeAttachment"
   .split(" ").map(op => [op, input => ipcRenderer.invoke("chat:request", op, input)]));
 chat.subscribe = (scope, receive, onError) => {
-  let active = true, queue = [], seq = -1;
+  let active = true, queue = [], seq = -1, currentTopicId = scope.topicId;
   const offline = () => { if (active) onError?.("聊天宿主已退出，请重新加载会话"); };
   function accept(frame) {
-    if (!active || frame.seq <= seq) return;
+    if (!active) return;
+    if (frame.type === "topicCreated") {
+      if (frame.promoted && frame.previousTopicId === currentTopicId) currentTopicId = frame.topicId;
+      return;
+    }
+    if (frame.seq <= seq) return;
     seq = frame.seq;
     receive(frame);
   }
   const listener = (_, frame) => {
-    if (frame.topicId !== scope.topicId || frame.sessionId !== scope.sessionId) return;
+    if (frame.sessionId !== scope.sessionId) return;
+    const matchesTopic =
+      frame.topicId === currentTopicId ||
+      (frame.type === "topicCreated" && frame.previousTopicId === currentTopicId);
+    if (!matchesTopic) return;
     if (queue) queue.push(frame);
     else accept(frame);
   };
@@ -41,6 +50,11 @@ chat.onPageActivity = callback => {
 };
 chat.onSessionChanged = callback => {
   const listener = (_, frame) => { if (frame.type === "updated") callback(frame.session); };
+  ipcRenderer.on("chat:frame", listener);
+  return () => ipcRenderer.removeListener("chat:frame", listener);
+};
+chat.onTopicCreated = callback => {
+  const listener = (_, frame) => { if (frame.type === "topicCreated") callback(frame); };
   ipcRenderer.on("chat:frame", listener);
   return () => ipcRenderer.removeListener("chat:frame", listener);
 };
@@ -108,6 +122,9 @@ contextBridge.exposeInMainWorld("dashbear", {
   reconcileRuns: request => ipcRenderer.invoke("manager:reconcile-runs", request),
   getTopicHandoff: topicId => ipcRenderer.invoke("manager:get-topic-handoff", topicId),
   listTopicFiles: request => ipcRenderer.invoke("manager:list-topic-files", request),
+  listTopicReports: topicId => ipcRenderer.invoke("manager:list-topic-reports", topicId),
+  ensureReportsDir: topicId => ipcRenderer.invoke("manager:ensure-reports-dir", topicId),
+  getAgentUsage: options => ipcRenderer.invoke("manager:get-agent-usage", options),
   saveTopicFile: request => ipcRenderer.invoke("manager:save-topic-file", request),
   readTopicFile: request => ipcRenderer.invoke("manager:read-topic-file", request),
   openTopicFile: request => ipcRenderer.invoke("manager:open-topic-file", request),
@@ -129,6 +146,9 @@ contextBridge.exposeInMainWorld("dashbear", {
   resetPluginGuidanceEntry: request =>
     ipcRenderer.invoke("manager:reset-plugin-guidance-entry", request),
   pluginInvoke: request => ipcRenderer.invoke("manager:plugin-invoke", request),
+  listTopicArtifacts: request => ipcRenderer.invoke("manager:list-topic-artifacts", request),
+  resolveArtifactWorkspace: request => ipcRenderer.invoke("manager:resolve-artifact-workspace", request),
+  resolvePluginAsset: request => ipcRenderer.invoke("manager:resolve-plugin-asset", request),
   pluginFsRead: request => ipcRenderer.invoke("manager:plugin-fs-read", request),
   pluginFsWrite: request => ipcRenderer.invoke("manager:plugin-fs-write", request),
   pluginFsOpen: request => ipcRenderer.invoke("manager:plugin-fs-open", request),
@@ -153,6 +173,7 @@ contextBridge.exposeInMainWorld("dashbear", {
     ipcRenderer.invoke("manager:import-guidance-markdown"),
   listInteractions: limit => ipcRenderer.invoke("manager:list-interactions", limit),
   chooseRoot: title => ipcRenderer.invoke("manager:choose-root", title),
+  inspectDirectory: dirPath => ipcRenderer.invoke("manager:inspect-directory", dirPath),
   addPlugin: () => ipcRenderer.invoke("manager:add-plugin"),
   openConfig: () => ipcRenderer.invoke("manager:open-config"),
   setTitleBarTheme: request => ipcRenderer.invoke("manager:set-titlebar-theme", request),

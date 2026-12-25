@@ -10,7 +10,7 @@ import { cachedModels, catalogScope, modelRevision, readModels, recentModels, wa
 const chat = window.dashbear.chat;
 type Tools = Awaited<ReturnType<ChatBridge["listProviders"]>>;
 const names = Object.keys(providers) as ChatProvider[];
-const toolsStorageKey = "dashbear.detectedProviders.v1";
+const toolsStorageKey = "dashbear.detectedProviders.v2";
 const toolsTtlMs = 5 * 60_000;
 let lastTools: Tools | undefined;
 function cachedTools(): Tools | undefined {
@@ -66,7 +66,12 @@ export function prefetchModelPicker(session: ChatSession, workspaceRoot?: string
 type Props = {
   session: ChatSession;
   workspaceRoot?: string;
-  configure: (selection: Partial<ChatSelection>, group?: string, label?: string) => Promise<void>;
+  configure: (
+    selection: Partial<ChatSelection>,
+    group?: string,
+    label?: string,
+    opts?: { keepOpen?: boolean },
+  ) => Promise<void>;
   close: () => void;
   focusEffort: boolean;
 };
@@ -94,6 +99,7 @@ function Picker({ session: s, scope, configure, close, focusEffort }: Props & { 
   const [refreshingSet, setRefreshingSet] = useState<Set<ChatProvider>>(() => new Set());
   const [query, search] = useState("");
   const [highlight, mark] = useState<string>();
+  const [stagedEfforts, setStagedEfforts] = useState<Record<string, string>>({});
   const [limit, setLimit] = useState(100);
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -117,7 +123,41 @@ function Picker({ session: s, scope, configure, close, focusEffort }: Props & { 
   const position = highlight ? rows.findIndex((row) => row.key === highlight) : -1;
   const cursor = position >= 0 ? position : searching ? 0 : Math.max(0, selected);
   const active = rows[cursor];
-  const current = catalogs[s.provider]?.models.find((m) => m.id === s.model && m.profileId === s.profileId);
+  const current = useMemo(() => {
+    const list = catalogs[s.provider]?.models || [];
+    if (s.model) return list.find((m) => m.id === s.model && m.profileId === s.profileId);
+    // 默认模型未显式指定时，若当前客户端首位官方模型具备强度选项，允许直接预览调节。
+    return list.find((m) => !m.profileId && m.efforts?.some(Boolean));
+  }, [catalogs, s.provider, s.model, s.profileId]);
+  const effortProvider = searching ? (active?.provider ?? preview) : preview;
+  const effortModel = useMemo(() => {
+    if (searching) {
+      return active?.model?.efforts?.some(Boolean) ? active.model : undefined;
+    }
+    if (preview === s.provider) return current;
+    const list = catalogs[preview]?.models || [];
+    if (active && active.provider === preview && active.model?.efforts?.some(Boolean)) {
+      return active.model;
+    }
+    return list.find((m) => !m.profileId && m.efforts?.some(Boolean)) ?? list.find((m) => m.efforts?.some(Boolean));
+  }, [searching, active, preview, s.provider, current, catalogs]);
+  const effortKey = effortModel ? `${effortProvider}:${effortModel.profileId || ""}:${effortModel.id}` : "";
+  const stagedKeyFor = (provider: ChatProvider, model?: ModelChoice["model"]) =>
+    model ? `${provider}:${model.profileId || ""}:${model.id}` : "";
+  const fallbackStagedKey = `${effortProvider}:__default__`;
+  const effectiveEffort = useMemo(() => {
+    if (!effortModel) return undefined;
+    const exact = stagedEfforts[effortKey];
+    if (exact !== undefined) return exact || undefined;
+    const byProvider = stagedEfforts[fallbackStagedKey];
+    if (byProvider !== undefined && effortModel.efforts.includes(byProvider)) return byProvider || undefined;
+    if (byProvider === "") return undefined;
+    if (effortProvider === s.provider && effortModel.id === s.model && effortModel.profileId === s.profileId) {
+      return s.effort;
+    }
+    if (effortProvider === s.provider && !s.model) return s.effort;
+    return undefined;
+  }, [effortModel, effortKey, fallbackStagedKey, stagedEfforts, effortProvider, s.provider, s.model, s.profileId, s.effort]);
   const loading = visible.some((p) => !catalogs[p]) || (searching && !tools);
   const refreshing = visible.some((p) => refreshingSet.has(p));
   const issue = visible.find((p) => catalogs[p]?.error);
@@ -191,16 +231,32 @@ function Picker({ session: s, scope, configure, close, focusEffort }: Props & { 
     setLimit(100);
     if (list.current) list.current.scrollTop = 0;
   }
-  function pick({ current, provider, model }: ModelChoice) {
-    if (current) return close();
+  function pick({ current: isCurrent, provider, model }: ModelChoice, viaKeyboard = false) {
+    if (isCurrent) return close();
+    const hasEfforts = Boolean(model?.efforts?.some(Boolean));
+    const exactKey = stagedKeyFor(provider, model);
+    const providerKey = `${provider}:__default__`;
+    const hasStaged = Object.hasOwn(stagedEfforts, exactKey) || Object.hasOwn(stagedEfforts, providerKey);
+    const rawStaged = Object.hasOwn(stagedEfforts, exactKey)
+      ? stagedEfforts[exactKey]
+      : stagedEfforts[providerKey];
+    const resolvedEffort = hasStaged
+      ? rawStaged && model?.efforts?.includes(rawStaged)
+        ? rawStaged
+        : undefined
+      : provider === s.provider && s.effort && model?.efforts?.includes(s.effort)
+        ? s.effort
+        : undefined;
+    const isCrossProvider = provider !== s.provider || model?.profileId !== s.profileId;
+    const keepOpen = !viaKeyboard && hasEfforts && isCrossProvider && !hasStaged;
     void configure(
-      { provider, model: model?.id, profileId: model?.profileId, effort: undefined },
+      { provider, model: model?.id, profileId: model?.profileId, effort: resolvedEffort },
       [providers[provider], model?.group].filter(Boolean).join(" · "),
       model?.label,
+      keepOpen ? { keepOpen: true } : undefined,
     );
   }
-  const showEffort =
-    preview === s.provider && !!current?.efforts.some(Boolean) && (!searching || selected >= 0);
+  const showEffort = Boolean(effortModel?.efforts?.some(Boolean));
   return (
     <>
       <div className="bc-search">
@@ -222,7 +278,7 @@ function Picker({ session: s, scope, configure, close, focusEffort }: Props & { 
             if (e.nativeEvent.isComposing) return;
             if (e.key === "Enter" && active) {
               e.preventDefault();
-              pick(active);
+              pick(active, true);
             }
             if ((e.key === "ArrowDown" || e.key === "ArrowUp") && rows.length) {
               e.preventDefault();
@@ -333,24 +389,59 @@ function Picker({ session: s, scope, configure, close, focusEffort }: Props & { 
           )}
           {!rows.length && !loading && <p>没有匹配的模型</p>}
           {issue && (
-            <p role="alert">
-              {providers[issue]} · {catalogs[issue]?.error || "读取模型失败，请刷新"}
+            <p role="alert" className="bc-model-issue">
+              <span>
+                {providers[issue]} · {catalogs[issue]?.error || "读取模型失败，请刷新"}
+              </span>
+              <button
+                type="button"
+                className="bc-model-retry"
+                onClick={() => {
+                  load(issue, true);
+                  input.current?.focus();
+                }}
+              >
+                重试
+              </button>
             </p>
           )}
           {detectionError && <p role="alert">未能检测其他助手，请刷新重试</p>}
         </div>
       </div>
-      {showEffort && current && (
+      {showEffort && effortModel ? (
         <Effort
-          key={s.model}
-          choices={current.efforts}
-          value={s.effort}
+          key={`${effortKey}:${effortModel.efforts.join(",")}`}
+          choices={effortModel.efforts}
+          value={effectiveEffort}
           autoFocus={focusEffort}
-          apply={(effort) => void configure({ effort })}
+          apply={(effort) => {
+            const nextVal = effort ?? "";
+            setStagedEfforts((prev) => ({
+              ...prev,
+              [effortKey]: nextVal,
+              [fallbackStagedKey]: nextVal,
+            }));
+            if (effortProvider === s.provider && effortModel.profileId === s.profileId) {
+              void configure(
+                { ...(s.model ? {} : { model: effortModel.id }), effort },
+                undefined,
+                undefined,
+                { keepOpen: true },
+              );
+            }
+          }}
         />
-      )}
-      {!showEffort && focusEffort && !loading && (
-        <p>{s.model ? "此模型未声明可选强度" : "请先选择具体模型"}</p>
+      ) : (
+        <div className="bc-effort is-empty" aria-live="polite">
+          <span>推理强度</span>
+          <small>
+            {loading
+              ? "正在读取可选强度…"
+              : effortModel || s.model
+                ? "此模型使用默认强度"
+                : "选择具体模型后可调节"}
+          </small>
+        </div>
       )}
     </>
   );

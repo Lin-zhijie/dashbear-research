@@ -205,8 +205,15 @@ async function listPlugins(enabledIds, options = {}) {
     }
     // 注册清单（dashbear-plugin.json）是 ui/standalone/overview 的唯一真值；
     // 插件运行时 manifest 优先，其余字段从注册清单补齐。
-    const manifest = { ...descriptor.manifest, ...plugin.manifest,
-      ui: descriptor.manifest.ui, workspaceDir: descriptor.manifest.workspaceDir };
+    const manifest = {
+      ...descriptor.manifest,
+      ...plugin.manifest,
+      ui: descriptor.manifest.ui,
+      workspaceDir: descriptor.manifest.workspaceDir,
+      ...(descriptor.manifest.artifactWorkspace || plugin.manifest.artifactWorkspace
+        ? { artifactWorkspace: descriptor.manifest.artifactWorkspace ?? plugin.manifest.artifactWorkspace }
+        : {}),
+    };
     entries.push({
       manifest,
       enabled: enabledSet.has(manifest.id),

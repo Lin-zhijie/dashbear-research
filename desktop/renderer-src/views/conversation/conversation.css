@@ -116,6 +116,64 @@
 }
 .ct-work .ct-info pre { background: transparent; padding: 0; }
 
+/* 对话内 Markdown 图片与占位符，与 @dashbear/document-kit 保持统一视觉。 */
+.bc-md img.db-md-image {
+  display: block;
+  max-width: 100%;
+  max-height: 460px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  margin: 0.75em 0;
+  border: 1px solid var(--line-2);
+  border-radius: 9px;
+  background: var(--card-2, var(--card));
+  cursor: zoom-in;
+}
+.bc-md a > img.db-md-image {
+  cursor: pointer;
+}
+.bc-md .db-md-image-pending,
+.bc-md .db-md-image-unavailable {
+  display: inline-block;
+  max-width: 100%;
+  padding: 2px 8px;
+  border: 1px dashed var(--line);
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+  word-break: break-all;
+}
+/* PageChat 根节点是 .page-chat，补齐复用 .bc-img-tile / .bc-zoom 时的按钮与裁切样式。 */
+.page-chat .bc-img-tile .bc-img-open {
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  background: transparent;
+  cursor: zoom-in;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.page-chat .bc-img-tile .bc-img-open img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.page-chat .bc-zoom .bc-save-copy {
+  margin-left: auto;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--card-2, var(--card));
+  font-size: 12px;
+}
+
 /* 已处理/已失效的审批请求：对齐 Orca NativeChatApprovalRecord，坍缩为安静的单行可展开记录。 */
 :is(.bc-feed, .pc-log) .bc-request-record {
   align-self: stretch;
@@ -240,6 +298,173 @@
   flex-direction: column;
   align-items: flex-start;
   gap: 5px;
+}
+
+/* ===== 子会话自动回报 / 权限代审：精致紧凑的可折叠小模块卡片 ===== */
+.bc-user-group:has(.ct-receipt) {
+  align-self: stretch;
+  max-width: 100%;
+  width: 100%;
+  margin-left: 0;
+  align-items: stretch;
+}
+.bc-user:has(.ct-receipt) {
+  align-self: stretch;
+  max-width: 100%;
+  width: 100%;
+  margin-left: 0;
+  padding: 0;
+  background: transparent;
+  border-radius: 0;
+  white-space: normal;
+  line-height: normal;
+}
+.bc-message[data-user="true"]:has(.ct-receipt) {
+  margin-top: 6px;
+}
+.bc-message[data-user="true"]:has(.ct-receipt) .bc-actions {
+  justify-content: flex-start;
+}
+.pc-log article[data-kind="user"]:has(.ct-receipt) {
+  width: 100%;
+  max-width: 100%;
+  margin-left: 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+}
+.pc-log article[data-kind="user"]:has(.ct-receipt) .pc-text {
+  white-space: normal;
+}
+
+.ct-receipt {
+  width: 100%;
+  min-width: 0;
+  border-radius: 10px;
+  border: 1px solid var(--line-2);
+  background: var(--card);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--fg) 3%, transparent);
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+.ct-receipt:hover {
+  border-color: var(--line);
+}
+.ct-receipt > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 11px;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+  min-width: 0;
+  border-radius: 10px;
+  transition: background-color 0.12s ease;
+}
+.ct-receipt > summary::-webkit-details-marker,
+.ct-receipt > summary::marker {
+  display: none;
+  content: "";
+}
+.ct-receipt > summary:hover {
+  background: var(--card-2);
+}
+.ct-receipt > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.ct-receipt-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--green-soft);
+  color: var(--green);
+}
+.ct-receipt[data-state="error"] .ct-receipt-badge {
+  background: var(--red-soft);
+  color: var(--red);
+}
+.ct-receipt[data-state="approval"] .ct-receipt-badge {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+.ct-receipt-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.ct-receipt-title {
+  flex: 0 1 auto;
+  max-width: 44%;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ct-receipt-preview {
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ct-receipt-tag {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font: 11px/1.4 var(--font-mono);
+  color: var(--muted);
+  background: var(--pill);
+}
+.ct-receipt > summary > .ct-chevron {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--muted);
+  transition: transform 0.15s ease, color 0.15s ease;
+}
+.ct-receipt[open] > summary > .ct-chevron {
+  transform: rotate(90deg);
+  color: var(--fg);
+}
+.ct-receipt-body {
+  border-top: 1px solid var(--line-2);
+  background: var(--card-2);
+  border-radius: 0 0 10px 10px;
+  padding: 12px 14px 10px;
+}
+.ct-receipt-content {
+  max-height: 360px;
+  overflow: auto;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--fg);
+}
+.ct-receipt-content > :first-child {
+  margin-top: 0;
+}
+.ct-receipt-content > :last-child {
+  margin-bottom: 0;
+}
+.ct-receipt-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--line-2);
+  font: 11px/1.4 var(--font-mono);
+  color: var(--muted);
 }
 .bc-request-cmd {
   width: 100%;

@@ -1,0 +1,1005 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { PdfReader, TextReader } from "@dashbear/document-kit";
+import { clickedMarkdownHref } from "@dashbear/document-kit/markdown";
+import {
+  ArrowLeftIcon,
+  BotIcon,
+  ExternalLinkIcon,
+  FileTextIcon,
+  FolderIcon,
+  RefreshIcon,
+  ReportIcon,
+  SearchIcon,
+} from "../icons.js";
+import { requestLink } from "../links.js";
+import { revealAnchor } from "../document-link.js";
+import { TopicMarkdown } from "./TopicMarkdown.js";
+import type {
+  TopicRecord,
+  TopicReportAsset,
+  TopicReportItem,
+  TopicReportKind,
+  TopicReportReference,
+  TopicReportsPayload,
+} from "../types.js";
+import "./topic-reports.css";
+
+type FilterKind = "all" | "markdown" | "pdf" | "bundle";
+
+interface Props {
+  topic: TopicRecord;
+  visible: boolean;
+  refreshToken: number;
+  navRequest?: { seq: number; reportKey?: string } | null;
+  onNavChange?: (reportKey: string | undefined, mode?: "push" | "replace") => void;
+  onOpenFile: (path: string) => void;
+  onOpenRun?: (runId: string) => void;
+  onAskBot: (prompt: string) => void;
+  onToast: (message: string, isError?: boolean) => void;
+}
+
+const KIND_LABELS: Record<TopicReportKind, string> = {
+  markdown: "MD",
+  pdf: "PDF",
+  html: "HTML",
+  slides: "PPTX",
+  doc: "DOC",
+  text: "TXT",
+  bundle: "套件",
+};
+
+const REF_KIND_LABELS: Record<TopicReportReference["kind"], string> = {
+  run: "Run 证据",
+  plugin: "插件对象",
+  file: "关联文档",
+  external: "外部来源",
+};
+
+function formatWords(count: number): string {
+  if (count >= 10000) return `${(count / 10000).toFixed(1)}w`;
+  if (count >= 1000) return `${(count / 1000).toFixed(1)}k`;
+  return String(count);
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatMonthShort(month: string): string {
+  return month.slice(5);
+}
+
+function extractRunHint(href: string): string | null {
+  const m = /(runs\/(?:explore|change|daily|archive)\/([^/#?]+))/i.exec(href);
+  return m ? m[2] : null;
+}
+
+function draftPromptForNewReport(topicTitle: string): string {
+  return `请帮我基于课题「${topicTitle}」近期关键 Run 与结论，起草一份正式的阶段重大报告并放入 reports/（命名按 YYYY-MM-DD-主题.md）。写之前请先读取 AI 指导中心的重大报告规范（gent_usage_major_report）。`;
+}
+
+function draftPromptForReport(item: TopicReportItem): string {
+  const loc = item.primaryPath || item.containerPath;
+  return `请阅读重大报告《${item.title}》（${loc}），结合课题最新进展回答我的问题或提出修订建议：`;
+}
+
+const EMPTY_PAYLOAD: TopicReportsPayload = {
+  exists: false,
+  directory: "reports",
+  items: [],
+  summary: {
+    total: 0,
+    markdownCount: 0,
+    pdfCount: 0,
+    bundleCount: 0,
+    totalWords: 0,
+    totalAssets: 0,
+    totalEvidenceLinks: 0,
+    latestDate: null,
+    months: [],
+  },
+};
+
+export const TopicReportsView: React.FC<Props> = ({
+  topic,
+  visible,
+  refreshToken,
+  navRequest,
+  onNavChange,
+  onOpenFile,
+  onOpenRun,
+  onAskBot,
+  onToast,
+}) => {
+  const [data, setData] = useState<TopicReportsPayload>(EMPTY_PAYLOAD);
+  const [loading, setLoading] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [error, setError] = useState("");
+  const [localRefresh, setLocalRefresh] = useState(0);
+  const [filter, setFilter] = useState<FilterKind>("all");
+  const [query, setQuery] = useState("");
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+
+  // Reader state
+  const [docLoading, setDocLoading] = useState(false);
+  const [docText, setDocText] = useState("");
+  const [docError, setDocError] = useState("");
+  const [docTruncated, setDocTruncated] = useState(false);
+  const [readProgress, setReadProgress] = useState(0);
+  const [activeHeadingId, setActiveHeadingId] = useState("");
+  const stageRef = useRef<HTMLDivElement>(null);
+  const paperRef = useRef<HTMLDivElement>(null);
+
+  const loadSeqRef = useRef(0);
+  const docSeqRef = useRef(0);
+
+  const loadReports = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    setLoading(true);
+    setError("");
+    try {
+      const payload = await window.dashbear.listTopicReports(topic.id);
+      if (seq !== loadSeqRef.current) return;
+      setData(payload || EMPTY_PAYLOAD);
+      setLoaded(true);
+    } catch (err) {
+      if (seq !== loadSeqRef.current) return;
+      setError(err instanceof Error ? err.message : String(err));
+      setLoaded(true);
+    } finally {
+      if (seq === loadSeqRef.current) setLoading(false);
+    }
+  }, [topic.id]);
+
+  useEffect(() => {
+    if (!visible) return;
+    void loadReports();
+  }, [visible, refreshToken, localRefresh, loadReports]);
+
+  // Reset reader when switching topic
+  useEffect(() => {
+    setSelectedKey(null);
+    setLoaded(false);
+    setData(EMPTY_PAYLOAD);
+    setDocText("");
+    setDocError("");
+    setReadProgress(0);
+    setActiveHeadingId("");
+  }, [topic.id]);
+
+  // Apply navigation history requests
+  useEffect(() => {
+    if (!navRequest) return;
+    const next = navRequest.reportKey || null;
+    setSelectedKey(next);
+  }, [navRequest?.seq, navRequest?.reportKey]);
+
+  const selectedItem = useMemo(
+    () => (selectedKey ? data.items.find((item) => item.key === selectedKey) ?? null : null),
+    [data.items, selectedKey],
+  );
+
+  // If the previously selected report vanished after refresh, fall back smoothly
+  useEffect(() => {
+    if (loaded && selectedKey && !loading && !data.items.some((i) => i.key === selectedKey)) {
+      setSelectedKey(null);
+      onNavChange?.(undefined, "replace");
+    }
+  }, [loaded, data.items, loading, selectedKey, onNavChange]);
+
+  // Load selected markdown/text content safely with stale-response guard
+  useEffect(() => {
+    if (!visible || !selectedItem) return;
+    setReadProgress(0);
+    setActiveHeadingId(selectedItem.outline[0]?.id || "");
+    if (stageRef.current) stageRef.current.scrollTop = 0;
+
+    if (!selectedItem.primaryPath || (selectedItem.kind !== "markdown" && selectedItem.kind !== "text")) {
+      docSeqRef.current++;
+      setDocLoading(false);
+      setDocText("");
+      setDocError("");
+      setDocTruncated(false);
+      return;
+    }
+
+    const seq = ++docSeqRef.current;
+    setDocLoading(true);
+    setDocError("");
+    setDocTruncated(false);
+    void window.dashbear
+      .readTopicFile({ topicId: topic.id, relativePath: selectedItem.primaryPath, full: true })
+      .then((res) => {
+        if (seq !== docSeqRef.current) return;
+        setDocText(res?.content ?? "");
+        setDocTruncated(Boolean(res?.truncated));
+      })
+      .catch((err) => {
+        if (seq !== docSeqRef.current) return;
+        setDocText("");
+        setDocError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (seq === docSeqRef.current) setDocLoading(false);
+      });
+  }, [visible, selectedItem, topic.id, refreshToken, localRefresh]);
+
+  // Scroll progress + heading scroll-spy inside reader stage
+  const handleStageScroll = useCallback(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const max = el.scrollHeight - el.clientHeight;
+    setReadProgress(max > 8 ? Math.min(100, Math.max(0, (el.scrollTop / max) * 100)) : 0);
+
+    const paper = paperRef.current;
+    if (!paper || !selectedItem?.outline.length) return;
+    const headings = Array.from(paper.querySelectorAll<HTMLElement>("h2, h3"));
+    if (!headings.length) return;
+    const stageTop = el.getBoundingClientRect().top + 96;
+    let currentId = "";
+    for (const h of headings) {
+      if (h.getBoundingClientRect().top <= stageTop) {
+        currentId = h.id || h.innerText.toLowerCase().trim().replace(/\s+/g, "-");
+      } else {
+        break;
+      }
+    }
+    if (!currentId && headings[0]) {
+      currentId = headings[0].id || headings[0].innerText.toLowerCase().trim().replace(/\s+/g, "-");
+    }
+    if (currentId) setActiveHeadingId(currentId);
+  }, [selectedItem]);
+
+  const selectReport = useCallback(
+    (key: string | null) => {
+      setSelectedKey(key);
+      onNavChange?.(key ?? undefined, "push");
+    },
+    [onNavChange],
+  );
+
+  const revealPath = useCallback(
+    (relPath: string) => {
+      void window.dashbear
+        .revealTopicFile({ topicId: topic.id, relativePath: relPath || "." })
+        .catch((err) => onToast(err instanceof Error ? err.message : String(err), true));
+    },
+    [topic.id, onToast],
+  );
+
+  const openSystemPath = useCallback(
+    (relPath: string) => {
+      void window.dashbear
+        .openTopicFile({ topicId: topic.id, relativePath: relPath, action: "default" })
+        .catch((err) => onToast(err instanceof Error ? err.message : String(err), true));
+    },
+    [topic.id, onToast],
+  );
+
+  const handleOpenReportsDir = useCallback(async () => {
+    try {
+      const dir = await window.dashbear.ensureReportsDir(topic.id);
+      revealPath(dir);
+      setLocalRefresh((n) => n + 1);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), true);
+    }
+  }, [topic.id, revealPath, onToast]);
+
+  const handleCreateReportsDir = useCallback(async () => {
+    try {
+      await window.dashbear.ensureReportsDir(topic.id);
+      onToast("已创建 reports/ 目录，可将重大报告归档至此");
+      setLocalRefresh((n) => n + 1);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), true);
+    }
+  }, [topic.id, onToast]);
+
+  const handleMarkdownClick = useCallback(
+    (e: React.MouseEvent) => {
+      const href = clickedMarkdownHref(e);
+      if (!href) return;
+      if (href.startsWith("#")) {
+        try {
+          revealAnchor(paperRef.current, decodeURIComponent(href.slice(1)), onToast);
+        } catch {
+          onToast("链接编码无效", true);
+        }
+        return;
+      }
+      requestLink({
+        topicId: topic.id,
+        href,
+        workspaceRoot: topic.workspaceRoot,
+        docPath: selectedItem?.primaryPath || data.directory,
+      });
+    },
+    [topic.id, topic.workspaceRoot, selectedItem, data.directory, onToast],
+  );
+
+  const handleReferenceClick = useCallback(
+    (ref: TopicReportReference) => {
+      if (ref.kind === "external") {
+        void window.dashbear
+          .openExternalUrl(ref.href)
+          .catch((err) => onToast(err instanceof Error ? err.message : String(err), true));
+        return;
+      }
+      if (ref.kind === "run") {
+        const hint = extractRunHint(ref.href);
+        if (hint && onOpenRun && !/\.(md|png|jpg|jpeg|pdf|json|txt)$/i.test(ref.href)) {
+          onOpenRun(hint);
+          return;
+        }
+      }
+      requestLink({
+        topicId: topic.id,
+        href: ref.href,
+        workspaceRoot: topic.workspaceRoot,
+        docPath: selectedItem?.primaryPath || data.directory,
+      });
+    },
+    [topic.id, topic.workspaceRoot, selectedItem, data.directory, onOpenRun, onToast],
+  );
+
+  const handleAssetClick = useCallback(
+    (asset: TopicReportAsset) => {
+      if (asset.category === "markdown" || asset.category === "pdf" || asset.category === "image" || asset.category === "data") {
+        onOpenFile(asset.relativePath);
+      } else {
+        openSystemPath(asset.relativePath);
+      }
+    },
+    [onOpenFile, openSystemPath],
+  );
+
+  const filteredItems = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return data.items.filter((item) => {
+      if (filter === "markdown" && item.kind !== "markdown") return false;
+      if (filter === "pdf" && item.kind !== "pdf") return false;
+      if (filter === "bundle" && !item.isBundle) return false;
+      if (!q) return true;
+      const hay = [
+        item.title,
+        item.excerpt,
+        item.fileName,
+        item.date,
+        ...item.outline.map((o) => o.text),
+        ...item.references.map((r) => r.label),
+      ]
+        .join(" ")
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }, [data.items, filter, query]);
+
+  const maxMonthCount = useMemo(
+    () => Math.max(1, ...data.summary.months.map((m) => m.count)),
+    [data.summary.months],
+  );
+
+  const totalReadingMin = useMemo(
+    () => data.items.reduce((acc, item) => acc + (item.readingMinutes || 0), 0),
+    [data.items],
+  );
+
+  // ==================== Reader View ====================
+  if (selectedItem) {
+    const isPdf = selectedItem.kind === "pdf" && Boolean(selectedItem.primaryPath);
+    const isReadableText =
+      (selectedItem.kind === "markdown" || selectedItem.kind === "text") && Boolean(selectedItem.primaryPath);
+    const hasOutline = isReadableText && selectedItem.outline.length > 0;
+    const hasRail = selectedItem.references.length > 0 || selectedItem.assets.length > 0;
+    const bodyClass = [
+      "db-rpt-reader-body",
+      isPdf
+        ? "is-pdf"
+        : !hasOutline && !hasRail
+          ? "is-solo"
+          : !hasOutline
+            ? "is-no-outline"
+            : !hasRail
+              ? "is-no-rail"
+              : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+
+    const groupedRefs = (["run", "plugin", "file", "external"] as const)
+      .map((kind) => ({
+        kind,
+        items: selectedItem.references.filter((r) => r.kind === kind),
+      }))
+      .filter((g) => g.items.length > 0);
+
+    return (
+      <div className="db-reports" data-testid="view-reports-reader">
+        <div className="db-rpt-reader">
+          <header className="db-rpt-reader-bar">
+            <div className="db-rpt-reader-left">
+              <button
+                type="button"
+                className="db-btn db-btn-ghost"
+                data-testid="reports-back"
+                onClick={() => selectReport(null)}
+              >
+                <ArrowLeftIcon size={14} />
+                全部报告
+              </button>
+              <div className="db-rpt-reader-crumb">
+                <span className="db-rpt-kind" data-kind={selectedItem.kind}>
+                  {KIND_LABELS[selectedItem.kind]}
+                </span>
+                <strong title={selectedItem.title}>{selectedItem.title}</strong>
+                {selectedItem.date && <span className="db-rpt-reader-stats">{selectedItem.date}</span>}
+                {selectedItem.wordCount > 0 && (
+                  <span className="db-rpt-reader-stats">
+                    · {formatWords(selectedItem.wordCount)} 字 · ≈{selectedItem.readingMinutes} 分钟
+                  </span>
+                )}
+              </div>
+            </div>
+            <div className="db-rpt-reader-actions">
+              <button
+                type="button"
+                className="db-btn"
+                onClick={() => onAskBot(draftPromptForReport(selectedItem))}
+              >
+                <BotIcon size={14} />
+                问课题 Bot
+              </button>
+              {selectedItem.primaryPath && (
+                <button
+                  type="button"
+                  className="db-btn"
+                  onClick={() => onOpenFile(selectedItem.primaryPath!)}
+                >
+                  <FileTextIcon size={14} />
+                  在文件台编辑
+                </button>
+              )}
+              {selectedItem.primaryPath && !isReadableText && (
+                <button
+                  type="button"
+                  className="db-btn db-btn-primary"
+                  onClick={() => openSystemPath(selectedItem.primaryPath!)}
+                >
+                  <ExternalLinkIcon size={14} />
+                  系统打开
+                </button>
+              )}
+              <button
+                type="button"
+                className="db-btn db-btn-ghost"
+                title="在资源管理器中显示"
+                onClick={() => revealPath(selectedItem.primaryPath || selectedItem.containerPath)}
+              >
+                <FolderIcon size={14} />
+              </button>
+            </div>
+            {isReadableText && (
+              <div className="db-rpt-progress-track" aria-hidden="true">
+                <div className="db-rpt-progress-fill" style={{ width: `${readProgress}%` }} />
+              </div>
+            )}
+          </header>
+
+          <div className={bodyClass}>
+            {!isPdf && hasOutline && (
+              <aside className="db-rpt-rail-left" aria-label="章节导读">
+                <h3 className="db-rpt-rail-title">章节导读</h3>
+                <nav className="db-rpt-toc">
+                  {selectedItem.outline.map((item, idx) => {
+                    const active = activeHeadingId === item.id;
+                    return (
+                      <button
+                        key={`${item.id}-${idx}`}
+                        type="button"
+                        className={`db-rpt-toc-item ${item.level >= 3 ? "is-h3" : ""} ${active ? "is-active" : ""}`}
+                        onClick={() => revealAnchor(paperRef.current, item.id || item.text, onToast)}
+                      >
+                        {item.text}
+                      </button>
+                    );
+                  })}
+                </nav>
+              </aside>
+            )}
+
+            {isPdf ? (
+              <div className="db-rpt-pdf-wrap">
+                <PdfReader
+                  path={selectedItem.primaryPath!}
+                  active={visible}
+                  title={selectedItem.title}
+                  className="db-run-pdf"
+                  src={
+                    "dashbear-run-pdf://document/?" +
+                    new URLSearchParams({
+                      topic: topic.id,
+                      path: selectedItem.primaryPath!,
+                      v: String(refreshToken + localRefresh),
+                    })
+                  }
+                />
+              </div>
+            ) : (
+              <main className="db-rpt-stage" ref={stageRef} onScroll={handleStageScroll}>
+                {isReadableText ? (
+                  <article className="db-rpt-paper" ref={paperRef}>
+                    <div className="db-rpt-paper-head">
+                      <div className="db-rpt-paper-eyebrow">
+                        <span className="db-rpt-kind" data-kind={selectedItem.kind}>
+                          {KIND_LABELS[selectedItem.kind]}
+                        </span>
+                        {selectedItem.isBundle && <span className="db-rpt-bundle-tag">含交付套件</span>}
+                        {selectedItem.date && <span className="db-rpt-date">{selectedItem.date}</span>}
+                        <span className="db-rpt-path">{selectedItem.primaryPath}</span>
+                      </div>
+                      <h1>{selectedItem.title}</h1>
+                      {selectedItem.excerpt && <p className="db-rpt-paper-lead">{selectedItem.excerpt}</p>}
+                      <div className="db-rpt-paper-facts">
+                        {selectedItem.wordCount > 0 && (
+                          <span className="db-rpt-chip">{selectedItem.wordCount.toLocaleString()} 字</span>
+                        )}
+                        <span className="db-rpt-chip">预计阅读 {selectedItem.readingMinutes} 分钟</span>
+                        {selectedItem.stats.images > 0 && (
+                          <span className="db-rpt-chip">{selectedItem.stats.images} 张插图</span>
+                        )}
+                        {selectedItem.stats.tables > 0 && (
+                          <span className="db-rpt-chip">{selectedItem.stats.tables} 个表格</span>
+                        )}
+                        {selectedItem.stats.runs > 0 && (
+                          <span className="db-rpt-chip">{selectedItem.stats.runs} 个 Run 引用</span>
+                        )}
+                        {selectedItem.assets.length > 0 && (
+                          <span className="db-rpt-chip">{selectedItem.assets.length} 个附属件</span>
+                        )}
+                      </div>
+                    </div>
+
+                    {docError ? (
+                      <div className="db-rpt-error" role="alert">
+                        无法读取报告正文：{docError}
+                      </div>
+                    ) : docLoading ? (
+                      <div className="db-rpt-reader-stats">正在加载报告正文…</div>
+                    ) : (
+                      <>
+                        {docTruncated && (
+                          <div className="db-rpt-error" style={{ marginBottom: 16 }}>
+                            文档体积较大，当前为节选预览，可在文件台打开查看全部内容。
+                          </div>
+                        )}
+                        {selectedItem.kind === "markdown" ? (
+                          <TopicMarkdown
+                            path={selectedItem.primaryPath!}
+                            topicId={topic.id}
+                            workspaceRoot={topic.workspaceRoot}
+                            text={docText}
+                            visible={visible}
+                            follow={handleMarkdownClick}
+                          />
+                        ) : (
+                          <TextReader text={docText} />
+                        )}
+                      </>
+                    )}
+                  </article>
+                ) : (
+                  <div className="db-rpt-non-md">
+                    <span className="db-rpt-kind" data-kind={selectedItem.kind}>
+                      {KIND_LABELS[selectedItem.kind]}
+                    </span>
+                    <h2>{selectedItem.title}</h2>
+                    <p>
+                      这是一份 {KIND_LABELS[selectedItem.kind]} 格式的重大交付报告
+                      {selectedItem.size > 0 ? `（${formatBytes(selectedItem.size)}）` : ""}。
+                      点击下方按钮使用系统默认程序演示或查看完整排版。
+                    </p>
+                    <div className="db-rpt-card-actions">
+                      {selectedItem.primaryPath && (
+                        <button
+                          type="button"
+                          className="db-btn db-btn-primary"
+                          onClick={() => openSystemPath(selectedItem.primaryPath!)}
+                        >
+                          <ExternalLinkIcon size={14} />
+                          系统打开
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="db-btn"
+                        onClick={() => revealPath(selectedItem.primaryPath || selectedItem.containerPath)}
+                      >
+                        <FolderIcon size={14} />
+                        在资源管理器显示
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </main>
+            )}
+
+            {!isPdf && hasRail && (
+              <aside className="db-rpt-rail-right" aria-label="事实脉络与交付件">
+                {selectedItem.assets.length > 0 && (
+                  <section className="db-rpt-ref-group">
+                    <h3 className="db-rpt-rail-title">交付套件 ({selectedItem.assets.length})</h3>
+                    {selectedItem.assets.map((asset) => (
+                      <button
+                        key={asset.relativePath}
+                        type="button"
+                        className="db-rpt-ref-item"
+                        onClick={() => handleAssetClick(asset)}
+                        title={asset.relativePath}
+                      >
+                        <span className="db-rpt-ref-kind">{asset.category}</span>
+                        <span className="db-rpt-ref-label">{asset.name}</span>
+                        <span className="db-rpt-ref-size">{formatBytes(asset.size)}</span>
+                      </button>
+                    ))}
+                  </section>
+                )}
+
+                {groupedRefs.map((group) => (
+                  <section className="db-rpt-ref-group" key={group.kind}>
+                    <h3 className="db-rpt-rail-title">
+                      {REF_KIND_LABELS[group.kind]} ({group.items.length})
+                    </h3>
+                    {group.items.map((ref) => (
+                      <button
+                        key={`${ref.kind}:${ref.href}`}
+                        type="button"
+                        className="db-rpt-ref-item"
+                        onClick={() => handleReferenceClick(ref)}
+                        title={ref.href}
+                      >
+                        <span className="db-rpt-ref-label">{ref.label}</span>
+                        <span className="db-rpt-ref-size">{ref.href}</span>
+                      </button>
+                    ))}
+                  </section>
+                ))}
+              </aside>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ==================== Showcase View ====================
+  return (
+    <div className="db-reports" data-testid="view-reports">
+      <div className="db-rpt-scroll">
+        <div className="db-rpt-container">
+          <section className="db-rpt-hero">
+            <div className="db-rpt-hero-top">
+              <div>
+                <div className="db-rpt-eyebrow">
+                  <span className={`db-rpt-pulse ${data.items.length > 0 ? "is-live" : ""}`} />
+                  REPORTS ARCHIVE · {data.directory}/
+                </div>
+                <h1>重大报告</h1>
+                <p className="db-rpt-hero-sub">
+                  课题级里程碑、阶段汇报、结题与重大决策的陈列室。零人工状态，直接从磁盘事实与 Markdown 结构自动聚合。
+                </p>
+              </div>
+              <div className="db-rpt-hero-actions">
+                <button
+                  type="button"
+                  className="db-btn db-btn-primary"
+                  data-testid="reports-ask-bot"
+                  onClick={() => onAskBot(draftPromptForNewReport(topic.title))}
+                >
+                  <BotIcon size={14} />
+                  让课题 Bot 撰写
+                </button>
+                <button type="button" className="db-btn" onClick={() => void handleOpenReportsDir()}>
+                  <FolderIcon size={14} />
+                  打开目录
+                </button>
+                <button
+                  type="button"
+                  className="db-btn db-btn-ghost"
+                  title="刷新报告列表"
+                  onClick={() => setLocalRefresh((n) => n + 1)}
+                >
+                  <RefreshIcon size={14} />
+                </button>
+              </div>
+            </div>
+
+            <div className="db-rpt-telemetry">
+              <div className="db-rpt-metric">
+                <div className="db-rpt-metric-label">报告总数</div>
+                <div className="db-rpt-metric-value">{data.summary.total}</div>
+                <div className="db-rpt-metric-hint">
+                  {data.summary.total > 0
+                    ? `${data.summary.markdownCount} MD · ${data.summary.pdfCount} PDF · ${data.summary.bundleCount} 套件`
+                    : "等待首份报告归档"}
+                </div>
+              </div>
+
+              <div className="db-rpt-metric">
+                <div className="db-rpt-metric-label">累计体量</div>
+                <div className="db-rpt-metric-value">{formatWords(data.summary.totalWords)}</div>
+                <div className="db-rpt-metric-hint">
+                  {totalReadingMin > 0 ? `总阅读时长约 ${totalReadingMin} 分钟` : "字数自动从正文提取"}
+                </div>
+              </div>
+
+              <div className="db-rpt-metric">
+                <div className="db-rpt-metric-label">证据溯源</div>
+                <div className="db-rpt-metric-value">{data.summary.totalEvidenceLinks}</div>
+                <div className="db-rpt-metric-hint">
+                  {data.summary.totalEvidenceLinks > 0 ? "Run · 插件 · 关联文档" : "引用链接自动统计"}
+                </div>
+              </div>
+
+              <div className="db-rpt-metric">
+                <div className="db-rpt-metric-label">图表与交付</div>
+                <div className="db-rpt-metric-value">{data.summary.totalAssets}</div>
+                <div className="db-rpt-metric-hint">
+                  {data.summary.latestDate ? `最新 ${data.summary.latestDate}` : "无人工状态字段"}
+                </div>
+              </div>
+
+              <div className="db-rpt-cadence">
+                <div className="db-rpt-cadence-head">
+                  <span>发布节奏</span>
+                  <span>{data.summary.months.length ? `近 ${data.summary.months.length} 个月` : "暂无数据"}</span>
+                </div>
+                <div className="db-rpt-bars">
+                  {data.summary.months.length > 0 ? (
+                    data.summary.months.map((m) => {
+                      const pct = Math.max(14, Math.round((m.count / maxMonthCount) * 100));
+                      return (
+                        <div className="db-rpt-bar-col" key={m.month} title={`${m.month}：${m.count} 份`}>
+                          <div className="db-rpt-bar-fill" style={{ height: `${pct}%` }} />
+                          <span className="db-rpt-bar-label">{formatMonthShort(m.month)}</span>
+                        </div>
+                      );
+                    })
+                  ) : (
+                    <div className="db-rpt-metric-hint" style={{ alignSelf: "center" }}>
+                      按日期自动绘制月度密度
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {error && (
+            <div className="db-rpt-error" role="alert">
+              读取 reports/ 失败：{error}
+            </div>
+          )}
+
+          {data.items.length > 0 && (
+            <div className="db-rpt-toolbar">
+              <div className="db-rpt-filters" role="tablist" aria-label="报告筛选">
+                {(
+                  [
+                    { id: "all", label: "全部", count: data.summary.total },
+                    { id: "markdown", label: "Markdown", count: data.summary.markdownCount },
+                    { id: "pdf", label: "PDF", count: data.summary.pdfCount },
+                    { id: "bundle", label: "含交付物", count: data.summary.bundleCount },
+                  ] as Array<{ id: FilterKind; label: string; count: number }>
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={filter === tab.id}
+                    className={`db-rpt-pill ${filter === tab.id ? "is-active" : ""}`}
+                    onClick={() => setFilter(tab.id)}
+                  >
+                    {tab.label}
+                    <span className="db-rpt-pill-count">{tab.count}</span>
+                  </button>
+                ))}
+              </div>
+              <div className="db-rpt-search-wrap">
+                <SearchIcon size={14} />
+                <input
+                  type="search"
+                  className="db-rpt-search"
+                  placeholder="搜索标题、摘要、章节或引用…"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+              </div>
+            </div>
+          )}
+
+          {!loading && data.items.length === 0 ? (
+            <section className="db-rpt-empty" data-testid="reports-empty">
+              <div className="db-rpt-empty-icon">
+                <ReportIcon size={24} />
+              </div>
+              <h2>这里还没有重大报告</h2>
+              <p>
+                过程探索与实验记录留在各自 Run 的 <code>README.md</code> 里；需要对外汇报、阶段复盘或重大决策的成稿，由课题主 Bot 或你指定的成员汇总进 <code>reports/</code>。
+              </p>
+              <div className="db-rpt-conventions">
+                <div className="db-rpt-conv-card">轻量报告：reports/YYYY-MM-DD-主题.md</div>
+                <div className="db-rpt-conv-card">重型套件：reports/YYYY-MM-DD-主题/README.md + assets/</div>
+              </div>
+              <div className="db-rpt-empty-actions">
+                <button
+                  type="button"
+                  className="db-btn db-btn-primary"
+                  onClick={() => onAskBot(draftPromptForNewReport(topic.title))}
+                >
+                  <BotIcon size={14} />
+                  让课题 Bot 起草首份报告
+                </button>
+                {!data.exists && (
+                  <button type="button" className="db-btn" onClick={() => void handleCreateReportsDir()}>
+                    <FolderIcon size={14} />
+                    创建 reports/ 目录
+                  </button>
+                )}
+              </div>
+            </section>
+          ) : filteredItems.length === 0 && data.items.length > 0 ? (
+            <section className="db-rpt-empty">
+              <h2>没有匹配的报告</h2>
+              <p>换个关键词，或切换回「全部」视图查看。</p>
+            </section>
+          ) : (
+            <div className="db-rpt-timeline" data-testid="reports-timeline">
+              {filteredItems.map((item, idx) => {
+                const isLatest = filter === "all" && !query.trim() && idx === 0;
+                return (
+                  <article
+                    key={item.key}
+                    className={`db-rpt-entry ${isLatest ? "is-latest" : ""}`}
+                    data-report-key={item.key}
+                  >
+                    <div className="db-rpt-node" aria-hidden="true" />
+                    <div
+                      className="db-rpt-card"
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => selectReport(item.key)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          selectReport(item.key);
+                        }
+                      }}
+                    >
+                      <div className="db-rpt-card-meta">
+                        <span className="db-rpt-date">{item.date || "未标日期"}</span>
+                        {isLatest && <span className="db-rpt-latest-badge">LATEST</span>}
+                        <span className="db-rpt-kind" data-kind={item.kind}>
+                          {KIND_LABELS[item.kind]}
+                        </span>
+                        {item.isBundle && (
+                          <span className="db-rpt-bundle-tag">套件 · {item.assets.length} 件</span>
+                        )}
+                      </div>
+
+                      <h3 className="db-rpt-card-title">{item.title}</h3>
+                      {item.excerpt && <p className="db-rpt-card-excerpt">{item.excerpt}</p>}
+
+                      <div className="db-rpt-chips">
+                        {item.wordCount > 0 && (
+                          <span className="db-rpt-chip">{formatWords(item.wordCount)} 字</span>
+                        )}
+                        {item.readingMinutes > 0 && (
+                          <span className="db-rpt-chip">≈ {item.readingMinutes} 分钟</span>
+                        )}
+                        {item.stats.images + item.imageAssetCount > 0 && (
+                          <span className="db-rpt-chip">
+                            {item.stats.images + item.imageAssetCount} 图
+                          </span>
+                        )}
+                        {item.stats.tables > 0 && (
+                          <span className="db-rpt-chip">{item.stats.tables} 表</span>
+                        )}
+                        {item.stats.runs > 0 && (
+                          <span className="db-rpt-chip">{item.stats.runs} Run 引用</span>
+                        )}
+                        {item.stats.plugins > 0 && (
+                          <span className="db-rpt-chip">{item.stats.plugins} 插件引用</span>
+                        )}
+                        {item.size > 0 && <span className="db-rpt-chip">{formatBytes(item.size)}</span>}
+                      </div>
+
+                      {item.outline.length > 0 && (
+                        <div className="db-rpt-outline-preview">
+                          {item.outline
+                            .filter((o) => o.level === 2)
+                            .slice(0, 4)
+                            .map((o, i) => (
+                              <span key={`${o.id}-${i}`} className="db-rpt-outline-chip">
+                                § {o.text}
+                              </span>
+                            ))}
+                        </div>
+                      )}
+
+                      {item.assets.length > 0 && (
+                        <div
+                          className="db-rpt-deliverables"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {item.assets.slice(0, 5).map((asset) => (
+                            <button
+                              key={asset.relativePath}
+                              type="button"
+                              className="db-rpt-asset-pill"
+                              title={asset.relativePath}
+                              onClick={() => handleAssetClick(asset)}
+                            >
+                              <span>{asset.name}</span>
+                            </button>
+                          ))}
+                          {item.assets.length > 5 && (
+                            <span className="db-rpt-chip">+{item.assets.length - 5}</span>
+                          )}
+                        </div>
+                      )}
+
+                      <div
+                        className="db-rpt-card-foot"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="db-rpt-card-actions">
+                          <button
+                            type="button"
+                            className="db-btn db-btn-primary"
+                            onClick={() => selectReport(item.key)}
+                          >
+                            沉浸阅读
+                          </button>
+                          <button
+                            type="button"
+                            className="db-btn"
+                            onClick={() => onAskBot(draftPromptForReport(item))}
+                          >
+                            <BotIcon size={13} />
+                            问课题 Bot
+                          </button>
+                          {item.primaryPath && (
+                            <button
+                              type="button"
+                              className="db-btn db-btn-ghost"
+                              onClick={() => onOpenFile(item.primaryPath!)}
+                            >
+                              编辑源码
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="db-btn db-btn-ghost"
+                            onClick={() => revealPath(item.primaryPath || item.containerPath)}
+                          >
+                            显示位置
+                          </button>
+                        </div>
+                        <span className="db-rpt-path" title={item.primaryPath || item.containerPath}>
+                          {item.primaryPath || item.containerPath}
+                        </span>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

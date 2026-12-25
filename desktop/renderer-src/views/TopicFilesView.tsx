@@ -14,12 +14,38 @@ import { readOnVisit } from "../task-requests.js";
 
 const CodeEditor = lazy(() => import("./CodeEditor.js"));
 
+class EditorChunkBoundary extends React.Component<
+  { children: React.ReactNode },
+  { error: Error | null }
+> {
+  state: { error: Error | null } = { error: null };
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  render() {
+    if (!this.state.error) return this.props.children;
+    const stale = /dynamically imported module|Loading chunk|ChunkLoadError/i.test(
+      this.state.error.message || "",
+    );
+    return (
+      <div className="db-editor-blank" role="alert">
+        <strong>{stale ? "编辑器模块已更新，请重新加载窗口" : "编辑器加载失败"}</strong>
+        <span>{stale ? "重新构建前端后，旧窗口无法继续拉取已替换的代码编辑器分片。" : this.state.error.message}</span>
+        <button type="button" className="db-btn db-btn-primary" onClick={() => window.location.reload()}>
+          重新加载
+        </button>
+      </div>
+    );
+  }
+}
+
 interface EmbeddedFilesOptions {
   editors: FileEditors;
   treeOpen: boolean;
   onToggleTree: () => void;
   onOpenFullPage: (path: string) => void;
   anchor?: { seq: number; value: string };
+  revealSeq?: number;
 }
 
 interface Props {
@@ -38,10 +64,12 @@ export function TopicFilesView({ side, embedded, topic, visible, refreshToken, p
   const group = side ?? embedded?.editors ?? editorsFor(topicId);
   const root = useRef<HTMLDivElement>(null);
   useSyncExternalStore(group.subscribe, group.snapshot);
-  const [width, setWidth] = useState(embedded ? 210 : group.width);
+  const [width, setWidth] = useState(group.width);
   const [closeTarget, setCloseTarget] = useState<EditorTab>();
   const [showOpen, setShowOpen] = useState(true);
   const [revision, setRevision] = useState(0);
+  const dragIndexRef = useRef<number | null>(null);
+  const [dragOver, setDragOver] = useState<{ list: boolean; index: number } | null>(null);
   const tab = group.tabs.find(item => item.path === path);
   const page = usePageEvents();
   const reportPage = page?.report;
@@ -169,11 +197,39 @@ export function TopicFilesView({ side, embedded, topic, visible, refreshToken, p
     open(target);
   };
 
-  const tabButtons = (list: boolean) => group.tabs.map(item => {
+  const tabButtons = (list: boolean) => group.tabs.map((item, index) => {
     const name = basename(item.path);
     const duplicate = group.tabs.some(other => other !== item && basename(other.path) === name);
-    return <div key={item.path} className={`db-editor-tab ${item === tab ? "is-active" : ""} ${item.pinned ? "" : "is-preview"}`}
-      title={item.path} data-editor-path={item.path} data-dirty={dirty(item)}>
+    const isDragOver = dragOver?.list === list && dragOver.index === index;
+    return <div key={item.path}
+      className={`db-editor-tab ${item === tab ? "is-active" : ""} ${item.pinned ? "" : "is-preview"} ${isDragOver ? "is-drag-over" : ""}`}
+      title={item.path} data-editor-path={item.path} data-dirty={dirty(item)}
+      draggable
+      onDragStart={e => {
+        dragIndexRef.current = index;
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", item.path);
+      }}
+      onDragOver={e => {
+        if (dragIndexRef.current === null) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        if (dragOver?.list !== list || dragOver.index !== index) setDragOver({ list, index });
+      }}
+      onDragLeave={() => {
+        if (dragOver?.list === list && dragOver.index === index) setDragOver(null);
+      }}
+      onDrop={e => {
+        e.preventDefault();
+        const from = dragIndexRef.current;
+        dragIndexRef.current = null;
+        setDragOver(null);
+        if (from !== null && from !== index) group.moveTab(from, index);
+      }}
+      onDragEnd={() => {
+        dragIndexRef.current = null;
+        setDragOver(null);
+      }}>
       <button type="button" className="db-editor-label" onClick={() => open(item.path)}
         onDoubleClick={() => open(item.path, true)}>
         <FileIcon size={14} /><span>{name}</span>
@@ -197,7 +253,8 @@ export function TopicFilesView({ side, embedded, topic, visible, refreshToken, p
           if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
           const rect = e.currentTarget.parentElement!.getBoundingClientRect();
           const nextWidth = Math.max(186, Math.min(520, rect.right - e.clientX));
-          if (!embedded) group.width = nextWidth;
+          group.width = nextWidth;
+          group.persist(false);
           setWidth(nextWidth);
         }} />
       )}
@@ -212,7 +269,7 @@ export function TopicFilesView({ side, embedded, topic, visible, refreshToken, p
           {showOpen ? "⌄" : "›"}　打开的编辑器
         </button>}
         {!side && !embedded && showOpen && <div ref={openList} className="db-open-editors">{tabButtons(true)}</div>}
-        <TopicFileTree group={group} visible={visible} active={path} topicId={topicId} token={refreshToken + revision}
+        <TopicFileTree group={group} visible={visible} active={path} revealSeq={embedded?.revealSeq} topicId={topicId} token={refreshToken + revision}
           title={topic.title || basename(topic.workspaceRoot.replaceAll("\\", "/"))} open={open} />
       </aside>
       {!treeRight && (
@@ -222,7 +279,8 @@ export function TopicFilesView({ side, embedded, topic, visible, refreshToken, p
           if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
           const rect = e.currentTarget.parentElement!.getBoundingClientRect();
           const nextWidth = Math.max(186, Math.min(520, side ? rect.right - e.clientX : e.clientX - rect.left));
-          if (!embedded) group.width = nextWidth;
+          group.width = nextWidth;
+          group.persist(false);
           setWidth(nextWidth);
         }} />
       )}
@@ -311,7 +369,7 @@ function EditorPane({ readOnly, onOpenFullPage, workspaceRoot, tab, group, topic
       {doc.canExpand && <button type="button" className="db-btn sm" onClick={() => void group.read(topicId, tab, { full: true })}>{readOnly ? "完整加载" : "完整加载并编辑"}</button>}
     </div>}
     {!doc ? <div className="db-editor-blank">{!tab.error && "正在读取文件…"}</div>
-      : doc.kind === "pdf" ? <PdfReader path={path} initialPage={tab.pdfPage ?? 1} onPageChange={page => { tab.pdfPage = page; }} active={visible} title={basename(path)} className="db-run-pdf"
+      : doc.kind === "pdf" ? <PdfReader path={path} initialPage={tab.pdfPage ?? 1} onPageChange={page => { tab.pdfPage = page; group.persist(false); }} active={visible} title={basename(path)} className="db-run-pdf"
         src={"dashbear-run-pdf://document/?" + new URLSearchParams({ topic: topicId, path, v: String(token) })} />
       : doc.kind === "image" && failedImage !== doc ? <div className="db-reader-main">
           <ImageReader className="db-files-image" src={doc.dataUrl || topicImageUrl(topicId, path)} alt={basename(path)} onError={() => setFailedImage(doc)} />
@@ -320,14 +378,16 @@ function EditorPane({ readOnly, onOpenFullPage, workspaceRoot, tab, group, topic
           readText={() => void group.read(topicId, tab, { forceText: true })} />
       : <div className="db-edit-pair">
           {editable && (!markdown || mode !== "preview") &&
-            <Suspense fallback={<div className="db-editor-blank">正在加载编辑器…</div>}>
-              <CodeEditor tab={tab} markdown={markdown} revision={doc.hash} onChange={text => group.edit(tab, text)} onScroller={setEditor} />
-            </Suspense>}
+            <EditorChunkBoundary>
+              <Suspense fallback={<div className="db-editor-blank">正在加载编辑器…</div>}>
+                <CodeEditor tab={tab} markdown={markdown} revision={doc.hash} onChange={text => group.edit(tab, text)} onScroller={setEditor} />
+              </Suspense>
+            </EditorChunkBoundary>}
           {markdown && (mode !== "edit" || !editable) &&
-            <div className="db-reader-main" ref={preview} onScroll={e => { tab.previewTop = e.currentTarget.scrollTop; }}>
+            <div className="db-reader-main" ref={preview} onScroll={e => { tab.previewTop = e.currentTarget.scrollTop; group.persist(false); }}>
               <TopicMarkdown workspaceRoot={workspaceRoot} key={token} path={path} topicId={topicId} text={previewText} visible={visible} follow={follow} />
             </div>}
-          {!markdown && !editable && <div className="db-reader-main" ref={preview} onScroll={e => { tab.previewTop = e.currentTarget.scrollTop; }}><TextReader text={tab.text} /></div>}
+          {!markdown && !editable && <div className="db-reader-main" ref={preview} onScroll={e => { tab.previewTop = e.currentTarget.scrollTop; group.persist(false); }}><TextReader text={tab.text} /></div>}
         </div>}
     <footer className="db-file-status">
       {doc && <>{dirty(tab) ? "未保存" : readOnly || tab.forced || doc.truncated ? "只读" : ""}

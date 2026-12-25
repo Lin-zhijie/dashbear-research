@@ -52,6 +52,7 @@ export type NavLocation =
       topicId: string;
       module: TopicModuleId;
       tasks?: TasksSubRoute;
+      reportKey?: string;
       filePath?: string;
       chat?: { sessionId:string; messageId?:string };
       object?: MaterialLocation;
@@ -118,6 +119,7 @@ export function locationsEqual(
         b.tasks as Record<string, unknown> | undefined,
       );
     }
+    if (a.module === "reports") return (a.reportKey ?? "") === (b.reportKey ?? "");
     if (a.module === "files") return (a.filePath ?? "") === (b.filePath ?? "");
     if (a.module === "git") {
       return shallowEqualRecord(

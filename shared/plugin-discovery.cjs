@@ -114,6 +114,27 @@ function validateManifest(raw) {
       errors.push("overview.action 必须是非空字符串");
     }
   }
+  if (raw.artifactWorkspace !== undefined) {
+    if (
+      !raw.artifactWorkspace ||
+      typeof raw.artifactWorkspace !== "object" ||
+      Array.isArray(raw.artifactWorkspace) ||
+      typeof raw.artifactWorkspace.action !== "string" ||
+      raw.artifactWorkspace.action.trim() === ""
+    ) {
+      errors.push("artifactWorkspace.action 必须是非空字符串");
+    } else if (
+      raw.artifactWorkspace.listAction !== undefined &&
+      (typeof raw.artifactWorkspace.listAction !== "string" || raw.artifactWorkspace.listAction.trim() === "")
+    ) {
+      errors.push("artifactWorkspace.listAction 必须是非空字符串");
+    } else if (
+      raw.artifactWorkspace.assetAction !== undefined &&
+      (typeof raw.artifactWorkspace.assetAction !== "string" || raw.artifactWorkspace.assetAction.trim() === "")
+    ) {
+      errors.push("artifactWorkspace.assetAction 必须是非空字符串");
+    }
+  }
   return { ok: errors.length === 0, errors };
 }
 

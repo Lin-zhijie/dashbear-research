@@ -10,7 +10,10 @@ DashBear 让科研与工程工作能够跨会话、跨工具被**复核、接续
   - **复杂或易冲突改动**：先调 `research_prepare_run_workspace(mode="isolated")` 准备独享 Git worktree，验证后生成 patch（默认生成即释放 worktree）。
 - **Patch 冲突分级处理**：合不上时，执行者先自行核对差异、在最新基线上消解并重验证；实在无法独立解决或涉及跨任务取舍时，保留他人修改、写清冲突点交由管理者统筹。
 - **Run 类型与复用**：`daily`（当天零散小修自动复用）、`explore`（调研/消融/方案对比）、`change`（正式代码/配置/结构文档改动）。动工前先查 `research_list_runs`，同目标优先 `research_resume_run`，独立验收工作直接并行新建 Run。
-- **目录与提交边界**：过程报告落 Run 目录，长期领域资产落插件目录（`literature/`、`news/`、`diagrams/`）由 Run 引用。Git 提交与推送仅在用户明确要求时用原生 Git 执行；阶段收口写清小结并主动归档（归档仅为迁移，不代表采纳或提交）。
+- **目录与双轴工作区边界（通用 Run × 产物工作区）**：
+  - **产物工作区（Artifact Workspace）**：面向长生命周期的单个科研产物（单张图、单篇论文、单期新闻等），产物专属目录本身就是定制化任务文件夹（含 `README.md` 前因后果与演进日志、`record.json` 及 `sources/`、`reviews/`、`extracts/`、`evidence/` 等按需子目录）。围绕单个产物动工时，**直接在该产物目录内工作、沉淀数据/脚本/核验报告并更新 `README.md`**，无需仅为此单产物新建通用 Run；
+  - **通用 Run**：面向代码/配置改造（Run + Patch）、跨多产物的综合实验/综述与阶段性探索；通用 Run 与涉及产物通过 `dashbear://plugin/...` 链接与 `linkedRuns` 双向轻引用，不把单产物脚本/数据堆进通用 Run。Git 提交与推送仅在用户明确要求时用原生 Git 执行；阶段收口写清小结并主动归档（归档仅为迁移，不代表采纳或提交）。
+- **课题重大报告归口（`reports/`）**：跨多 Run 的里程碑总汇报、路线拍板、申报/结题与组会正式报告统一沉淀在课题根 `reports/`（默认仅课题 Bot 或研究者指定 Agent 写入，普通 Run 记录仍留在各 Run）；撰写前按需读取 `gent_usage_major_report`。
 
 ## 2. 双层汇报：叙事给人，结构给系统
 

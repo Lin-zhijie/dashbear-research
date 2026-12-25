@@ -9,7 +9,9 @@ const ELICITATION = "mcpServer/elicitation/request";
 const DYNAMIC_CALL = "item/tool/call";
 const { pathToFileURL } = require("node:url");
 const path = require("node:path");
-const commands = { agy: ["acp"], dsh: ["--profile", "acp"], opencode: ["acp"] };
+const commands = { agy: ["acp"], mcode: ["acp"], dsh: ["--profile", "acp"], opencode: ["acp"] };
+const EFFORT_ORDER = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+const EFFORT_SUFFIX_RE = /^(.*?)([-:])(none|minimal|low|medium|high|xhigh|max|ultra)$/i;
 
 // Codex 相对路径以本连接的 cwd 为准。只保留能明确落在课题内的路径，真实文件和版本另由索引核对。
 function fileChanges(session, changes) {
@@ -95,19 +97,79 @@ async function elicit(adapter, p, id, agentID) {
   return { action: "cancel", content: null };
 }
 const opts = (items = []) => items.flatMap((x) => (x.options ? opts(x.options) : [x]));
-function acpOptions(data) {
+function orderEfforts(values) {
+  const hasEmpty = (values || []).includes("");
+  const clean = [...new Set((values || []).filter((v) => typeof v === "string" && v && v !== "default"))];
+  clean.sort((a, b) => {
+    const ia = EFFORT_ORDER.indexOf(a.toLowerCase());
+    const ib = EFFORT_ORDER.indexOf(b.toLowerCase());
+    if (ia >= 0 && ib >= 0) return ia - ib;
+    if (ia >= 0) return -1;
+    if (ib >= 0) return 1;
+    return a.localeCompare(b);
+  });
+  return hasEmpty ? ["", ...clean] : clean;
+}
+function familyEffortsFromModels(availableModels = []) {
+  const byFamily = new Map();
+  const rawIds = new Set(availableModels.map((m) => m?.modelId).filter(Boolean));
+  for (const row of availableModels) {
+    const id = row?.modelId;
+    if (typeof id !== "string") continue;
+    const match = EFFORT_SUFFIX_RE.exec(id);
+    if (!match) continue;
+    const [, family, sep, level] = match;
+    if (sep === "-" && rawIds.has(family)) continue;
+    const set = byFamily.get(family) || new Set();
+    set.add(level.toLowerCase());
+    byFamily.set(family, set);
+  }
+  const out = new Map();
+  for (const [family, set] of byFamily) {
+    if (set.size > 0) out.set(family, orderEfforts([...set]));
+  }
+  return out;
+}
+function acpOptions(data, provider) {
   const cfg = data.configOptions || [],
     model = cfg.find((c) => c.category === "model" || c.id === "model");
-  const effort = cfg.find((c) => /reasoning_effort|effort|thinking/.test(c.category + " " + c.id));
+  const effort = cfg.find(
+    (c) =>
+      c.category === "thought_level" ||
+      /thought_level|reasoning_effort|effort|thinking/.test((c.category || "") + " " + (c.id || "")),
+  );
+  const mode = cfg.find((c) => c.category === "mode" || c.id === "mode");
+  const permission = cfg.find((c) => c.category === "_permission" || c.id === "permissionMode");
+  const globalEfforts = orderEfforts(opts(effort?.options).map((x) => x.value));
+  const familyEfforts = familyEffortsFromModels(data.models?.availableModels);
+  const rawModels = opts(model?.options || data.models?.availableModels);
   return {
     model,
     effort,
-    models: opts(model?.options || data.models?.availableModels).map((row) => {
+    mode,
+    permission,
+    hasLegacyModes: Array.isArray(data.modes?.availableModes) && data.modes.availableModes.length > 0,
+    models: rawModels.map((row) => {
       const id = row.value ?? row.modelId;
+      // 1. MiniMax Code 等在模型 _meta 中显式声明每个模型的可用强度
+      const mcodeEfforts = row._meta?.["minimax-code/model"]?.thinking?.effortOptions;
+      let efforts = [];
+      if (Array.isArray(mcodeEfforts) && mcodeEfforts.length) {
+        efforts = orderEfforts(mcodeEfforts);
+      } else if (familyEfforts.has(id)) {
+        // 2. Antigravity (agy) 等在 availableModels 中以 <family>-<level> / <family>:<level> 列出各模型强度
+        efforts = familyEfforts.get(id);
+      } else if (provider === "agy" && familyEfforts.size > 0) {
+        // agy 已有完整变体清单：不在清单中的 Orchestrator 等模型确实不支持调节强度
+        efforts = !model || id === model.currentValue ? globalEfforts : [];
+      } else if (globalEfforts.length) {
+        // 3. 其他 ACP 客户端若声明全局 thought_level/effort 选项，回退到全局可选强度
+        efforts = globalEfforts;
+      }
       return {
         id,
         label: row.name || id,
-        efforts: !model || id === model.currentValue ? opts(effort?.options).map((x) => x.value) : [],
+        efforts,
       };
     }),
   };
@@ -172,7 +234,11 @@ class RpcAdapter {
           "stdio://",
         ]
       : s.provider === "agy"
-        ? [...commands.agy, ...dirs.flatMap((dir) => ["--add-dir", dir])]
+        ? [
+            ...commands.agy,
+            ...(!s.discovery && s.permission === "fullAccess" ? ["--dangerously-skip-permissions"] : []),
+            ...dirs.flatMap((dir) => ["--add-dir", dir]),
+          ]
         : commands[s.provider];
     if (s.provider === "dsh" && s.discovery) {
       // 探测会话独立保存，避免写入用户历史。参考 Orca 的 dsh-acp-launch-spec。
@@ -417,25 +483,36 @@ class RpcAdapter {
       });
       this.id = s.nativeId || out.sessionId;
       this.configure(out);
+      // 应用非 Codex ACP 客户端的权限模式（mcode 支持 permissionMode；agy 支持 default/auto 模式切换）
+      if (!s.discovery) await this.applyAcpPermission(s.permission);
       if (s.workMode) {
         this.checkMode(this.catalog.workModes);
-        const changed = await this.rpc.call("session/set_config_option", {
-          sessionId: this.id,
-          configId: "mode",
-          value: s.workMode,
-        });
-        const mode = changed.configOptions?.find((c) => c.id === "mode");
-        if (mode?.currentValue !== s.workMode) throw Error("CLI 未确认工作模式，未投递");
-        const priorModel = this.config.model?.currentValue;
-        this.configure(changed);
-        if (priorModel && this.config.model?.currentValue !== priorModel)
-          throw Error("工作模式改变了模型线路，请先在原客户端核对，未投递");
+        if (this.config.mode) {
+          const changed = await this.rpc.call("session/set_config_option", {
+            sessionId: this.id,
+            configId: this.config.mode.id,
+            value: s.workMode,
+          });
+          const mode = changed.configOptions?.find((c) => c.id === this.config.mode.id);
+          if (mode?.currentValue !== s.workMode) throw Error("CLI 未确认工作模式，未投递");
+          const priorModel = this.config.model?.currentValue;
+          this.configure(changed);
+          if (priorModel && this.config.model?.currentValue !== priorModel)
+            throw Error("工作模式改变了模型线路，请先在原客户端核对，未投递");
+        } else if (this.config.hasLegacyModes) {
+          await this.rpc.call("session/set_mode", { sessionId: this.id, modeId: s.workMode });
+        } else {
+          throw Error("CLI 未确认工作模式，未投递");
+        }
       }
       for (const key of ["model", "effort"]) {
         if (s[key] === undefined) continue;
         const opt = this.config[key];
         if (opt?.currentValue === s[key]) continue;
         if (opt) {
+          const offered = opts(opt.options).map((o) => o.value);
+          // 客户端版本或模型切换后若旧 effort 不再受支持，优雅跳过而不中断会话。
+          if (key === "effort" && offered.length && !offered.includes(s[key])) continue;
           const updated = await this.rpc.call("session/set_config_option", {
             sessionId: this.id,
             configId: opt.id,
@@ -483,10 +560,46 @@ class RpcAdapter {
   }
   configure(data) {
     const mode = data.configOptions?.find((o) => o.id === "mode" && o.category === "mode");
-    this.catalog.modeStatus = Array.isArray(mode?.options) ? "known" : "unknown";
+    const hasLegacy = Array.isArray(data.modes?.availableModes) && data.modes.availableModes.length > 0;
+    this.catalog.modeStatus = Array.isArray(mode?.options) || hasLegacy ? "known" : "unknown";
     this.catalog.workModes = acpModes(data, this.session.provider);
-    this.config = acpOptions(data);
+    this.config = acpOptions(data, this.session.provider);
     this.catalog.models = this.config.models;
+  }
+  async applyAcpPermission(permission = "default") {
+    const s = this.session;
+    try {
+      if (s.provider === "mcode" && this.config?.permission) {
+        const map = { default: "default", autoReview: "auto", fullAccess: "bypassPermissions" };
+        const target = map[permission] || "default";
+        const offered = opts(this.config.permission.options).map((o) => o.value);
+        if ((!offered.length || offered.includes(target)) && this.config.permission.currentValue !== target) {
+          const updated = await this.rpc.call(
+            "session/set_config_option",
+            { sessionId: this.id, configId: this.config.permission.id, value: target },
+            6000,
+          );
+          this.configure(updated);
+        }
+        return true;
+      }
+      if (s.provider === "agy" && !s.workMode && this.config?.mode) {
+        const target = permission === "autoReview" ? "auto" : "default";
+        const offered = opts(this.config.mode.options).map((o) => o.value);
+        if (offered.includes(target) && this.config.mode.currentValue !== target) {
+          const updated = await this.rpc.call(
+            "session/set_config_option",
+            { sessionId: this.id, configId: this.config.mode.id, value: target },
+            6000,
+          );
+          this.configure(updated);
+        }
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
   }
   async prepare(home) {
     if (!this.id) await this.start(home);
@@ -494,10 +607,23 @@ class RpcAdapter {
   async setLiveOption(next) {
     if (!this.id || this.closed) return false;
     if (this.codex) {
-      // Codex 每轮 turn/start 动态携带 s.model 与 s.effort，无需重连进程。
+      // Codex 权限模式与沙箱在线程启动时绑定，改权限需要重连；模型/强度每轮动态携带无需重连。
+      if (next.permission !== undefined && next.permission !== this.session.permission) return false;
       return true;
     }
     try {
+      if (next.permission !== undefined) {
+        const prevPerm = this.session.permission || "default";
+        const nextPerm = next.permission || "default";
+        if (this.session.provider === "agy") {
+          // agy 的 fullAccess 依赖启动参数 --dangerously-skip-permissions，进出 fullAccess 时需要重连。
+          if ((prevPerm === "fullAccess") !== (nextPerm === "fullAccess")) return false;
+          await this.applyAcpPermission(nextPerm);
+        } else if (this.session.provider === "mcode") {
+          await this.applyAcpPermission(nextPerm);
+        }
+        // dsh / opencode 的 fullAccess 由宿主在 session/request_permission 动态自动批准，无需重连。
+      }
       if (next.model !== undefined) {
         if (this.config?.model) {
           const updated = await this.rpc.call(
@@ -514,9 +640,11 @@ class RpcAdapter {
       }
       if (next.effort !== undefined) {
         if (this.config?.effort) {
+          const value = next.effort || (this.session.provider === "mcode" ? "default" : "");
+          if (!value) return false;
           const updated = await this.rpc.call(
             "session/set_config_option",
-            { sessionId: this.id, configId: this.config.effort.id, value: next.effort || "" },
+            { sessionId: this.id, configId: this.config.effort.id, value },
             6000,
           );
           this.configure(updated);
@@ -590,14 +718,8 @@ class RpcAdapter {
     this.active = {};
     try {
       const request = this.rpc.call("session/prompt", { sessionId: this.id, prompt }, 0);
-      if (!previousRole && this.roleSent && this.roleTools) {
-        if (!this.scopeNotice) {
-          this.scopeNotice = true;
-          const external = s.provider !== "agy" && additionalDirectories(s).length;
-          this.emit({ type: "notice",
-            text: "已按角色提交工作台工具。ACP 客户端可能另行加载全局工具，本机命令范围由客户端控制。" +
-              (external ? "本次 ACP 连接只传入会话目录，访问其他工作目录时可能需要另行授权。" : "") });
-        }
+      if (!previousRole && this.roleSent && this.roleTools && !this.scopeNotice) {
+        this.scopeNotice = true;
       }
       const result = await request;
       if (!["end_turn", "stop_sequence"].includes(result.stopReason))
@@ -934,6 +1056,15 @@ class RpcAdapter {
     if (method === "elicitation/create" && p.requestedSchema)
       return answerForm(p.requestedSchema, this.ask, id, p.message);
     if (method === "session/request_permission") {
+      const isQuestion = !!p.toolCall?.toolCallId?.startsWith("interaction_");
+      // 完全访问模式下，宿主自动批准非交互式工具权限请求（参考 Orca fullAccessAnswersRequests）。
+      if (!isQuestion && this.session.permission === "fullAccess") {
+        const allow =
+          p.options.find((o) => o.kind === "allow_once") ||
+          p.options.find((o) => o.kind === "allow_always") ||
+          p.options.find((o) => /allow|approve|accept/i.test(String(o.kind || o.optionId || o.name)));
+        if (allow) return { outcome: { outcome: "selected", optionId: allow.optionId } };
+      }
       const options = p.options
         .filter((o) => !agentID || ["allow_once", "reject_once"].includes(o.kind))
         .map((o) => ({ id: o.optionId, label: o.name }));
@@ -944,7 +1075,7 @@ class RpcAdapter {
       const { optionId } = await this.ask({
         id,
         agentID,
-        kind: p.toolCall?.toolCallId?.startsWith("interaction_") ? "question" : "approval",
+        kind: isQuestion ? "question" : "approval",
         title: p.toolCall?.title || "请求权限",
         options,
       });

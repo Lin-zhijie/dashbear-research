@@ -1,7 +1,7 @@
 import { canCloseEditors } from "./file-editors.js";
 import React, { useEffect, useMemo, useState } from "react";
 import { friendlyTopicDocError, useTopicDoc } from "../topic-doc.js";
-import type { PluginDescriptor, TopicModuleId, TopicRecord } from "../types.js";
+import type { PluginDescriptor, TopicModuleId, TopicRecord, TopicReportItem } from "../types.js";
 import { TopicDocEditor } from "./TopicDocEditor.js";
 
 interface PluginOverviewMetric {
@@ -19,7 +19,7 @@ interface Props {
   plugins: PluginDescriptor[];
   refreshToken: number;
   visible: boolean;
-  onNavigateModule: (module: TopicModuleId, options?: { tasksQueue?: string }) => void;
+  onNavigateModule: (module: TopicModuleId, options?: { tasksQueue?: string; reportKey?: string }) => void;
   onTopicDeleted: (topicId: string) => void;
   onToast: (message: string, isError?: boolean) => void;
 }
@@ -35,6 +35,7 @@ export const TopicOverviewView: React.FC<Props> = ({
 }) => {
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [recentCommits, setRecentCommits] = useState<any[]>([]);
+  const [recentReports, setRecentReports] = useState<TopicReportItem[]>([]);
   const [handoff, setHandoff] = useState<any>(null);
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [overviewCards, setOverviewCards] = useState<Record<string, PluginOverviewCard | null>>({});
@@ -91,6 +92,9 @@ export const TopicOverviewView: React.FC<Props> = ({
       }).catch(() => undefined);
     void window.dashbear.getTopicHandoff(topic.id)
       .then(res => { if (alive) setHandoff(res?.handoff ?? null); }).catch(() => undefined);
+    void window.dashbear.listTopicReports(topic.id)
+      .then(res => { if (alive) setRecentReports(Array.isArray(res?.items) ? res.items.slice(0, 3) : []); })
+      .catch(() => { if (alive) setRecentReports([]); });
     return () => {
       alive = false;
     };
@@ -285,6 +289,43 @@ export const TopicOverviewView: React.FC<Props> = ({
           );
         })}
       </div>
+
+      {/* 重大报告速览（仅在 reports/ 非空时安静出现） */}
+      {recentReports.length > 0 && (
+        <div className="db-section-card" data-testid="overview-major-reports">
+          <div className="db-section-head">
+            <h3>重大报告</h3>
+            <button type="button" className="db-btn db-btn-ghost" onClick={() => onNavigateModule("reports")}>
+              进入报告中心
+            </button>
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            {recentReports.map(r => (
+              <button
+                key={r.key}
+                type="button"
+                className="db-btn db-btn-ghost"
+                style={{
+                  justifyContent: "space-between",
+                  padding: "7px 8px",
+                  height: "auto",
+                  textAlign: "left",
+                  borderBottom: "1px solid var(--db-border-subtle)",
+                  borderRadius: 6,
+                }}
+                onClick={() => onNavigateModule("reports", { reportKey: r.key })}
+              >
+                <span style={{ fontWeight: 560, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {r.title}
+                </span>
+                <span style={{ fontFamily: "var(--db-font-mono)", fontSize: 11.5, color: "var(--db-ink-muted)", flexShrink: 0 }}>
+                  {r.date || "未标日期"}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Recent Commits */}
       <div className="db-section-card" data-testid="recent-commits">

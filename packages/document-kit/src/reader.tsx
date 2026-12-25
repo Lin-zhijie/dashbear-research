@@ -96,9 +96,26 @@ export function MarkdownReader({ text, path, workspaceRoot, prepared, loadImage,
       }
     }, { rootMargin: "200px" });
     container.querySelectorAll(".db-md-image-pending").forEach(node => observer.observe(node));
+
+    let themeObserver: MutationObserver | undefined;
+    if (container.querySelector(".db-md-mermaid")) {
+      const runMermaid = (force = false) => {
+        void import("./mermaid.js")
+          .then(({ renderMermaidIn }) => renderMermaidIn(container, () => live, force))
+          .catch(() => {});
+      };
+      runMermaid(false);
+      themeObserver = new MutationObserver(() => runMermaid(true));
+      themeObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ["data-theme"],
+      });
+    }
+
     return () => {
       live = false;
       observer.disconnect();
+      themeObserver?.disconnect();
       for (const [image, placeholder] of replacements) image.replaceWith(placeholder);
       for (const [node, alt] of errors) {
         node.className = "db-md-image db-md-image-pending";

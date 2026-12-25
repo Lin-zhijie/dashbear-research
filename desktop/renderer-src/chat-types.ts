@@ -1,5 +1,5 @@
 /** 课题聊天 IPC。主窗口持有订阅，CLI 和原生会话 ID 均由本机宿主管理。 */
-export type ChatProvider = "codex" | "claude" | "agy" | "dsh" | "opencode";
+export type ChatProvider = "codex" | "claude" | "agy" | "mcode" | "dsh" | "opencode";
 export interface ChatScope {
   topicId: string;
   sessionId: string;
@@ -20,6 +20,16 @@ export interface ModelRoute {
   effort?: string;
   autoSwitch?: boolean;
 }
+export interface PolicyRule {
+  id: string;
+  enabled: boolean;
+  provider: ChatProvider;
+  model?: string;
+  profileId?: string;
+  effort?: string;
+  tendency: string;
+}
+export type RunningSendMode = "queue" | "steer";
 export interface ModelPolicy {
   version: 1;
   dispatch: {
@@ -27,10 +37,12 @@ export interface ModelPolicy {
     wakeupParent: boolean;
     workerPermission?: "inherit" | "autoReview" | "fullAccess" | "default";
     botApproval?: boolean;
+    runningSendMode?: RunningSendMode;
   };
   routing?: {
     enabled: boolean;
     instructions: string;
+    rules?: PolicyRule[];
   };
   agentDefaults: Partial<Record<ChatProvider, {
     model?: string;
@@ -88,6 +100,20 @@ export interface ChatRun {
   directoryPath?: string;
   status: string;
 }
+export interface ChatArtifact {
+  id: string;
+  pluginId: string;
+  pluginName?: string;
+  kind: string;
+  key: string;
+  title: string;
+  relativeDir?: string;
+  directoryPath?: string;
+  readmePath?: string;
+  readmeExists?: boolean;
+  subdirs?: string[];
+  status: string;
+}
 export type SoulScope = "global" | "topic";
 export type SoulFile = { path: string; text: string; version: string; exists: boolean };
 export type RoleSouls = { global: SoulFile; topic?: SoulFile };
@@ -133,6 +159,9 @@ export interface ChatSession extends ChatScope, ChatSelection {
   runIds?: string[];
   currentRunId?: string;
   linkedRuns?: ChatRun[];
+  artifactRefs?: string[];
+  currentArtifactKey?: string;
+  linkedArtifacts?: ChatArtifact[];
   residentDir?: string;
   serviceLimit?: ServiceLimit;
   goal?: { objective: string; status: string; updatedAt: number };
@@ -147,6 +176,8 @@ export interface ChatSession extends ChatScope, ChatSelection {
   pendingHandoff?: boolean;
   reportToParent?: boolean;
   workerState?: "running" | "asking_bot" | "needs_you" | "settled" | "failed";
+  interruptedByRestart?: boolean;
+  createdAt?: number;
   reportedAt?: number;
   parentSessionId?: string;
   linkedRunId?: string;
@@ -235,7 +266,7 @@ export type ChildPage = {
   requestId?: string;
 };
 export interface ChatMessage {
-  expertProposal?: { roleId: string; task: string; runId?: string; inputs?: string[] };
+  expertProposal?: { roleId: string; task: string; runId?: string; artifactRefs?: string[]; inputs?: string[] };
   dispatchedSessionId?: string;
   dispatchedRoute?: {
     provider: ChatProvider;
@@ -384,6 +415,31 @@ export interface ChatSendResult {
   turnId?: string;
   action?: string;
 }
+export type TopicCreatorFolderMode = "current" | "child" | "unset";
+
+export interface TopicCreatorContext {
+  folderPath?: string;
+  folderMode: TopicCreatorFolderMode;
+  subfolderName?: string;
+  categoryId?: string;
+  devModeBase?: string;
+  inspection?: import("./types.js").DirectoryInspection;
+}
+
+export interface TopicCreatedFrame {
+  type: "topicCreated";
+  topicId: string;
+  previousTopicId: string;
+  sessionId: string;
+  seq: number;
+  topic: import("./types.js").TopicRecord;
+  reused: boolean;
+  promoted: boolean;
+  categoryId?: string;
+  homeChatId?: string;
+  existingHomeChatId?: string;
+}
+
 export interface ChatBridge {
   pageChat(input: import("./page-chat-types.js").PageAction): Promise<import("./page-chat-types.js").PageState>;
   listRoles(input: { topicId?: string }): Promise<ChatRole[]>;
@@ -395,21 +451,32 @@ export interface ChatBridge {
     { instructions: string | null } | { pageInstructions: string | null }
   )): Promise<ChatRole>;
   openOutput(input: ChatScope & {
-    folder: "session" | "resident" | "run" | "input" | "work" | "output";
+    folder: "session" | "resident" | "run" | "artifact" | "input" | "work" | "output";
     runId?: string;
+    artifactKey?: string;
   }): Promise<void>;
   refreshSessionRuns(input: ChatScope): Promise<ChatSession>;
   setSessionRuns(input: ChatScope & {
-    runIds: string[];
+    runIds?: string[];
     currentRunId?: string;
     expectedRunIds?: string[];
     expectedCurrentRunId?: string | null;
+    artifactRefs?: string[];
+    currentArtifactKey?: string;
+    expectedArtifactRefs?: string[];
+    expectedCurrentArtifactKey?: string | null;
   }): Promise<ChatSession>;
   prepareRun(input: {
     topicId: string;
     title: string;
     requestId: string;
   }): Promise<{ id: string; title: string }>;
+  openTopicCreator(
+    input?: { topicId?: string; creatorContext?: TopicCreatorContext } & Partial<ChatSelection>,
+  ): Promise<ChatSession>;
+  updateTopicCreatorContext(input: ChatScope & { creatorContext?: TopicCreatorContext }): Promise<ChatSession>;
+  discardTopicCreator(input: ChatScope): Promise<{ ok: boolean }>;
+  onTopicCreated(callback: (frame: TopicCreatedFrame) => void): () => void;
   listBotSessions(topicId: string): Promise<{ bot: ChatBot; sessions: ChatSession[] }>;
   openResident(input: { topicId: string; pageId: string }): Promise<ChatSession>;
   searchSessions(input: { topicId: string; query: string }): Promise<string[]>;
@@ -427,6 +494,9 @@ export interface ChatBridge {
       runIds?: string[];
       currentRunId?: string;
       runId?: string;
+      artifactRef?: string;
+      artifactRefs?: string[];
+      currentArtifactKey?: string;
       parentSessionId?: string;
       autoSend?: boolean;
       reportToParent?: boolean;
@@ -436,12 +506,16 @@ export interface ChatBridge {
   selectSession(input: ChatScope): Promise<ChatSession>;
   renameSession(input: ChatScope & { title: string }): Promise<ChatSession>;
   archiveSession(input: ChatScope): Promise<ChatSession>;
+  resumeInterruptedWorkers(input: { topicId: string }): Promise<{
+    count: number;
+    resumed: { sessionId: string; title: string }[];
+  }>;
   restoreSession(input: ChatScope): Promise<ChatSession>;
   getBranchOffer(
     input: ChatScope & { messageId: string },
   ): Promise<BranchOffer | { mode: "unsupported"; reason: string }>;
   queueMessage(input: QueueInput & { action: QueueAction }): Promise<ChatSendResult>;
-  steerMessage(input: QueueInput): Promise<ChatSendResult>;
+  steerMessage(input: QueueInput & { fallbackInterrupt?: boolean }): Promise<ChatSendResult>;
   branchSession(
     input: ChatScope & {
       messageId: string;

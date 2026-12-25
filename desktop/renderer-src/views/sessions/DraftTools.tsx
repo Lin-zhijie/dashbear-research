@@ -184,11 +184,9 @@ export function Queue({
   change,
   locked,
   running,
-  ready,
   canSteer,
   needsYou,
   dispatch,
-  interrupt,
   fail,
 }: {
   scope: ChatScope;
@@ -198,7 +196,6 @@ export function Queue({
   change: (s: string) => void;
   locked: boolean;
   running: boolean;
-  ready: boolean;
   canSteer: boolean;
   needsYou: boolean;
   dispatch: (
@@ -207,181 +204,194 @@ export function Queue({
     to?: number,
     replacement?: string,
   ) => Promise<boolean>;
-  interrupt: () => void;
   fail: (e: unknown) => void;
 }) {
-  const [editing, edit] = useState<QueuedInput>();
-  const [expand, show] = useState(false);
+  const [editingId, setEditingId] = useState<string>();
+  const [editDraft, setEditDraft] = useState("");
+  const [expand, show] = useState(true);
   const items = box?.items || [];
   const paused = box?.paused;
-  const hiddenIssue = !expand && items.slice(1).some((item) => item.failure);
+  const hiddenIssue = !expand && items.slice(2).some((item) => item.failure);
   const [index, setIndex] = useState(0);
-  function insert(id?: string) {
-    if (window.confirm("把这条内容插入当前轮？不会中断或新开一轮。")) void dispatch("steer", id);
+
+  async function beginInlineEdit(m: QueuedInput) {
+    if (paused || (await dispatch("pause"))) {
+      setEditingId(m.clientOperationId);
+      setEditDraft(m.text);
+    }
   }
+  async function commitInlineEdit(id: string) {
+    const clean = editDraft.trim();
+    if (!clean) return;
+    if (await dispatch("edit", id, undefined, editDraft)) {
+      setEditingId(undefined);
+      setEditDraft("");
+    }
+  }
+
   return (
     <>
       <LegacyDrafts scope={scope} text={text} locked={legacyLocked} change={change} fail={fail} />
-      {(items.length > 0 || (running && ready)) && (
+      {items.length > 0 && (
         <section className="bc-queue bc-outbox" aria-label="自动发送队列">
-          {items.length > 0 && (
-            <>
-              <div className="bc-queue-status">
-                <button aria-expanded={expand} onClick={() => show(!expand)}>
-                  {expand ? "⌄" : "›"} 待发 {items.length}
-                  {hiddenIssue && " · 有异常"}
-                </button>
-                <span role="status" title={paused || ""}>
-                  {paused || (needsYou ? "等待审批或回答" : "完成本轮后按序发送")}
-                </span>
-                <button disabled={locked} onClick={() => void dispatch(paused ? "resume" : "pause")}>
-                  {paused ? "依次全发" : "暂停"}
-                </button>
-                {paused && !running && (
-                  <button disabled={locked} onClick={() => void dispatch("once")}>
-                    仅发首条
-                  </button>
-                )}
-                <button
-                  disabled={locked}
-                  onClick={() => {
-                    if (window.confirm("清空尚未发送的队列？保留输入框草稿。")) void dispatch("clear");
+          <div className="bc-queue-status">
+            <button type="button" aria-expanded={expand} onClick={() => show(!expand)}>
+              {expand ? "⌄" : "›"} 待发队列 · {items.length}
+              {hiddenIssue && " · 有异常"}
+            </button>
+            <span role="status" title={paused || ""}>
+              {paused || (needsYou ? "等待审批或回答" : "完成本轮后按序发送 · Ctrl+Enter 可引导发出")}
+            </span>
+            <button type="button" disabled={locked} onClick={() => void dispatch(paused ? "resume" : "pause")}>
+              {paused ? "继续自动发" : "暂停"}
+            </button>
+            {paused && !running && (
+              <button type="button" disabled={locked} onClick={() => void dispatch("once")}>
+                仅发首条
+              </button>
+            )}
+            <button type="button" disabled={locked} onClick={() => void dispatch("clear")}>
+              清空
+            </button>
+          </div>
+          {items.slice(0, expand ? items.length : 2).map((m, i) => {
+            const isEditing = editingId === m.clientOperationId;
+            return (
+              <React.Fragment key={m.clientOperationId}>
+                <div
+                  className={`bc-waiting ${isEditing ? "is-editing" : ""}`}
+                  tabIndex={isEditing ? -1 : 0}
+                  draggable={!locked && !isEditing}
+                  onKeyDown={(e) => {
+                    if (isEditing || locked) return;
+                    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && running) {
+                      e.preventDefault();
+                      void dispatch("steer", m.clientOperationId);
+                    }
+                  }}
+                  onDragStart={(e) => {
+                    setIndex(i);
+                    e.dataTransfer.setData("application/x-dashbear-order", m.clientOperationId);
+                  }}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    if (
+                      e.dataTransfer.getData("application/x-dashbear-order") ===
+                      items[index]?.clientOperationId
+                    )
+                      void dispatch("move", items[index]!.clientOperationId, i);
                   }}
                 >
-                  清空
-                </button>
-              </div>
-              {items.slice(0, expand ? items.length : 1).map((m, i) => (
-                <React.Fragment key={m.clientOperationId}>
-                  <div
-                    className="bc-waiting"
-                    draggable={!locked}
-                    onDragStart={(e) => {
-                      setIndex(i);
-                      e.dataTransfer.setData("application/x-dashbear-order", m.clientOperationId);
-                    }}
-                    onDragOver={(e) => e.preventDefault()}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      if (
-                        e.dataTransfer.getData("application/x-dashbear-order") ===
-                        items[index]?.clientOperationId
-                      )
-                        void dispatch("move", items[index]!.clientOperationId, i);
-                    }}
-                  >
-                    <span
-                      title={[m.text, m.quote?.text, ...m.attachments.map((f) => f.name)]
-                        .filter(Boolean)
-                        .join("\n")}
-                    >
-                      {i + 1} · {m.quote ? "引用 · " : ""}
-                      {m.attachments.length ? m.attachments.length + " 附件 · " : ""}
-                      {m.text}
-                    </span>
-                    {canSteer && (
-                      <button disabled={locked} onClick={() => insert(m.clientOperationId)}>
-                        插话
-                      </button>
-                    )}
-                    <button
-                      aria-label="上移"
-                      disabled={!i || locked}
-                      onClick={() => void dispatch("move", m.clientOperationId, i - 1)}
-                    >
-                      ↑
-                    </button>
-                    <button
-                      aria-label="下移"
-                      disabled={i === items.length - 1 || locked}
-                      onClick={() => void dispatch("move", m.clientOperationId, i + 1)}
-                    >
-                      ↓
-                    </button>
-                    <button
-                      disabled={locked}
-                      onClick={async () => {
-                        if (paused || (await dispatch("pause"))) edit(m);
-                      }}
-                    >
-                      编辑
-                    </button>
-                    <button disabled={locked} onClick={() => void dispatch("remove", m.clientOperationId)}>
-                      撤回
-                    </button>
-                  </div>
-                  {m.failure && (
-                    <p role="alert" className="bc-queue-issue">
-                      {issueText(m.failure)}
-                    </p>
+                  {isEditing ? (
+                    <div className="bc-waiting-editor">
+                      <textarea
+                        rows={2}
+                        autoFocus
+                        value={editDraft}
+                        onChange={(e) => setEditDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.nativeEvent.isComposing) return;
+                          if (e.key === "Escape") {
+                            e.preventDefault();
+                            setEditingId(undefined);
+                          } else if (e.key === "Enter" && !e.shiftKey) {
+                            e.preventDefault();
+                            void commitInlineEdit(m.clientOperationId);
+                          }
+                        }}
+                      />
+                      <div className="bc-waiting-editor-actions">
+                        <button type="button" onClick={() => setEditingId(undefined)}>
+                          取消
+                        </button>
+                        <button
+                          type="button"
+                          className="is-primary"
+                          disabled={locked || !editDraft.trim()}
+                          onClick={() => void commitInlineEdit(m.clientOperationId)}
+                        >
+                          保存
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <span
+                        className="bc-waiting-text"
+                        title={[m.text, m.quote?.text, ...m.attachments.map((f) => f.name)]
+                          .filter(Boolean)
+                          .join("\n")}
+                      >
+                        <em className="bc-waiting-idx">{i + 1}</em>
+                        {m.quote ? "引用 · " : ""}
+                        {m.attachments.length ? m.attachments.length + " 附件 · " : ""}
+                        {m.text}
+                      </span>
+                      <div className="bc-waiting-actions">
+                        {running && (
+                          <button
+                            type="button"
+                            className="bc-steer-btn"
+                            disabled={locked}
+                            title={
+                              canSteer
+                                ? "Ctrl+Enter · 立即插入当前轮引导"
+                                : "Ctrl+Enter · 暂停当前生成并立即引导发出此条"
+                            }
+                            onClick={() => void dispatch("steer", m.clientOperationId)}
+                          >
+                            引导
+                          </button>
+                        )}
+                        {items.length > 1 && (
+                          <>
+                            <button
+                              type="button"
+                              aria-label="上移"
+                              disabled={!i || locked}
+                              onClick={() => void dispatch("move", m.clientOperationId, i - 1)}
+                            >
+                              ↑
+                            </button>
+                            <button
+                              type="button"
+                              aria-label="下移"
+                              disabled={i === items.length - 1 || locked}
+                              onClick={() => void dispatch("move", m.clientOperationId, i + 1)}
+                            >
+                              ↓
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          disabled={locked}
+                          onClick={() => void beginInlineEdit(m)}
+                        >
+                          编辑
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="删除"
+                          disabled={locked}
+                          onClick={() => void dispatch("remove", m.clientOperationId)}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    </>
                   )}
-                </React.Fragment>
-              ))}
-            </>
-          )}
-          {running && ready && (
-            <div className="bc-send-options">
-              <span
-                title={
-                  canSteer
-                    ? "Alt + Enter 插入本轮"
-                    : needsYou
-                      ? "请先回答当前请求"
-                      : "该连接没有确认轮内插话能力，可排队或停止后发送"
-                }
-              >
-                {canSteer ? "本轮进行中" : needsYou ? "等待回应" : "本轮不可插话"}
-              </span>
-              {canSteer && (
-                <button disabled={locked} onClick={() => insert()}>
-                  插入本轮
-                </button>
-              )}
-              <button
-                disabled={locked}
-                className="bc-enqueue"
-                title="Ctrl + Enter · 当前轮完成后自动发送"
-                onClick={() => void dispatch("add")}
-              >
-                {paused ? "加入暂停队列" : "排队续发"}
-              </button>
-              {!items.length && (
-                <button disabled={locked} onClick={interrupt}>
-                  停止后发送
-                </button>
-              )}
-            </div>
-          )}
+                </div>
+                {m.failure && (
+                  <p role="alert" className="bc-queue-issue">
+                    {issueText(m.failure)}
+                  </p>
+                )}
+              </React.Fragment>
+            );
+          })}
         </section>
-      )}
-      {editing && (
-        <dialog
-          className="bc-confirm"
-          ref={(el) => {
-            if (el && !el.open) el.showModal();
-          }}
-          onCancel={() => edit(undefined)}
-        >
-          <form
-            className="bc-config"
-            onSubmit={async (e) => {
-              e.preventDefault();
-              const value = String(new FormData(e.currentTarget).get("body"));
-              if (await dispatch("edit", editing.clientOperationId, undefined, value)) edit(undefined);
-            }}
-          >
-            <strong>编辑待发消息 · 队列已暂停</strong>
-            <textarea name="body" defaultValue={editing.text} rows={5} autoFocus />
-            {editing.quote && <p>{editing.quote.text}</p>}
-            {editing.attachments.map((f) => (
-              <small key={f.id}>{f.name}</small>
-            ))}
-            <button type="button" onClick={() => edit(undefined)}>
-              取消
-            </button>
-            <button disabled={locked}>保存</button>
-          </form>
-        </dialog>
       )}
     </>
   );

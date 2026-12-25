@@ -1,5 +1,5 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ChevronDownIcon, FolderIcon, GridIcon, OutlineIcon, PencilIcon, PinIcon, RefreshIcon, SearchIcon } from "../icons.js";
+import { BotIcon, ChevronDownIcon, FolderIcon, GridIcon, OutlineIcon, PencilIcon, PinIcon, RefreshIcon, SearchIcon } from "../icons.js";
 import { globalViewTitles, type TopicRecord } from "../types.js";
 import {
   moveTopic, pinnedFirst, reorderVisible, saveCategory, toggleCategoryPin, topicResults, UNCATEGORIZED,
@@ -32,8 +32,11 @@ const reorderHint = "拖动排序，或按 Alt + ↑ / ↓。置顶项单独排�
 
 export function TopicCollection({
   entries, library, session, readFailed, pinnedTopicIds, openTabIds, onLibraryChange, onOpenTopic,
-  onTogglePin, onRefresh, onOpenMcp, onCreate, onRenameTopic,
-}: TopicCollectionProps & { onCreate: (categoryId: string) => void }) {
+  onTogglePin, onRefresh, onOpenMcp, onCreate, onCreateWithAi, onRenameTopic,
+}: TopicCollectionProps & {
+  onCreate: (categoryId: string) => void;
+  onCreateWithAi?: (categoryId: string) => void;
+}) {
   const { categories, sort, view } = library;
   const page = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState(session.query);
@@ -112,8 +115,25 @@ export function TopicCollection({
         </div>
         <div className="db-library-actions">
           <button type="button" className="db-btn" onClick={() => setEditing({})}>＋ 新建分类</button>
-          <button type="button" className="db-btn db-btn-primary" data-testid="all-topics-create"
-            onClick={() => onCreate(filter ?? UNCATEGORIZED)}>新建课题</button>
+          {onCreateWithAi && (
+            <button
+              type="button"
+              className="db-btn db-btn-primary"
+              data-testid="all-topics-ai-create"
+              style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+              onClick={() => onCreateWithAi(filter ?? UNCATEGORIZED)}
+            >
+              <BotIcon size={14} /> AI 建课题
+            </button>
+          )}
+          <button
+            type="button"
+            className={onCreateWithAi ? "db-btn" : "db-btn db-btn-primary"}
+            data-testid="all-topics-create"
+            onClick={() => onCreate(filter ?? UNCATEGORIZED)}
+          >
+            新建课题
+          </button>
           <button type="button" className="db-btn db-btn-ghost" title="刷新课题列表" aria-label="刷新课题列表" onClick={onRefresh}>
             <RefreshIcon size={15} />
           </button>
@@ -189,8 +209,25 @@ export function TopicCollection({
           <strong>欢迎使用 DashBear 科研工作台</strong>
           <span>选择已有项目文件夹新建课题，或在「{globalViewTitles.mcp}」连接 AI 客户端后登记课题。</span>
           <div className="db-library-actions">
-            <button type="button" className="db-btn db-btn-primary" data-testid="empty-create-topic"
-              onClick={() => onCreate(UNCATEGORIZED)}>新建课题</button>
+            {onCreateWithAi && (
+              <button
+                type="button"
+                className="db-btn db-btn-primary"
+                data-testid="empty-ai-create-topic"
+                style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+                onClick={() => onCreateWithAi(UNCATEGORIZED)}
+              >
+                <BotIcon size={14} /> AI 帮忙建课题
+              </button>
+            )}
+            <button
+              type="button"
+              className={onCreateWithAi ? "db-btn" : "db-btn db-btn-primary"}
+              data-testid="empty-create-topic"
+              onClick={() => onCreate(UNCATEGORIZED)}
+            >
+              新建课题
+            </button>
             <button type="button" className="db-btn" onClick={onOpenMcp}>连接 AI</button>
           </div>
         </div>

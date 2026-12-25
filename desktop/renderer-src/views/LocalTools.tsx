@@ -10,6 +10,8 @@ export type { Tool } from "./tool-install.js";
 const names: Record<string, string> = {
   codex: "Codex CLI",
   claude: "Claude Code",
+  agy: "Antigravity",
+  mcode: "MiniMax Code",
   shell: "Shell",
   herdr: "Herdr",
   gemini: "Gemini CLI",

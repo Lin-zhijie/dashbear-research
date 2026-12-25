@@ -5,6 +5,8 @@ import type {
   ModelCatalogSnapshot,
   ModelPolicy,
   ModelRoute,
+  PolicyRule,
+  RunningSendMode,
 } from "../chat-types.js";
 import {
   ArrowUpIcon,
@@ -18,15 +20,19 @@ import {
 import { ToolIcon } from "./ToolIcon.js";
 import { providers } from "./sessions/logic.js";
 import { recentModels } from "./sessions/modelCatalog.js";
+import { useAutoModelDiscovery } from "./modelCatalogSync.js";
 import "./model-policy.css";
 
 const PROVIDER_LIST = Object.keys(providers) as ChatProvider[];
 
 const EFFORT_LABELS: Record<string, string> = {
+  none: "无 (none)",
+  minimal: "最低 (minimal)",
   low: "低 (low)",
   medium: "中 (medium)",
   high: "高 (high)",
-  xhigh: "极高 (xhigh)",
+  xhigh: "超高 (xhigh)",
+  max: "最高 (max)",
 };
 const DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh"];
 
@@ -68,8 +74,14 @@ const STRATEGY_TEMPLATES = [
 
 const EMPTY_POLICY: ModelPolicy = {
   version: 1,
-  dispatch: { autoStart: true, wakeupParent: true, workerPermission: "inherit", botApproval: true },
-  routing: { enabled: true, instructions: "" },
+  dispatch: {
+    autoStart: true,
+    wakeupParent: true,
+    workerPermission: "inherit",
+    botApproval: true,
+    runningSendMode: "queue",
+  },
+  routing: { enabled: true, instructions: "", rules: [] },
   agentDefaults: {},
   rolePolicies: {},
   fallback: { mode: "prompt", order: [] },
@@ -125,6 +137,8 @@ function ModelSelect({
   effort,
   models,
   ariaLabel,
+  probing,
+  onEnsureModels,
   onChange,
 }: {
   provider: ChatProvider;
@@ -133,6 +147,8 @@ function ModelSelect({
   effort?: string;
   models: CachedCatalogModel[];
   ariaLabel: string;
+  probing?: boolean;
+  onEnsureModels?: () => void;
   onChange: (next: { profileId?: string; model?: string; effort?: string }) => void;
 }) {
   const official = useMemo(() => models.filter((m) => !m.profileId), [models]);
@@ -170,6 +186,8 @@ function ModelSelect({
         className="db-select mp-model-sel"
         aria-label={`${ariaLabel}模型`}
         value={showManual ? MANUAL_OPTION : currentValue}
+        onFocus={() => onEnsureModels?.()}
+        onMouseDown={() => onEnsureModels?.()}
         onChange={(e) => {
           const val = e.target.value;
           if (val === MANUAL_OPTION) {
@@ -184,7 +202,11 @@ function ModelSelect({
           onChange({ ...decoded, effort: nextEffort });
         }}
       >
-        <option value="">默认（跟随 {providers[provider]}）</option>
+        <option value="">
+          {probing && official.length === 0
+            ? `正在检测 ${providers[provider]} 可用模型…`
+            : `默认（跟随 ${providers[provider]}）`}
+        </option>
         {official.length > 0 && (
           <optgroup label={`${providers[provider]} · 官方模型`}>
             {official.map((m) => (
@@ -239,8 +261,8 @@ export function ModelPolicyPanel() {
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState("");
-  const [probing, setProbing] = useState<Partial<Record<ChatProvider, boolean>>>({});
   const [strategyDraft, setStrategyDraft] = useState("");
+  const [notesOpen, setNotesOpen] = useState(false);
   const [rolesOpen, setRolesOpen] = useState(false);
   const [fallbackOpen, setFallbackOpen] = useState(false);
   const [draftRoute, setDraftRoute] = useState<ModelRoute>({ provider: "codex", effort: "high" });
@@ -259,14 +281,17 @@ export function ModelPolicyPanel() {
         wakeupParent: pol?.dispatch?.wakeupParent !== false,
         workerPermission: pol?.dispatch?.workerPermission || "inherit",
         botApproval: pol?.dispatch?.botApproval !== false,
+        runningSendMode: pol?.dispatch?.runningSendMode === "steer" ? "steer" : "queue",
       },
       routing: {
         enabled: pol?.routing?.enabled !== false,
         instructions: pol?.routing?.instructions || "",
+        rules: Array.isArray(pol?.routing?.rules) ? pol.routing.rules : [],
       },
     };
     setPolicy(normalized);
     setStrategyDraft(normalized.routing?.instructions || "");
+    if (normalized.routing?.instructions) setNotesOpen(true);
     setCatalog(cat);
     if (Object.keys(normalized.rolePolicies || {}).length > 0) setRolesOpen(true);
     if ((normalized.fallback?.order || []).length > 0) setFallbackOpen(true);
@@ -296,19 +321,11 @@ export function ModelPolicyPanel() {
     }
   }
 
-  async function refreshProviderModels(p: ChatProvider) {
-    setProbing((prev) => ({ ...prev, [p]: true }));
-    try {
-      const updated = await window.dashbear.chat.listModelCatalog({ provider: p, refresh: true });
-      setCatalog(updated);
-      const count = (updated.byProvider?.[p] || []).length;
-      showToast(updated.error ? `${providers[p]}：${updated.error}` : `${providers[p]} 已更新 ${count} 个模型`);
-    } catch (e) {
-      showToast(e instanceof Error ? e.message : String(e));
-    } finally {
-      setProbing((prev) => ({ ...prev, [p]: false }));
-    }
-  }
+  const { probing, ensureProviderModels, refreshProviderModels } = useAutoModelDiscovery(
+    catalog,
+    setCatalog,
+    showToast,
+  );
 
   const modelsByProvider = useMemo(() => {
     const map = {} as Record<ChatProvider, CachedCatalogModel[]>;
@@ -316,47 +333,62 @@ export function ModelPolicyPanel() {
     return map;
   }, [catalog]);
 
-  // 供「自由调度策略」快捷插入的本机真实线路/模型芯片
-  const quickInsertChips = useMemo(() => {
-    const chips: { key: string; label: string; insertText: string; isCustom?: boolean }[] = [];
-    for (const p of PROVIDER_LIST) {
-      const list = modelsByProvider[p] || [];
-      const official = list.filter((m) => !m.profileId).slice(0, 3);
-      for (const m of official) {
-        chips.push({
-          key: `${p}:${m.id}`,
-          label: `${providers[p]} · ${m.id}`,
-          insertText: `${providers[p]}（${p} / ${m.id}）`,
-        });
-      }
-      const custom = list.filter((m) => !!m.profileId).slice(0, 4);
-      for (const m of custom) {
-        chips.push({
-          key: `${p}:${m.profileId}:${m.id}`,
-          label: `${m.group || "自定义"} · ${m.id}`,
-          insertText: `${providers[p]}「${m.group || m.profileId}」（provider=${p}, profileId=${m.group || m.profileId}, model=${m.id}）`,
-          isCustom: true,
-        });
-      }
-    }
-    return chips.slice(0, 14);
-  }, [modelsByProvider]);
+  const rules = policy.routing?.rules || [];
 
-  function insertIntoStrategy(snippet: string) {
-    const el = strategyRef.current;
-    if (!el) {
-      setStrategyDraft((prev) => (prev ? `${prev}\n${snippet}` : snippet));
-      return;
-    }
-    const start = el.selectionStart ?? strategyDraft.length;
-    const end = el.selectionEnd ?? strategyDraft.length;
-    const next = strategyDraft.slice(0, start) + snippet + strategyDraft.slice(end);
-    setStrategyDraft(next);
-    window.requestAnimationFrame(() => {
-      el.focus();
-      const pos = start + snippet.length;
-      el.setSelectionRange(pos, pos);
+  function saveRules(nextRules: PolicyRule[], note = "策略已保存，下一轮生效") {
+    void commit(
+      {
+        ...policy,
+        routing: {
+          enabled: policy.routing?.enabled !== false,
+          instructions: policy.routing?.instructions || "",
+          rules: nextRules,
+        },
+      },
+      note,
+    );
+  }
+
+  function addPolicyRule() {
+    const preferredProvider =
+      PROVIDER_LIST.find((p) => (modelsByProvider[p] || []).length > 0) || "codex";
+    const firstModel = modelsByProvider[preferredProvider]?.[0];
+    const nextRule: PolicyRule = {
+      id: typeof crypto?.randomUUID === "function" ? crypto.randomUUID() : `rule-${Date.now()}`,
+      enabled: true,
+      provider: preferredProvider,
+      ...(firstModel?.profileId ? { profileId: firstModel.profileId } : {}),
+      ...(firstModel?.id ? { model: firstModel.id } : {}),
+      tendency: "",
+    };
+    saveRules([...rules, nextRule], "已添加一条调用偏好");
+  }
+
+  function updatePolicyRule(id: string, patch: Partial<PolicyRule>, persist = true) {
+    const nextRules = rules.map((r) => {
+      if (r.id !== id) return r;
+      const merged: PolicyRule = { ...r, ...patch };
+      if (!merged.model) delete merged.model;
+      if (!merged.profileId) delete merged.profileId;
+      if (!merged.effort) delete merged.effort;
+      return merged;
     });
+    if (persist) {
+      saveRules(nextRules);
+    } else {
+      setPolicy((prev) => ({
+        ...prev,
+        routing: {
+          enabled: prev.routing?.enabled !== false,
+          instructions: prev.routing?.instructions || "",
+          rules: nextRules,
+        },
+      }));
+    }
+  }
+
+  function removePolicyRule(id: string) {
+    saveRules(rules.filter((r) => r.id !== id), "已移除该条策略");
   }
 
   function saveStrategy() {
@@ -368,9 +400,10 @@ export function ModelPolicyPanel() {
         routing: {
           enabled: policy.routing?.enabled !== false,
           instructions: trimmed,
+          rules,
         },
       },
-      "调度策略已保存，下一轮对话自动生效",
+      "补充策略已保存，下一轮对话自动生效",
     );
   }
 
@@ -460,128 +493,267 @@ export function ModelPolicyPanel() {
         </div>
       )}
 
-      {/* 1. 自由调度策略（核心亮点：给课题 Bot 与常驻专家的用人指南） */}
+      {/* 1. 结构化模型调用偏好与策略（无序规则卡） */}
       <div className="mp-card mp-card-hero">
         <div className="mp-card-head">
           <div className="mp-card-title">
             <SparklesIcon size={15} />
             <div>
-              <strong>自由调度策略</strong>
-              <small>写下你的用人思路，让课题 Bot 与页面常驻专家按任务轻重、专长或额度自主选配子会话模型</small>
+              <strong>模型调用倾向与策略</strong>
+              <small>按需添加偏好的 Agent、模型与调用倾向，课题 Bot 与常驻专家按场景择优派工（非固定顺序）</small>
             </div>
           </div>
-          <label className="mp-switch" title="开启后，课题 Bot 与常驻专家可按此策略自主指定子会话的助手、供应商与模型">
-            <input
-              type="checkbox"
-              checked={routingEnabled}
-              onChange={(e) =>
-                void commit({
-                  ...policy,
-                  routing: { enabled: e.target.checked, instructions: policy.routing?.instructions || "" },
-                })
-              }
-            />
-            <span>允许自主选型</span>
-          </label>
-        </div>
-
-        <div className="mp-toolbar-row">
-          <span className="mp-mini-label">快速范例：</span>
-          <div className="mp-pill-strip">
-            {STRATEGY_TEMPLATES.map((tpl) => (
-              <button
-                key={tpl.id}
-                type="button"
-                className="mp-pill-btn"
-                onClick={() => setStrategyDraft(tpl.text)}
-              >
-                {tpl.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {quickInsertChips.length > 0 && (
-          <div className="mp-toolbar-row">
-            <span className="mp-mini-label">插入模型：</span>
-            <div className="mp-pill-strip">
-              {quickInsertChips.map((chip) => (
-                <button
-                  key={chip.key}
-                  type="button"
-                  className={`mp-pill-btn mp-model-chip ${chip.isCustom ? "is-custom" : ""}`}
-                  title={`点击插入：${chip.insertText}`}
-                  onClick={() => insertIntoStrategy(chip.insertText)}
-                >
-                  + {chip.label}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        <textarea
-          ref={strategyRef}
-          className="mp-strategy-box"
-          rows={5}
-          maxLength={8000}
-          disabled={!routingEnabled}
-          placeholder={
-            "例如：\n" +
-            "- 核心架构、疑难排查与论文把关：优先用 Codex 的旗舰模型（高强度）。\n" +
-            "- 常规编码、批量整理与独立复核：优先派给自定义供应商的高性价比模型。\n" +
-            "- 简单资料查找或快速核对：用轻量模型即可。"
-          }
-          value={strategyDraft}
-          onChange={(e) => setStrategyDraft(e.target.value)}
-          onKeyDown={(e) => {
-            if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
-              e.preventDefault();
-              if (strategyDirty) saveStrategy();
-            }
-          }}
-        />
-
-        <div className="mp-strategy-foot">
-          <small className="wb-muted">
-            通过会话增量实时送达课题 Bot 与常驻专家（0 断线、不破坏缓存，压缩后自动重灌）。优先级：本轮口头点名 &gt; 课题 SOUL.md 限制 &gt; 此策略 &gt; 下方默认配置。
-          </small>
-          <div className="mp-strategy-actions">
-            {strategyDraft && (
-              <button
-                type="button"
-                className="db-btn ghost"
-                disabled={saving}
-                onClick={() => {
-                  setStrategyDraft("");
-                  if (policy.routing?.instructions) {
-                    void commit(
-                      { ...policy, routing: { enabled: routingEnabled, instructions: "" } },
-                      "已清空自定义调度策略",
-                    );
-                  }
-                }}
-              >
-                清空
-              </button>
-            )}
+          <div className="mp-head-actions">
+            <label className="mp-switch" title="开启后，课题 Bot 与常驻专家可按此策略自主指定子会话的助手、供应商与模型">
+              <input
+                type="checkbox"
+                checked={routingEnabled}
+                onChange={(e) =>
+                  void commit({
+                    ...policy,
+                    routing: {
+                      enabled: e.target.checked,
+                      instructions: policy.routing?.instructions || "",
+                      rules,
+                    },
+                  })
+                }
+              />
+              <span>允许自主选型</span>
+            </label>
             <button
               type="button"
-              className="db-btn primary"
-              disabled={saving || !strategyDirty}
-              onClick={saveStrategy}
+              className="db-btn primary mp-add-rule-btn"
+              disabled={!routingEnabled || saving}
+              onClick={addPolicyRule}
             >
-              保存策略
+              ＋ 添加一条策略
             </button>
           </div>
         </div>
+
+        {rules.length === 0 ? (
+          <div className="mp-rules-empty">
+            <p>还没有配置具体模型的调用倾向。点击右上角「＋ 添加一条策略」，为不同 Agent、官方模型或你自配的内部供应商写明擅长场景或禁用说明。</p>
+          </div>
+        ) : (
+          <div className="mp-rules-list">
+            {rules.map((rule) => {
+              const list = modelsByProvider[rule.provider] || [];
+              return (
+                <div
+                  key={rule.id}
+                  className={`mp-rule-card ${rule.enabled && routingEnabled ? "" : "is-muted"}`}
+                >
+                  <div className="mp-rule-top">
+                    <label className="mp-rule-toggle" title={rule.enabled ? "已启用" : "已停用"}>
+                      <input
+                        type="checkbox"
+                        checked={rule.enabled}
+                        disabled={!routingEnabled}
+                        onChange={(e) => updatePolicyRule(rule.id, { enabled: e.target.checked })}
+                      />
+                    </label>
+                    <div className="mp-rule-agent-wrap">
+                      <ToolIcon kind={rule.provider} />
+                      <select
+                        className="db-select mp-rule-agent-sel"
+                        aria-label="选择 Agent"
+                        disabled={!routingEnabled}
+                        value={rule.provider}
+                        onChange={(e) => {
+                          const nextProv = e.target.value as ChatProvider;
+                          ensureProviderModels(nextProv);
+                          const nextFirst = modelsByProvider[nextProv]?.[0];
+                          updatePolicyRule(rule.id, {
+                            provider: nextProv,
+                            profileId: nextFirst?.profileId,
+                            model: nextFirst?.id,
+                            effort: undefined,
+                          });
+                        }}
+                      >
+                        {PROVIDER_LIST.map((p) => (
+                          <option key={p} value={p}>
+                            {providers[p]}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="mp-rule-model-wrap">
+                      <ModelSelect
+                        provider={rule.provider}
+                        profileId={rule.profileId}
+                        model={rule.model}
+                        effort={rule.effort}
+                        models={list}
+                        ariaLabel={`${providers[rule.provider]} 策略`}
+                        probing={!!probing[rule.provider]}
+                        onEnsureModels={() => ensureProviderModels(rule.provider)}
+                        onChange={(next) => updatePolicyRule(rule.id, next)}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      className="mp-icon-btn is-danger"
+                      title="删除这条策略"
+                      aria-label="删除这条策略"
+                      onClick={() => removePolicyRule(rule.id)}
+                    >
+                      <CloseIcon size={12} />
+                    </button>
+                  </div>
+                  <div className="mp-rule-tendency">
+                    <input
+                      type="text"
+                      className="db-input mp-tendency-input"
+                      maxLength={1000}
+                      disabled={!routingEnabled}
+                      placeholder="填写调用倾向或限制，例如：常规编码与批量整理优先使用；主线架构审查别用；额度紧张时停用…"
+                      value={rule.tendency}
+                      onChange={(e) => updatePolicyRule(rule.id, { tendency: e.target.value }, false)}
+                      onBlur={(e) => {
+                        const clean = e.target.value.trim();
+                        if (clean !== (policy.routing?.rules?.find((x) => x.id === rule.id)?.tendency || "")) {
+                          updatePolicyRule(rule.id, { tendency: clean }, true);
+                        } else {
+                          saveRules(rules, "调用倾向已保存");
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          e.currentTarget.blur();
+                        }
+                      }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        <div className="mp-subfold mp-notes-fold">
+          <button
+            type="button"
+            className="mp-fold-trigger"
+            aria-expanded={notesOpen}
+            onClick={() => setNotesOpen((v) => !v)}
+          >
+            <ChevronRightIcon size={13} className={notesOpen ? "is-open" : ""} />
+            <strong>补充全局用人原则（可选）</strong>
+            <span className="mp-count-tag">{policy.routing?.instructions ? "已填写" : "未填写"}</span>
+            <small>与上方条目合并注入，适合写总体节奏或跨模型规则</small>
+          </button>
+          {notesOpen && (
+            <div className="mp-fold-body">
+              <div className="mp-toolbar-row">
+                <span className="mp-mini-label">参考模板：</span>
+                <div className="mp-pill-strip">
+                  {STRATEGY_TEMPLATES.map((tpl) => (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      className="mp-pill-btn"
+                      onClick={() => setStrategyDraft(tpl.text)}
+                    >
+                      {tpl.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <textarea
+                ref={strategyRef}
+                className="mp-strategy-box"
+                rows={4}
+                maxLength={8000}
+                disabled={!routingEnabled}
+                placeholder="例如：优先并行拆分独立子任务；先用轻量模型初探，核心结论再交旗舰模型复核。"
+                value={strategyDraft}
+                onChange={(e) => setStrategyDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+                    e.preventDefault();
+                    if (strategyDirty) saveStrategy();
+                  }
+                }}
+              />
+              <div className="mp-strategy-foot">
+                <small className="wb-muted">
+                  通过会话增量实时送达课题 Bot 与常驻专家（0 断线、不破坏缓存）。优先级：本轮口头点名 &gt; 课题 SOUL.md 限制 &gt; 以上策略 &gt; 默认配置。
+                </small>
+                <div className="mp-strategy-actions">
+                  {strategyDraft && (
+                    <button
+                      type="button"
+                      className="db-btn ghost"
+                      disabled={saving}
+                      onClick={() => {
+                        setStrategyDraft("");
+                        if (policy.routing?.instructions) {
+                          void commit(
+                            { ...policy, routing: { enabled: routingEnabled, instructions: "", rules } },
+                            "已清空补充原则",
+                          );
+                        }
+                      }}
+                    >
+                      清空
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="db-btn primary"
+                    disabled={saving || !strategyDirty}
+                    onClick={saveStrategy}
+                  >
+                    保存补充
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
 
-      {/* 2. 主 Bot 派工与自动回报 */}
+      {/* 2. 主 Bot 派工、审批与输入交互偏好 */}
       <div className="mp-card">
         <div className="mp-card-title">
           <UsersIcon size={14} />
-          <strong>派工与自动回报</strong>
+          <strong>派工协作与发送交互</strong>
+        </div>
+        <div className="mp-dispatch-perm">
+          <div className="mp-dispatch-perm-copy">
+            <strong>生成中按 Enter 的默认行为</strong>
+            <small>回复尚未结束时直接发送新消息：默认排队续发；无论选哪项，Ctrl + Enter 始终立即引导发出</small>
+          </div>
+          <div className="mp-mode-seg" role="group" aria-label="生成中按 Enter 的默认行为">
+            <button
+              type="button"
+              className={(policy.dispatch.runningSendMode || "queue") === "queue" ? "is-active" : ""}
+              onClick={() =>
+                void commit(
+                  { ...policy, dispatch: { ...policy.dispatch, runningSendMode: "queue" as RunningSendMode } },
+                  "默认：生成中 Enter 排队续发",
+                )
+              }
+            >
+              排队续发（默认）
+            </button>
+            <button
+              type="button"
+              className={policy.dispatch.runningSendMode === "steer" ? "is-active" : ""}
+              onClick={() =>
+                void commit(
+                  { ...policy, dispatch: { ...policy.dispatch, runningSendMode: "steer" as RunningSendMode } },
+                  "默认：生成中 Enter 立即引导",
+                )
+              }
+            >
+              立即引导插话
+            </button>
+          </div>
         </div>
         <div className="mp-toggles-grid">
           <label className="mp-toggle-row">
@@ -635,7 +807,7 @@ export function ModelPolicyPanel() {
         </div>
         <div className="mp-dispatch-perm">
           <div className="mp-dispatch-perm-copy">
-            <strong>派工子会话默认权限（Codex）</strong>
+            <strong>派工子会话默认权限</strong>
             <small>新派出的独立执行子会话默认采用哪种沙箱与审批级别</small>
           </div>
           <select
@@ -705,6 +877,8 @@ export function ModelPolicyPanel() {
                   effort={def.effort}
                   models={list}
                   ariaLabel={`${providers[p]} 默认`}
+                  probing={isProbing}
+                  onEnsureModels={() => ensureProviderModels(p)}
                   onChange={(next) => updateAgentDefault(p, next)}
                 />
                 {memories.length > 0 && (
@@ -763,7 +937,10 @@ export function ModelPolicyPanel() {
                         onChange={(e) => {
                           const val = e.target.value as ChatProvider | "";
                           if (!val) updateRolePolicy(slot.id, null);
-                          else updateRolePolicy(slot.id, { provider: val });
+                          else {
+                            ensureProviderModels(val);
+                            updateRolePolicy(slot.id, { provider: val });
+                          }
                         }}
                       >
                         <option value="">跟随课题默认</option>
@@ -781,6 +958,8 @@ export function ModelPolicyPanel() {
                           effort={bound.effort}
                           models={list}
                           ariaLabel={slot.name}
+                          probing={!!probing[bound.provider]}
+                          onEnsureModels={() => ensureProviderModels(bound.provider)}
                           onChange={(next) =>
                             updateRolePolicy(slot.id, {
                               provider: bound.provider,
@@ -903,6 +1082,7 @@ export function ModelPolicyPanel() {
                 value={draftRoute.provider}
                 onChange={(e) => {
                   const provider = e.target.value as ChatProvider;
+                  ensureProviderModels(provider);
                   setDraftRoute({ provider, effort: draftRoute.effort });
                 }}
               >
@@ -919,6 +1099,8 @@ export function ModelPolicyPanel() {
                 effort={draftRoute.effort}
                 models={modelsByProvider[draftRoute.provider] || []}
                 ariaLabel="新增兜底"
+                probing={!!probing[draftRoute.provider]}
+                onEnsureModels={() => ensureProviderModels(draftRoute.provider)}
                 onChange={(next) => setDraftRoute((prev) => ({ provider: prev.provider, ...next }))}
               />
               <button type="button" className="db-btn primary" onClick={addFallback}>

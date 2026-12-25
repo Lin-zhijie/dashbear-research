@@ -26,7 +26,7 @@ import { requestLink } from "../../links.js";
 import { dirty, sessionEditableFilesFor } from "../file-editors.js";
 import { RoleIcon } from "../RoleUI.js";
 import { topicImageUrl, TopicMarkdown, useTopicImages } from "../TopicMarkdown.js";
-import { providers, sessionDisplayState } from "./logic.js";
+import { compareWorkersStable, providers, sessionDisplayState } from "./logic.js";
 import {
   getSessionPaneSnapshot,
   patchSessionPaneSnapshot,
@@ -157,7 +157,7 @@ export function sessionsForRun(sessions: ChatSession[], runId: string): ChatSess
     const roleScore = s.role === "subchat" ? 0 : s.role === "worker" ? 1 : 2;
     return statusScore * 10 + roleScore;
   };
-  return matched.sort((a, b) => rank(a) - rank(b) || (b.updatedAt || 0) - (a.updatedAt || 0));
+  return matched.sort((a, b) => rank(a) - rank(b) || compareWorkersStable(a, b));
 }
 
 function sessionPrimaryRunId(s: ChatSession): string | undefined {
@@ -215,12 +215,15 @@ export function SessionRightPane({
   const [filePath, setFilePathState] = useState(initial.filePath);
   const [fileTreeOpen, setFileTreeOpenState] = useState(initial.fileTreeOpen);
   const [fileAnchor, setFileAnchor] = useState<{ seq: number; value: string }>();
+  const [fileRevealSeq, setFileRevealSeq] = useState(0);
   const [selectedRunId, setSelectedRunIdState] = useState<string | null>(initial.selectedRunId);
   const [runDocPath, setRunDocPathState] = useState(initial.runDocPath);
   const [drillInitialTab, setDrillInitialTab] = useState<CockpitTab>("overview");
   const [artifacts, setArtifactsState] = useState<ArtifactTabItem[]>(initial.artifacts);
   const [shellId, setShellIdState] = useState<string | null>(initial.shellId);
   const [boardSeq, setBoardSeq] = useState(0);
+  const artifactDragIdxRef = useRef<number | null>(null);
+  const [artifactDragOverIdx, setArtifactDragOverIdx] = useState<number | null>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
 
   const scopeRef = useRef({ topicId: topic.id, sessionId: session.sessionId });
@@ -295,6 +298,7 @@ export function SessionRightPane({
       if (req.kind === "file") {
         editors.open(req.path);
         setFilePath(req.path);
+        setFileRevealSeq((n) => n + 1);
         setTab("files");
         if (req.anchor) setFileAnchor((prev) => ({ seq: (prev?.seq ?? 0) + 1, value: req.anchor! }));
       } else if (req.kind === "run") {
@@ -430,7 +434,7 @@ export function SessionRightPane({
               <span className="srp-tab-label">终端</span>
               {shellId && <span className="srp-tab-dot is-live" title="终端运行中" />}
             </button>
-            {artifacts.map((item) => {
+            {artifacts.map((item, idx) => {
               const key: PaneTab = `artifact:${item.id}`;
               return (
                 <button
@@ -438,8 +442,43 @@ export function SessionRightPane({
                   type="button"
                   role="tab"
                   aria-selected={tab === key}
-                  className={`srp-tab ${tab === key ? "is-active" : ""}`}
+                  className={`srp-tab ${tab === key ? "is-active" : ""} ${artifactDragOverIdx === idx ? "is-drag-over" : ""}`}
                   title={`${item.pluginName} · ${item.preview.title}`}
+                  draggable
+                  onDragStart={(e) => {
+                    artifactDragIdxRef.current = idx;
+                    e.dataTransfer.effectAllowed = "move";
+                    e.dataTransfer.setData("text/plain", item.id);
+                  }}
+                  onDragOver={(e) => {
+                    if (artifactDragIdxRef.current === null) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "move";
+                    if (artifactDragOverIdx !== idx) setArtifactDragOverIdx(idx);
+                  }}
+                  onDragLeave={() => {
+                    if (artifactDragOverIdx === idx) setArtifactDragOverIdx(null);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const from = artifactDragIdxRef.current;
+                    artifactDragIdxRef.current = null;
+                    setArtifactDragOverIdx(null);
+                    if (from !== null && from !== idx) {
+                      setArtifacts((prev) => {
+                        if (from < 0 || idx < 0 || from >= prev.length || idx >= prev.length) return prev;
+                        const next = [...prev];
+                        const [moved] = next.splice(from, 1);
+                        if (!moved) return prev;
+                        next.splice(idx, 0, moved);
+                        return next;
+                      });
+                    }
+                  }}
+                  onDragEnd={() => {
+                    artifactDragIdxRef.current = null;
+                    setArtifactDragOverIdx(null);
+                  }}
                   onClick={() => setTab(key)}
                 >
                   <span className="srp-tab-label">{item.preview.title}</span>
@@ -480,6 +519,7 @@ export function SessionRightPane({
               onOpenFile={(p, anchor) => {
                 editors.open(p);
                 setFilePath(p);
+                setFileRevealSeq((n) => n + 1);
                 setTab("files");
                 if (anchor) setFileAnchor((prev) => ({ seq: (prev?.seq ?? 0) + 1, value: anchor }));
               }}
@@ -504,6 +544,7 @@ export function SessionRightPane({
                     onToggleTree: () => setFileTreeOpen((v) => !v),
                     onOpenFullPage: (p) => onOpenFilePage(p),
                     anchor: fileAnchor,
+                    revealSeq: fileRevealSeq,
                   }}
                 />
               </Suspense>
@@ -525,6 +566,12 @@ export function SessionRightPane({
               item={activeArtifact}
               refreshToken={refreshToken}
               onOpenPluginPage={() => onOpenPluginPage(activeArtifact)}
+              onOpenFile={(relPath) => {
+                editors.open(relPath);
+                setFilePath(relPath);
+                setFileRevealSeq((n) => n + 1);
+                setTab("files");
+              }}
               onNotify={onNotify}
             />
           )}
@@ -643,10 +690,12 @@ function RunBoardTab({
   const archivedRuns = runs.filter((r) => r.status === "archived");
 
   const activeSessions = sessions.filter((s) => !s.archived && s.role !== "worker");
-  const liveWorkingSessions = activeSessions.filter((s) => {
-    const kind = sessionDisplayState(s).kind;
-    return kind === "running" || kind === "asking_bot" || kind === "needs_you";
-  });
+  const liveWorkingSessions = activeSessions
+    .filter((s) => {
+      const kind = sessionDisplayState(s).kind;
+      return kind === "running" || kind === "asking_bot" || kind === "needs_you";
+    })
+    .sort(compareWorkersStable);
   const replyingCount = liveWorkingSessions.filter((s) => {
     const kind = sessionDisplayState(s).kind;
     return kind === "running" || kind === "asking_bot";
@@ -710,7 +759,7 @@ function RunBoardTab({
           const ordered = [...workers].sort((a, b) => {
             const rank = (w: ChatSession) =>
               w.status === "needs_you" ? 0 : w.status === "replying" ? 1 : w.sessionId === currentSessionId ? 2 : 3;
-            return rank(a) - rank(b) || b.updatedAt - a.updatedAt;
+            return rank(a) - rank(b) || compareWorkersStable(a, b);
           });
           const liveOrSelf = ordered.filter(
             (w) => w.status === "needs_you" || w.status === "replying" || w.sessionId === currentSessionId,
@@ -1816,27 +1865,115 @@ function EmbeddedTerminalTab({
   );
 }
 
-/* ── 子视图 4：插件产物轻预览 Tab ── */
+/* ── 子视图 4：插件产物轻预览 + 档案 README + 工作区文件 Tab ── */
 function ArtifactPreviewTab({
   topic,
   item,
   refreshToken,
   onOpenPluginPage,
+  onOpenFile,
   onNotify,
 }: {
   topic: TopicRecord;
   item: ArtifactTabItem;
   refreshToken: number;
   onOpenPluginPage: () => void;
+  onOpenFile: (relativePath: string) => void;
   onNotify: (message: string, error?: boolean) => void;
 }) {
   const { preview } = item;
+  const [subTab, setSubTab] = useState<"preview" | "readme" | "files">("preview");
   const [imagePath, setImagePath] = useState(preview.kind === "image" ? preview.path : "");
   const [mdText, setMdText] = useState(preview.kind === "markdown" ? (preview.markdown ?? "") : "");
+  const [workspace, setWorkspace] = useState<import("../../types.js").ArtifactWorkspaceDetail | null>(null);
+  const [readmeText, setReadmeText] = useState<string | null>(null);
+  const [wsFiles, setWsFiles] = useState<{ relativePath: string; isDirectory?: boolean }[]>([]);
+
+  useEffect(() => {
+    setSubTab("preview");
+    setWorkspace(null);
+    setReadmeText(null);
+    setWsFiles([]);
+  }, [item.id]);
 
   useEffect(() => {
     if (preview.kind === "image") setImagePath(preview.path);
   }, [preview]);
+
+  useEffect(() => {
+    if (typeof window.dashbear.resolveArtifactWorkspace !== "function") return;
+    if (!item.key && !item.path) return;
+    let alive = true;
+    void window.dashbear
+      .resolveArtifactWorkspace({
+        topicId: topic.id,
+        pluginId: item.pluginId,
+        kind: item.objectKind,
+        key: item.key || "",
+        ...(item.path ? { path: item.path } : {}),
+      })
+      .then((res) => {
+        if (alive && res) setWorkspace(res);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [topic.id, item.pluginId, item.objectKind, item.key, item.path, refreshToken]);
+
+  useEffect(() => {
+    if (subTab !== "readme" || !workspace?.readmePath) return;
+    let alive = true;
+    setReadmeText(null);
+    void window.dashbear
+      .readTopicFile({ topicId: topic.id, relativePath: workspace.readmePath, full: true })
+      .then((res) => {
+        if (alive) setReadmeText(res?.content ?? "");
+      })
+      .catch(() => {
+        if (alive) setReadmeText("");
+      });
+    return () => {
+      alive = false;
+    };
+  }, [subTab, topic.id, workspace?.readmePath, refreshToken]);
+
+  useEffect(() => {
+    if (subTab !== "files" || !workspace?.relativeDir) return;
+    let alive = true;
+    const base = workspace.relativeDir.replace(/\/+$/, "");
+    void (async () => {
+      try {
+        const top = await window.dashbear.listTopicFiles({ topicId: topic.id, relativePath: base });
+        const collected: { relativePath: string }[] = [];
+        const dirs: string[] = [];
+        for (const entry of Array.isArray(top) ? top : []) {
+          if (!entry?.name || entry.link) continue;
+          const rel = `${base}/${entry.name}`;
+          if (entry.directory) dirs.push(rel);
+          else collected.push({ relativePath: rel });
+        }
+        await Promise.all(
+          dirs.slice(0, 12).map(async (dirRel) => {
+            try {
+              const sub = await window.dashbear.listTopicFiles({ topicId: topic.id, relativePath: dirRel });
+              for (const child of Array.isArray(sub) ? sub : []) {
+                if (!child?.name || child.directory || child.link) continue;
+                collected.push({ relativePath: `${dirRel}/${child.name}` });
+              }
+            } catch {}
+          }),
+        );
+        collected.sort((a, b) => a.relativePath.localeCompare(b.relativePath));
+        if (alive) setWsFiles(collected);
+      } catch {
+        if (alive) setWsFiles([]);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [subTab, topic.id, workspace?.relativeDir, refreshToken]);
 
   useEffect(() => {
     if (preview.kind !== "markdown") return;
@@ -1868,49 +2005,140 @@ function ArtifactPreviewTab({
           <ExternalLinkIcon size={12} />在{item.pluginName}打开
         </button>
       </div>
-      {preview.kind === "image" && preview.variants && preview.variants.length > 1 && (
-        <div className="srp-variant-bar">
-          {preview.variants.map((v) => (
-            <button
-              key={v.name}
-              type="button"
-              className={`srp-ghost-btn ${v.path === imagePath ? "is-active" : ""}`}
-              onClick={() => v.path && setImagePath(v.path)}
-            >
-              {v.name}{v.primary ? " · 主图" : ""}
-            </button>
-          ))}
+      {workspace && (
+        <div className="srp-variant-bar" role="tablist" aria-label="产物工作区视图">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === "preview"}
+            className={`srp-ghost-btn ${subTab === "preview" ? "is-active" : ""}`}
+            onClick={() => setSubTab("preview")}
+          >
+            预览
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === "readme"}
+            className={`srp-ghost-btn ${subTab === "readme" ? "is-active" : ""}`}
+            onClick={() => setSubTab("readme")}
+          >
+            档案 README
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === "files"}
+            className={`srp-ghost-btn ${subTab === "files" ? "is-active" : ""}`}
+            onClick={() => setSubTab("files")}
+          >
+            工作区文件
+          </button>
         </div>
       )}
-      {preview.kind === "pdf" ? (
-        <PdfReader
-          path={preview.path}
-          initialPage={preview.page ?? 1}
-          active
-          title={preview.title}
-          className="db-run-pdf"
-          src={"dashbear-run-pdf://document/?" + new URLSearchParams({ topic: topic.id, path: preview.path, v: String(refreshToken) })}
-        />
-      ) : preview.kind === "image" ? (
-        <div className="srp-artifact-img-wrap">
-          {preview.subtitle && <div className="srp-empty-card" style={{ width: "100%" }}>{preview.subtitle}</div>}
-          <ImageReader src={topicImageUrl(topic.id, imagePath || preview.path)} alt={preview.title} />
+      {subTab === "readme" && workspace ? (
+        <div className="srp-detail-scroll">
+          <div className="srp-detail-bar" style={{ paddingInline: 0, borderBottom: 0 }}>
+            <span className="srp-panel-muted" title={workspace.readmePath}>{workspace.readmePath}</span>
+            <button type="button" className="srp-mini-btn" onClick={() => onOpenFile(workspace.readmePath)}>
+              编辑 README
+            </button>
+          </div>
+          {readmeText === null ? (
+            <div className="srp-empty-card">正在读取产物档案…</div>
+          ) : !readmeText.trim() ? (
+            <div className="srp-empty-card">该产物尚未生成 README.md 演进档案，点击右上角「编辑 README」或由 AI 下次更新产物时自动补齐。</div>
+          ) : (
+            <TopicMarkdown
+              workspaceRoot={topic.workspaceRoot}
+              path={workspace.readmePath}
+              topicId={topic.id}
+              text={readmeText}
+              visible
+              follow={(e) => {
+                const href = clickedMarkdownHref(e);
+                if (href) requestLink({ topicId: topic.id, href, workspaceRoot: topic.workspaceRoot, docPath: workspace.readmePath });
+              }}
+            />
+          )}
+        </div>
+      ) : subTab === "files" && workspace ? (
+        <div className="srp-cockpit-scroll">
+          <div className="srp-panel-muted" style={{ marginBottom: 8 }}>{workspace.relativeDir}/</div>
+          {wsFiles.length === 0 ? (
+            <div className="srp-empty-card">暂无目录文件</div>
+          ) : (
+            <div className="srp-file-list">
+              {wsFiles.map((f) => {
+                const shortName = f.relativePath.startsWith(workspace.relativeDir + "/")
+                  ? f.relativePath.slice(workspace.relativeDir.length + 1)
+                  : f.relativePath;
+                return (
+                  <div key={f.relativePath} className="srp-file-row">
+                    <button
+                      type="button"
+                      className="srp-file-main"
+                      onClick={() => onOpenFile(f.relativePath)}
+                    >
+                      {/\.(md|markdown)$/i.test(shortName) ? <FileTextIcon size={14} /> : <FileIcon size={14} />}
+                      <span className="srp-file-path" title={f.relativePath}>{shortName}</span>
+                    </button>
+                    <button type="button" className="srp-mini-btn" onClick={() => onOpenFile(f.relativePath)}>
+                      打开
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       ) : (
-        <div className="srp-detail-scroll">
-          {preview.subtitle && <div className="srp-empty-card" style={{ marginBottom: 12 }}>{preview.subtitle}</div>}
-          <TopicMarkdown
-            workspaceRoot={topic.workspaceRoot}
-            path={preview.path || `${item.pluginId}/preview.md`}
-            topicId={topic.id}
-            text={mdText || "正在读取内容…"}
-            visible
-            follow={(e) => {
-              const href = clickedMarkdownHref(e);
-              if (href) requestLink({ topicId: topic.id, href, workspaceRoot: topic.workspaceRoot, docPath: preview.path || "" });
-            }}
-          />
-        </div>
+        <>
+          {preview.kind === "image" && preview.variants && preview.variants.length > 1 && (
+            <div className="srp-variant-bar">
+              {preview.variants.map((v) => (
+                <button
+                  key={v.name}
+                  type="button"
+                  className={`srp-ghost-btn ${v.path === imagePath ? "is-active" : ""}`}
+                  onClick={() => v.path && setImagePath(v.path)}
+                >
+                  {v.name}{v.primary ? " · 主图" : ""}
+                </button>
+              ))}
+            </div>
+          )}
+          {preview.kind === "pdf" ? (
+            <PdfReader
+              path={preview.path}
+              initialPage={preview.page ?? 1}
+              active
+              title={preview.title}
+              className="db-run-pdf"
+              src={"dashbear-run-pdf://document/?" + new URLSearchParams({ topic: topic.id, path: preview.path, v: String(refreshToken) })}
+            />
+          ) : preview.kind === "image" ? (
+            <div className="srp-artifact-img-wrap">
+              {preview.subtitle && <div className="srp-empty-card" style={{ width: "100%" }}>{preview.subtitle}</div>}
+              <ImageReader src={topicImageUrl(topic.id, imagePath || preview.path)} alt={preview.title} />
+            </div>
+          ) : (
+            <div className="srp-detail-scroll">
+              {preview.subtitle && <div className="srp-empty-card" style={{ marginBottom: 12 }}>{preview.subtitle}</div>}
+              <TopicMarkdown
+                workspaceRoot={topic.workspaceRoot}
+                path={preview.path || `${item.pluginId}/preview.md`}
+                topicId={topic.id}
+                text={mdText || "正在读取内容…"}
+                visible
+                follow={(e) => {
+                  const href = clickedMarkdownHref(e);
+                  if (href) requestLink({ topicId: topic.id, href, workspaceRoot: topic.workspaceRoot, docPath: preview.path || "" });
+                }}
+              />
+            </div>
+          )}
+        </>
       )}
     </div>
   );

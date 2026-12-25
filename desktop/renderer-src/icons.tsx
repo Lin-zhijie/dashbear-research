@@ -112,6 +112,16 @@ export const FolderIcon: React.FC<IconProps> = ({ size = 15, className }) => (
   </svg>
 );
 
+export const ReportIcon: React.FC<IconProps> = ({ size = 15, className }) => (
+  <svg {...base(size, className)}>
+    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
+    <path d="M14 2v6h6" />
+    <path d="M8 17v-3" />
+    <path d="M12 17v-5" />
+    <path d="M16 17v-2" />
+  </svg>
+);
+
 export const FileTextIcon: React.FC<IconProps> = ({ size = 15, className }) => (
   <svg {...base(size, className)}>
     <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
@@ -196,6 +206,12 @@ export function ModuleIcon({ name, size = 17 }: { name: string; size?: number })
         <rect x="2.7" y="3" width="7.5" height="7" rx="1.7" />
         <rect x="13.8" y="14" width="7.5" height="7" rx="1.7" />
         <path d="M6.5 10v4.5a3 3 0 0 0 3 3h4m-3-11H15a3 3 0 0 1 3 3v4" />
+      </svg>;
+    case "file-text":
+      return <svg {...base(size)}>
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
+        <path d="M14 2v6h6" />
+        <path d="M8 13h8M8 17h5" />
       </svg>;
     default:
       return <BlocksIcon size={size} />;

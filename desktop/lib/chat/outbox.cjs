@@ -150,7 +150,7 @@ async function advance(host, s, bot) {
   }
 }
 // 与普通轮次分开登记，绝不改写主轮回执。进入调用区间后失败不降级为下一轮。
-async function steer(host, s, d, quote) {
+async function steer(host, s, d, quote, bot) {
   const j = host.j,
     live = host.live.get(s.sessionId);
   const queued = d.id ? s.outbox?.items.find((x) => x.clientOperationId === d.id) : undefined;
@@ -158,15 +158,48 @@ async function steer(host, s, d, quote) {
   const prev = j.operation(s, d.clientOperationId, hash);
   if (prev) return prev;
   if (d.id && (!queued || d.version !== s.outbox.version)) throw Error("队列已变化");
-  if (
-    !live?.active() ||
-    s.status !== "replying" ||
-    s.turnId !== d.turnId ||
-    !s.canSteer ||
-    !live.adapter.canSteer?.() ||
-    s.steerOp
-  )
+  const nativeSteerable = !d.forceInterrupt && Boolean(
+    live?.active() &&
+      s.status === "replying" &&
+      s.turnId === d.turnId &&
+      s.canSteer &&
+      live.adapter.canSteer?.() &&
+      !s.steerOp,
+  );
+  if (!nativeSteerable) {
+    // 若客户端不支持原生轮内插话（或调用方强制打断）且允许中断重发，则安全停轮后立即投递此条消息（保留其余队列）。
+    if ((d.fallbackInterrupt || d.forceInterrupt) && s.status !== "idle" && s.turnId === d.turnId) {
+      const item = queued || d;
+      const ids = item.attachmentIds || [];
+      validate(item.text, ids);
+      const citation = quote(j, s, item.quote);
+      const payload = {
+        text: item.text,
+        attachmentIds: ids,
+        quote: citation,
+        clientOperationId: d.clientOperationId,
+        bypassOutbox: true,
+        ...(d.internalDispatch ? { internalDispatch: true } : {}),
+      };
+      if (queued) {
+        j.transaction(() => {
+          host.pages?.detached(s, d.id);
+          take(s, d.id);
+          j.update(s);
+        });
+      }
+      if (live && !live.closed) {
+        await live.close("stopped");
+      } else {
+        j.transaction(() => {
+          s.status = "idle";
+          j.update(s);
+        });
+      }
+      return host.send(s, payload, bot, false);
+    }
     throw Error("当前轮无法插话，未发送");
+  }
   const item = queued || d,
     ids = item.attachmentIds || [],
     citation = quote(j, s, item.quote);

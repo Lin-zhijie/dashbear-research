@@ -1,9 +1,122 @@
 import React, { memo, useMemo, useState, type ReactNode } from "react";
 import type { ChatScope } from "../../chat-types.js";
-import { ActivityIcon, ChevronRightIcon, SearchIcon, TerminalIcon, WrenchIcon } from "../../icons.js";
+import { ActivityIcon, ChevronRightIcon, SearchIcon, ShieldFileIcon, TerminalIcon, WrenchIcon } from "../../icons.js";
 import { Markdown, RequestCard } from "../page-chat/MessageContent.js";
 import { category, elapsed, turnTime, toolKind, conversationTurns, type Entry, type Group, type Turn } from "./work.js";
 import "./conversation.css";
+
+type ParsedReceipt = {
+  kind: "report" | "approval";
+  ok: boolean;
+  title: string;
+  sessionId?: string;
+  runId?: string;
+  preview: string;
+  body: string;
+};
+
+function stripMarkdownPreview(raw: string): string {
+  for (const line of raw.split(/\r?\n/)) {
+    const clean = line
+      .replace(/^#+\s*/, "")
+      .replace(/^[-*>\d.]+\s+/, "")
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+      .replace(/[`*_~]/g, "")
+      .trim();
+    if (clean && !/^[-|:\s]+$/.test(clean)) {
+      return clean.length > 76 ? clean.slice(0, 75) + "…" : clean;
+    }
+  }
+  return "";
+}
+
+function parseSubsessionReceipt(text: string): ParsedReceipt | null {
+  const trimmed = text.trim();
+  const reportMatch = /^【子会话自动回报】执行者「([^」]+)」(?:（([^）]+)）)?已(完成本轮执行|中断出错)。\s*([\s\S]*)$/.exec(trimmed);
+  if (reportMatch) {
+    const title = reportMatch[1]!.trim();
+    const meta = reportMatch[2] || "";
+    const ok = reportMatch[3] === "完成本轮执行";
+    const sessionId = /sessionId:\s*([^,，\s）]+)/.exec(meta)?.[1];
+    const runId = /runId:\s*([^,，\s）]+)/.exec(meta)?.[1];
+    const rest = (reportMatch[4] || "")
+      .replace(/^以下为对方回报摘录（[^）]*）：\s*/, "")
+      .trim();
+    return {
+      kind: "report",
+      ok,
+      title,
+      sessionId,
+      runId,
+      preview: stripMarkdownPreview(rest) || (ok ? "已完成执行，点击展开查看完整回执" : "执行中断，点击查看错误详情"),
+      body: rest || "（执行者未返回正文，请核对产出文件）",
+    };
+  }
+
+  const approvalMatch = /^【子会话审批请求】执行者「([^」]+)」(?:（([^）]+)）)?在推进任务时触发操作确认：\s*([\s\S]*)$/.exec(trimmed);
+  if (approvalMatch) {
+    const title = approvalMatch[1]!.trim();
+    const meta = approvalMatch[2] || "";
+    const sessionId = /sessionId:\s*([^,，\s）]+)/.exec(meta)?.[1];
+    const rest = (approvalMatch[3] || "").trim();
+    const op = /待确认操作：([^\n]+)/.exec(rest)?.[1]?.trim() || "";
+    const cleanBody = rest.replace(/\n请依据你下达的任务边界与安全红线审阅此操作：[\s\S]*$/, "").trim();
+    return {
+      kind: "approval",
+      ok: true,
+      title,
+      sessionId,
+      preview: op ? (op.length > 76 ? op.slice(0, 75) + "…" : op) : "触发操作权限审阅",
+      body: cleanBody || rest,
+    };
+  }
+  return null;
+}
+
+const SubsessionReceiptCard = memo(function SubsessionReceiptCard({
+  receipt,
+  origin,
+}: {
+  receipt: ParsedReceipt;
+  origin: { topicId: string; sessionId?: string; messageId?: string };
+}) {
+  const state = receipt.kind === "approval" ? "approval" : receipt.ok ? "ok" : "error";
+  const badgeLabel =
+    receipt.kind === "approval" ? "权限代审" : receipt.ok ? "子会话回报" : "执行中断";
+  return (
+    <details className="ct-receipt" data-state={state}>
+      <summary>
+        <span className="ct-receipt-badge">
+          {receipt.kind === "approval" ? (
+            <ShieldFileIcon size={12} />
+          ) : (
+            <span className="ct-receipt-dot" aria-hidden="true" />
+          )}
+          {badgeLabel}
+        </span>
+        <span className="ct-receipt-title" title={receipt.title}>
+          {receipt.title}
+        </span>
+        <span className="ct-receipt-preview" title={receipt.preview}>
+          {receipt.preview}
+        </span>
+        {receipt.runId && <span className="ct-receipt-tag">{receipt.runId.slice(0, 14)}</span>}
+        <ChevronRightIcon className="ct-chevron" />
+      </summary>
+      <div className="ct-receipt-body">
+        <div className="ct-receipt-content">
+          <Markdown text={receipt.body} origin={origin} />
+        </div>
+        {(receipt.sessionId || receipt.runId) && (
+          <div className="ct-receipt-foot">
+            {receipt.sessionId && <span>子会话 {receipt.sessionId.slice(0, 12)}</span>}
+            {receipt.runId && <span>Run {receipt.runId}</span>}
+          </div>
+        )}
+      </div>
+    </details>
+  );
+});
 
 const labels = {
   completed: "已完成",
@@ -245,8 +358,14 @@ export function ConversationFeed<M extends Entry>({
     const origin = scope(m);
     const key = origin.sessionId + ":" + m.id;
     if (m.type === "tool" || m.type === "thinking") return <Activity key={key} m={m} />;
+    const receipt = m.type === "user" && !m.request ? parseSubsessionReceipt(m.text) : null;
     const body = m.request ? (
       <RequestCard request={m.request} scope={origin} canUpgradePermission={canUpgradePermission} />
+    ) : receipt ? (
+      <SubsessionReceiptCard
+        receipt={receipt}
+        origin={topicLinksOnly ? { topicId: origin.topicId } : { ...origin, messageId: m.id }}
+      />
     ) : m.type === "user" && !m.text.includes("](") && !/^(?:dashbear|https?):\/\//i.test(m.text.trim()) ? (
       <span data-note-body="">{m.text}</span>
     ) : m.type === "assistant" || m.type === "user" ? (

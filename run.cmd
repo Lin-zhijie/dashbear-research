@@ -13,6 +13,13 @@ call install.cmd
 if errorlevel 1 goto cancelled
 
 :launch
+if exist "node_modules\electron\dist\electron.exe" (
+  for %%A in ("node_modules\electron\dist\electron.exe") do if %%~zA GTR 65536 (
+    start "" "node_modules\electron\dist\electron.exe" . %*
+    popd
+    exit /b 0
+  )
+)
 call npm.cmd run desktop
 set "result=%errorlevel%"
 popd

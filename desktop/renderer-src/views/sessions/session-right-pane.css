@@ -89,6 +89,10 @@
   font-weight: 600;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
 }
+.srp-tab.is-drag-over {
+  background: var(--sel);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
 .srp-tab-label {
   overflow: hidden;
   text-overflow: ellipsis;

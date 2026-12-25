@@ -4,6 +4,7 @@ import { RoleIcon } from "../RoleUI.js";
 import { ChevronDownIcon, ChevronRightIcon, SearchIcon, CloseIcon, GitBranchIcon } from "../../icons.js";
 import { SessionMenu } from "../SessionMenu.js";
 import {
+  compareWorkersStable,
   dispatcherOf,
   filterSubchats,
   isDispatchedWorker,
@@ -43,7 +44,7 @@ function badge(s?: ChatSession) {
   const st = sessionDisplayState(s);
   if (st.kind === "asking_bot") return "请示中";
   if (st.kind === "needs_you") return "待处理";
-  if (st.kind === "failed") return "出错";
+  if (st.kind === "failed") return st.label;
   if (st.kind === "queued") return st.label;
   if (st.kind === "running") return "生成中";
   if (st.kind === "unread") return st.label;
@@ -148,6 +149,14 @@ function Row({
                 </svg>
               )}
               <b>{s.title}</b>
+              {!s.archived && s.linkedArtifacts && s.linkedArtifacts.length > 0 && (
+                <span
+                  className="bc-origin-tag"
+                  title={"产物工作区：" + s.linkedArtifacts.map((a) => a.title || a.key).join("、")}
+                >
+                  {s.linkedArtifacts[0].key}
+                </span>
+              )}
               {originLabel && !s.archived && (
                 <span className="bc-origin-tag" title={"由 " + originLabel + " 派发"}>
                   {originLabel}
@@ -221,6 +230,7 @@ function Results({
   const [dispatchOpen, setDispatchOpen] = useState(true);
   const [doneOpen, setDoneOpen] = useState(false);
   const [originFilter, setOriginFilter] = useState("all");
+  const [resuming, setResuming] = useState(false);
   const query = search ? value.trim() : "";
   const [result, update] = useState<{ query: string; hits: Set<string> }>();
   const [, tick] = useState(0);
@@ -264,10 +274,25 @@ function Results({
   const archived = visible.filter((s) => s.archived);
 
   // 主人自建会话 & 分支永不被派工淹没；Bot（课题 Bot + 各专业常驻专家）派出的执行子会话独立归入「派工执行」。
+  // 已完工子会话即使被点开查看，仍留在「已完成派工」内并自动展开该分组，绝不再误归为活跃动工。
   const personal = active.filter((s) => !isDispatchedWorker(s));
   const dispatched = active.filter((s) => isDispatchedWorker(s));
-  const liveWorkers = dispatched.filter((s) => isLiveWorker(s) || s.sessionId === current || !!query);
-  const doneWorkers = dispatched.filter((s) => !isLiveWorker(s) && s.sessionId !== current && !query);
+  const liveWorkers = dispatched
+    .filter((s) => isLiveWorker(s) || !!query)
+    .sort(compareWorkersStable);
+  const doneWorkers = dispatched
+    .filter((s) => !isLiveWorker(s) && !query)
+    .sort(compareWorkersStable);
+  const resumableWorkers = dispatched.filter(
+    (s) => s.status === "idle" && (s.workerState === "failed" || s.interruptedByRestart),
+  );
+  const currentInDone = Boolean(current && doneWorkers.some((s) => s.sessionId === current));
+  useEffect(() => {
+    if (currentInDone) {
+      setDispatchOpen(true);
+      setDoneOpen(true);
+    }
+  }, [current, currentInDone]);
 
   const replyingWorkers = dispatched.filter((s) => {
     const k = sessionDisplayState(s).kind;
@@ -275,6 +300,17 @@ function Results({
   }).length;
   const waitingWorkers = dispatched.filter((s) => sessionDisplayState(s).needsUserAttention).length;
   const failedWorkers = dispatched.filter((s) => sessionDisplayState(s).kind === "failed").length;
+  const handleResumeInterrupted = useCallback(async () => {
+    if (resuming) return;
+    setResuming(true);
+    try {
+      await window.dashbear.chat.resumeInterruptedWorkers({ topicId: bot.topicId });
+    } catch (err) {
+      fail(err);
+    } finally {
+      setResuming(false);
+    }
+  }, [bot.topicId, fail, resuming]);
 
   // 若历史派工来自 ≥2 位不同发起者（如课题 Bot + 文献专家），展开时提供轻筛选胶囊。
   const doneOrigins = Array.from(
@@ -379,6 +415,17 @@ function Results({
 
           {dispatchOpen && (
             <div className="bc-dispatch-body">
+              {resumableWorkers.length > 0 && (
+                <button
+                  type="button"
+                  className="bc-resume-bar"
+                  disabled={resuming}
+                  title="将全部因重启或出错中断的派工子会话恢复推进，完成后仍会自动向父 Bot 回报"
+                  onClick={() => void handleResumeInterrupted()}
+                >
+                  <span>{resuming ? "正在恢复…" : `一键恢复中断派工 · ${resumableWorkers.length}`}</span>
+                </button>
+              )}
               {liveWorkers.map((s) => row(s, { workerStyle: true }))}
               {doneWorkers.length > 0 && (
                 <div className="bc-done-wrap">

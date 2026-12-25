@@ -55,7 +55,15 @@ class Journal {
         const stored = this.interrupt(s);
         s.status = "idle";
         s.pendingCount = 0;
-        s.unread++;
+        const managedWorker = Boolean(s.parentSessionId && s.reportToParent && !s.userOwned);
+        if (managedWorker) {
+          s.unread = 0;
+          s.workerState = "failed";
+          s.interruptedByRestart = true;
+          s.reportedAt = Date.now();
+        } else {
+          s.unread++;
+        }
         if (!stored)
           this.message(s, {
             type: "notice",
@@ -64,6 +72,29 @@ class Journal {
           });
         this.update(s);
       });
+    }
+    // 兼容旧版本：若某条已空闲的派工子会话最后一条消息仍是断连/重启中断（即使曾被旧逻辑误标 userOwned），
+    // 启动时补回 failed + interruptedByRestart，确保侧栏「已中断」与「一键恢复中断派工」准确出现。
+    for (const row of db
+      .prepare(
+        "SELECT id, data FROM sessions WHERE json_extract(data,'$.status')='idle' AND json_extract(data,'$.parentSessionId') IS NOT NULL AND json_extract(data,'$.reportToParent')=1",
+      )
+      .all()) {
+      const s = this.cache.get(row.id) || JSON.parse(row.data);
+      if (s.archived || (s.workerState === "failed" && s.interruptedByRestart && !s.userOwned)) continue;
+      const last = db
+        .prepare("SELECT json_extract(data,'$.type') AS type, json_extract(data,'$.recovery') AS recovery FROM messages WHERE session=? ORDER BY rowid DESC LIMIT 1")
+        .get(s.sessionId);
+      if (last?.type === "notice" && (last.recovery === "disconnect" || last.recovery === "restart")) {
+        this.cache.set(s.sessionId, s);
+        this.transaction(() => {
+          delete s.userOwned;
+          s.workerState = "failed";
+          s.interruptedByRestart = true;
+          s.unread = 0;
+          this.update(s);
+        });
+      }
     }
   }
   transaction(fn) {
@@ -110,14 +141,16 @@ class Journal {
       s = JSON.parse(row.data);
       this.cache.set(sessionId, s);
     }
-    if (s.topicId !== topicId) throw Error("课题不匹配");
+    if (s.topicId !== topicId && s.previousCreatorTopicId !== topicId) throw Error("课题不匹配");
     return s;
   }
   public(s) {
     const { outbox, steerOp, cwd, draft, usage, turnId, seed, checkpoint, nativeFork, nativeTools, boundRun,
       libraryPrepared, inputsPrepared, libraryMode, libraryFolder, iconKey, roleSource, codexBinding, needsMemory,
       previousRoute, pendingHandoff, lastReportedTurnId, deliveredSoulKey, deliveredPolicyKey, nativePrefixVersion,
-      deliveredSystemVersion, pendingPrefixRefresh, approvalEscalated, userOwned, ...session } = s;
+      deliveredSystemVersion, pendingPrefixRefresh, approvalEscalated, userOwned, promotedFromCreator, creatorContext,
+      previousCreatorTopicId,
+      ...session } = s;
     const roleId = s.role === "home" ? "core" : s.roleId || "general";
     const current = this.roleDirectory?.get(roleId);
     if (s.role === "subchat") Object.assign(session, assignment.project(s), {
@@ -142,14 +175,20 @@ class Journal {
     if (dispatched && !userOwned) {
       if (s.status === "replying") session.workerState = "running";
       else if (s.status === "needs_you") session.workerState = approvalEscalated ? "asking_bot" : "needs_you";
-      else if (s.workerState === "failed") session.workerState = "failed";
-      else session.workerState = "settled";
+      else if (s.workerState === "failed") {
+        session.workerState = "failed";
+        if (s.interruptedByRestart) session.interruptedByRestart = true;
+      } else {
+        session.workerState = "settled";
+        delete session.interruptedByRestart;
+      }
       if (s.parentSessionId && s.reportToParent && s.status === "idle") {
         // 历史已完工派工统一归零未读，避免升级前遗留的旧未读继续卡住自动折叠。
         session.unread = 0;
       }
     } else {
       delete session.workerState;
+      delete session.interruptedByRestart;
     }
     return { ...session, queuedCount: outbox?.items.length || 0 };
   }
@@ -157,6 +196,26 @@ class Journal {
     this.db
       .prepare("INSERT OR REPLACE INTO sessions VALUES(?,?,?)")
       .run(s.sessionId, s.topicId, JSON.stringify(s));
+  }
+  rebindSessionTopic(s, nextTopicId, nextCwd) {
+    s.topicId = nextTopicId;
+    if (nextCwd) s.cwd = nextCwd;
+    this.save(s);
+    this.cache.set(s.sessionId, s);
+  }
+  deleteSession(sessionId) {
+    this.cache.delete(sessionId);
+    const files = this.db.prepare("SELECT id FROM files WHERE session=?").all(sessionId);
+    for (const row of files) {
+      try { fs.rmSync(path.join(this.files, row.id), { force: true }); } catch {}
+    }
+    this.transaction(() => {
+      this.db.prepare("DELETE FROM child_events WHERE session=?").run(sessionId);
+      this.db.prepare("DELETE FROM files WHERE session=?").run(sessionId);
+      this.db.prepare("DELETE FROM operations WHERE session=?").run(sessionId);
+      this.db.prepare("DELETE FROM messages WHERE session=?").run(sessionId);
+      this.db.prepare("DELETE FROM sessions WHERE id=?").run(sessionId);
+    });
   }
   bot(topicId, cwd) {
     const row = this.db.prepare("SELECT data FROM bots WHERE topic=?").get(topicId);
@@ -184,6 +243,7 @@ class Journal {
     this.db.prepare("INSERT OR REPLACE INTO bots VALUES(?,?)").run(bot.topicId, JSON.stringify(bot));
   }
   create(topicId, cwd, title, selection, role = "subchat") {
+    const now = Date.now();
     const s = {
       topicId,
       cwd,
@@ -194,7 +254,8 @@ class Journal {
       status: "idle",
       preview: "",
       unread: 0,
-      updatedAt: Date.now(),
+      createdAt: now,
+      updatedAt: now,
       seq: 0,
       generation: 0,
       archived: false,

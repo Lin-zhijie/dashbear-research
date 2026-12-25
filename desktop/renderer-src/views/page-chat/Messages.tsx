@@ -1,7 +1,159 @@
-import React, { useLayoutEffect, useRef } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { ChatAttachment, ChatScope } from "../../chat-types.js";
 import type { PageMessage, PageState } from "../../page-chat-types.js";
+import { CloseIcon, FileIcon } from "../../icons.js";
 import { route, type Change } from "./state.js";
 import { ConversationFeed } from "../conversation/ConversationFeed.js";
+
+function isInlineImage(file: ChatAttachment) {
+  return /^image\/(png|jpeg|webp|gif)$/.test(file.mime);
+}
+
+function PageMediaChip({ scope, file }: { scope: ChatScope; file: ChatAttachment }) {
+  const picture = isInlineImage(file);
+  const chip = useRef<HTMLSpanElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [visible, setVisible] = useState(false);
+  const [open, setOpen] = useState(false);
+  const [url, setUrl] = useState("");
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!picture || typeof IntersectionObserver === "undefined") return;
+    const watcher = new IntersectionObserver(([entry]) => setVisible(!!entry?.isIntersecting));
+    if (chip.current) watcher.observe(chip.current);
+    return () => watcher.disconnect();
+  }, [picture]);
+
+  useEffect(() => {
+    if (!picture || (!visible && !open)) return;
+    let alive = true;
+    let objectUrl = "";
+    setError("");
+    void window.dashbear.chat
+      .readAttachment({ ...scope, id: file.id, expectedSha256: file.sha256 ?? null })
+      .then((bytes) => {
+        if (!alive) return;
+        objectUrl = URL.createObjectURL(new Blob([Uint8Array.from(bytes)], { type: file.mime }));
+        setUrl(objectUrl);
+      })
+      .catch(() => {
+        if (alive) {
+          setUrl("");
+          setError("附件不可用或校验失败");
+        }
+      });
+    return () => {
+      alive = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      setUrl("");
+    };
+  }, [scope.topicId, scope.sessionId, file.id, file.sha256, file.mime, picture, visible, open]);
+
+  async function saveCopy() {
+    if (saving) return;
+    setSaving(true);
+    try {
+      const bytes = await window.dashbear.chat.readAttachment({
+        ...scope,
+        id: file.id,
+        expectedSha256: file.sha256 ?? null,
+      });
+      const a = document.createElement("a");
+      a.download = file.name;
+      a.href = URL.createObjectURL(new Blob([Uint8Array.from(bytes)], { type: "application/octet-stream" }));
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    } catch {
+      setError("附件不可用或校验失败");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (!picture) {
+    return (
+      <span className="bc-chip" title={error || file.name}>
+        <button type="button" className="bc-file-open" disabled={saving} onClick={() => void saveCopy()}>
+          <FileIcon />
+          <span>{error ? "无法保存 · " : ""}{file.name}</span>
+        </button>
+      </span>
+    );
+  }
+
+  return (
+    <span className="bc-img-tile" ref={chip} title={error || file.name}>
+      <button
+        type="button"
+        data-file-id={file.id}
+        className="bc-img-open"
+        aria-label={"预览 " + file.name}
+        onClick={() => {
+          setOpen(true);
+          dialog.current?.showModal();
+        }}
+      >
+        {url && !error ? (
+          <img src={url} alt={file.name} onError={() => setError("图片无法解码")} />
+        ) : (
+          <span className="bc-img-placeholder">{error ? "!" : "…"}</span>
+        )}
+      </button>
+      <dialog
+        ref={dialog}
+        className="bc-zoom"
+        aria-label={file.name}
+        onClose={() => setOpen(false)}
+        onClick={(e) => {
+          if (e.target === dialog.current) dialog.current.close();
+        }}
+      >
+        <header>
+          <b>{file.name}</b>
+          <span>{file.size.toLocaleString()} B</span>
+          {url && !error && (
+            <button type="button" className="bc-save-copy" disabled={saving} onClick={() => void saveCopy()}>
+              {saving ? "核验中…" : "另存为"}
+            </button>
+          )}
+          <button type="button" aria-label="关闭预览" onClick={() => dialog.current?.close()}>
+            <CloseIcon />
+          </button>
+        </header>
+        <div className="bc-zoom-stage">
+          {error ? (
+            <p role="alert">{error}</p>
+          ) : !url ? (
+            <p>正在读取本机附件…</p>
+          ) : (
+            <img src={url} alt={file.name} onClick={() => dialog.current?.close()} />
+          )}
+        </div>
+      </dialog>
+    </span>
+  );
+}
+
+function PageMediaGrid({ scope, attachments }: { scope: ChatScope; attachments: ChatAttachment[] }) {
+  const images = attachments.filter(isInlineImage);
+  const others = attachments.filter((f) => !isInlineImage(f));
+  return (
+    <div className="bc-media-grid">
+      {images.length > 0 && (
+        <div className="bc-user-img-grid is-left">
+          {images.map((file) => <PageMediaChip key={file.id} scope={scope} file={file} />)}
+        </div>
+      )}
+      {others.length > 0 && (
+        <div className="bc-user-file-row is-left">
+          {others.map((file) => <PageMediaChip key={file.id} scope={scope} file={file} />)}
+        </div>
+      )}
+    </div>
+  );
+}
 
 type Props = {
   topicId: string;
@@ -102,12 +254,16 @@ export const Messages = React.memo(function Messages(props: Props) {
     const deliveryId = m.clientOperationId;
     const isGuest = m.sessionId !== state.members[0]?.sessionId;
     const needAuthor = showAuthor || isGuest;
+    const media = m.type === "media" && m.attachments?.length ? (
+      <PageMediaGrid scope={{ topicId, sessionId: m.sessionId }} attachments={m.attachments} />
+    ) : null;
+    if (m.type === "media" && !media) return null;
     return (
       <article key={m.sessionId + ":" + m.id} data-kind={m.type} data-read={m.readSeq === undefined ? undefined : m.id}
         inert={props.preview && m.request?.state === "pending"}>
         {needAuthor && <div className="pc-msg-author">{m.type === "user" ? "你 → " + m.author : m.author}</div>}
         {m.pageSource && <div className="pc-source">来自 · {m.pageSource}</div>}
-        {m.type === "user" ? <div className="pc-text">{body}</div> : body}
+        {m.type === "user" ? <div className="pc-text">{body}</div> : media ?? body}
         <Proposal {...props} message={m} />
         {m.delivery === "stored" && deliveryId && <button type="button" className="pc-pill-btn" disabled={props.busy}
           onClick={() => props.act({ action: "dismiss", targetId: m.sessionId, messageId: deliveryId })}>

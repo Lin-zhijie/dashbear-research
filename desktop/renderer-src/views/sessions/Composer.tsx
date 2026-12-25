@@ -20,7 +20,8 @@ import { builtin, deliveryError, matches, providers, scopeOf, usageInfo } from "
 import type { Insert } from "./MessageActions.js";
 import { Aside, Queue, Mentions } from "./DraftTools.js";
 import { ServiceControls, modeLabel } from "./ServiceControls.js";
-import { FileChip } from "./Timeline.js";
+import { FileChip, isImageAttachment, type OptimisticSend } from "./Timeline.js";
+import type { RunningSendMode } from "../../chat-types.js";
 import { writingDraft } from "./draftHandoff.js";
 import type { PageContext } from "../../page-chat-types.js";
 import { materialReference } from "../page-chat/sidebar.js";
@@ -32,6 +33,7 @@ type Props = {
   insertion?: Insert;
   offline: boolean;
   material?: PageContext;
+  onOptimistic?: (entry: OptimisticSend | undefined) => void;
   branch: (id: string, slash: boolean) => void;
   path: string;
   workspaceRoot: string;
@@ -39,7 +41,7 @@ type Props = {
   select: (id: string) => Promise<void>;
   create: (s: Partial<ChatSelection>) => Promise<void>;
 };
-export function Composer({ snapshot, path, workspaceRoot, fail, select, create, insertion, branch, offline, material }: Props) {
+export function Composer({ snapshot, path, workspaceRoot, fail, select, create, insertion, branch, offline, material, onOptimistic }: Props) {
   const s = snapshot.session,
     scope = scopeOf(s),
     idle = !offline && s.status === "idle";
@@ -75,6 +77,30 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
   const [quote, cite] = useState(snapshot.draft.quote);
   const [failed, recover] = useState(snapshot.draft.clientOperationId);
   const [error, warn] = useState("");
+  const [runningSendMode, setRunningSendMode] = useState<RunningSendMode>("queue");
+  useEffect(() => {
+    let active = true;
+    void chat
+      .getModelPolicy()
+      .then((pol) => {
+        if (active) setRunningSendMode(pol?.dispatch?.runningSendMode === "steer" ? "steer" : "queue");
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [s.sessionId]);
+  async function toggleRunningSendMode() {
+    const next: RunningSendMode = runningSendMode === "queue" ? "steer" : "queue";
+    setRunningSendMode(next);
+    try {
+      const current = await chat.getModelPolicy();
+      await chat.saveModelPolicy({
+        ...current,
+        dispatch: { ...current.dispatch, runningSendMode: next },
+      });
+    } catch {}
+  }
   const recall = useRef({ index: 0, original: "" });
   const latest = useRef({ text, files, quote, notes, clientOperationId: failed }),
     timer = useRef<number | undefined>(undefined),
@@ -155,10 +181,11 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
     next: Partial<ChatSelection> & { approvePending?: boolean },
     _group?: string,
     modelLabel?: string,
+    opts?: { keepOpen?: boolean },
   ) {
     const reroute = reroutes(s, next);
     lock(true);
-    close();
+    if (!opts?.keepOpen) close();
     try {
       await chat.setOption({ ...scope, ...next, confirmRoute: true, handoff: true });
       if (reroute) {
@@ -443,7 +470,9 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
         ...(fromDraft ? { text, quote, attachmentIds: files.map((f) => f.id) } : { text: replacement }),
       };
       const receipt =
-        action === "steer" ? await chat.steerMessage(data) : await chat.queueMessage({ ...data, action });
+        action === "steer"
+          ? await chat.steerMessage({ ...data, fallbackInterrupt: true })
+          : await chat.queueMessage({ ...data, action });
       if (fromDraft) clearInput();
       if (receipt.delivery === "unknown") fail("插话结果未知，请核对原轮，未重发");
       return true;
@@ -548,25 +577,52 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
     let accepted = false;
     if (sendingReading) reading.shelf.start();
     const done = writingDraft(scope);
+    const snapFiles = files;
+    const snapQuote = quote;
+    const snapNotes = notes;
+    const confirmedReading = sendingReading ? composeMessage("", sendingReading) : undefined;
+    const isLocalSlash = /^\s*\//.test(value);
     try {
       latest.current.clientOperationId = clientOperationId;
       latest.current.text = value;
-      setText(value);
       const receipt = failed ? await chat.getReceipt({ ...scope, clientOperationId }) : null;
-      if (!receipt) await save();
       if (receipt?.delivery === "unknown") throw Error("投递结果未知，请先核对服务记录，未重发");
       if (receipt?.delivery === "dismissed") throw Error("该消息已放弃，未重发");
+      // 乐观上屏：常规消息点击发送后立即清空输入框并在消息流展示用户气泡与「正在思考…」，消除冷启动卡顿感。
+      if (!isLocalSlash && !receipt) {
+        onOptimistic?.({
+          clientOperationId,
+          text: value,
+          attachments: snapFiles,
+          quote: snapQuote,
+          notes: snapNotes,
+          reading: confirmedReading,
+        });
+        latest.current = {
+          text: "",
+          files: [],
+          quote: undefined,
+          clientOperationId: undefined,
+          notes: undefined,
+        };
+        setNotes(undefined);
+        setText("");
+        setFiles([]);
+        cite(undefined);
+      } else {
+        setText(value);
+      }
       const result =
         receipt && receipt.delivery !== "stored"
           ? receipt
           : await chat.sendMessage({
               ...scope,
               text: value,
-              confirmedReading: sendingReading ? composeMessage("", sendingReading) : undefined,
-              attachmentIds: files.map((f) => f.id),
+              confirmedReading,
+              attachmentIds: snapFiles.map((f) => f.id),
               clientOperationId,
-              quote,
-              notes,
+              quote: snapQuote,
+              notes: snapNotes,
             });
       accepted = (!receipt || receipt.delivery === "stored") &&
         (result.delivery === "dispatching" || result.delivery === "completed");
@@ -584,14 +640,30 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
       setNotes(undefined);
       setText("");
       setFiles([]);
-      if (result.sessionId !== s.sessionId) await select(result.sessionId);
-      else if (result.action === "/help") {
+      if (result.sessionId !== s.sessionId) {
+        onOptimistic?.(undefined);
+        await select(result.sessionId);
+      } else if (result.action === "/help") {
         update("/");
         open("slash");
       } else if (result.action === "/context") open("context");
       else if (result.action === "/model") open("model");
       else if (result.action === "/effort") open("effort");
     } catch (e) {
+      onOptimistic?.(undefined);
+      if (!isLocalSlash && alive.current) {
+        latest.current = {
+          text: value,
+          files: snapFiles,
+          quote: snapQuote,
+          notes: snapNotes,
+          clientOperationId,
+        };
+        setText(value);
+        setFiles(snapFiles);
+        cite(snapQuote);
+        setNotes(snapNotes);
+      }
       recover(clientOperationId);
       warn(String(e));
     } finally {
@@ -723,25 +795,10 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
           input.current?.focus();
         }}
         running={!idle && !offline}
-        ready={!notes?.length && !included.length && (!!text.trim() || !!files.length)}
         canSteer={canSteer}
         needsYou={s.status === "needs_you"}
         fail={fail}
         dispatch={dispatch}
-        interrupt={async () => {
-          if (notes?.length || included.length) return fail("批注只能随普通消息发送");
-          const turn = s.activeTurnId;
-          if (!turn || !window.confirm("停止当前轮并发送输入框中的文字？这不会撤销已执行的操作。")) return;
-          lock(true);
-          try {
-            await chat.stopTurn({ ...scope, turnId: turn });
-            if (alive.current) await send(text, true);
-          } catch (e) {
-            fail(e);
-          } finally {
-            lock(false);
-          }
-        }}
       />
       {pending && (
         <div className="bc-delivery" role="alert">
@@ -899,27 +956,31 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
         )}
         {!!files.length && (
           <div className="bc-tray">
-            <small>非图片仅传路径 · 图片按服务能力发送</small>
-            {files.map((file) => (
-              <FileChip
-                key={file.id}
-                scope={scope}
-                file={file}
-                remove={() => void remove(file.id)}
-                annotate={
-                  busy || failed
-                    ? undefined
-                    : () => {
-                        if (
-                          (notes?.length || 0) >= 8 ||
-                          files.length + (notes?.filter((n) => n.kind === "image").length || 0) >= 8
-                        )
-                          return fail("批注和附图已达单次上限");
-                        editNote({ target: { kind: "image", source: file, x: -1, y: -1 } });
-                      }
-                }
-              />
-            ))}
+            {(() => {
+              const imageFiles = files.filter(isImageAttachment);
+              return files.map((file) => (
+                <FileChip
+                  key={file.id}
+                  scope={scope}
+                  file={file}
+                  gallery={isImageAttachment(file) ? imageFiles : undefined}
+                  compact
+                  remove={() => void remove(file.id)}
+                  annotate={
+                    busy || failed
+                      ? undefined
+                      : () => {
+                          if (
+                            (notes?.length || 0) >= 8 ||
+                            files.length + (notes?.filter((n) => n.kind === "image").length || 0) >= 8
+                          )
+                            return fail("批注和附图已达单次上限");
+                          editNote({ target: { kind: "image", source: file, x: -1, y: -1 } });
+                        }
+                  }
+                />
+              ));
+            })()}
           </div>
         )}
         <textarea
@@ -956,12 +1017,21 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
           }}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing || e.shiftKey || failed || busy) return;
-            if (e.key === "Enter" && !idle && !menu && (e.ctrlKey || e.altKey)) {
+            const hasContent = !!(text.trim() || files.length);
+            if (e.key === "Enter" && !idle && !menu) {
               e.preventDefault();
-              if (e.altKey) {
-                if (!canSteer) return fail("当前连接未确认插话能力");
-                if (window.confirm("插入当前轮？")) void dispatch("steer");
-              } else void dispatch("add");
+              // Ctrl/Cmd + Enter：立即引导发出（输入有内容发输入，输入为空则直接引导队首！）
+              if (e.ctrlKey || e.metaKey) {
+                if (hasContent) {
+                  void dispatch("steer");
+                } else if (box?.items?.length) {
+                  void dispatch("steer", box.items[0]!.clientOperationId);
+                }
+                return;
+              }
+              if (hasContent) {
+                void dispatch(runningSendMode === "steer" ? "steer" : "add");
+              }
               return;
             }
             if (!menu && e.key === "Escape" && !idle) {
@@ -1030,22 +1100,21 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
           >
             +
           </button>
-          {s.provider === "codex" && (
-            <PermissionPicker
-              value={s.permission}
-              disabled={!permissionChangeable}
-              onOpen={() => display("")}
-              onChange={(permission) =>
-                void configure({
-                  permission,
-                  ...(s.status === "needs_you" &&
-                  (permission === "autoReview" || permission === "fullAccess")
-                    ? { approvePending: true }
-                    : {}),
-                })
-              }
-            />
-          )}
+          <PermissionPicker
+            provider={s.provider}
+            value={s.permission}
+            disabled={!permissionChangeable}
+            onOpen={() => display("")}
+            onChange={(permission) =>
+              void configure({
+                permission,
+                ...(s.status === "needs_you" &&
+                (permission === "autoReview" || permission === "fullAccess")
+                  ? { approvePending: true }
+                  : {}),
+              })
+            }
+          />
           <button
             className="bc-model"
             ref={trigger}
@@ -1096,26 +1165,110 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
               {usage.ratio != null && <span>{usage.percent}</span>}
             </button>
           )}
-          <button
-            className="bc-send"
-            aria-label="发送"
-            title="Enter 发送，Shift + Enter 换行"
-            disabled={!changeable || (main && reading.pending) || (!text.trim() && !files.length && !notes?.length && !included.length)}
-            onClick={() => void send()}
-          >
-            <svg
-              width="17"
-              height="17"
-              viewBox="0 0 20 20"
-              fill="none"
-              strokeWidth="2.1"
-              stroke="currentColor"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M10 16.5V3.5M4.5 9l5.5-5.5L15.5 9" />
-            </svg>
-          </button>
+          {(() => {
+            const running = !idle && !offline;
+            const hasDraft = !!(text.trim() || files.length || notes?.length || included.length);
+            const showStop = running && !hasDraft;
+            const turn = s.activeTurnId;
+            const lastMsg = snapshot.messages[snapshot.messages.length - 1];
+            const canContinue =
+              changeable &&
+              !hasDraft &&
+              !(main && reading.pending) &&
+              lastMsg?.type === "notice" &&
+              (!!lastMsg.recovery || /连接已结束|连接中断/.test(lastMsg.text || ""));
+            const continuePrompt =
+              lastMsg?.recovery === "output"
+                ? "请核对上轮进度，只继续下一个未完成的步骤，简短汇报后暂停。"
+                : lastMsg?.recovery === "stopped"
+                  ? "请核对停止前的进度，从中断位置继续。"
+                  : lastMsg?.recovery === "context"
+                    ? "请仅列出已完成的步骤和剩余事项，暂不执行新操作。"
+                    : "请核对上轮已完成的步骤，从中断的位置继续，不要重复执行已完成的操作。";
+            if (showStop) {
+              return (
+                <button
+                  type="button"
+                  className="bc-send is-stop"
+                  aria-label="停止生成"
+                  title="停止生成 · Esc"
+                  disabled={!turn}
+                  onClick={() => turn && void chat.stopTurn({ ...scope, turnId: turn }).catch(fail)}
+                >
+                  <svg width="13" height="13" viewBox="0 0 14 14" fill="currentColor" aria-hidden="true">
+                    <rect x="2" y="2" width="10" height="10" rx="2.2" />
+                  </svg>
+                </button>
+              );
+            }
+            if (canContinue) {
+              return (
+                <button
+                  type="button"
+                  className="bc-send is-continue"
+                  aria-label="继续生成"
+                  title="点击直接继续上一轮（从中断位置续跑）"
+                  onClick={() => void send(continuePrompt)}
+                >
+                  <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                    <path d="M4.5 3.1a.7.7 0 0 1 1.06-.6l7.5 4.9a.7.7 0 0 1 0 1.2l-7.5 4.9a.7.7 0 0 1-1.06-.6V3.1Z" />
+                  </svg>
+                </button>
+              );
+            }
+            if (running && hasDraft) {
+              const isSteer = runningSendMode === "steer";
+              return (
+                <button
+                  type="button"
+                  className={`bc-send ${isSteer ? "is-steer" : "is-queue"}`}
+                  aria-label={isSteer ? "立即引导发送" : "加入待发队列"}
+                  title={
+                    isSteer
+                      ? "Enter 立即引导发送 · Ctrl+Enter 立即引导"
+                      : "Enter 加入待发队列 · Ctrl+Enter 立即引导发出"
+                  }
+                  disabled={busy || !!failed || !!pending}
+                  onClick={() => void dispatch(isSteer ? "steer" : "add")}
+                >
+                  <svg
+                    width="17"
+                    height="17"
+                    viewBox="0 0 20 20"
+                    fill="none"
+                    strokeWidth="2.1"
+                    stroke="currentColor"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M10 16.5V3.5M4.5 9l5.5-5.5L15.5 9" />
+                  </svg>
+                </button>
+              );
+            }
+            return (
+              <button
+                className="bc-send"
+                aria-label="发送"
+                title="Enter 发送，Shift + Enter 换行"
+                disabled={!changeable || (main && reading.pending) || !hasDraft}
+                onClick={() => void send()}
+              >
+                <svg
+                  width="17"
+                  height="17"
+                  viewBox="0 0 20 20"
+                  fill="none"
+                  strokeWidth="2.1"
+                  stroke="currentColor"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M10 16.5V3.5M4.5 9l5.5-5.5L15.5 9" />
+                </svg>
+              </button>
+            );
+          })()}
         </div>
       </div>
       {(s.serviceLimit?.blocked || (usage.high && !compactDisabled) || s.status !== "idle") && (
@@ -1131,7 +1284,17 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
             </button>
           )}
           {s.status !== "idle" && (
-            <small className="bc-status-hint">正在生成中 · 可继续输入下一条消息排队</small>
+            <>
+              <button
+                type="button"
+                className="bc-status-pill bc-mode-toggle"
+                title="点击切换生成中按 Enter 的默认行为（排队续发 / 立即引导）"
+                onClick={() => void toggleRunningSendMode()}
+              >
+                Enter：{runningSendMode === "steer" ? "立即引导" : "排队续发"}
+              </button>
+              <small className="bc-status-hint">Ctrl+Enter 立即引导 · Esc 停止</small>
+            </>
           )}
         </div>
       )}

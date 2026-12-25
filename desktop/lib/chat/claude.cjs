@@ -6,6 +6,12 @@ const { spawn } = require("node:child_process");
 const { launch, timeout, terminate, additionalDirectories } = require("./transport.cjs");
 const { roleTools } = require("./role-tools.cjs");
 const { claudeTool } = require("./tool-activity.cjs");
+function claudePermissionMode(session) {
+  if (session.workMode === "plan") return "plan";
+  if (session.permission === "fullAccess") return "bypassPermissions";
+  if (session.permission === "autoReview") return "acceptEdits";
+  return session.workMode || "default";
+}
 class ClaudeAdapter {
   constructor(session, dir, emit, ask) {
     Object.assign(this, { session, dir, emit, ask });
@@ -53,7 +59,8 @@ class ClaudeAdapter {
         env,
         pathToClaudeCodeExecutable: file,
         includePartialMessages: true,
-        ...(s.workMode ? { permissionMode: s.workMode } : {}),
+        permissionMode: claudePermissionMode(s),
+        ...(s.permission === "fullAccess" ? { allowDangerouslySkipPermissions: true } : {}),
         settingSources: ["user", "project", "local"],
         ...claudeOptions(s, { skipSystemPrompt: keepOldPrefix }),
         ...(this.roleTools ? { strictMcpConfig: true, mcpServers: this.roleTools.servers } : {}),
@@ -140,6 +147,9 @@ class ClaudeAdapter {
           },
         };
       }
+      if (tool !== "AskUserQuestion" && this.session.permission === "fullAccess") {
+        return { behavior: "allow", updatedInput: input };
+      }
       const { optionId } = await this.ask({
         id,
         kind: "approval",
@@ -189,17 +199,29 @@ class ClaudeAdapter {
   }
   async prepare() {
     if (!this.query) await this.init();
-    if (this.session.workMode) {
-      const applied = await timeout(this.query.setPermissionMode(this.session.workMode), 8000);
-      if (applied?.mode !== this.session.workMode) throw Error("Claude 未确认工作模式，未投递");
+    const targetMode = claudePermissionMode(this.session);
+    if (this.session.workMode || targetMode !== "default") {
+      const applied = await timeout(this.query.setPermissionMode(targetMode), 8000).catch(() => null);
+      if (this.session.workMode && applied?.mode !== this.session.workMode)
+        throw Error("Claude 未确认工作模式，未投递");
     }
   }
   async setLiveOption(next) {
     if (!this.query || this.closed) return false;
     if (next.effort !== undefined && next.effort !== this.session.effort) return false;
-    if (typeof this.query.setModel !== "function") return false;
     try {
-      await timeout(this.query.setModel(next.model || undefined), 6000);
+      if (next.permission !== undefined) {
+        const target = claudePermissionMode({ ...this.session, permission: next.permission });
+        if (typeof this.query.setPermissionMode === "function") {
+          await timeout(this.query.setPermissionMode(target), 6000);
+        } else {
+          return false;
+        }
+      }
+      if (next.model !== undefined) {
+        if (typeof this.query.setModel !== "function") return false;
+        await timeout(this.query.setModel(next.model || undefined), 6000);
+      }
       return true;
     } catch {
       return false;
