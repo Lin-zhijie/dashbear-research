@@ -1,3 +1,5 @@
+import { domainProfile } from "./profile.js";
+import { isImeKey } from "../../ime.js";
 import React, { Suspense, useEffect, useReducer, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ChatBot, ChatSelection, ChatSession } from "../../chat-types.js";
@@ -31,51 +33,6 @@ import "./page-chat.css";
 const ModelPicker = React.lazy(() =>
   import("../sessions/ModelPicker.js").then((m) => ({ default: m.ModelPicker })),
 );
-
-interface DomainProfile {
-  tagline: string;
-  starters: string[];
-}
-
-function domainProfile(pageId: string): DomainProfile {
-  if (pageId === "plugin:diagram") {
-    return {
-      tagline: "梳理结构、优化版式配色，交付可编辑的科研图示",
-      starters: [
-        "检查当前图的对齐、留白与配色规范",
-        "帮我优化这张图的信息层级并给出新方案",
-        "基于当前研究内容起草一版系统架构图",
-      ],
-    };
-  }
-  if (pageId === "plugin:literature") {
-    return {
-      tagline: "检索文献、核验出处与精读整理，守住每一条引文依据",
-      starters: [
-        "梳理当前课题文献库的核心脉络与研究空白",
-        "检查当前文献中还缺哪些关键对比基线",
-        "总结这篇论文的方法创新点与局限",
-      ],
-    };
-  }
-  if (pageId === "plugin:news") {
-    return {
-      tagline: "追踪前沿线索、交叉核实信源，凝练高信噪比动态",
-      starters: [
-        "汇总当前关注方向最值得留意的最新进展",
-        "检查当前信源配置和待消化的读者反馈",
-        "按优先级整理下一期采编提纲",
-      ],
-    };
-  }
-  return {
-    tagline: "围绕当前材料直接讨论、推敲细节或核验依据",
-    starters: [
-      "概括当前内容的核心要点",
-      "指出这里可能存在的逻辑漏洞或缺失依据",
-    ],
-  };
-}
 
 function modelLabelKey(s: Pick<ChatSession, "provider" | "model" | "profileId">) {
   return `dashbear.modelLabel:${s.provider}:${s.profileId || ""}:${s.model || ""}`;
@@ -161,7 +118,7 @@ function Discussion({ scope, ...props }: PageChatProps & { scope: string }) {
       if (e.target instanceof Node && !composeWrapRef.current?.contains(e.target)) setPicking(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setPicking(false);
+      if (!isImeKey(e) && e.key === "Escape") setPicking(false);
     };
     document.addEventListener("pointerdown", onDown, true);
     window.addEventListener("keydown", onKey, true);
@@ -199,7 +156,7 @@ function Discussion({ scope, ...props }: PageChatProps & { scope: string }) {
   const disabled = busy || unavailable || !text.trim() || !!receiver?.archived || receiver?.status === "needs_you";
   const candidates = state.candidates.filter(item => !state.members.some(m => m.sessionId === item.sessionId));
   const isSpecificObject = !!context.key && context.key !== "@page";
-  const profile = domainProfile(props.pageId);
+  const profile = domainProfile(props.description, props.scenarios);
 
   // 当前可配置模型与权限的目标会话：优先实际接话成员，否则本页常驻专家，尚未建会话前则以课题 Bot 默认值展示。
   const realSession: ChatSession | undefined = receiver ?? residentInfo.session;
@@ -535,7 +492,7 @@ function Discussion({ scope, ...props }: PageChatProps & { scope: string }) {
               redraw();
             }}
             onKeyDown={e => {
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && !e.repeat) {
+              if (e.key === "Enter" && !e.shiftKey && !isImeKey(e) && !e.repeat) {
                 e.preventDefault();
                 if (!queued) send();
               }

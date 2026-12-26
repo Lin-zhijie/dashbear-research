@@ -387,7 +387,7 @@ export function ConversationFeed<M extends Entry>({
         receipt={receipt}
         origin={topicLinksOnly ? { topicId: origin.topicId } : { ...origin, messageId: m.id }}
       />
-    ) : m.type === "user" && !m.text.includes("](") && !/^(?:dashbear|https?):\/\//i.test(m.text.trim()) ? (
+    ) : m.type === "user" && !m.text.includes("](") && !/(?:dashbear|https?):\/\//i.test(m.text) ? (
       <span data-note-body="">{m.text}</span>
     ) : m.type === "assistant" || m.type === "user" ? (
       <Markdown text={m.text} origin={topicLinksOnly ? { topicId: origin.topicId } : { ...origin, messageId: m.id }} />

@@ -63,6 +63,7 @@ describe("resolveTitleBarReserve", () => {
   });
 
   it("未启用覆盖、矩形缺失或数值非法时返回 0", () => {
+    expect(resolveTitleBarReserve({ x: 0, width: 0 }, 900)).toBe(0);
     expect(resolveTitleBarReserve(null, 900)).toBe(0);
     expect(resolveTitleBarReserve(undefined, 900)).toBe(0);
     expect(resolveTitleBarReserve({ x: Number.NaN, width: 763 }, 900)).toBe(0);

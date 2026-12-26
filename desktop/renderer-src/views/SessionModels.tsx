@@ -1,3 +1,4 @@
+import { isImeKey } from "../ime.js";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeftIcon, ChevronDownIcon, ChevronRightIcon, SearchIcon } from "../icons.js";
 import { SessionMenu } from "./SessionMenu.js";
@@ -83,7 +84,7 @@ export function EffortPicker({dialog,choose,pending}:{dialog:Dialog; choose:(ind
         {levels.map((l,i)=><i key={l} data-filled={i<index} style={{left:(100*i/(levels.length-1))+"%"}}/>)}
         <input type="range" min="0" max={levels.length-1} value={index} aria-label="推理强度" aria-valuetext={name}
           title={dialog.labels[index]} disabled={pending} onChange={e=>setIndex(Number(e.target.value))}
-          onKeyDown={e=>{ if(e.key==="Enter" && !pending) choose(index); }}/>
+          onKeyDown={e=>{ if(!isImeKey(e) && e.key==="Enter" && !pending) choose(index); }}/>
       </div>
     </SessionMenu>}
   </>;

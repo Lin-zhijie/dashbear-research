@@ -67,6 +67,7 @@ describe("课题提交历史只读读取", { timeout: 30000 }, () => {
   const head = await headCommit(k.workspaceA);
   const detail = await k.workspaceService.gitService.getCommit(actor(), { topicId: topic.id, commit: head.slice(0, 8) }, trace);
   expect(detail.commit).toBe(head);
+  expect(detail).toMatchObject({ filesChanged: 2, insertions: 4, deletions: 0 });
   expect(detail.files.map((file: { path: string }) => file.path).sort()).toEqual(["other.txt", "src/a.txt"]);
   expect(String(detail.patch)).toContain("src/a.txt");
   expect(detail.patchTruncated).toBe(false);
@@ -85,6 +86,7 @@ describe("课题提交历史只读读取", { timeout: 30000 }, () => {
   const byMessage = await k.workspaceService.gitService.listCommits(actor(), { limit: 10, search: "修正源码" }, trace);
   expect(byMessage.items[0]).toMatchObject({ commit: head });
   const detail = await k.workspaceService.gitService.getCommit(actor(), { topicId: topic.id, commit: head }, trace);
+  expect(detail).toMatchObject({ filesChanged: 1, insertions: 1, deletions: 1 });
   expect(detail).not.toHaveProperty("kernel");
  });
 });

@@ -23,7 +23,7 @@ export type TopicModuleId = "overview" | "tasks" | "reports" | "files" | "git" |
 export const globalViewTitles = {
   kernel: "内核服务",
   mcp: "AI 客户端接入",
-  agents: "AI 工具管理",
+  agents: "AI 工具与调度",
   plugins: "插件管理",
   guidance: "AI 指导中心",
   tools: "命令与接口",
@@ -92,6 +92,7 @@ export interface ManagerState {
 }
 
 export interface TopicRecord {
+  activity?: { latest: string; active: number; unlanded: number };
   id: string;
   title: string;
   goal: string;
@@ -405,6 +406,11 @@ export interface DashBearBridge {
     sourceKey: string;
     sourceTitle: string;
     sourceUri: string;
+    sourceIsLatest?: boolean;
+    sourceArchived?: boolean;
+    sourceLineageRoot?: string;
+    sourceVersionIndex?: number;
+    sourceVersionTotal?: number;
     targetPluginId: string;
     targetKind: string;
     targetKey: string;

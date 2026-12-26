@@ -196,15 +196,16 @@
   color: var(--db-ink-secondary);
   font-size: 12px;
 }
-.db-all-topics-list .db-topic-card { height: 38px; border-bottom: 1px solid var(--db-border-subtle); }
-.db-all-topics-list .db-topic-card-main { height: 100%; font-size: 13.5px; font-weight: 500; }
+.db-all-topics-list .db-topic-card { min-height: 60px; padding-block: 8px; border-bottom: 1px solid var(--db-border-subtle); }
+.db-topic-activity { display: flex; gap: 10px; flex-wrap: wrap; font-size: 12px; font-weight: 400; color: var(--muted); }
+.db-all-topics-list .db-topic-card-main { display: grid; grid-template-columns: minmax(0,1fr); gap: 3px; font-size: 13.5px; font-weight: 500; }
 .db-all-topics-list button.db-topic-directory { direction: rtl; }
 
 /* 一行不因“已打开”或缺少目标改变高度。auto-fill 保持筛选前后的列宽。 */
 .db-all-topics-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 282px), 1fr));
-  grid-auto-rows: 142px;
+  grid-auto-rows: minmax(166px, auto);
   gap: 12px;
 }
 .db-all-topics-grid .db-topic-card {
@@ -220,7 +221,7 @@
 .db-all-topics-grid .db-topic-card-main {
   grid-column: 1 / -1;
   display: grid;
-  grid-template-rows: 40px 38px;
+  grid-template-rows: 40px 38px auto;
   gap: 5px;
 }
 .db-all-topics-grid .db-topic-card-main::after { position: absolute; inset: 0; content: ""; border-radius: 12px; }
@@ -240,6 +241,7 @@
   overflow: hidden;
   overflow-wrap: anywhere;
 }
+.db-all-topics-list .db-topic-card-goal { -webkit-line-clamp: 1; }
 .db-topic-card-goal { font-size: 12.5px; line-height: 19px; color: var(--db-ink-secondary); }
 .db-all-topics-grid .db-topic-directory { text-align: right; font-size: 11.5px; }
 .db-all-topics-grid :is(.db-topic-directory, .db-topic-assignment) { z-index: 1; }

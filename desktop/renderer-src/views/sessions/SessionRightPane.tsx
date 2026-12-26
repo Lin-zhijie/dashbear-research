@@ -81,7 +81,7 @@ function relativeTime(iso?: string | number): string {
 }
 
 function runTypeLabel(type?: string): { text: string; cls: string } {
-  if (type === "change") return { text: "改动", cls: "is-change" };
+  if (type === "change") return { text: "变更", cls: "is-change" };
   if (type === "explore") return { text: "探索", cls: "is-explore" };
   return { text: "日常", cls: "" };
 }
@@ -1023,7 +1023,7 @@ function RunBoardTab({
           >
             <span className="srp-metric-head">
               <span className={activeRuns.length > 0 ? "srp-pulse" : "srp-dot-muted"} />
-              进行中
+              活跃
             </span>
             <span className="srp-metric-val">{activeRuns.length}</span>
           </button>
@@ -1035,7 +1035,7 @@ function RunBoardTab({
           >
             <span className="srp-metric-head">
               <span className={attentionRuns.length > 0 ? "srp-dot-warn" : "srp-dot-muted"} />
-              待落地
+              未落地
             </span>
             <span className="srp-metric-val">{attentionRuns.length}</span>
           </button>
@@ -1107,7 +1107,7 @@ function RunBoardTab({
         <div className="srp-filter-bar">
           <span>
             {filter === "active"
-              ? `仅看进行中（${activeRuns.length}）`
+              ? `仅看活跃任务（${activeRuns.length}）`
               : filter === "attention"
                 ? `仅看待处理（${attentionRuns.length}）`
                 : `已归档任务（${archivedRuns.length}）`}
@@ -1139,7 +1139,7 @@ function RunBoardTab({
       ) : filter === "active" ? (
         <section className="srp-section">
           {activeRuns.length === 0 ? (
-            <div className="srp-empty-card">当前没有进行中的任务</div>
+            <div className="srp-empty-card">当前没有活跃的课题任务</div>
           ) : (
             activeRuns.map((r) => renderCard(r, "active"))
           )}
@@ -1158,7 +1158,7 @@ function RunBoardTab({
             {activeRuns.length === 0 ? (
               <div className="srp-empty-card">
                 <SparklesIcon size={15} />
-                <span>当前没有进行中的任务，随时可让课题 Bot 发起新 Run</span>
+                <span>当前没有活跃的课题任务，随时可让课题 Bot 发起新任务</span>
               </div>
             ) : (
               activeRuns.map((r) => renderCard(r, "active"))
@@ -1974,7 +1974,7 @@ function EmbeddedTerminalTab({
       const token = crypto.randomUUID();
       const data = await window.dashbear.desk("create", { topic: topic.id, kind: "shell", token });
       if (data?.need) {
-        onNotify("使用内嵌终端需要先在「AI 工具管理」安装 Herdr。", true);
+        onNotify("使用内嵌终端需要先在「AI 工具与调度」安装 Herdr。", true);
         return;
       }
       const id = data?.session?.id || data?.id;
@@ -2012,7 +2012,7 @@ function EmbeddedTerminalTab({
         id={shellId}
         kind="shell"
         showChat={() => {}}
-        configure={() => onNotify("请前往左侧「AI 工具管理」配置终端环境。")}
+        configure={() => onNotify("请前往左侧「AI 工具与调度」配置终端环境。")}
       />
     </div>
   );

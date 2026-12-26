@@ -1,3 +1,4 @@
+import { isImeKey } from "../ime.js";
 import React, { useState, useEffect, useRef } from "react";
 import { ChevronDownIcon, SearchIcon } from "../icons.js";
 import { invalidateModels } from "./sessions/modelCatalog.js";
@@ -257,7 +258,7 @@ function Editor({
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  if (e.key === "Enter" && !isImeKey(e)) {
                     e.preventDefault();
                     setModels(merged);
                     setDraft("");
@@ -442,7 +443,7 @@ function Picker({
         popover="auto"
         className="wb-picker"
         onKeyDown={(e) => {
-          if (!["ArrowDown", "ArrowUp", "Enter"].includes(e.key) || e.nativeEvent.isComposing) return;
+          if (!["ArrowDown", "ArrowUp", "Enter"].includes(e.key) || isImeKey(e)) return;
           const buttons = Array.from(
             menu.current!.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
           );

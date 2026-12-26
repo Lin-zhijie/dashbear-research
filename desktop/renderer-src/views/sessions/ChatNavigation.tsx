@@ -1,3 +1,4 @@
+import { isImeKey } from "../../ime.js";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { ChatBot, ChatSession } from "../../chat-types.js";
 import { RoleIcon } from "../RoleUI.js";
@@ -134,7 +135,6 @@ function Row({
   const [menu, show] = useState<HTMLButtonElement>();
   const close = useCallback(() => show(undefined), []);
   const displayState = sessionDisplayState(s);
-  const workerDotState = displayState.dotState;
   const activity = s.archived ? undefined : activityAttr(displayState);
   const origin = s.source && (s.source.aside ? "旁问来自 " : "分支来自 ") + s.source.title;
   const stateNote =
@@ -144,10 +144,13 @@ function Row({
         ? "工作中"
         : displayState.kind === "needs_you"
           ? "待处理"
-          : undefined;
+          : workerStyle ? displayState.label : undefined;
+  // 短前缀和说明分行排版，搜索、重命名和无障碍名称始终使用完整原文。
+  const parts = workerStyle && s.title.match(/^([^：]{2,10})：(.{6,})$/u);
   const label = [
     s.title,
     stateNote,
+    s.linkedArtifacts?.map((item) => item.title || item.key).join("、"),
     originLabel ? "由 " + originLabel + " 派发" : undefined,
     s.roleName,
     origin,
@@ -166,7 +169,7 @@ function Row({
           onFocus={(e) => e.target.select()}
           onBlur={() => edit(false)}
           onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing) return;
+            if (isImeKey(e)) return;
             if (e.key === "Escape") {
               e.stopPropagation();
               edit(false);
@@ -187,16 +190,18 @@ function Row({
             aria-current={chosen}
             data-activity={activity}
             title={label}
+            aria-label={workerStyle ? label : undefined}
             onClick={() => open(s)}
           >
             <span className="bc-row-top">
               {workerStyle ? (
-                <span
-                  className="bc-worker-dot"
-                  data-state={workerDotState}
-                  aria-hidden="true"
-                />
-              ) : s.roleIcon ? (
+                <span className="bc-worker-avatar" aria-hidden="true">
+                  <RoleIcon name={s.roleName} icon={s.roleIcon} size={20} />
+                  {displayState.dotState !== "idle" && (
+                    <span className="bc-worker-dot" data-state={displayState.dotState} />
+                  )}
+                </span>
+              ) : s.roleIcon || isDispatchedWorker(s) ? (
                 <RoleIcon name={s.roleName} icon={s.roleIcon} size={18} />
               ) : origin ? (
                 <span className="bc-chat-icon" aria-label={origin}><GitBranchIcon size={14} /></span>
@@ -206,27 +211,36 @@ function Row({
                   <path d="M7 19l-4 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4Z" />
                 </svg>
               )}
-              <b>{s.title}</b>
-              {!s.archived && s.linkedArtifacts && s.linkedArtifacts.length > 0 && (
-                <span
-                  className="bc-origin-tag"
-                  title={"产物工作区：" + s.linkedArtifacts.map((a) => a.title || a.key).join("、")}
-                >
-                  {s.linkedArtifacts[0].key}
-                </span>
-              )}
-              {showOriginTag && originLabel && !s.archived && (
-                <span className="bc-origin-tag" title={"由 " + originLabel + " 派发"}>
-                  {originLabel}
-                </span>
-              )}
-              {s.archived ? (
-                <em>恢复</em>
-              ) : hasStatusPill(displayState) && !(workerStyle && displayState.kind === "running") ? (
-                <StatusPill state={displayState} compact={workerStyle} />
+              {parts ? (
+                <>
+                  <b className="bc-worker-title">{parts[1]}</b>
+                  <span className="bc-worker-detail">{parts[2]}</span>
+                </>
               ) : (
-                <time>{age(s.updatedAt)}</time>
+                <b>{s.title}</b>
               )}
+              <span className="bc-row-meta">
+                {!s.archived && s.linkedArtifacts && s.linkedArtifacts.length > 0 && (
+                  <span
+                    className="bc-origin-tag"
+                    title={"产物工作区：" + s.linkedArtifacts.map((a) => a.title || a.key).join("、")}
+                  >
+                    {s.linkedArtifacts[0].key}
+                  </span>
+                )}
+                {showOriginTag && originLabel && !s.archived && (
+                  <span className="bc-origin-tag" title={"由 " + originLabel + " 派发"}>
+                    {originLabel}
+                  </span>
+                )}
+                {s.archived ? (
+                  <em>恢复</em>
+                ) : hasStatusPill(displayState) && !(workerStyle && displayState.kind === "running") ? (
+                  <StatusPill state={displayState} compact={workerStyle} />
+                ) : (
+                  <time>{age(s.updatedAt)}</time>
+                )}
+              </span>
             </span>
           </button>
           {!s.archived && (
@@ -351,6 +365,7 @@ function Results({
     (s) => s.status === "idle" && (s.workerState === "failed" || s.interruptedByRestart),
   );
   const pluginReloadWorkers = dispatched.filter((s) => Boolean(s.pluginUpdateRequired));
+  const showDispatch = liveWorkers.length > 0 || resumableWorkers.length > 0 || pluginReloadWorkers.length > 0;
   const [reloadingPlugins, setReloadingPlugins] = useState(false);
   const handleReloadPlugins = useCallback(async () => {
     if (reloadingPlugins) return;
@@ -366,7 +381,6 @@ function Results({
   const currentInDone = Boolean(current && doneWorkers.some((s) => s.sessionId === current));
   useEffect(() => {
     if (currentInDone) {
-      setDispatchOpen(true);
       setDoneOpen(true);
     }
   }, [current, currentInDone]);
@@ -415,6 +429,7 @@ function Results({
       : doneWorkers.filter((s) => resolveOrigin(s).id === activeOriginFilter);
 
   // 从待答或来源进入旧自建会话时，单独补上选中行，避免为显示一条加载全部历史。
+  const selectedDone = filteredDone.find((s, index) => index >= doneShown && s.sessionId === current);
   const selectedPersonal = personal.find((s, index) => index >= shown && s.sessionId === current);
 
   function row(s: ChatSession, opts?: { workerStyle?: boolean }) {
@@ -447,7 +462,7 @@ function Results({
           value={value}
           maxLength={160}
           onKeyDown={(e) => {
-            if (e.key === "Escape" && !e.nativeEvent.isComposing) {
+            if (e.key === "Escape" && !isImeKey(e)) {
               e.stopPropagation();
               filter("");
               closeSearch();
@@ -474,36 +489,37 @@ function Results({
           className={"bc-dispatch-section" + (personal.length > 0 ? " has-sep" : "")}
           aria-label="派工执行"
         >
-          <button
-            type="button"
-            className="bc-dispatch-head"
-            aria-expanded={dispatchOpen}
-            onClick={() => setDispatchOpen((v) => !v)}
-          >
-            <span className="bc-dispatch-title">
-              {dispatchOpen ? <ChevronDownIcon size={11} /> : <ChevronRightIcon size={11} />}
-              <span>派工执行</span>
-            </span>
-            <span className="bc-dispatch-pills">
-              {waitingWorkers > 0 && (
-                <span className="bc-dispatch-pill is-warn">{waitingWorkers} 待处理</span>
-              )}
-              {failedWorkers > 0 && (
-                <span className="bc-dispatch-pill is-failed">{failedWorkers} 出错</span>
-              )}
-              {replyingWorkers > 0 && (
-                <span className="bc-dispatch-pill is-live">
-                  <i />
-                  {replyingWorkers} 动工
-                </span>
-              )}
-              {waitingWorkers === 0 && failedWorkers === 0 && replyingWorkers === 0 && (
-                <span className="bc-dispatch-count">{dispatched.length}</span>
-              )}
-            </span>
-          </button>
+          {showDispatch && (
+            <button
+              type="button"
+              className="bc-dispatch-head"
+              aria-expanded={dispatchOpen}
+              onClick={() => setDispatchOpen((v) => !v)}
+            >
+              <span className="bc-dispatch-title">
+                {dispatchOpen ? <ChevronDownIcon size={14} /> : <ChevronRightIcon size={14} />}
+                <span>{query ? "派工结果" : "当前派工"}</span>
+              </span>
+              <span className="bc-dispatch-pills">
+                {waitingWorkers > 0 && (
+                  <span className="bc-dispatch-pill is-warn">{waitingWorkers} 待处理</span>
+                )}
+                {failedWorkers > 0 && (
+                  <span className="bc-dispatch-pill is-failed">{failedWorkers} 出错</span>
+                )}
+                {replyingWorkers > 0 && (
+                  <span className="bc-dispatch-pill is-live">
+                    {replyingWorkers} 进行中
+                  </span>
+                )}
+                {waitingWorkers === 0 && failedWorkers === 0 && replyingWorkers === 0 && (
+                  <span className="bc-dispatch-count">{liveWorkers.length}</span>
+                )}
+              </span>
+            </button>
+          )}
 
-          {dispatchOpen && (
+          {showDispatch && dispatchOpen && (
             <div className="bc-dispatch-body">
               {pluginReloadWorkers.length > 0 && (
                 <div className="bc-resume-actions">
@@ -545,63 +561,67 @@ function Results({
                 </div>
               )}
               {liveWorkers.map((s) => row(s, { workerStyle: true }))}
-              {doneWorkers.length > 0 && (
-                <div className="bc-done-wrap">
-                  <div className="bc-done-head">
-                    <button
-                      type="button"
-                      className="bc-done-fold"
-                      aria-expanded={doneOpen}
-                      onClick={() => setDoneOpen((v) => !v)}
-                    >
-                      <ChevronRightIcon size={11} className={doneOpen ? "is-open" : ""} />
-                      <span>已完成派工 · {doneWorkers.length}</span>
-                    </button>
-                    {archiveMany && (
+            </div>
+          )}
+
+          {doneWorkers.length > 0 && (
+            <div className="bc-done-wrap">
+              <div className="bc-done-head">
+                <button
+                  type="button"
+                  className="bc-done-fold"
+                  aria-expanded={doneOpen}
+                  onClick={() => setDoneOpen((v) => !v)}
+                >
+                  <ChevronRightIcon size={14} className={doneOpen ? "is-open" : ""} />
+                  <span>已完成派工</span>
+                  <span className="bc-history-count">{doneWorkers.length}</span>
+                </button>
+                {archiveMany && (
+                  <button
+                    type="button"
+                    className="bc-done-archive"
+                    aria-label={`归档全部 ${doneWorkers.length} 条已完成派工`}
+                    title={`将全部 ${doneWorkers.length} 条已完成派工收纳进「已归档」`}
+                    onClick={() => void archiveMany(doneWorkers)}
+                  >
+                    归档
+                  </button>
+                )}
+              </div>
+              {doneOpen && (
+                <div className="bc-done-list">
+                  {doneOrigins.length >= 2 && (
+                    <div className="bc-dispatcher-filters" role="group" aria-label="按发起者筛选派工">
                       <button
                         type="button"
-                        className="bc-done-archive"
-                        title={`将全部 ${doneWorkers.length} 条已完成派工收纳进「已归档」`}
-                        onClick={() => void archiveMany(doneWorkers)}
+                        className={activeOriginFilter === "all" ? "is-active" : ""}
+                        onClick={() => setOriginFilter("all")}
                       >
-                        归档
+                        全部
                       </button>
-                    )}
-                  </div>
-                  {doneOpen && (
-                    <div className="bc-done-list">
-                      {doneOrigins.length >= 2 && (
-                        <div className="bc-dispatcher-filters" role="group" aria-label="按发起者筛选派工">
-                          <button
-                            type="button"
-                            className={activeOriginFilter === "all" ? "is-active" : ""}
-                            onClick={() => setOriginFilter("all")}
-                          >
-                            全部
-                          </button>
-                          {doneOrigins.map((o) => (
-                            <button
-                              key={o.id}
-                              type="button"
-                              className={activeOriginFilter === o.id ? "is-active" : ""}
-                              onClick={() => setOriginFilter(o.id)}
-                            >
-                              {o.name}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                      {filteredDone.slice(0, doneShown).map((s) => row(s, { workerStyle: true }))}
-                      {filteredDone.length > doneShown && (
+                      {doneOrigins.map((o) => (
                         <button
+                          key={o.id}
                           type="button"
-                          className="bc-empty bc-done-more"
-                          onClick={() => revealDone(doneShown + doneBatch)}
+                          className={activeOriginFilter === o.id ? "is-active" : ""}
+                          onClick={() => setOriginFilter(o.id)}
                         >
-                          显示更多派工（还有 {filteredDone.length - doneShown} 条）
+                          {o.name}
                         </button>
-                      )}
+                      ))}
                     </div>
+                  )}
+                  {filteredDone.slice(0, doneShown).map((s) => row(s, { workerStyle: true }))}
+                  {selectedDone && row(selectedDone, { workerStyle: true })}
+                  {filteredDone.length > doneShown + Number(!!selectedDone) && (
+                    <button
+                      type="button"
+                      className="bc-empty bc-done-more"
+                      onClick={() => revealDone(doneShown + doneBatch)}
+                    >
+                      显示更多派工（还有 {filteredDone.length - doneShown - Number(!!selectedDone)} 条）
+                    </button>
                   )}
                 </div>
               )}
@@ -613,8 +633,8 @@ function Results({
       {!!archived.length && (
         <details key={query ? "matches" : "all"} open={query ? true : undefined}>
           <summary>
-            <ChevronRightIcon />
-            已归档 · {archived.length}
+            <ChevronRightIcon size={14} />
+            已归档 <span className="bc-history-count">{archived.length}</span>
           </summary>
           {archived.slice(0, restorable).map((s) => row(s))}
           {archived.length > restorable && (
@@ -670,7 +690,7 @@ export function ChatNavigation({ bot, rows, dispatchers, current, legacy, annota
               aria-label={collapsed ? "展开子会话" : "收起子会话"}
               onClick={() => collapse(!collapsed)}
             >
-              会话 {collapsed ? <ChevronRightIcon size={11} /> : <ChevronDownIcon size={11} />}
+              会话 {collapsed ? <ChevronRightIcon /> : <ChevronDownIcon />}
               {collapsed && (pending > 0 || workingChildren > 0 || completedChildren > 0) && (
                 <span className="bc-fold-summary">
                   {pending > 0 && <span className="bc-fold-pill is-warn" title={`${pending} 项待处理`}>{pending}</span>}

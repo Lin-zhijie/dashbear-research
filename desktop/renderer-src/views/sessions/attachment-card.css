@@ -1,0 +1,214 @@
+/* DashBear 科研文件附件卡片：完整真实文件名 + 语义折角缩略图 + PDF 首页微缩预览 */
+
+.bc-file-card {
+  --fc-accent: var(--muted, #626268);
+  --fc-soft: color-mix(in srgb, var(--fg) 6%, var(--card));
+  --fc-tint: color-mix(in srgb, var(--fg) 12%, var(--line));
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 184px;
+  max-width: min(420px, 100%);
+  padding: 7px 9px 7px 8px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--line) 92%, transparent);
+  background: var(--card);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--fg) 4%, transparent);
+  vertical-align: middle;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease,
+    box-shadow 140ms ease;
+}
+.bc-file-card:hover {
+  border-color: color-mix(in srgb, var(--fg) 22%, var(--line));
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--fg) 7%, transparent);
+}
+.bc-file-card[data-file-kind="pdf"] {
+  --fc-accent: #dc2626;
+  --fc-soft: color-mix(in srgb, #dc2626 8%, var(--card));
+  --fc-tint: color-mix(in srgb, #dc2626 24%, var(--line));
+}
+.bc-file-card[data-file-kind="doc"] {
+  --fc-accent: #2563eb;
+  --fc-soft: color-mix(in srgb, #2563eb 8%, var(--card));
+  --fc-tint: color-mix(in srgb, #2563eb 24%, var(--line));
+}
+.bc-file-card[data-file-kind="data"] {
+  --fc-accent: #16a34a;
+  --fc-soft: color-mix(in srgb, #16a34a 8%, var(--card));
+  --fc-tint: color-mix(in srgb, #16a34a 24%, var(--line));
+}
+.bc-file-card[data-file-kind="code"] {
+  --fc-accent: #0284c7;
+  --fc-soft: color-mix(in srgb, #0284c7 8%, var(--card));
+  --fc-tint: color-mix(in srgb, #0284c7 24%, var(--line));
+}
+.bc-file-card[data-file-kind="archive"] {
+  --fc-accent: #d97706;
+  --fc-soft: color-mix(in srgb, #d97706 9%, var(--card));
+  --fc-tint: color-mix(in srgb, #d97706 24%, var(--line));
+}
+
+[data-theme="dark"] .bc-file-card[data-file-kind="pdf"] { --fc-accent: #f87171; }
+[data-theme="dark"] .bc-file-card[data-file-kind="doc"] { --fc-accent: #60a5fa; }
+[data-theme="dark"] .bc-file-card[data-file-kind="data"] { --fc-accent: #4ade80; }
+[data-theme="dark"] .bc-file-card[data-file-kind="code"] { --fc-accent: #38bdf8; }
+[data-theme="dark"] .bc-file-card[data-file-kind="archive"] { --fc-accent: #fbbf24; }
+
+.bc .bc-file-card-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  white-space: normal;
+  justify-content: flex-start;
+}
+.bc .bc-file-card-main:not(:disabled):hover {
+  background: transparent;
+}
+
+/* 左侧微缩纸页缩略图 */
+.bc-file-thumb {
+  position: relative;
+  flex: none;
+  width: 36px;
+  height: 44px;
+  border-radius: 6px;
+  border: 1px solid var(--fc-tint);
+  background: var(--fc-soft);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+.bc-file-thumb::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 9px;
+  height: 9px;
+  background: linear-gradient(225deg, var(--card) 48%, var(--fc-tint) 50%, var(--fc-soft) 52%);
+  pointer-events: none;
+  z-index: 1;
+}
+.bc-file-thumb.has-preview::before {
+  display: none;
+}
+.bc-file-thumb-lines {
+  position: absolute;
+  top: 9px;
+  left: 6px;
+  right: 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  opacity: 0.42;
+}
+.bc-file-thumb-lines i {
+  display: block;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--fc-accent);
+}
+.bc-file-thumb-lines i:nth-child(2) { width: 82%; }
+.bc-file-thumb-lines i:nth-child(3) { width: 64%; }
+
+.bc-file-thumb-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top center;
+  background: #ffffff;
+  animation: bc-thumb-fade 160ms ease;
+}
+@keyframes bc-thumb-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.bc-file-thumb-ext {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  padding: 2px 2px;
+  text-align: center;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #ffffff;
+  background: var(--fc-accent);
+}
+.bc-file-thumb.has-preview .bc-file-thumb-ext {
+  font-size: 8.5px;
+  padding: 1.5px 2px;
+  background: color-mix(in srgb, var(--fc-accent) 88%, rgba(0, 0, 0, 0.25));
+}
+
+/* 右侧完整真实文件名与元信息 */
+.bc-file-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.bc-file-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.38;
+  color: var(--fg);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.bc-file-sub {
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bc-file-card.has-error .bc-file-sub {
+  color: var(--red, #dc2626);
+}
+
+/* 草稿区移除按钮 */
+.bc .bc-file-remove {
+  flex: none;
+  align-self: flex-start;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  margin: -1px -2px 0 0;
+  border-radius: 6px;
+  color: var(--muted);
+}
+.bc .bc-file-remove:not(:disabled):hover {
+  background: color-mix(in srgb, var(--red, #dc2626) 12%, transparent);
+  color: var(--red, #dc2626);
+}
+
+/* 草稿托盘放宽高度上限，确保多张完整文件名卡片舒适展示 */
+.bc-tray {
+  max-height: 184px;
+  align-items: stretch;
+}

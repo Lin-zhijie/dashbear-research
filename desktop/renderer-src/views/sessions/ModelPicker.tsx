@@ -1,3 +1,4 @@
+import { isImeKey } from "../../ime.js";
 // 交互参考 Orca AgentLaunchSetupPanel 与 AgentLaunchSetupFooter。来源见 THIRD_PARTY_NOTICES.md。
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ChatBridge, ChatProvider, ChatSelection, ChatSession } from "../../chat-types.js";
@@ -275,7 +276,7 @@ function Picker({ session: s, scope, configure, close, focusEffort }: Props & { 
           value={query}
           onChange={(e) => reset(e.target.value)}
           onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing) return;
+            if (isImeKey(e)) return;
             if (e.key === "Enter" && active) {
               e.preventDefault();
               pick(active, true);

@@ -299,6 +299,8 @@ export interface ChatMessage {
   /** 仅主聊天普通消息携带，保留已确认的课题阅读批注原文。 */
   reading?: string;
   recovery?: "billing" | "output" | "stopped" | "quota" | "disconnect" | "auth" | "context" | "restart";
+  /** 内部合成触发行（如无感续跑），不作为用户气泡渲染。 */
+  synthetic?: "resume";
   notes?: ChatNote[];
   steer?: boolean;
   delivery?: Delivery;
@@ -558,6 +560,7 @@ export interface ChatBridge {
       confirmedReading?: string;
       notes?: ChatNote[];
       quote?: Quote;
+      resume?: boolean | { recovery?: string };
       text: string;
       attachmentIds?: string[];
       clientOperationId: string;

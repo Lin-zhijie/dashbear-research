@@ -1,3 +1,4 @@
+import { isImeKey } from "../../ime.js";
 import { RoleActions } from "./RoleActions.js";
 import { RoleIcon } from "../RoleUI.js";
 import { ChildTasks, TaskContext } from "./ChildTasks.js";
@@ -8,7 +9,6 @@ import { useHistory } from "./useHistory.js";
 import React, { useState, useEffect, useLayoutEffect, useRef, memo } from "react";
 import {
   ChevronRightIcon,
-  FileIcon,
   CloseIcon,
   ActivityIcon,
 } from "../../icons.js";
@@ -16,6 +16,8 @@ import type { ChatMessage, ChatSnapshot, ChatScope, ChatAttachment, Quote } from
 import { ConversationFeed } from "../conversation/ConversationFeed.js";
 import { MessageActions, type Insert } from "./MessageActions.js";
 import { providers, scopeOf, turns, branchName } from "./logic.js";
+import { cachedPdfThumbnail, renderPdfThumbnail } from "./pdfThumbnail.js";
+import "./attachment-card.css";
 const chat = window.dashbear.chat;
 
 export type OptimisticSend = {
@@ -25,10 +27,61 @@ export type OptimisticSend = {
   quote?: Quote;
   notes?: ChatNote[];
   reading?: string;
+  resume?: boolean;
 };
 
 export function isImageAttachment(file: ChatAttachment) {
   return /^image\/(png|jpeg|webp|gif)$/.test(file.mime);
+}
+
+function isPdfAttachment(file: ChatAttachment) {
+  return file.mime === "application/pdf" || /\.pdf$/i.test(file.name);
+}
+
+type AttachmentVisual = {
+  kind: "pdf" | "doc" | "data" | "code" | "archive" | "other";
+  badge: string;
+  typeLabel: string;
+};
+
+function classifyAttachment(file: ChatAttachment): AttachmentVisual {
+  const ext = file.name.match(/\.([a-z0-9]{1,8})$/i)?.[1]?.toLowerCase() ?? "";
+  if (isPdfAttachment(file)) return { kind: "pdf", badge: "PDF", typeLabel: "PDF 文档" };
+  if (["md", "markdown", "txt", "rtf", "doc", "docx", "odt", "tex", "bib", "pptx", "ppt"].includes(ext)) {
+    const label =
+      ext === "md" || ext === "markdown"
+        ? "Markdown"
+        : ext === "tex" || ext === "bib"
+          ? "LaTeX"
+          : ext === "doc" || ext === "docx"
+            ? "Word 文档"
+            : ext === "pptx" || ext === "ppt"
+              ? "演示文稿"
+              : "文本文档";
+    return { kind: "doc", badge: (ext || "DOC").slice(0, 4).toUpperCase(), typeLabel: label };
+  }
+  if (["csv", "tsv", "xlsx", "xls", "ods", "parquet", "json", "jsonl", "yaml", "yml", "xml"].includes(ext)) {
+    return { kind: "data", badge: ext.slice(0, 4).toUpperCase(), typeLabel: "数据文件" };
+  }
+  if (
+    [
+      "py", "ts", "tsx", "js", "jsx", "cjs", "mjs", "c", "cc", "cpp", "h", "hpp",
+      "rs", "go", "java", "kt", "sh", "ps1", "bat", "sql", "css", "scss", "html", "htm", "ipynb", "toml", "ini",
+    ].includes(ext)
+  ) {
+    return { kind: "code", badge: ext.slice(0, 4).toUpperCase(), typeLabel: "代码文件" };
+  }
+  if (["zip", "tar", "gz", "tgz", "7z", "rar", "bz2", "xz"].includes(ext)) {
+    return { kind: "archive", badge: ext.slice(0, 4).toUpperCase(), typeLabel: "压缩包" };
+  }
+  return { kind: "other", badge: (ext || "FILE").slice(0, 4).toUpperCase(), typeLabel: "文件" };
+}
+
+function formatAttachmentSize(bytes: number) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10240 ? 1 : 0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MB`;
 }
 
 // 仅对可见的图片按需取得缩略图。文本作为纯文本显示，任意附件只允许用户主动保存。
@@ -59,6 +112,9 @@ export function FileChip({
   const chip = useRef<HTMLSpanElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const picture = isImageAttachment(file);
+  const pdf = isPdfAttachment(file);
+  const pdfKey = file.sha256 || `${scope.sessionId}:${file.id}`;
+  const [pdfThumb, setPdfThumb] = useState<string>(() => (pdf ? cachedPdfThumbnail(pdfKey) || "" : ""));
   const items = picture && gallery && gallery.length > 0 ? gallery : [file];
   const initialIndex = Math.max(0, items.findIndex((item) => item.id === file.id));
   const [activeIndex, setActiveIndex] = useState(initialIndex);
@@ -67,11 +123,34 @@ export function FileChip({
   const textFile =
     /^text\/|^application\/json/.test(file.mime) || /\.(md|txt|csv|log|json)$/i.test(file.name);
   useEffect(() => {
-    if (!picture) return;
+    if (!picture && !pdf) return;
+    if (typeof IntersectionObserver === "undefined") {
+      observe(true);
+      return;
+    }
     const watcher = new IntersectionObserver(([entry]) => observe(entry.isIntersecting));
     if (chip.current) watcher.observe(chip.current);
     return () => watcher.disconnect();
-  }, [picture]);
+  }, [picture, pdf]);
+  // PDF 附件可见时异步生成首页缩略图，失败静默保留矢量纸页缩略图。
+  useEffect(() => {
+    if (!pdf || !visible) return;
+    const hit = cachedPdfThumbnail(pdfKey);
+    if (hit) {
+      setPdfThumb(hit);
+      return;
+    }
+    let alive = true;
+    void read(file)
+      .then((bytes) => (alive ? renderPdfThumbnail(Uint8Array.from(bytes), pdfKey) : ""))
+      .then((url) => {
+        if (alive && url) setPdfThumb(url);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [pdf, visible, pdfKey, scope.topicId, scope.sessionId, file.id, file.sha256]);
   // 缩略图、弹窗与另存分别按需核验。旧消息缺少摘要时显式传空，不以当前索引推断原件。
   function read(target: ChatAttachment = file) {
     return chat.readAttachment({ ...scope, id: target.id, expectedSha256: target.sha256 ?? null });
@@ -88,7 +167,7 @@ export function FileChip({
     set(undefined);
     report(errorText(e));
   }
-  const needed = visible || open;
+  const needed = (picture && visible) || open;
   useEffect(() => {
     if (!needed) return;
     const request = ++ticket.current;
@@ -181,18 +260,6 @@ export function FileChip({
   const activeUrl = activeFile.id === file.id ? content?.url : modalContent?.fileId === activeFile.id ? modalContent.url : undefined;
   const activeErr = activeFile.id === file.id ? error : modalError;
   const activeReady = activeFile.id === file.id ? !!content?.modal : modalContent?.fileId === activeFile.id;
-
-  // 草稿区的普通文件仍只有移除动作，不改变输入区的 Tab 顺序。
-  if (remove && !picture)
-    return (
-      <span className="bc-chip" title={file.name}>
-        <FileIcon />
-        <span>{file.name}</span>
-        <button aria-label={"移除 " + file.name} onClick={remove}>
-          <CloseIcon />
-        </button>
-      </span>
-    );
 
   const openModal = () => {
     setActiveIndex(initialIndex);
@@ -327,26 +394,70 @@ export function FileChip({
     );
   }
 
-  return (
-    <span className="bc-chip" ref={chip} title={error || file.name}>
-      <button
-        data-file-id={file.id}
-        className="bc-file-open"
-        aria-label={"预览 " + file.name}
-        onClick={openModal}
-      >
-        <FileIcon />
-        <span>
-          {error ? "无法预览 · " : ""}
-          {file.name}
+  const visual = classifyAttachment(file);
+  const sizeText = formatAttachmentSize(file.size);
+  const metaText = error
+    ? "无法预览"
+    : [visual.typeLabel, sizeText].filter(Boolean).join(" · ");
+  const thumb = (
+    <span
+      className={`bc-file-thumb${pdfThumb ? " has-preview" : ""}`}
+      aria-hidden="true"
+    >
+      {pdfThumb ? (
+        <img className="bc-file-thumb-img" src={pdfThumb} alt="" />
+      ) : (
+        <span className="bc-file-thumb-lines">
+          <i />
+          <i />
+          <i />
         </span>
-      </button>
-      {remove && (
-        <button aria-label={"移除 " + file.name} onClick={remove}>
-          <CloseIcon />
+      )}
+      <span className="bc-file-thumb-ext">{visual.badge}</span>
+    </span>
+  );
+  const cardBody = (
+    <>
+      {thumb}
+      <span className="bc-file-meta">
+        <span className="bc-file-name">{file.name}</span>
+        {metaText && <span className="bc-file-sub">{metaText}</span>}
+      </span>
+    </>
+  );
+
+  return (
+    <span
+      className={`bc-file-card${error ? " has-error" : ""}`}
+      data-file-kind={visual.kind}
+      ref={chip}
+      title={error ? `${file.name} · ${error}` : file.name}
+    >
+      {remove ? (
+        <span className="bc-file-card-main">{cardBody}</span>
+      ) : (
+        <button
+          type="button"
+          data-file-id={file.id}
+          className="bc-file-card-main bc-file-open"
+          aria-label={"预览 " + file.name}
+          onClick={openModal}
+        >
+          {cardBody}
         </button>
       )}
-      {lightbox}
+      {remove && (
+        <button
+          type="button"
+          className="bc-file-remove"
+          aria-label={"移除 " + file.name}
+          title="移除附件"
+          onClick={remove}
+        >
+          <CloseIcon size={12} />
+        </button>
+      )}
+      {!remove && lightbox}
     </span>
   );
 }
@@ -531,7 +642,7 @@ export function Timeline({
     !page.later &&
     !page.messages.some((m) => m.clientOperationId === optimistic.clientOperationId);
   const messages = React.useMemo<ChatMessage[]>(() => {
-    if (!showOptimistic || !optimistic) return page.messages;
+    if (!showOptimistic || !optimistic || optimistic.resume) return page.messages;
     const synthetic: ChatMessage = {
       id: "opt-" + optimistic.clientOperationId,
       turnId: "opt-" + optimistic.clientOperationId,
@@ -592,7 +703,7 @@ export function Timeline({
       if (
         e.defaultPrevented ||
         e.repeat ||
-        e.isComposing ||
+        isImeKey(e) ||
         !e.altKey ||
         e.ctrlKey ||
         e.metaKey ||
@@ -648,6 +759,9 @@ export function Timeline({
         proposals.get(m.id));
     const canCheckLimit =
       !!s.session.serviceLimit || (s.session.provider === "codex" && !s.session.profileId);
+    if (m.type === "user" && m.synthetic === "resume") {
+      return null;
+    }
     if (m.type === "notice" && typeof m.text === "string" && m.text.startsWith("已按角色提交工作台工具")) {
       return null;
     }
@@ -656,6 +770,10 @@ export function Timeline({
         m.type === "notice" &&
         (!!m.recovery || /连接已结束|连接中断|未决请求已失效/.test(m.text || ""));
       const isLatestItem = !page.later && i === messages.length - 1;
+      const resumedNext = messages[i + 1]?.type === "user" && messages[i + 1]?.synthetic === "resume";
+      if (isRecoveryNotice && (resumedNext || (isLatestItem && showOptimistic && optimistic?.resume))) {
+        return null;
+      }
       const recoveryLabel =
         m.recovery === "stopped"
           ? "已停止生成"
@@ -894,8 +1012,8 @@ export function Timeline({
               move(0);
             }}
             onKeyDown={(e) => {
-              if (e.key === "Escape") dismissSearch();
-              if (e.key === "Enter" && matches.length) move((position + 1) % matches.length);
+              if (!isImeKey(e) && e.key === "Escape") dismissSearch();
+              if (!isImeKey(e) && e.key === "Enter" && matches.length) move((position + 1) % matches.length);
             }}
           />
           {looking ? "查找中…" : (matches.length ? position + 1 : 0) + " / " + matches.length}
@@ -971,17 +1089,17 @@ export function Timeline({
                   <div className="bc-starters">
                     {[
                       {
-                        title: "盘点当前进展",
-                        desc: "梳理活跃 Run、已有产物与待决事项",
+                        title: "盘点进展",
+                        desc: "梳理任务、成果与待确认事项",
                         prompt: "请盘点本课题当前进展、活跃任务与待确认事项，给我一份简明清单。",
                       },
                       {
-                        title: "拆解一项新任务",
+                        title: "拆解新任务",
                         desc: "对齐目标与验收标准，按需并行派工",
                         prompt: "我想推进一项新任务，请先帮我拆解方案并说明适合并行派工的部分：",
                       },
                       {
-                        title: "核查文件与证据",
+                        title: "核查证据",
                         desc: "定位关键文档、数据或代码逐项核验",
                         prompt: "请帮我核查本课题中以下文件与结论的依据是否一致：",
                       },

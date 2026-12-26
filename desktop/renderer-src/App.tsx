@@ -1,3 +1,4 @@
+import { isImeKey } from "./ime.js";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeftIcon,
@@ -85,6 +86,7 @@ import {
   type TopicBrowseSession,
 } from "./topic-library.js";
 import { AllTopicsView } from "./views/AllTopicsView.js";
+import { ResearchToolsNav } from "./views/ResearchToolsNav.js";
 import { AiTopicCreatorModal } from "./views/AiTopicCreatorModal.js";
 import type { TopicCreatedFrame } from "./chat-types.js";
 import { canCloseEditors, forgetEditors } from "./views/file-editors.js";
@@ -155,6 +157,7 @@ function defaultSession(topicId: string): TopicWorkspaceSession {
 interface TopicSlotProps {
   visit?: PageVisit;
   openSession: (sessionId: string, messageId?:string) => void;
+  openHome: () => void;
   dismissOrigin: ()=>void;
   located: (seq:number,key?:string,error?:string)=>void;
   sessionStageRef: React.RefCallback<HTMLDivElement>;
@@ -206,7 +209,7 @@ interface TopicSlotProps {
 }
 
 const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
-  visit, openSession, dismissOrigin, located,
+  visit, openSession, openHome, dismissOrigin, located,
   sessionStageRef,
   topic,
   session,
@@ -286,17 +289,20 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
     [onUpdateSession, onNavigateTopicLocation],
   );
 
-  const handleAskBotFromReports = useCallback(
+  const handleAskBot = useCallback(
     (prompt: string) => {
       const text = prompt.trim();
       if (text && navigator.clipboard?.writeText) {
-        void navigator.clipboard.writeText(text).catch(() => undefined);
-        onToast("已复制提示词，可在课题 Bot 对话框粘贴发送");
+        void navigator.clipboard.writeText(text).then(
+          () => onToast("已复制建议，可粘贴到课题 Bot 后发送"),
+          () => onToast("无法复制建议，请直接告诉课题 Bot 你的目标", true),
+        );
       }
+      openHome();
       onUpdateSession({ activeModule: "sessions" });
       onNavigateTopicLocation("sessions");
     },
-    [onUpdateSession, onNavigateTopicLocation, onToast],
+    [openHome, onUpdateSession, onNavigateTopicLocation, onToast],
   );
 
   const active = session.activeModule;
@@ -352,6 +358,7 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
             visible={visible && active === "overview"}
             refreshToken={tokenFor("overview")}
             onNavigateModule={handleNavigateModule}
+            onAskBot={handleAskBot}
             onTopicDeleted={onTopicDeleted}
             onToast={onToast}
           />
@@ -364,6 +371,7 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
             topic={topic}
             visible={visible && active === "tasks"}
             initialQueue={tasksQueueHint}
+            onAskBot={handleAskBot}
             focusRunId={session.focusRunId}
             navRequest={tasksNavRequest}
             onNavChange={(sub, mode) => onNavigateTopicLocation("tasks", { tasks: sub }, mode)}
@@ -386,7 +394,7 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
             }
             onOpenFile={openTopicFile}
             onOpenRun={handleOpenRun}
-            onAskBot={handleAskBotFromReports}
+            onAskBot={handleAskBot}
             onToast={onToast}
           />
         </div>
@@ -431,6 +439,8 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
           return (
             <div key={p.manifest.id} className={`db-topic-slot ${active === modId ? "" : "is-hidden"}`}>
               <PageWorkspace {...page(modId)} title={p.manifest.displayName}
+                description={p.manifest.expert?.description}
+                scenarios={p.manifest.layer1.triggerScenarios}
                 label={"问" + (p.manifest.expert?.name || p.manifest.displayName)}
                 enabled={!!pluginGeneration && !!p.manifest.expert && !p.loadError}>
               {!pluginGeneration ? <div className="db-empty" data-testid="plugin-paused">
@@ -716,6 +726,7 @@ export const App: React.FC = () => {
   // Ctrl+K shortcut for Topic Switcher
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isImeKey(e) || e.defaultPrevented) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setSwitcherOpen(o => !o);
@@ -850,6 +861,7 @@ export const App: React.FC = () => {
     return true;
   }, []);
 
+  const openHomeRef = useRef<(() => void) | null>(null);
   const [chatJump, routeChat] = useState<{topicId:string;sessionId:string;messageId?:string}>();
   const applyLocation = useCallback((loc: NavLocation) => {
     routeChat(loc.kind === "topic" && loc.module === "sessions" && loc.chat ? {topicId:loc.topicId,...loc.chat} : undefined);
@@ -955,7 +967,7 @@ export const App: React.FC = () => {
       }
     };
     const onKeyNav = (e: KeyboardEvent) => {
-      if (e.repeat) return;
+      if (e.repeat || isImeKey(e)) return;
       const isMac = /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
       const isBack =
         e.key === "BrowserBack" ||
@@ -1630,6 +1642,7 @@ export const App: React.FC = () => {
               className="db-icon-btn"
               data-testid="toggle-sidebar-btn"
               onClick={() => setSidebarCollapsed(value => !value)}
+              aria-label={sidebarCollapsed ? "展开侧栏" : "折叠侧栏"}
               title={sidebarCollapsed ? "展开侧栏" : "折叠侧栏"}
               aria-expanded={!sidebarCollapsed}
               aria-controls="workspace-sidebar"
@@ -1843,10 +1856,7 @@ export const App: React.FC = () => {
                 <span>
                   {openingStandaloneId === activeStandalonePlugin.manifest.id
                     ? "启动中..."
-                    : "打开 " +
-                      (activeStandalonePlugin.manifest.standaloneName ||
-                        activeStandalonePlugin.manifest.displayName) +
-                      " 主页"}
+                    : "独立窗口打开"}
                 </span>
               </button>
             )}
@@ -1865,6 +1875,7 @@ export const App: React.FC = () => {
           >
             <SearchIcon size={15} />
           </button>
+          {activeSession && !globalView && ["overview", "tasks"].includes(activeSession.activeModule) && (
           <button
             type="button"
             className="db-btn db-btn-ghost"
@@ -1878,7 +1889,7 @@ export const App: React.FC = () => {
           >
             <RefreshIcon size={14} />
             <span>刷新</span>
-          </button>
+          </button>)}
           {(!hasSidebar || sidebarCollapsed) && (
             <div className="db-topbar-utils">
               <AgentUsageWidget />
@@ -1887,6 +1898,7 @@ export const App: React.FC = () => {
                 className="db-icon-btn"
                 data-testid="topbar-theme-toggle"
                 onClick={() => setTheme(resolvedDark ? "light" : "dark")}
+                aria-label={resolvedDark ? "切换浅色主题" : "切换深色主题"}
                 title={resolvedDark ? "切换浅色主题" : "切换深色主题"}
               >
                 {resolvedDark ? <SunIcon size={15} /> : <MoonIcon size={15} />}
@@ -1922,21 +1934,18 @@ export const App: React.FC = () => {
               <div className="db-sidebar-scroll" hidden={inGuidance}>
                 <div data-testid="sidebar-workspace-nav">
                   <nav className="db-topic-nav" aria-label="课题导航">
-                    <div className="db-nav-group-head db-nav-group-first">
-                      <span className="db-nav-group-label">课题工作区</span>
-                    </div>
-                    <div className="db-nav-grid db-workspace-grid">
+                    <div className="db-workspace-grid" role="group" aria-label="课题工作区">
                       {[
-                        { id: "overview" as TopicModuleId, label: "概览", icon: <OverviewIcon size={14} /> },
-                        { id: "tasks" as TopicModuleId, label: "任务", icon: <ListChecksIcon size={14} /> },
-                        { id: "reports" as TopicModuleId, label: "报告", icon: <ReportIcon size={14} /> },
-                        { id: "files" as TopicModuleId, label: "文件", icon: <FolderIcon size={14} /> },
-                        { id: "git" as TopicModuleId, label: "Git", icon: <GitBranchIcon size={14} /> },
+                        { id: "overview" as TopicModuleId, label: "概览", icon: <OverviewIcon size={18} /> },
+                        { id: "tasks" as TopicModuleId, label: "任务", icon: <ListChecksIcon size={18} /> },
+                        { id: "reports" as TopicModuleId, label: "报告", icon: <ReportIcon size={18} /> },
+                        { id: "files" as TopicModuleId, label: "文件", icon: <FolderIcon size={18} /> },
+                        { id: "git" as TopicModuleId, label: "Git", icon: <GitBranchIcon size={18} /> },
                       ].map(item => (
                         <button
                           key={item.id}
                           type="button"
-                          className={`db-nav-item db-nav-tile ${!globalView && activeSession?.activeModule === item.id ? "is-active" : ""}`}
+                          className={`db-nav-item ${!globalView && activeSession?.activeModule === item.id ? "is-active" : ""}`}
                           data-nav-module={item.id}
                           aria-current={!globalView && activeSession?.activeModule === item.id ? "page" : undefined}
                           onClick={() => handleSelectModule(item.id)}
@@ -1950,44 +1959,42 @@ export const App: React.FC = () => {
                     </div>
 
                     {enabledPlugins.length > 0 && (
-                      <div role="group" aria-label="研究工具" className="db-nav-section">
-                        <div className="db-nav-group-head">
-                          <span className="db-nav-group-label">研究工具</span>
-                        </div>
-                        <div className="db-nav-grid db-tools-grid">
-                          {enabledPlugins.map(p => {
-                            const modId: TopicModuleId = `plugin:${p.manifest.id}`;
-                            const activeTopicActivity = summarizeTopicActivity(topicActivity, activeTopic.id);
-                            const pluginWorking = activeTopicActivity.workingResidentPages.includes(modId);
-                            return (
-                              <button
-                                key={p.manifest.id}
-                                type="button"
-                                className={`db-nav-item db-nav-tile ${!globalView && activeSession?.activeModule === modId ? "is-active" : ""}`}
-                                data-nav-module={modId}
-                                data-activity={pluginWorking ? "working" : undefined}
-                                aria-current={!globalView && activeSession?.activeModule === modId ? "page" : undefined}
-                                title={pluginWorking ? `${p.manifest.displayName} · 专家工作中` : p.manifest.displayName}
-                                onClick={() => handleSelectModule(modId)}
-                              >
-                                <span className="db-nav-item-left">
-                                  <span className="db-nav-icon"><ModuleIcon name={p.manifest.uiIcon} /></span>
-                                  <span className="db-nav-item-label">{p.manifest.displayName}</span>
-                                </span>
-                                {pluginWorking && (
-                                  <span className="db-nav-work-dot" title="专家工作中" aria-label="专家工作中" />
-                                )}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
+                      <ResearchToolsNav
+                        shortcutsEnabled={!inGuidance && !sidebarCollapsed && !switcherOpen && !settingsOpen}
+                      >
+                        {enabledPlugins.map(p => {
+                          const modId: TopicModuleId = `plugin:${p.manifest.id}`;
+                          const activeTopicActivity = summarizeTopicActivity(topicActivity, activeTopic.id);
+                          const pluginWorking = activeTopicActivity.workingResidentPages.includes(modId);
+                          return (
+                            <button
+                              key={p.manifest.id}
+                              type="button"
+                              className={`db-nav-item ${!globalView && activeSession?.activeModule === modId ? "is-active" : ""}`}
+                              data-nav-module={modId}
+                              data-activity={pluginWorking ? "working" : undefined}
+                              aria-current={!globalView && activeSession?.activeModule === modId ? "page" : undefined}
+                              title={pluginWorking ? `${p.manifest.displayName} · 专家工作中` : p.manifest.displayName}
+                              onClick={() => handleSelectModule(modId)}
+                            >
+                              <span className="db-nav-item-left">
+                                <span className="db-nav-icon"><ModuleIcon name={p.manifest.uiIcon} /></span>
+                                <span className="db-nav-item-label">{p.manifest.displayName}</span>
+                              </span>
+                              {pluginWorking && (
+                                <span className="db-nav-work-dot" title="专家工作中" aria-label="专家工作中" />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </ResearchToolsNav>
                     )}
 
                     <div className="db-sidebar-sep" aria-hidden="true" />
 
                     <React.Suspense fallback={pendingBot}>
                       <Sessions
+                        openHomeRef={openHomeRef}
                         key={activeTopic.id}
                         topic={activeTopic}
                         active={!globalView && activeSession?.activeModule === "sessions"}
@@ -2056,6 +2063,7 @@ export const App: React.FC = () => {
               <div className="db-sidebar-scroll db-guidance-nav" data-testid="guidance-sidebar">
                 {topicSearch}
                 <button type="button" className="db-nav-item db-guidance-return" data-testid="guidance-return"
+                  aria-label={activeTopic ? `返回 ${activeTopic.title}` : "返回全部课题"}
                   title={activeTopic ? `返回 ${activeTopic.title}` : "返回全部课题"}
                   onClick={() => activeTopic ? activateTopicTab(activeTopic.id) : openAllTopicsPage()}>
                   <ArrowLeftIcon />
@@ -2086,6 +2094,7 @@ export const App: React.FC = () => {
                   className="db-icon-btn"
                   data-testid="topbar-theme-toggle"
                   onClick={() => setTheme(resolvedDark ? "light" : "dark")}
+                  aria-label={resolvedDark ? "切换浅色主题" : "切换深色主题"}
                   title={resolvedDark ? "切换浅色主题" : "切换深色主题"}
                 >
                   {resolvedDark ? <SunIcon size={15} /> : <MoonIcon size={15} />}
@@ -2118,6 +2127,7 @@ export const App: React.FC = () => {
                   visit={visit?.topicId===tid ? visit : undefined}
                   dismissOrigin={dismissOrigin}
                   located={located}
+                  openHome={() => openHomeRef.current?.()}
                   openSession={(sessionId,messageId)=>{
                     dismissOrigin();
                     const loc:NavLocation = {kind:"topic",topicId:tid,module:"sessions",chat:{sessionId,messageId}};
@@ -2251,7 +2261,7 @@ export const App: React.FC = () => {
               onChange={e => setSwitcherQuery(e.target.value)}
               placeholder="搜索全部课题的名称、分类、目标或路径…"
               onKeyDown={e => {
-                if (e.key === "Enter" && !e.nativeEvent.isComposing && filteredSwitcherTopics[0]) {
+                if (e.key === "Enter" && !isImeKey(e) && filteredSwitcherTopics[0]) {
                   selectTopic(filteredSwitcherTopics[0].topic.id);
                   setSwitcherOpen(false);
                 }
@@ -2293,7 +2303,7 @@ export const App: React.FC = () => {
       )}
 
       {toast && (
-        <div className={`db-toast ${toast.isError ? "is-error" : ""}`} role={toast.isError ? "alert" : "status"} data-testid="app-toast">
+        <div className={`db-toast ${toast.isError ? "error" : ""}`} role={toast.isError ? "alert" : "status"} data-testid="app-toast">
           {toast.message}
         </div>
       )}

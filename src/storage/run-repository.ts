@@ -790,6 +790,20 @@ export class RunRepository {
   }
 
   /** 队列分类只读状态，不反序列化补丁内容、校验记录和路径。 */
+  /** One projection for the visible topic page, without reading Run documents or touching the filesystem. */
+  activityByTopic(topicIds: string[]) {
+    if (!topicIds.length) return [];
+    return this.db.prepare(`
+      SELECT topic_id, MAX(last_activity_at) AS latest,
+        COUNT(*) FILTER (WHERE status = 'active' AND suspended_at IS NULL) AS pending,
+        COUNT(*) FILTER (WHERE status = 'active' AND suspended_at IS NULL AND EXISTS (
+          SELECT 1 FROM patches p WHERE p.run_id = runs.id AND p.status <> 'applied'
+        )) AS unlanded
+      FROM runs WHERE topic_id IN (${topicIds.map(() => "?").join(",")}) AND ${published}
+      GROUP BY topic_id
+    `).all(...topicIds) as { topic_id: string; latest: string; pending: number; unlanded: number }[];
+  }
+
   patchStatesByRun(topicId: string): Map<string, { status: PatchStatus }[]> {
     const rows = this.db.prepare(`
       SELECT p.run_id, p.status FROM patches p JOIN runs r ON r.id = p.run_id

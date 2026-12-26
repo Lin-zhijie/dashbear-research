@@ -1,3 +1,4 @@
+import { isImeKey } from "../ime.js";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   CachedCatalogModel,
@@ -621,7 +622,7 @@ export function ModelPolicyPanel() {
                         }
                       }}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter") {
+                        if (!isImeKey(e) && e.key === "Enter") {
                           e.preventDefault();
                           e.currentTarget.blur();
                         }

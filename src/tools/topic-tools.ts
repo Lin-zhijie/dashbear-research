@@ -104,6 +104,7 @@ const getOutputSchema = z.object({
 });
 
 const listInputSchema = z.object({
+  includeActivity: z.boolean().optional().describe("附带最近任务时间与活跃、未落地任务数"),
   cursor: z.string().min(1).optional().describe("上一页返回的不透明游标"),
   limit: z.number().int().min(1).max(100).default(20).describe("每页数量"),
   status: topicStatusSchema.optional().describe("可选的课题状态过滤"),
@@ -111,7 +112,9 @@ const listInputSchema = z.object({
 
 const listOutputSchema = z.object({
   traceId: z.string(),
-  items: z.array(topicSchema),
+  items: z.array(topicSchema.extend({
+    activity: z.object({ latest: z.string(), active: z.number().int(), unlanded: z.number().int() }).optional(),
+  })),
   nextCursor: z.string().optional(),
 });
 
@@ -265,9 +268,13 @@ export function registerTopicTools(
           ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
           ...(input.status === undefined ? {} : { status: input.status }),
         }, trace);
+        const activity = input.includeActivity ? service.topicActivity(result.items.map(topic => topic.id)) : undefined;
         const output = {
           traceId: trace.traceId,
-          items: result.items.map(visibleTopic),
+          items: result.items.map(topic => {
+            const stats = activity?.get(topic.id);
+            return stats ? { ...visibleTopic(topic), activity: stats } : visibleTopic(topic);
+          }),
           ...(result.nextCursor === undefined ? {} : { nextCursor: result.nextCursor }),
         };
         await safelyWriteTrace(() => trace.success(output));

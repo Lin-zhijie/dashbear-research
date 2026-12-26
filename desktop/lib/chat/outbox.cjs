@@ -300,6 +300,7 @@ async function steer(host, s, d, quote, bot) {
         quote: citation,
         clientOperationId: d.clientOperationId,
         bypassOutbox: true,
+        replacingTurn: true,
         ...(d.internalDispatch ? { internalDispatch: true } : {}),
       };
       if (queued) {
@@ -310,14 +311,19 @@ async function steer(host, s, d, quote, bot) {
         });
       }
       if (live && !live.closed) {
-        await live.close("stopped");
-      } else {
-        j.transaction(() => {
-          s.status = "idle";
-          j.update(s);
-        });
+        await live.interruptForSteer();
       }
-      return host.send(s, payload, bot, false);
+      try {
+        return await host.send(s, payload, bot, false);
+      } catch (error) {
+        if (s.status !== "idle") {
+          j.transaction(() => {
+            s.status = "idle";
+            j.update(s);
+          });
+        }
+        throw error;
+      }
     }
     throw Error("当前轮无法插话，未发送");
   }

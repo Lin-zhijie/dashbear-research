@@ -1,3 +1,4 @@
+import { isImeKey } from "../ime.js";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PdfReader, TextReader } from "@dashbear/document-kit";
 import { clickedMarkdownHref } from "@dashbear/document-kit/markdown";
@@ -49,7 +50,7 @@ const KIND_LABELS: Record<TopicReportKind, string> = {
 };
 
 const REF_KIND_LABELS: Record<TopicReportReference["kind"], string> = {
-  run: "Run 证据",
+  run: "任务证据",
   plugin: "插件对象",
   file: "关联文档",
   external: "外部来源",
@@ -67,9 +68,6 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function formatMonthShort(month: string): string {
-  return month.slice(5);
-}
 
 function extractRunHint(href: string): string | null {
   const m = /(runs\/(?:explore|change|daily|archive)\/([^/#?]+))/i.exec(href);
@@ -554,7 +552,7 @@ export const TopicReportsView: React.FC<Props> = ({
                           <span className="db-rpt-chip">{selectedItem.stats.tables} 个表格</span>
                         )}
                         {selectedItem.stats.runs > 0 && (
-                          <span className="db-rpt-chip">{selectedItem.stats.runs} 个 Run 引用</span>
+                          <span className="db-rpt-chip">{selectedItem.stats.runs} 项任务引用</span>
                         )}
                         {selectedItem.assets.length > 0 && (
                           <span className="db-rpt-chip">{selectedItem.assets.length} 个附属件</span>
@@ -679,19 +677,12 @@ export const TopicReportsView: React.FC<Props> = ({
     <div className="db-reports" data-testid="view-reports">
       <div className="db-rpt-scroll">
         <div className="db-rpt-container">
-          <section className="db-rpt-hero">
-            <div className="db-rpt-hero-top">
-              <div>
-                <div className="db-rpt-eyebrow">
-                  <span className={`db-rpt-pulse ${data.items.length > 0 ? "is-live" : ""}`} />
-                  REPORTS ARCHIVE · {data.directory}/
-                </div>
-                <h1>重大报告</h1>
-                <p className="db-rpt-hero-sub">
-                  课题级里程碑、阶段汇报、结题与重大决策的陈列室。零人工状态，直接从磁盘事实与 Markdown 结构自动聚合。
-                </p>
-              </div>
-              <div className="db-rpt-hero-actions">
+          <header className="db-page-header">
+            <div>
+              <h1>重大报告</h1>
+              <p className="db-page-subtitle">汇集课题里程碑、阶段汇报与关键决策。</p>
+            </div>
+            <div className="db-toolbar-group">
                 <button
                   type="button"
                   className="db-btn db-btn-primary"
@@ -713,69 +704,26 @@ export const TopicReportsView: React.FC<Props> = ({
                 >
                   <RefreshIcon size={14} />
                 </button>
-              </div>
             </div>
-
-            <div className="db-rpt-telemetry">
-              <div className="db-rpt-metric">
-                <div className="db-rpt-metric-label">报告总数</div>
-                <div className="db-rpt-metric-value">{data.summary.total}</div>
-                <div className="db-rpt-metric-hint">
-                  {data.summary.total > 0
-                    ? `${data.summary.markdownCount} MD · ${data.summary.pdfCount} PDF · ${data.summary.bundleCount} 套件`
-                    : "等待首份报告归档"}
+          </header>
+          {data.summary.total > 0 && (
+            <div className="db-rpt-summary">
+              <strong>{data.summary.total} 份报告</strong>
+              {data.summary.totalWords > 0 && <span>{formatWords(data.summary.totalWords)} 字</span>}
+              {totalReadingMin > 0 && <span>约 {totalReadingMin} 分钟读完</span>}
+              {data.summary.totalEvidenceLinks > 0 && <span>{data.summary.totalEvidenceLinks} 条证据链接</span>}
+              {data.summary.totalAssets > 0 && <span>{data.summary.totalAssets} 项附件</span>}
+              {data.summary.latestDate && <span>最新 {data.summary.latestDate}</span>}
+              {data.summary.total >= 3 && data.summary.months.length > 1 && (
+                <div className="db-rpt-bars" role="img" aria-label={"每月报告数 " + data.summary.months.map(m => m.month + " " + m.count + " 份").join("，")}>
+                  {data.summary.months.map(m => (
+                    <span key={m.month} title={m.month + " · " + m.count + " 份"}
+                      style={{ height: Math.max(2, 24 * m.count / maxMonthCount) }} />
+                  ))}
                 </div>
-              </div>
-
-              <div className="db-rpt-metric">
-                <div className="db-rpt-metric-label">累计体量</div>
-                <div className="db-rpt-metric-value">{formatWords(data.summary.totalWords)}</div>
-                <div className="db-rpt-metric-hint">
-                  {totalReadingMin > 0 ? `总阅读时长约 ${totalReadingMin} 分钟` : "字数自动从正文提取"}
-                </div>
-              </div>
-
-              <div className="db-rpt-metric">
-                <div className="db-rpt-metric-label">证据溯源</div>
-                <div className="db-rpt-metric-value">{data.summary.totalEvidenceLinks}</div>
-                <div className="db-rpt-metric-hint">
-                  {data.summary.totalEvidenceLinks > 0 ? "Run · 插件 · 关联文档" : "引用链接自动统计"}
-                </div>
-              </div>
-
-              <div className="db-rpt-metric">
-                <div className="db-rpt-metric-label">图表与交付</div>
-                <div className="db-rpt-metric-value">{data.summary.totalAssets}</div>
-                <div className="db-rpt-metric-hint">
-                  {data.summary.latestDate ? `最新 ${data.summary.latestDate}` : "无人工状态字段"}
-                </div>
-              </div>
-
-              <div className="db-rpt-cadence">
-                <div className="db-rpt-cadence-head">
-                  <span>发布节奏</span>
-                  <span>{data.summary.months.length ? `近 ${data.summary.months.length} 个月` : "暂无数据"}</span>
-                </div>
-                <div className="db-rpt-bars">
-                  {data.summary.months.length > 0 ? (
-                    data.summary.months.map((m) => {
-                      const pct = Math.max(14, Math.round((m.count / maxMonthCount) * 100));
-                      return (
-                        <div className="db-rpt-bar-col" key={m.month} title={`${m.month}：${m.count} 份`}>
-                          <div className="db-rpt-bar-fill" style={{ height: `${pct}%` }} />
-                          <span className="db-rpt-bar-label">{formatMonthShort(m.month)}</span>
-                        </div>
-                      );
-                    })
-                  ) : (
-                    <div className="db-rpt-metric-hint" style={{ alignSelf: "center" }}>
-                      按日期自动绘制月度密度
-                    </div>
-                  )}
-                </div>
-              </div>
+              )}
             </div>
-          </section>
+          )}
 
           {error && (
             <div className="db-rpt-error" role="alert">
@@ -785,7 +733,7 @@ export const TopicReportsView: React.FC<Props> = ({
 
           {data.items.length > 0 && (
             <div className="db-rpt-toolbar">
-              <div className="db-rpt-filters" role="tablist" aria-label="报告筛选">
+              <div className="db-seg" role="tablist" aria-label="报告筛选">
                 {(
                   [
                     { id: "all", label: "全部", count: data.summary.total },
@@ -799,7 +747,7 @@ export const TopicReportsView: React.FC<Props> = ({
                     type="button"
                     role="tab"
                     aria-selected={filter === tab.id}
-                    className={`db-rpt-pill ${filter === tab.id ? "is-active" : ""}`}
+                    className={`${filter === tab.id ? "is-active" : ""}`}
                     onClick={() => setFilter(tab.id)}
                   >
                     {tab.label}
@@ -827,7 +775,7 @@ export const TopicReportsView: React.FC<Props> = ({
               </div>
               <h2>这里还没有重大报告</h2>
               <p>
-                过程探索与实验记录留在各自 Run 的 <code>README.md</code> 里；需要对外汇报、阶段复盘或重大决策的成稿，由课题主 Bot 或你指定的成员汇总进 <code>reports/</code>。
+                阶段汇报、复盘与重大决策文档放入 <code>reports/</code> 后会在这里显示。实验过程可留在各自的任务中。
               </p>
               <div className="db-rpt-conventions">
                 <div className="db-rpt-conv-card">轻量报告：reports/YYYY-MM-DD-主题.md</div>
@@ -872,6 +820,7 @@ export const TopicReportsView: React.FC<Props> = ({
                       tabIndex={0}
                       onClick={() => selectReport(item.key)}
                       onKeyDown={(e) => {
+                        if (isImeKey(e) || e.target !== e.currentTarget) return;
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
                           selectReport(item.key);
@@ -880,7 +829,7 @@ export const TopicReportsView: React.FC<Props> = ({
                     >
                       <div className="db-rpt-card-meta">
                         <span className="db-rpt-date">{item.date || "未标日期"}</span>
-                        {isLatest && <span className="db-rpt-latest-badge">LATEST</span>}
+                        {isLatest && <span className="db-rpt-latest-badge">最新</span>}
                         <span className="db-rpt-kind" data-kind={item.kind}>
                           {KIND_LABELS[item.kind]}
                         </span>
@@ -908,7 +857,7 @@ export const TopicReportsView: React.FC<Props> = ({
                           <span className="db-rpt-chip">{item.stats.tables} 表</span>
                         )}
                         {item.stats.runs > 0 && (
-                          <span className="db-rpt-chip">{item.stats.runs} Run 引用</span>
+                          <span className="db-rpt-chip">{item.stats.runs} 项任务引用</span>
                         )}
                         {item.stats.plugins > 0 && (
                           <span className="db-rpt-chip">{item.stats.plugins} 插件引用</span>
@@ -961,7 +910,7 @@ export const TopicReportsView: React.FC<Props> = ({
                             className="db-btn db-btn-primary"
                             onClick={() => selectReport(item.key)}
                           >
-                            沉浸阅读
+                            阅读报告
                           </button>
                           <button
                             type="button"
@@ -977,7 +926,7 @@ export const TopicReportsView: React.FC<Props> = ({
                               className="db-btn db-btn-ghost"
                               onClick={() => onOpenFile(item.primaryPath!)}
                             >
-                              编辑源码
+                              编辑原文
                             </button>
                           )}
                           <button

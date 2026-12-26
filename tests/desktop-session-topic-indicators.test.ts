@@ -273,7 +273,8 @@ describe("会话与课题标签：工作中 vs 工作完成双态提示", () => 
     expect(html).toContain("工作中");
 
     // 派工已完成仍归入折叠区，不产生完成提示
-    expect(html).toContain("已完成派工 · 1");
+    expect(html).toContain("当前派工");
+    expect(html.replace(/<[^>]*>/g, "")).toContain("已完成派工1");
     expect(html).not.toContain("后台已完成派工");
   });
 

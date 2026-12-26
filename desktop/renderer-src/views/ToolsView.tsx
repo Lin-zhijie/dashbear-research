@@ -1,3 +1,4 @@
+import { isImeKey } from "../ime.js";
 import { globalViewTitles } from "../types.js";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRightIcon, BlocksIcon, BookOpenIcon, CopyIcon, RefreshIcon, SearchIcon, TerminalIcon } from "../icons.js";
@@ -191,7 +192,7 @@ export function ToolsView({ plugins, request, onNavigate, runtimeKey, onToast }:
       <aside>
         <label className="tc-search"><SearchIcon /><input type="search" placeholder={mcp ? "搜索全部工具" : cli ? "搜索所有来源" : "搜索文档标题"}
           aria-label="搜索目录" value={query} onChange={e => setQuery(e.target.value)}
-          onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing && selected) chooseEntry(selected, false); }} /></label>
+          onKeyDown={e => { if (e.key === "Enter" && !isImeKey(e) && selected) chooseEntry(selected, false); }} /></label>
         <div className="tc-list" ref={list}>
           {[...groups].map(([group, items]) => <div key={group}>
             {!active && <h3>{group}</h3>}

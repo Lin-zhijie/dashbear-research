@@ -1101,6 +1101,31 @@ class RpcAdapter {
       await timeout(this.rpc.call("turn/interrupt", { threadId: this.id, turnId: this.turn }), 1200);
     if (!this.codex) this.rpc.notify("session/cancel", { sessionId: this.id });
   }
+  async interruptTurn() {
+    if (!this.codex || !this.active || !this.id || !this.turn || this.closed) return false;
+    const turn = this.active;
+    let settled = false;
+    const done = new Promise((resolve) => {
+      const prevResolve = turn.resolve;
+      const prevReject = turn.reject;
+      turn.resolve = (v) => {
+        settled = true;
+        resolve(true);
+        prevResolve(v);
+      };
+      turn.reject = (e) => {
+        settled = true;
+        resolve(true);
+        prevReject(e);
+      };
+    });
+    this.abortCalls();
+    try {
+      await timeout(this.rpc.call("turn/interrupt", { threadId: this.id, turnId: this.turn }), 1200);
+      await timeout(done, 1500);
+    } catch {}
+    return settled && !this.closed && !this.active;
+  }
   close() {
     this.closed = true;
     this.abortCalls();

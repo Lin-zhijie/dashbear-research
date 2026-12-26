@@ -1,3 +1,4 @@
+import { isImeKey } from "../ime.js";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   ChatAttachment,
@@ -355,7 +356,7 @@ export const AiTopicCreatorModal: React.FC<AiTopicCreatorModalProps> = ({
   useEffect(() => {
     if (!open || minimized) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (isImeKey(e) || e.key !== "Escape") return;
       if (modelMenuOpen) {
         setModelMenuOpen(false);
         return;
@@ -1132,7 +1133,7 @@ export const AiTopicCreatorModal: React.FC<AiTopicCreatorModalProps> = ({
                 }
               }}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                if (e.key === "Enter" && !e.shiftKey && !isImeKey(e)) {
                   e.preventDefault();
                   void handleSend();
                 }

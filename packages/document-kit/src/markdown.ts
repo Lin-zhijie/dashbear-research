@@ -37,6 +37,7 @@ type InlineSegment =
   | { kind: "code"; text: string }
   | { kind: "math"; tex: string }
   | { kind: "link"; label: string; target: string }
+  | { kind: "autolink"; url: string }
   | { kind: "image"; alt: string; src: string; width?: number };
 
 /** 允许一层嵌套（图片包在链接里、链接包在图片 alt 里）的标签与目标片段。 */
@@ -52,12 +53,54 @@ const INLINE_TOKEN_PATTERN = new RegExp(
     String.raw`\[(` + NESTED_LABEL + String.raw`)\]\(\s*` + LINK_TARGET + LINK_TITLE + String.raw`\s*\)`,
     // 内嵌 HTML <img>：只取 src/alt 和数字宽度
     String.raw`<img\b[^>]*>`,
+    // 尖括号自动链接：<https://...> / <http://...> / <dashbear://...>
+    String.raw`<((?:https?|dashbear):\/\/[^\s<>]+)>`,
     // 行内 LaTeX：\(...\) 与严格 $...$（避开价格 $100 与代码块）
     String.raw`\\\(([^\n]+?)\\\)`,
     String.raw`(?<![\\$])\$(?!\s)((?:\\.|[^$\\\n])+?)(?<!\s)\$(?![0-9$])`,
+    // 裸链接：正文、表格与列表中的 http(s):// 与 dashbear://（跳过中文/全角标点与空白）
+    String.raw`(?<![A-Za-z0-9_])((?:https?|dashbear):\/\/[^\s<>[\]"'` + "`" + String.raw`\u3000\u3001\u3002\uff0c\uff1b\uff1a\uff01\uff1f\uff08\uff09\u3010\u3011\u300a\u300b\u300c\u300d\u300e\u300f\u2018\u2019\u201c\u201d]+)`,
   ].join("|"),
   "gi",
 );
+
+function isValidAutolink(url: string): boolean {
+  if (/^dashbear:\/\//i.test(url)) {
+    return /^dashbear:\/\/[^\s/?#\\]+/i.test(url);
+  }
+  if (!/^https?:\/\/[^/\\\s?#][^\\\s]*$/i.test(url)) return false;
+  try {
+    const parsed = new URL(url);
+    return !!(parsed.hostname && !parsed.username && !parsed.password);
+  } catch {
+    return false;
+  }
+}
+
+function trimBareUrl(raw: string): { url: string; trailing: string } {
+  let end = raw.length;
+  while (end > 0) {
+    const ch = raw[end - 1]!;
+    if (/[.,;:!?'"~*]/.test(ch)) {
+      end--;
+      continue;
+    }
+    if (ch === ")" || ch === "}" || ch === "]") {
+      const open = ch === ")" ? "(" : ch === "}" ? "{" : "[";
+      let balance = 0;
+      for (let i = 0; i < end; i++) {
+        if (raw[i] === open) balance++;
+        else if (raw[i] === ch) balance--;
+      }
+      if (balance < 0) {
+        end--;
+        continue;
+      }
+    }
+    break;
+  }
+  return { url: raw.slice(0, end), trailing: raw.slice(end) };
+}
 
 function renderMath(tex: string, displayMode: boolean): string {
   try {
@@ -108,17 +151,40 @@ function splitInlineSegments(line: string): InlineSegment[] {
     if (match.index > lastIndex) {
       segments.push({ kind: "text", text: line.slice(lastIndex, match.index) });
     }
-    const [full, codeFence, codeBody, imageAlt, imageTarget, linkLabel, linkTarget, parenMath, dollarMath] = match;
+    const [
+      full,
+      codeFence,
+      codeBody,
+      imageAlt,
+      imageTarget,
+      linkLabel,
+      linkTarget,
+      angleLink,
+      parenMath,
+      dollarMath,
+      bareUrl,
+    ] = match;
     if (codeFence !== undefined) {
       segments.push({ kind: "code", text: codeBody ?? "" });
     } else if (imageTarget !== undefined) {
       segments.push({ kind: "image", alt: imageAlt ?? "", src: stripAngleBrackets(imageTarget) });
     } else if (linkTarget !== undefined) {
       segments.push({ kind: "link", label: linkLabel ?? "", target: stripAngleBrackets(linkTarget) });
+    } else if (angleLink !== undefined) {
+      if (isValidAutolink(angleLink)) segments.push({ kind: "autolink", url: angleLink });
+      else segments.push({ kind: "text", text: full });
     } else if (parenMath !== undefined) {
       segments.push({ kind: "math", tex: parenMath });
     } else if (dollarMath !== undefined) {
       segments.push({ kind: "math", tex: dollarMath });
+    } else if (bareUrl !== undefined) {
+      const { url, trailing } = trimBareUrl(bareUrl);
+      if (isValidAutolink(url)) {
+        segments.push({ kind: "autolink", url });
+        if (trailing) segments.push({ kind: "text", text: trailing });
+      } else {
+        segments.push({ kind: "text", text: full });
+      }
     } else {
       const parsed = parseHtmlImgTag(full);
       if (parsed) segments.push({ kind: "image", ...parsed });
@@ -247,7 +313,7 @@ function renderImage(alt: string, src: string, options?: MarkdownRenderOptions, 
   return parts.join("");
 }
 
-function renderInline(raw: string, options?: MarkdownRenderOptions, depth = 0): string {
+function renderInline(raw: string, options?: MarkdownRenderOptions, depth = 0, insideLink = false): string {
   const out: string[] = [];
   // 先转义正文，再用正文无法生成的占位符跨行内代码与链接匹配强调，确保 **[链接](...)** 正常加粗且代码星号保持字面量。
   const codes: string[] = [];
@@ -288,10 +354,20 @@ function renderInline(raw: string, options?: MarkdownRenderOptions, depth = 0): 
     }
     if (segment.kind === "link") {
       const inner = depth < MAX_INLINE_DEPTH
-        ? renderInline(segment.label, options, depth + 1)
+        ? renderInline(segment.label, options, depth + 1, true)
         : escapeHtml(segment.label);
       pending += "<link/>";
-      links.push(options?.passive ? inner : renderAnchor(inner, segment.target));
+      links.push(options?.passive || insideLink ? inner : renderAnchor(inner, segment.target));
+      continue;
+    }
+    if (segment.kind === "autolink") {
+      const escapedUrl = escapeHtml(segment.url);
+      if (options?.passive || insideLink) {
+        pending += escapedUrl;
+      } else {
+        pending += "<link/>";
+        links.push(renderAnchor(escapedUrl, segment.url));
+      }
       continue;
     }
     flush();
@@ -431,15 +507,61 @@ export function renderMarkdownWithToc(
   const lines = documentLines(markdown);
   const out: string[] = [];
   const toc: TocHeading[] = [];
-  let listTag: "ul" | "ol" | null = null;
+  type ListFrame = { tag: "ul" | "ol"; indent: number; liOpen: boolean };
+  const listStack: ListFrame[] = [];
   let headingSeq = 0;
   const blocks: { name: string; tag: string }[] = [];
 
-  const closeList = () => {
-    if (listTag) {
-      out.push(`</${listTag}>`);
-      listTag = null;
+  const UL_ITEM_RE = /^([ \t]*)[-*+]\s+(.+)$/;
+  const OL_ITEM_RE = /^([ \t]*)(\d+)\.\s+(.+)$/;
+  const measureIndent = (prefix: string) => {
+    let width = 0;
+    for (const ch of prefix) width += ch === "\t" ? 4 : 1;
+    return width;
+  };
+  const openListTag = (tag: "ul" | "ol", start?: number) =>
+    tag === "ol" && start !== undefined && Number.isSafeInteger(start) && start !== 1
+      ? `<ol start="${start}">`
+      : `<${tag}>`;
+  const closeTopLi = () => {
+    const top = listStack.at(-1);
+    if (!top?.liOpen) return;
+    top.liOpen = false;
+    if (out.length && out[out.length - 1]!.startsWith("<li>")) {
+      out[out.length - 1] += "</li>";
+    } else {
+      out.push("</li>");
     }
+  };
+  const closeListTo = (minLength = 0) => {
+    while (listStack.length > minLength) {
+      closeTopLi();
+      const frame = listStack.pop()!;
+      out.push(`</${frame.tag}>`);
+    }
+  };
+  const closeList = () => closeListTo(0);
+  const pushListItem = (tag: "ul" | "ol", indent: number, content: string, start?: number) => {
+    while (listStack.length && indent < listStack.at(-1)!.indent) {
+      closeListTo(listStack.length - 1);
+    }
+    const top = listStack.at(-1);
+    if (!top || indent > top.indent) {
+      out.push(openListTag(tag, start));
+      listStack.push({ tag, indent, liOpen: true });
+      out.push(`<li>${renderInline(content, options)}`);
+      return;
+    }
+    if (top.tag !== tag) {
+      closeListTo(listStack.length - 1);
+      out.push(openListTag(tag, start));
+      listStack.push({ tag, indent, liOpen: true });
+      out.push(`<li>${renderInline(content, options)}`);
+      return;
+    }
+    closeTopLi();
+    top.liOpen = true;
+    out.push(`<li>${renderInline(content, options)}`);
   };
 
   for (let i = 0; i < lines.length; i++) {
@@ -464,7 +586,17 @@ export function renderMarkdownWithToc(
       continue;
     }
     if (!line.trim()) {
-      closeList();
+      if (listStack.length) {
+        let j = i + 1;
+        while (j < lines.length && !lines[j]!.code && !lines[j]!.math && !lines[j]!.text.trim()) j++;
+        const upcoming = lines[j];
+        const upcomingIsList =
+          !!upcoming &&
+          !upcoming.code &&
+          !upcoming.math &&
+          (UL_ITEM_RE.test(upcoming.text) || OL_ITEM_RE.test(upcoming.text));
+        if (!upcomingIsList) closeList();
+      }
       continue;
     }
 
@@ -536,26 +668,34 @@ export function renderMarkdownWithToc(
       continue;
     }
 
-    const ulMatch = /^\s*[-*+]\s+(.+)$/.exec(line);
+    const ulMatch = UL_ITEM_RE.exec(line);
     if (ulMatch) {
-      if (listTag !== "ul") {
-        closeList();
-        listTag = "ul";
-        out.push("<ul>");
-      }
-      out.push(`<li>${renderInline(ulMatch[1]!, options)}</li>`);
+      pushListItem("ul", measureIndent(ulMatch[1]!), ulMatch[2]!);
       continue;
     }
 
-    const olMatch = /^\s*\d+\.\s+(.+)$/.exec(line);
+    const olMatch = OL_ITEM_RE.exec(line);
     if (olMatch) {
-      if (listTag !== "ol") {
-        closeList();
-        listTag = "ol";
-        out.push("<ol>");
-      }
-      out.push(`<li>${renderInline(olMatch[1]!, options)}</li>`);
+      pushListItem("ol", measureIndent(olMatch[1]!), olMatch[3]!, Number(olMatch[2]!));
       continue;
+    }
+
+    // 紧随列表项的缩进续行（未隔空行），保留在当前 <li> 内而不是打断列表。
+    if (
+      listStack.length &&
+      i > 0 &&
+      !lines[i - 1]!.code &&
+      !lines[i - 1]!.math &&
+      lines[i - 1]!.text.trim() !== ""
+    ) {
+      const leading = /^[ \t]+/.exec(line)?.[0] ?? "";
+      if (leading && measureIndent(leading) > listStack.at(-1)!.indent) {
+        const top = listStack.at(-1)!;
+        if (top.liOpen && out.length && out[out.length - 1]!.startsWith("<li>")) {
+          out[out.length - 1] += `<br />${renderInline(line.trim(), options)}`;
+          continue;
+        }
+      }
     }
 
     closeList();

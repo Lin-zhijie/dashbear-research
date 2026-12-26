@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useDialogFocus } from "../useDialogFocus.js";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   ActivityIcon,
   BlocksIcon,
@@ -162,22 +163,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onToast,
 }) => {
   const [query, setQuery] = useState("");
-  const searchRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    if (!open) {
-      setQuery("");
-      return;
-    }
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.isComposing) {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [open, onClose]);
+  const dialog = useDialogFocus(open, onClose);
+  useEffect(() => { if (!open) setQuery(""); }, [open]);
 
   const filteredGroups = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -207,6 +194,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   return (
     <div
+      ref={dialog}
       className="db-settings-backdrop"
       data-testid="settings-modal"
       role="dialog"
@@ -219,7 +207,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <div className="db-settings-search-wrap">
             <SearchIcon size={13} />
             <input
-              ref={searchRef}
+              data-initial-focus aria-label="搜索设置"
               type="search"
               className="db-settings-search"
               data-testid="settings-modal-search"
@@ -258,9 +246,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           <Icon size={15} />
                         </span>
                         <span className="db-settings-nav-text">{item.label}</span>
-                        {item.id === "kernel" && (
-                          <span aria-hidden="true" className={`db-dot is-${kernelState}`} />
-                        )}
                         {item.external && (
                           <span className="db-settings-nav-ext" aria-hidden="true">
                             <ExternalLinkIcon size={12} />
@@ -332,7 +317,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </React.Suspense>
             ) : (
               <SettingsView
-                onOpenGuidance={onOpenGuidance}
                 state={state}
                 plugins={plugins}
                 section={section}

@@ -1,3 +1,4 @@
+import { isImeKey } from "../ime.js";
 import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BotIcon, ChevronDownIcon, FolderIcon, GridIcon, OutlineIcon, PencilIcon, PinIcon, RefreshIcon, SearchIcon } from "../icons.js";
 import { globalViewTitles, type TopicRecord } from "../types.js";
@@ -104,11 +105,12 @@ export function TopicCollection({
     const order = reorderVisible(entries, e => e.topic.id, visibleIds, pinned, from, to);
     onLibraryChange({ ...library, sort: "manual", manualOrder: order.map(e => e.topic.id) });
   });
+  const empty = !entries.length && filter === null && !query.trim();
   const filterLabel = current?.name ?? "未分类";
 
   return (
     <div className="db-page-scroll db-topic-library" ref={page} data-testid="all-topics-page">
-      <div className="db-page-header">
+      {!empty && <div className="db-page-header">
         <div className="db-library-title">
           <h1>全部课题</h1>
           <span>{entries.length} 个课题{opened.size > 0 && " · 已打开 " + opened.size}{pinned.size > 0 && " · 已置顶 " + pinned.size}</span>
@@ -138,13 +140,14 @@ export function TopicCollection({
             <RefreshIcon size={15} />
           </button>
         </div>
-      </div>
+      </div>}
       {readFailed && (
         <div className="db-library-warning" role="status">
           未能读取完整课题列表。{entries.length > 0 && "已保留上次结果。"}
           <button type="button" className="db-btn db-btn-ghost" onClick={onRefresh}>重试</button>
         </div>
       )}
+      {!empty && <>
       <nav className="db-category-tabs" aria-label="筛选课题分类">
         {filterButton(null, "全部")}
         {tabs.map(c => (
@@ -174,7 +177,7 @@ export function TopicCollection({
             value={query} onChange={e => setQuery(e.target.value)}
             placeholder={filter === null ? "搜索名称、分类、目标或路径…" : "在「" + filterLabel + "」中搜索…"}
             onKeyDown={e => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing && visible.length) onOpenTopic(visible[0].topic.id);
+              if (e.key === "Enter" && !isImeKey(e) && visible.length) onOpenTopic(visible[0].topic.id);
             }} />
         </label>
         {query.trim() && <span role="status">找到 {visible.length} 个</span>}
@@ -204,7 +207,8 @@ export function TopicCollection({
           </div>
         </div>
       </div>
-      {!entries.length && filter === null && !query.trim() ? (
+      </>}
+      {empty ? (
         !readFailed && <div className="db-empty" data-testid="empty-no-topics">
           <strong>欢迎使用 DashBear 科研工作台</strong>
           <span>选择已有项目文件夹新建课题，或在「{globalViewTitles.mcp}」连接 AI 客户端后登记课题。</span>
@@ -212,7 +216,7 @@ export function TopicCollection({
             {onCreateWithAi && (
               <button
                 type="button"
-                className="db-btn db-btn-primary"
+                className="db-btn"
                 data-testid="empty-ai-create-topic"
                 style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
                 onClick={() => onCreateWithAi(UNCATEGORIZED)}
@@ -222,11 +226,11 @@ export function TopicCollection({
             )}
             <button
               type="button"
-              className={onCreateWithAi ? "db-btn" : "db-btn db-btn-primary"}
+              className="db-btn db-btn-primary"
               data-testid="empty-create-topic"
               onClick={() => onCreate(UNCATEGORIZED)}
             >
-              新建课题
+              选择已有文件夹
             </button>
             <button type="button" className="db-btn" onClick={onOpenMcp}>连接 AI</button>
           </div>
@@ -248,7 +252,8 @@ export function TopicCollection({
             <span>课题名称</span><span>分类</span><span className="db-topic-directory">工作目录</span>
           </div>}
           {visible.map(({ topic, category }) => {
-            const { id, title, goal, workspaceRoot } = topic;
+            const { id, title, goal, workspaceRoot, activity } = topic;
+            const when = activity?.latest ?? topic.updatedAt;
             const categoryId = category?.id ?? UNCATEGORIZED;
             const isPinned = pinned.has(id);
             const folder = workspaceRoot.split(/[\\/]/).filter(Boolean).pop() || workspaceRoot;
@@ -267,7 +272,12 @@ export function TopicCollection({
                     <FolderIcon /><span className="db-topic-name">{title}</span>
                     {opened.has(id) && <span className="db-topic-opened">已打开</span>}
                   </span>
-                  {!isList && <span className="db-topic-card-goal">{goal}</span>}
+                  {(goal || !isList) && <span className="db-topic-card-goal">{goal}</span>}
+                  {when && <span className="db-topic-activity">
+                    {!!activity?.active && <span>活跃 {activity.active}</span>}
+                    {!!activity?.unlanded && <span>未落地 {activity.unlanded}</span>}
+                    <time dateTime={when} title={new Date(when).toLocaleString()}>{activity ? "任务" : "课题"}更新 {new Date(when).toLocaleDateString()}</time>
+                  </span>}
                 </button>
                 <label className="db-topic-assignment" title={"更改分类 · " + (category?.name ?? "未分类")}>
                   {dot(categoryId)}<span>{category?.name ?? "未分类"}</span><ChevronDownIcon size={12} />

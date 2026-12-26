@@ -1,3 +1,4 @@
+import { isImeKey } from "../ime.js";
 import React, { useLayoutEffect, useRef, useState } from "react";
 import { sourceOf, type Note } from "./model.js";
 
@@ -6,33 +7,48 @@ export interface Anchor {
 }
 const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(n, hi));
 
-export function AnnotationBox({note, anchor, number, change, save, cancel}: {
-  note: Note; anchor: Anchor | undefined; number: number;
-  change: (note: Note) => void; save: () => void; cancel: () => void;
+function compactQuote(quote: string) {
+  const flat = quote.replace(/\s+/g, " ").trim();
+  return flat.length > 44 ? flat.slice(0, 43) + "…" : flat;
+}
+
+export function AnnotationBox({ note, anchor, number, existing, change, save, cancel }: {
+  note: Note;
+  anchor: Anchor | undefined;
+  number: number;
+  existing?: boolean;
+  change: (note: Note) => void;
+  save: () => void;
+  cancel: () => void;
 }) {
   const box = useRef<HTMLFormElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const [details, setDetails] = useState(false);
   const [origin] = useState(() => {
-    const rect = document.activeElement?.getBoundingClientRect();
-    return anchor ?? (rect?.width && rect.width < innerWidth ? {
-      x:rect.left+rect.width/2, top:rect.top, bottom:rect.bottom, right:rect.right
-    } : {x:innerWidth/2,top:innerHeight/2,bottom:innerHeight/2,right:innerWidth/2});
+    if (anchor) return anchor;
+    const width = typeof window !== "undefined" ? window.innerWidth : 1024;
+    const height = typeof window !== "undefined" ? window.innerHeight : 768;
+    const rect = typeof document !== "undefined" ? document.activeElement?.getBoundingClientRect() : undefined;
+    return rect?.width && rect.width < width ? {
+      x: rect.left + rect.width / 2, top: rect.top, bottom: rect.bottom, right: rect.right,
+    } : { x: width / 2, top: height / 2, bottom: height / 2, right: width / 2 };
   });
   useLayoutEffect(() => {
-    input.current?.focus({ preventScroll:true });
+    input.current?.focus({ preventScroll: true });
     const node = box.current!;
     function place() {
       const rect = origin.range?.startContainer.isConnected && origin.range.getBoundingClientRect();
-      const at = rect && rect.width ? { x:rect.left+rect.width/2, top:rect.top, bottom:rect.bottom, right:rect.right } : origin;
+      const at = rect && rect.width
+        ? { x: rect.left + rect.width / 2, top: rect.top, bottom: rect.bottom, right: rect.right }
+        : origin;
       const w = node.offsetWidth, h = node.offsetHeight;
-      const top = at.top - h - 14;
-      const x = clamp(at.x - w/2, 12, innerWidth - w - 12);
-      const y = clamp(top > 46 ? top : at.bottom + 16, 46, innerHeight - h - 12);
+      const above = at.top - h - 12;
+      const placeAbove = above > 46;
+      const x = clamp(at.x - w / 2, 12, innerWidth - w - 12);
+      const y = clamp(placeAbove ? above : at.bottom + 12, 46, innerHeight - h - 12);
       node.style.left = x + "px";
       node.style.top = y + "px";
-      node.style.setProperty("--pin-x", clamp(at.right-x-8, 21, innerWidth-20-x) + "px");
-      node.style.setProperty("--pin-y", (top > 46 ? h-6 : -19) + "px");
+      node.dataset.placement = placeAbove ? "above" : "below";
     }
     place();
     const observer = new ResizeObserver(place);
@@ -48,30 +64,134 @@ export function AnnotationBox({note, anchor, number, change, save, cancel}: {
   useLayoutEffect(() => {
     const node = input.current!;
     node.style.height = "0px";
-    node.style.height = Math.min(130,node.scrollHeight) + "px";
+    node.style.height = Math.min(132, Math.max(24, node.scrollHeight)) + "px";
   }, [note.comment]);
-  return <form ref={box} data-annotation-menu="" data-no-annotation="" className="ld-editor"
-    onSubmit={e => { e.preventDefault(); save(); }}>
-    <button type="button" title={sourceOf(note) + " · 查看引用"} aria-label="查看引用" aria-expanded={details}
-      className="ld-pin" onClick={() => setDetails(!details)}>{number}</button>
-    {details && <div className="ld-edit-reference">
-      <small title={sourceOf(note)}>{sourceOf(note)}</small>
-      <textarea rows={3} aria-label="引用原文" value={note.quote} onChange={e => change({...note,quote:e.target.value})}/>
-    </div>}
-    <div className="ld-input">
-      <textarea ref={input} rows={1} placeholder="添加可选评论…" aria-label="批注内容" value={note.comment}
-        onKeyDown={e => {
-          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-          if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); save(); }
-          if (e.key === "Escape") { e.preventDefault(); cancel(); }
-        }}
-        onChange={e => change({...note,comment:e.target.value})}/>
-      <button type="button" aria-label="取消批注" title="取消 (Esc)" onClick={cancel} className="ld-dismiss">
-        <svg width="15" height="15" viewBox="0 0 16 16" stroke="currentColor" strokeWidth="1.4" fill="none"><path d="m4 4 8 8m0-8-8 8"/></svg>
-      </button>
-      <button type="submit" aria-label="保存批注" title="保存 (Enter) · Shift+Enter 换行" className="ld-check" disabled={!note.quote.trim()}>
-        <svg width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" strokeWidth="1.5" fill="none"><path d="m3 8 3 3 7-7"/></svg>
-      </button>
-    </div>
-  </form>;
+
+  const source = sourceOf(note);
+  const preview = compactQuote(note.quote);
+
+  return (
+    <form
+      ref={box}
+      data-annotation-menu=""
+      data-no-annotation=""
+      className="ld-editor"
+      onSubmit={(e) => {
+        e.preventDefault();
+        save();
+      }}
+    >
+      <div className="ld-ed-head">
+        <span className="ld-ed-badge">批注 {number}</span>
+        <button
+          type="button"
+          className="ld-ed-quote-btn"
+          title={(source ? source + " · " : "") + "点击查看或编辑引用原文"}
+          aria-label="查看引用"
+          aria-expanded={details}
+          onClick={() => setDetails(!details)}
+        >
+          <span className="ld-ed-quote-preview">“{preview || source || "引用选文"}”</span>
+          <svg
+            className={`ld-ed-chevron${details ? " is-open" : ""}`}
+            width="12"
+            height="12"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="m4.5 6 3.5 4 3.5-4" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          aria-label="取消批注"
+          title="取消 (Esc)"
+          onClick={cancel}
+          className="ld-dismiss"
+        >
+          <svg
+            width="13"
+            height="13"
+            viewBox="0 0 16 16"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+            fill="none"
+            aria-hidden="true"
+          >
+            <path d="m4 4 8 8m0-8-8 8" />
+          </svg>
+        </button>
+      </div>
+      {details && (
+        <div className="ld-edit-reference">
+          {source && <small title={source}>{source}</small>}
+          <textarea
+            rows={3}
+            aria-label="引用原文"
+            value={note.quote}
+            onChange={(e) => change({ ...note, quote: e.target.value })}
+          />
+        </div>
+      )}
+      <div className="ld-ed-body">
+        <textarea
+          ref={input}
+          rows={1}
+          placeholder="写下批注或追问（可留空）…"
+          aria-label="批注内容"
+          value={note.comment}
+          onKeyDown={(e) => {
+            if (isImeKey(e)) return;
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              save();
+            }
+            if (e.key === "Escape") {
+              e.preventDefault();
+              cancel();
+            }
+          }}
+          onChange={(e) => change({ ...note, comment: e.target.value })}
+        />
+      </div>
+      <div className="ld-ed-foot">
+        <span className="ld-ed-hint">
+          <kbd>Enter</kbd> {existing ? "保存" : "加入"} · <kbd>Shift+Enter</kbd> 换行
+        </span>
+        <div className="ld-ed-actions">
+          <button type="button" className="ld-ed-cancel" onClick={cancel}>
+            取消
+          </button>
+          <button
+            type="submit"
+            aria-label="保存批注"
+            title={existing ? "保存批注 (Enter)" : "加入批注 (Enter) · Shift+Enter 换行"}
+            className="ld-check"
+            disabled={!note.quote.trim()}
+          >
+            <svg
+              width="13"
+              height="13"
+              viewBox="0 0 16 16"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              fill="none"
+              aria-hidden="true"
+            >
+              <path d="m3 8.5 3.2 3.2L13 4.8" />
+            </svg>
+            <span>{existing ? "保存" : "加入"}</span>
+          </button>
+        </div>
+      </div>
+    </form>
+  );
 }

@@ -52,7 +52,7 @@ export interface CommitFileView {
  binary: boolean;
 }
 
-export interface CommitDetail {
+export interface CommitDetail extends Pick<CommitSummary, "filesChanged" | "insertions" | "deletions"> {
  topic: { id: string; title: string; workspaceRoot: string };
  commit: string;
  shortCommit: string;
@@ -158,6 +158,10 @@ export class GitService {
   return {
    topic: { id: topic.id, title: topic.title, workspaceRoot: root },
    ...commit,
+   // Metadata comes from --no-patch. Only diff-tree has the line counts.
+   filesChanged: files.length,
+   insertions: files.reduce((sum, file) => sum + file.insertions, 0),
+   deletions: files.reduce((sum, file) => sum + file.deletions, 0),
    files,
    patch: patchTruncated ? patchText.slice(0, 200_000) : patchText,
    patchTruncated,

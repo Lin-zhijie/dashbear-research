@@ -427,6 +427,30 @@ class ClaudeAdapter {
   cancel() {
     return this.query?.interrupt();
   }
+  async interruptTurn() {
+    if (!this.active || !this.query || this.closed) return false;
+    const turn = this.active;
+    let settled = false;
+    const done = new Promise((resolve) => {
+      const prevResolve = turn.resolve;
+      const prevReject = turn.reject;
+      turn.resolve = (v) => {
+        settled = true;
+        resolve(true);
+        prevResolve(v);
+      };
+      turn.reject = (e) => {
+        settled = true;
+        resolve(true);
+        prevReject(e);
+      };
+    });
+    try {
+      await timeout(Promise.resolve().then(() => this.query.interrupt()), 1500);
+      await timeout(done, 1500);
+    } catch {}
+    return settled && !this.closed && !this.active;
+  }
   async close() {
     this.closed = true;
     clearTimeout(this.resumeTimer);

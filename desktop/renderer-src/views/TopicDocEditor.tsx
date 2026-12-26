@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { requestLink } from "../links.js";
 import { revealAnchor } from "../document-link.js";
-import { clickedMarkdownHref, DocumentModes, MarkdownEditor, renderMarkdown } from "@dashbear/document-kit";
+import { clickedMarkdownHref, DocumentModes, MarkdownEditor, MarkdownView } from "@dashbear/document-kit";
 import { useTopicImages } from "./TopicMarkdown.js";
 
 function parseManagedBlockMeta(raw: string): {
@@ -90,10 +90,6 @@ export const TopicDocEditor: React.FC<Props> = ({
   const managedMeta = useMemo(
     () => (managedBlock ? parseManagedBlockMeta(managedBlock) : null),
     [managedBlock],
-  );
-  const managedHtml = useMemo(
-    () => (managedMeta ? renderMarkdown(managedMeta.cleanMarkdown) : ""),
-    [managedMeta],
   );
 
   return (
@@ -188,11 +184,11 @@ export const TopicDocEditor: React.FC<Props> = ({
             <div className="db-managed-body">
               {managedNote ? <div className="db-managed-note">{managedNote}</div> : null}
               {managedView === "rendered" ? (
-                <div
+                <MarkdownView
                   className="db-prose db-managed-prose"
                   onClick={follow}
                   data-testid={`${testIdPrefix}-managed-preview`}
-                  dangerouslySetInnerHTML={{ __html: managedHtml }}
+                  text={managedMeta.cleanMarkdown}
                 />
               ) : (
                 <pre

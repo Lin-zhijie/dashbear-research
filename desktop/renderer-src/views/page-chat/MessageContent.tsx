@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, memo } from "react";
+import { attachMermaidRendering } from "@dashbear/document-kit";
 import { classifyImageSource } from "@dashbear/document-kit/paths";
 import { parseAddress } from "../../../../src/domain/links.js";
 import { buildPluginAssetUrlBase } from "../../plugin-bridge-protocol.js";
@@ -127,12 +128,7 @@ export const Markdown = memo(function Markdown({ text, origin }: { text: string;
       failedSrcs.current.clear();
     }
     const node = root.current!;
-    // A copied address pasted on its own should be usable just like a Markdown link.
-    const address = text.trim();
-    const content = /^(?:dashbear|https?):\/\/[^\s<>\[\]]+$/i.test(address)
-      ? "[" + address + "](<" + address + ">)"
-      : text;
-    node.innerHTML = renderMarkdown(content, {
+    node.innerHTML = renderMarkdown(text, {
       imageState: (src) => toImageState(
         resolveChatImage(src, origin.topicId, workspace),
         loadedUrls.current,
@@ -215,20 +211,7 @@ export const Markdown = memo(function Markdown({ text, origin }: { text: string;
       };
     });
 
-    if (node.querySelector(".db-md-mermaid")) {
-      const render = (force = false) => {
-        void import("@dashbear/document-kit/mermaid")
-          .then(({ renderMermaidIn }) => renderMermaidIn(node, () => alive, force))
-          .catch(() => {});
-      };
-      render(false);
-      const themeObserver = new MutationObserver(() => render(true));
-      themeObserver.observe(document.documentElement, {
-        attributes: true,
-        attributeFilter: ["data-theme"],
-      });
-      cleanups.push(() => themeObserver.disconnect());
-    }
+    cleanups.push(attachMermaidRendering(node, () => alive));
 
     return () => {
       alive = false;

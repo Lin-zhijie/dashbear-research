@@ -1,3 +1,4 @@
+import { isImeKey } from "../ime.js";
 import { ReadingAnnotations, CommentIcon } from "../annotations/Annotations.js";
 import { parseAnnotations, type Note } from "../annotations/model.js";
 import { resolveDocumentPath } from "@dashbear/document-kit";
@@ -911,7 +912,7 @@ function Chat({
             drafts.set(key, e.target.value);
           }}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+            if (e.key === "Enter" && !e.shiftKey && !isImeKey(e)) {
               e.preventDefault();
               if (canSend) void send();
             }
@@ -1001,6 +1002,7 @@ function Chat({
 }
 import type { ArtifactTabItem } from "./sessions/session-pane-bus.js";
 type SessionProps = {
+  openHomeRef?: React.Ref<() => void>;
   chatJump?: { sessionId: string };
   syncPending: (rows: import("../chat-types.js").ChatSession[]) => void;
   openRun:(id:string, docPath?:string)=>void;
@@ -1021,7 +1023,7 @@ type SessionProps = {
 export default function Sessions({
   topic,
   active: moduleActive,
-  stage, sidebarCollapsed, source, jump, openRun, openFile, openPlugin, chatJump, syncPending,
+  stage, sidebarCollapsed, source, jump, openRun, openFile, openPlugin, chatJump, syncPending, openHomeRef,
   refreshToken,
   activate: openModule,
   notify,
@@ -1029,6 +1031,7 @@ export default function Sessions({
 }: SessionProps) {
   const [legacy, setLegacy] = useState(false);
   const [openHomeRequest, requestHome] = useState(0);
+  React.useImperativeHandle(openHomeRef, () => () => requestHome(n => n + 1), []);
   React.useLayoutEffect(() => { if (chatJump) setLegacy(false); }, [chatJump]);
   const active = moduleActive && legacy;
   function activate() { setLegacy(true); openModule(); }

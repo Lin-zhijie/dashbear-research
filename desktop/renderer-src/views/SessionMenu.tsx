@@ -1,3 +1,4 @@
+import { isImeKey } from "../ime.js";
 import React, { useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 
@@ -56,7 +57,7 @@ export function SessionMenu({
       ref={ref}
       className={variant ? "wb wb-pop wb-session-picker wb-" + variant + "-menu" : "wb wb-pop"}
       onKeyDown={(e) => {
-        if (e.nativeEvent.isComposing || (e.target as HTMLInputElement).type === "range" && e.key !== "Escape") return;
+        if (isImeKey(e) || (e.target as HTMLInputElement).type === "range" && e.key !== "Escape") return;
         if (e.key === "Escape") {
           e.stopPropagation();
           close();

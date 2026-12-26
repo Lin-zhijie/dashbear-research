@@ -50,11 +50,11 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .db-tab-working-dot,
-  .db-nav-working i,
-  .bc-status-pill.is-working i,
-  .bc-fold-pill.is-working i {
-    animation: none !important;
+  .db-shell *, .db-shell *::before, .db-shell *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
 
@@ -230,9 +230,9 @@
   width: 29px;
   height: 29px;
   flex: none;
-  mix-blend-mode: multiply;
+  /* Clip the existing desktop icon to the bear silhouette at any scale. */
+  clip-path: polygon(16% 63%, 29% 53%, 26% 48%, 25% 42%, 23% 41%, 25% 34%, 27% 28%, 23% 24%, 23% 17%, 27% 13%, 33% 12%, 39% 16%, 46% 13%, 55% 13%, 62% 16%, 67% 12%, 73% 13%, 77% 18%, 77% 24%, 73% 28%, 76% 36%, 76% 43%, 73% 52%, 84% 63%, 81% 72%, 74% 79%, 64% 85%, 50% 88%, 36% 85%, 25% 78%, 19% 72%);
 }
-[data-theme="dark"] .db-brand-left img { mix-blend-mode: normal; }
 .db-brand-actions .db-icon-btn, .db-nav-history .db-icon-btn { width: 29px; height: 29px; }
 
 .db-brand-actions {
@@ -265,28 +265,77 @@
   letter-spacing: 0.01em;
 }
 
-.db-nav-group-head.db-nav-group-first {
-  margin-top: 2px;
-}
-
+/* 五个固定页面共用一行。研究工具的列数独立于页面和会话。 */
 .db-topic-nav {
-  padding-top: 2px;
+  --nav-indent: 10px;
+  --nav-hover: color-mix(in srgb, var(--db-ink) 5%, transparent);
+  --nav-gap: 10px;
+  padding-top: 3px;
 }
 
-.db-nav-grid {
+.db-topic-nav .db-nav-group-head {
+  height: 28px;
+  gap: 5px;
+  margin: 12px 0 4px;
+  padding: 0 5px 0 var(--nav-indent);
+  font-size: 12px;
+  font-weight: 550;
+}
+
+.db-tools-fold {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  height: 100%;
+  gap: 5px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  border-radius: var(--db-radius-sm);
+}
+
+.db-tools-fold:hover { color: var(--db-ink); }
+.db-tools-layout > button {
+  padding-inline: 8px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.db-workspace-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 2px;
 }
 
-.db-nav-section {
-  margin-top: 4px;
+.db-workspace-grid .db-nav-item {
+  justify-content: center;
+  height: 54px;
+  padding: 0;
+  font-size: 12px;
+  line-height: 16px;
 }
+
+.db-workspace-grid .db-nav-item-left {
+  flex-direction: column;
+  gap: 5px;
+}
+
+.db-workspace-grid .db-nav-icon { width: 18px; height: 18px; }
+.db-tools-grid:not([hidden]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1px 4px;
+}
+.db-tools-grid[data-columns="2"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.db-tools-grid .db-nav-item { min-width: 0; height: auto; min-height: 33px; }
 
 .db-sidebar-sep {
   height: 1px;
-  margin: 10px 6px 4px;
-  background: color-mix(in srgb, var(--db-border-subtle) 85%, transparent);
+  margin: 13px var(--nav-indent) 0;
+  background: var(--db-border);
 }
 
 .db-nav-item {
@@ -307,14 +356,42 @@
   transition: background 110ms ease, color 110ms ease;
 }
 
-.db-nav-tile {
-  height: 30px;
-  padding: 0 8px;
-  font-size: 12.5px;
+.db-topic-nav .db-nav-item:enabled:hover:not(.is-active) { background: var(--nav-hover); }
+.db-topic-nav .db-nav-item.is-active {
+  background: var(--db-bg-elevated);
+  box-shadow: 0 0 0 1px var(--db-border), 0 1px 2px rgb(0 0 0 / 4%);
+}
+.db-topic-nav :is(.db-tools-grid .db-nav-item, .bc-home) {
+  padding-inline: var(--nav-indent);
+  font-size: 14px;
+}
+.db-topic-nav :is(.db-tools-grid, .bc-home) .db-nav-item-left { gap: var(--nav-gap); }
+.db-topic-nav :is(.db-tools-grid, .bc-home) .db-nav-icon { width: 18px; height: 18px; }
+
+.db-tools-grid[data-columns="2"] .db-nav-item {
+  padding: 4px 6px 4px var(--nav-indent);
+  gap: 4px;
+  font-size: clamp(13px, 5cqi, 14px);
+  line-height: 19px;
+}
+.db-tools-grid[data-columns="2"] .db-nav-item-left { gap: 7px; }
+.db-tools-grid[data-columns="2"] .db-nav-item-label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
 }
 
-.db-nav-tile .db-nav-item-left {
-  gap: 7px;
+/* 缩窄时保留用户选定的列数，让长名称在按钮内换行。 */
+@container sidebar (width < 260px) {
+  .db-tools-grid[data-columns="2"] .db-nav-item { padding-inline: 5px; font-size: 12.5px; }
+  .db-tools-grid[data-columns="2"] .db-nav-item-left { gap: 4px; }
+  .db-tools-grid[data-columns="2"] .db-nav-icon { width: 16px; }
+}
+
+@media (max-height: 740px) {
+  .db-topic-nav .db-nav-group-head { margin-block: 6px 2px; }
+  .db-sidebar-sep { margin-top: 6px; }
+  .db-tools-grid .db-nav-item { min-height: 28px; }
 }
 
 .db-nav-work-dot {
@@ -1266,45 +1343,9 @@
 .db-diff-hunk { color: var(--db-accent); font-weight: 600; }
 
 /* ===== Modal & Toast ===== */
-.db-modal-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 900;
-  background: rgba(15, 16, 22, 0.42);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-}
-
-.db-modal {
-  background: var(--card);
-  color: var(--fg);
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  box-shadow: var(--shadow);
-  padding: 18px 20px;
-  max-height: 86vh;
-  overflow-y: auto;
-}
-
-.db-toast {
-  position: fixed;
-  right: 18px;
-  bottom: 18px;
-  z-index: 1000;
-  padding: 9px 14px;
-  border-radius: 9px;
-  background: var(--card);
-  color: var(--fg);
-  border: 1px solid var(--line);
-  box-shadow: var(--shadow);
-  font-size: 12.5px;
-}
-.db-toast.is-error {
-  border-color: color-mix(in srgb, var(--red) 45%, var(--line));
-  color: var(--red);
-}
+.db-modal-backdrop { z-index: 900; }
+.db-modal { padding: 18px 20px; overflow-y: auto; }
+.db-toast { z-index: 1000; }
 
 /* ===== Topic Switcher Modal ===== */
 .db-switcher-list {
@@ -1370,6 +1411,8 @@
 }
 
 .db-switch {
+  flex: none;
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -1385,14 +1428,16 @@
 }
 
 .db-run-settings fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
-.db-run-settings legend, .db-run-cleanup .db-switch { font-weight: 600; font-size: 13px; padding: 0; }
+.db-run-settings legend, .db-run-cleanup .db-switch {
+  flex: none;
+  white-space: nowrap; font-weight: 600; font-size: 13px; padding: 0; }
 .db-run-settings p { margin: 6px 0 0; color: var(--db-ink-muted); font-size: 12px; line-height: 1.65; }
 .db-run-timers, .db-run-cleanup { display: flex; flex-wrap: wrap; gap: 12px 32px; margin-top: 12px; }
 .db-run-settings label { display: inline-flex; gap: 8px; align-items: center; font-size: 13px; }
 .db-run-settings input[type="number"] { width: 78px; }
 .db-run-settings input:disabled { opacity: .55; }
 .db-run-cleanup { border-top: 1px solid var(--db-border); padding-top: 14px; margin-top: 16px; }
-.db-run-settings .db-run-warning { color: var(--danger, #bc4819); font-weight: 500; }
+.db-run-settings .db-run-warning { color: var(--db-danger); font-weight: 500; }
 
 /* ===== Protection Access Badges ===== */
 .db-access-badge {
@@ -1414,5 +1459,29 @@
   width: 100%;
   height: 100%;
   border: 0;
-  background: var(--db-canvas, #ffffff);
+  background: var(--db-bg-surface);
 }
+
+/* Preserve mounted list, outline and scroll positions as the reader narrows. */
+.db-tasks { container: task-space / inline-size; }
+.db-tasks > .db-split { position: relative; }
+.db-tasks :is(.db-task-list-toggle, .db-task-rail-toggle, .db-task-scrim) { display: none; }
+@container task-space (width < 1120px) {
+  .db-tasks .db-task-rail-toggle { display: inline-flex; }
+  .db-tasks .db-report-rail { display: none; }
+  .db-tasks[data-drawer="rail"] .db-report-rail {
+    display: grid; position: absolute; right: 0; top: 0; z-index: 21;
+    width: min(340px, 80%); background: var(--card);
+  }
+  .db-tasks[data-drawer="rail"] .db-task-scrim { display: block; }
+  .db-tasks > .db-split > .db-split-left { max-width: min(350px, calc(100% - 560px)); }
+}
+@container task-space (width < 820px) {
+  .db-tasks .db-task-list-toggle { display: inline-flex; }
+  .db-tasks > .db-split > :is(.db-split-left, .db-split-resizer) { display: none; }
+  .db-tasks[data-drawer="list"] > .db-split > .db-split-left {
+    display: flex; position: absolute; inset: 0 auto 0 0; max-width: 85%; z-index: 21;
+  }
+  .db-tasks[data-drawer="list"] .db-task-scrim { display: block; }
+}
+.db-task-scrim { position: absolute; inset: 0; background: rgb(0 0 0 / 20%); z-index: 20; border: 0; }

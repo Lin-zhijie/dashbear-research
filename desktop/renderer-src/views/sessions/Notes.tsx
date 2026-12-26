@@ -1,3 +1,4 @@
+import { isImeKey } from "../../ime.js";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChatNote, NoteTarget, ChatScope } from "../../chat-types.js";
 
@@ -359,6 +360,13 @@ export function NoteEditor({
         placeholder="写下你的意见…"
         value={comment}
         maxLength={2000}
+        onKeyDown={(e) => {
+          if (isImeKey(e)) return;
+          if (e.key === "Enter" && !e.shiftKey) {
+            e.preventDefault();
+            void accept();
+          }
+        }}
         onChange={(e) => type(e.target.value)}
       />
       {error && <p role="alert">{error}</p>}

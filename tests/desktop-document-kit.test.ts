@@ -57,6 +57,41 @@ describe("shared document components", () => {
     expect(renderMarkdown("[官网](https://example.org)")).toContain('data-link-kind="external"');
   });
 
+  it("linkifies bare URLs and angle-bracket autolinks in tables, lists, and prose safely", () => {
+    const tableAndList = [
+      "| 顺序 | 论文 | 官方下载入口 |",
+      "| --- | --- | --- |",
+      "| 1 | PT-Tree | https://doi.org/10.1109/tnet.2023.3289029 |",
+      "| 2 | DynamicTuple | https://doi.org/10.1016/j.comnet.2021.108630 （ScienceDirect: https://www.sciencedirect.com/science/article/abs/pii/S1389128621005193 ） |",
+      "",
+      "- **CRP**（ToN 2021）：https://doi.org/10.1109/tnet.2021.3100114",
+      "- 维基：(见 https://en.wikipedia.org/wiki/Packet_(networking)).",
+      "- 尖括号：<https://ieeexplore.ieee.org/abstract/document/10934909>",
+      "- 强调：**https://doi.org/10.1109/tnet.2024.3452780**",
+      "- 站内：dashbear://plugin/literature/item/k1?topic=top_1",
+    ].join("\n");
+    const html = renderMarkdown(tableAndList);
+    expect(html).toContain('href="https://doi.org/10.1109/tnet.2023.3289029" data-external-href="https://doi.org/10.1109/tnet.2023.3289029" data-link-kind="external">https://doi.org/10.1109/tnet.2023.3289029</a>');
+    expect(html).toContain('data-external-href="https://www.sciencedirect.com/science/article/abs/pii/S1389128621005193"');
+    expect(html).toContain('data-external-href="https://doi.org/10.1109/tnet.2021.3100114"');
+    expect(html).toContain('data-external-href="https://en.wikipedia.org/wiki/Packet_(networking)" data-link-kind="external">https://en.wikipedia.org/wiki/Packet_(networking)</a>).');
+    expect(html).toContain('data-external-href="https://ieeexplore.ieee.org/abstract/document/10934909"');
+    expect(html).toContain('<strong><a href="https://doi.org/10.1109/tnet.2024.3452780" data-external-href="https://doi.org/10.1109/tnet.2024.3452780" data-link-kind="external">https://doi.org/10.1109/tnet.2024.3452780</a></strong>');
+    expect(html).toContain('data-rel-href="dashbear://plugin/literature/item/k1?topic=top_1" data-link-kind="pdf"');
+
+    // 代码、嵌套链接、非法地址与 passive 模式不误转或嵌套 <a>
+    expect(renderMarkdown("行内 `https://code.example.com` 不转换")).toBe(
+      "<p>行内 <code>https://code.example.com</code> 不转换</p>",
+    );
+    const nested = renderMarkdown("[https://label.example.com](https://target.example.com)");
+    expect(nested.match(/<a\b/g)).toHaveLength(1);
+    expect(nested).toContain('data-external-href="https://target.example.com"');
+    expect(renderMarkdown("无效 https:// 与 http://user:pass@evil.test 不转换")).not.toContain("<a ");
+    expect(renderMarkdown("https://doi.org/10.1109/tnet.2023.3289029", { passive: true })).toBe(
+      "<p>https://doi.org/10.1109/tnet.2023.3289029</p>",
+    );
+  });
+
   it("renders outline and image placeholders once, without fetching on render", () => {
     const loadImage = vi.fn(() => "/never");
     const path = "reports/intro.md";

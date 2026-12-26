@@ -203,7 +203,12 @@ it("Bot 可用主干与委派建议，外部连接仍可使用原插件，建议
   await send(bot.homeChatId);
   const { client, names, instructions } = sessions.get(bot.homeChatId)!;
   expect(instructions).toContain("dashbear_propose_expert");
+  expect(instructions).toContain("专业的事交给专业角色");
   expect(instructions).not.toContain("专家正文");
+  const toolList = (await client.listTools()).tools;
+  const proposeTool = toolList.find((t: any) => t.name === "dashbear_propose_expert");
+  expect(proposeTool?.description).toContain("专业的事必须交给专业角色");
+  expect((proposeTool?.inputSchema as any)?.properties?.roleId?.description).toContain("严禁图省事乱派 general 或错配角色");
   // 可委派角色目录通过增量上下文块投递，不在固定系统前缀中。
   const preview = await host.call("previewRole", { topicId, roleId: "core", provider: "codex", detailed: true }, root);
   expect(preview.additions.find((a: any) => a.id === "experts")?.text).toContain("第四专家");

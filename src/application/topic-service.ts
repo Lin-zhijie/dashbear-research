@@ -248,6 +248,13 @@ export class TopicService {
     };
   }
 
+  topicActivity(topicIds: string[]) {
+    const rows = new RunRepository(this.database.connection).activityByTopic(topicIds);
+    return new Map(rows.map(row => [row.topic_id, {
+      latest: row.latest, active: row.pending - row.unlanded, unlanded: row.unlanded,
+    }]));
+  }
+
   listTopics(
     _caller: CallerIdentity,
     command: ListTopicsCommand,

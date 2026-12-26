@@ -1,9 +1,12 @@
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { AnnotationBox } from "../desktop/renderer-src/annotations/ReadingControls.js";
 import {
   acceptSelection,
   composeMessage,
@@ -153,5 +156,46 @@ describe("课题阅读批注", () => {
     expect(first.get().notes.map((n) => n.id)).toEqual(["new"]);
     expect(second.get().notes).toEqual([note]);
     expect(first.get().pending).toBe(false);
+  });
+  it("批注框采用 DashBear 卡片结构（含编号、引用摘要、快捷键提示与加入/保存按钮，无 Codex 悬浮蓝标）", () => {
+    const htmlNew = renderToStaticMarkup(
+      React.createElement(AnnotationBox, {
+        note: { ...note, comment: "" },
+        anchor: { x: 200, top: 200, right: 320, bottom: 224 },
+        number: 1,
+        existing: false,
+        change: () => {},
+        save: () => {},
+        cancel: () => {},
+      }),
+    );
+    expect(htmlNew).toContain('class="ld-editor"');
+    expect(htmlNew).toContain('class="ld-ed-badge">批注 1<');
+    expect(htmlNew).toContain('class="ld-ed-quote-btn"');
+    expect(htmlNew).toContain("选文 下一行");
+    expect(htmlNew).toContain("<kbd>Enter</kbd> 加入");
+    expect(htmlNew).toContain("<span>加入</span>");
+    expect(htmlNew).not.toContain("ld-pin");
+
+    const htmlEdit = renderToStaticMarkup(
+      React.createElement(AnnotationBox, {
+        note,
+        anchor: undefined,
+        number: 2,
+        existing: true,
+        change: () => {},
+        save: () => {},
+        cancel: () => {},
+      }),
+    );
+    expect(htmlEdit).toContain('class="ld-ed-badge">批注 2<');
+    expect(htmlEdit).toContain("<span>保存</span>");
+
+    const css = readFileSync(
+      join(import.meta.dirname, "../desktop/renderer-src/annotations/annotations.css"),
+      "utf8",
+    );
+    expect(css).not.toContain("#087eff");
+    expect(css).not.toContain("border-radius: 23px");
   });
 });

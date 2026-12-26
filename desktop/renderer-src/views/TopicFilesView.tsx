@@ -1,3 +1,4 @@
+import { isImeKey } from "../ime.js";
 import React, { lazy, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ChevronDownIcon, CloseIcon, FileIcon, FolderIcon } from "../icons.js";
 import { topicImageUrl, TopicMarkdown } from "./TopicMarkdown.js";
@@ -159,7 +160,7 @@ export function TopicFilesView({ side, embedded, topic, visible, refreshToken, p
     const shortcut = (event: KeyboardEvent) => {
       if (event.target instanceof Element && event.target.closest(".ld-editor")) return;
       if (embedded && event.target instanceof Element && !root.current?.contains(event.target)) return;
-      if (closeTarget && event.key === "Escape") { setCloseTarget(undefined); return; }
+      if (!isImeKey(event) && closeTarget && event.key === "Escape") { setCloseTarget(undefined); return; }
       if (!tab || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
       const key = event.key.toLowerCase();
       if (key !== "s" && key !== "w") return;
@@ -359,7 +360,7 @@ function EditorPane({ readOnly, onOpenFullPage, workspaceRoot, tab, group, topic
       <button type="button" className="db-btn db-btn-ghost sm" onClick={()=>void copyObjectLink({type:"file",topicId,path},onToast)}>复制链接</button>
       <button type="button" className="db-btn db-btn-ghost sm" onClick={() => reveal(path)}>在文件夹中显示</button>
       <button type="button" className="db-btn sm" disabled={tab.saving || tab.loading} onClick={reload}>重新加载</button>
-      {editable && <button type="button" data-file-save className="db-btn db-btn-primary sm" title="保存 (Ctrl+S)"
+      {editable && (mode !== "preview" || dirty(tab)) && <button type="button" data-file-save className="db-btn db-btn-primary sm" title="保存 (Ctrl+S)"
         disabled={tab.loading || tab.saving || !dirty(tab)} onClick={() => void group.save(topicId, tab)}>
         {tab.saving ? "保存中…" : "保存"}
       </button>}
@@ -425,7 +426,7 @@ function ExternalFile({ topicId, path, reason, readText }: {
     <div className="db-file-open" onBlur={event => {
       if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setExpanded(false);
     }} onKeyDown={event => {
-      if (event.key === "Escape") { setExpanded(false); arrow.current?.focus(); }
+      if (!isImeKey(event) && event.key === "Escape") { setExpanded(false); arrow.current?.focus(); }
     }}>
       <button className="db-btn db-btn-primary" type="button" disabled={busy} title="使用系统默认应用打开"
         data-file-open="default" onClick={() => void open("default")}>{busy ? "正在打开…" : "打开"}</button>

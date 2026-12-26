@@ -12,6 +12,8 @@ export interface PageContext {
   runId?: string;
 }
 export interface PageChatProps {
+  description?: string | undefined;
+  scenarios?: readonly string[] | undefined;
   topicTitle?: string;
   roleId?: string;
   workspaceRoot?: string;

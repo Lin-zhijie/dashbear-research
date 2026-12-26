@@ -183,7 +183,7 @@ button:disabled {
   font-size: 12.5px;
 }
 .db-search-box input::placeholder {
-  color: var(--faint);
+  color: var(--muted);
 }
 
 .db-input, .db-select, .db-textarea {

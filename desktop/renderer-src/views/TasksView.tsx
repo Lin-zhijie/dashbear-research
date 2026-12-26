@@ -1,3 +1,4 @@
+import { isImeKey } from "../ime.js";
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { clickedMarkdownHref } from "@dashbear/document-kit/markdown";
 import { requestLink } from "../links.js";
@@ -24,6 +25,7 @@ interface Props {
   visible: boolean;
   topic: TopicRecord;
   initialQueue?: string;
+  onAskBot: (prompt: string) => void;
   focusRunId: string | null;
   navRequest?: { seq: number; sub?: TasksSubRoute } | null;
   onNavChange?: (sub: TasksSubRoute, mode: "push" | "replace") => void;
@@ -196,6 +198,7 @@ export const TasksView: React.FC<Props> = ({
   topic,
   visible,
   initialQueue,
+  onAskBot,
   focusRunId,
   navRequest,
   onNavChange,
@@ -203,6 +206,7 @@ export const TasksView: React.FC<Props> = ({
   onFocusConsumed,
   onToast,
 }) => {
+  const [drawer, setDrawer] = useState<"list" | "rail" | null>(null);
   const [queue, setQueue] = useState(initialQueue || "active");
   const [search, setSearch] = useState("");
   const [runType, setRunType] = useState("");
@@ -509,6 +513,7 @@ export const TasksView: React.FC<Props> = ({
   }, [readerDir, docKey, selectedVersion, refreshToken, revision]);
 
   const openRunFile = (path: string) => {
+    setDrawer(null);
     if (!selectedRunId) return;
     setSelection({ runId: selectedRunId, path });
     setDetailTab("files");
@@ -960,9 +965,12 @@ export const TasksView: React.FC<Props> = ({
   };
 
   return (
-    <div className="db-page-fixed" data-testid="view-tasks">
+    <div className="db-page-fixed db-tasks" data-testid="view-tasks" data-drawer={drawer}
+      onKeyDown={e => { if (e.key === "Escape" && !isImeKey(e)) setDrawer(null); }}>
       <div className="db-toolbar">
         <div className="db-toolbar-group">
+          <button className="db-btn sm db-task-list-toggle" aria-expanded={drawer === "list"}
+            onClick={() => setDrawer(drawer === "list" ? null : "list")}>任务列表</button>
           <div className="db-seg" role="tablist">
             {QUEUES.map(q => {
               const cnt = queueCounts[q.id];
@@ -997,9 +1005,9 @@ export const TasksView: React.FC<Props> = ({
           />
           <select className="db-select" value={runType} onChange={e => setRunType(e.target.value)}>
             <option value="">全部类型</option>
-            <option value="change">change</option>
-            <option value="explore">explore</option>
-            <option value="daily">daily</option>
+            <option value="change">变更</option>
+            <option value="explore">探索</option>
+            <option value="daily">日常</option>
           </select>
           {checkedIds.size > 0 && queue !== "archived" && (
             <button type="button" className="db-btn db-btn-primary" data-testid="batch-archive-btn" onClick={() => setBatchOpen(true)}>
@@ -1047,6 +1055,7 @@ export const TasksView: React.FC<Props> = ({
       )}
 
       <div className="db-split" ref={splitRef}>
+        {drawer && <button className="db-task-scrim" aria-label="收起导航" onClick={() => setDrawer(null)} />}
         <div className="db-split-left" style={{ width: listWidth }}>
           <div className="db-list-scroll" data-testid="tasks-list">
             {loading && runs.length === 0 ? (
@@ -1054,7 +1063,7 @@ export const TasksView: React.FC<Props> = ({
             ) : runs.length === 0 ? (
               <div className="db-empty">
                 <strong>当前队列为空</strong>
-                <span>没有符合筛选条件的任务。</span>
+                <span>没有符合筛选条件的课题任务。</span>
               </div>
             ) : (
               runs.map((run: any) => (
@@ -1062,10 +1071,13 @@ export const TasksView: React.FC<Props> = ({
                   key={run.id}
                   className={`db-list-row ${selectedRunId === run.id ? "is-active" : ""}`}
                   data-run-row={run.id}
+                  tabIndex={0}
+                  onKeyDown={e => { if (e.target === e.currentTarget && e.key === "Enter" && !isImeKey(e)) e.currentTarget.click(); }}
                   onClick={() => {
                     exactRun.current = undefined;
                     pendingRunIdRef.current = undefined;
                     setSelection(null);
+                    setDrawer(null);
                     setSelectedRunId(run.id);
                     onNavChange?.({ queue, runId: run.id, docPath: "README.md", detailTab }, "push");
                   }}
@@ -1104,7 +1116,7 @@ export const TasksView: React.FC<Props> = ({
                         </button>
                       )}
                     </span>
-                    <span className="db-pill">{run.archiveCategory ?? run.runType}</span>
+                    <span className="db-pill">{run.archiveCategory ?? ({ change: "变更", explore: "探索", daily: "日常" } as Record<string,string>)[run.runType] ?? run.runType}</span>
                   </div>
                   <div className="db-list-row-meta">
                     {run.keepOpen && <span style={{ flexShrink: 0 }}>常驻</span>}
@@ -1217,6 +1229,8 @@ export const TasksView: React.FC<Props> = ({
                 <div className="db-reader-wrap">
                   <section className="db-run-reader" data-testid="run-file-reader">
                     <div className="db-reader-path">
+                      <button className="db-btn sm db-task-rail-toggle" aria-expanded={drawer === "rail"}
+                        onClick={() => setDrawer(drawer === "rail" ? null : "rail")}>目录与大纲</button>
                       <span title={detail.run.relativeDirectory + "/" + docPath}>{detail.run.relativeDirectory}/{docPath}</span>
                       {docObj?.kind === "pdf" && (
                         <button className="db-btn sm" type="button" onClick={openExternalFile}>外部打开 PDF</button>
@@ -1285,7 +1299,7 @@ export const TasksView: React.FC<Props> = ({
                       <nav className="db-doc-rail-body" aria-label="文档大纲" data-testid="run-doc-outline" key={docKey}>
                         {toc.length ? toc.map(h => (
                           <button key={h.id} type="button" className={`db-toc-link lvl-${h.level}`} title={h.text}
-                            onClick={() => readerRef.current?.querySelector("#" + h.id)?.scrollIntoView({ behavior: "smooth", block: "start" })}>
+                            onClick={() => { setDrawer(null); readerRef.current?.querySelector("#" + h.id)?.scrollIntoView({ block: "start" }); }}>
                             {h.text}
                           </button>
                         )) : <div className="db-report-note">{docLoading ? "正在读取…" : docObj?.kind === "pdf"
@@ -1421,8 +1435,10 @@ export const TasksView: React.FC<Props> = ({
             </>
           ) : (
             <div className="db-empty" style={{ marginTop: 64 }}>
-              <strong>选择一个任务查看详情</strong>
-              <span>左侧列表展示当前队列中的 Run，点击即可浏览任务中的文件。</span>
+              {!loading && !runs.length ? <>
+                <strong>当前没有匹配的课题任务</strong>
+                <button className="db-btn" onClick={() => onAskBot("请帮我梳理研究目标并发起一项新任务。")}>在课题 Bot 中发起任务</button>
+              </> : <strong>{loading ? "正在读取任务…" : "从任务列表选择一项查看详情"}</strong>}
             </div>
           )}
         </div>

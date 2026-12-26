@@ -981,7 +981,7 @@ function registerIpc() {
   });
   ipcMain.handle("manager:list-topics", async () => {
     const credentials = await getRuntimeCredentials();
-    return listActiveTopics(input => callTool(credentials.endpoint, credentials.token, "research_list_topics", input));
+    return listActiveTopics(input => callTool(credentials.endpoint, credentials.token, "research_list_topics", { ...input, includeActivity: true }));
   });
   // 管理端不传路径、模板或插件清单，内核以运行态快照核对课题身份。
   async function l1(request) {
@@ -1621,6 +1621,17 @@ function registerIpc() {
               typeof item.sourceUri === "string" && item.sourceUri.startsWith("dashbear://plugin/")
                 ? item.sourceUri
                 : `dashbear://plugin/${encodeURIComponent(sPlugin)}/${encodeURIComponent(sKind)}/${encodeURIComponent(sKey)}`,
+            ...(typeof item.sourceIsLatest === "boolean" ? { sourceIsLatest: item.sourceIsLatest } : {}),
+            ...(typeof item.sourceArchived === "boolean" ? { sourceArchived: item.sourceArchived } : {}),
+            ...(typeof item.sourceLineageRoot === "string" && item.sourceLineageRoot.trim()
+              ? { sourceLineageRoot: item.sourceLineageRoot.trim() }
+              : {}),
+            ...(typeof item.sourceVersionIndex === "number" && Number.isFinite(item.sourceVersionIndex)
+              ? { sourceVersionIndex: item.sourceVersionIndex }
+              : {}),
+            ...(typeof item.sourceVersionTotal === "number" && Number.isFinite(item.sourceVersionTotal)
+              ? { sourceVersionTotal: item.sourceVersionTotal }
+              : {}),
             targetPluginId: tPlugin,
             targetKind: tKind || "object",
             targetKey: tKey,

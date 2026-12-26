@@ -1,3 +1,4 @@
+import { isImeKey } from "../../ime.js";
 // 自动队列由宿主按会话管理。旧手动草稿与授权续发分开呈现。
 import React, { useContext, useEffect, useState } from "react";
 import { sessionRuns } from "./RoleActions.js";
@@ -332,7 +333,7 @@ export function Queue({
                         value={editDraft}
                         onChange={(e) => setEditDraft(e.target.value)}
                         onKeyDown={(e) => {
-                          if (e.nativeEvent.isComposing) return;
+                          if (isImeKey(e)) return;
                           if (e.key === "Escape") {
                             e.preventDefault();
                             setEditingId(undefined);

@@ -1331,16 +1331,14 @@ class Host {
         target.workerState = "running";
         j.update(target);
         resumed.push({ sessionId: target.sessionId, title: target.title });
-        const resumeText =
-          !target.turnId && target.assignment
-            ? target.assignment
-            : "桌面已重启恢复，请核对上一轮已完成的工作与产出文件，接着继续推进未完成部分并在完成后汇报。";
+        const firstStart = !target.turnId && Boolean(target.assignment);
         void this.call(
           "sendMessage",
           {
             topicId: target.topicId,
             sessionId: target.sessionId,
-            text: resumeText,
+            text: firstStart ? target.assignment : "",
+            ...(firstStart ? {} : { resume: { recovery: "restart" } }),
             internalDispatch: true,
             bypassOutbox: true,
             clientOperationId: crypto.randomUUID(),
@@ -1362,7 +1360,7 @@ class Host {
       const query = label(d.query);
       return j.db
         .prepare(
-          "SELECT DISTINCT messages.session FROM messages JOIN sessions ON messages.session=sessions.id WHERE sessions.topic=? AND json_extract(sessions.data,'$.residentPage') IS NULL AND instr(lower(json_extract(messages.data,'$.text')),lower(?))>0",
+          "SELECT DISTINCT messages.session FROM messages JOIN sessions ON messages.session=sessions.id WHERE sessions.topic=? AND json_extract(sessions.data,'$.residentPage') IS NULL AND json_extract(messages.data,'$.synthetic') IS NULL AND instr(lower(json_extract(messages.data,'$.text')),lower(?))>0",
         )
         .all(topicId, query)
         .map((row) => row.session);
@@ -1796,8 +1794,23 @@ class Host {
   }
   async send(s, d, bot, queued = false, fromReportQueue = false) {
     const j = this.j,
-      ids = d.attachmentIds || [],
-      text = d.text;
+      ids = d.attachmentIds || [];
+    const isResume = Boolean(d.resume);
+    const resumeRecovery =
+      typeof d.resume === "string"
+        ? d.resume
+        : typeof d.resume === "object" && typeof d.resume?.recovery === "string"
+          ? d.resume.recovery
+          : "";
+    const RESUME_PROMPTS = {
+      output: "请核对上轮进度，只继续下一个未完成的步骤，简短汇报后暂停。",
+      stopped: "请核对停止前的进度，从中断位置继续。",
+      context: "请仅列出已完成的步骤和剩余事项，暂不执行新操作。",
+      restart: "桌面已重启恢复，请核对上一轮已完成的工作与产出文件，接着继续推进未完成部分并在完成后汇报。",
+    };
+    const text = isResume
+      ? RESUME_PROMPTS[resumeRecovery] || "请核对上轮已完成的步骤，从中断的位置继续，不要重复执行已完成的操作。"
+      : d.text;
     const notes = checkedNotes(j, s, d.notes, ids);
     const reading = d.confirmedReading;
     if (reading !== undefined) {
@@ -1815,8 +1828,17 @@ class Host {
     const hash = crypto
       .createHash("sha256")
       .update(
-        JSON.stringify(reading ? [text, ids, citation, notes, reading] :
-          notes ? [text, ids, citation, notes] : citation ? [text, ids, citation] : [text, ids]),
+        JSON.stringify(
+          isResume
+            ? ["resume", resumeRecovery, text]
+            : reading
+              ? [text, ids, citation, notes, reading]
+              : notes
+                ? [text, ids, citation, notes]
+                : citation
+                  ? [text, ids, citation]
+                  : [text, ids],
+        ),
       )
       .digest("hex");
     const receipt = j.operation(s, d.clientOperationId, hash);
@@ -1824,10 +1846,10 @@ class Host {
     if (s.deliveryOp && s.deliveryOp !== d.clientOperationId) throw Error("请先重试或放弃未投递的消息");
     if (receipt && (s.deliveryOp !== d.clientOperationId || s.turnId !== receipt.turnId))
       throw Error("原消息的上下文已变化，未重新投递");
-    const delegation = delegationRequest(text);
+    const delegation = isResume ? undefined : delegationRequest(text);
     if (!queued && s.outbox && !receipt && !d.bypassOutbox) throw Error("请先处理待发队列");
-    if (/^\/btw(?:\s|$)/.test(text.trim())) throw Error("请从旁问入口确认");
-    if (s.status !== "idle") throw Error("请等待回复或停止当前轮次");
+    if (!isResume && /^\/btw(?:\s|$)/.test(text.trim())) throw Error("请从旁问入口确认");
+    if (s.status !== "idle" && !d.replacingTurn) throw Error("请等待回复或停止当前轮次");
     if (s.role === "subchat") await assignment.update(this, s);
     let live = this.live.get(s.sessionId);
     if (live?.reconnect) await live.close();
@@ -1940,7 +1962,7 @@ class Host {
       }
       if (fromReportQueue) outbox.takeReport(s, d.reportIds || d.clientOperationId);
       // 同一栏中多条“新会话”很难区分。只取首次发送的正文，保留手工名称、分支及任务标题。
-      if (s.role === "subchat" && !s.turnId && !s.source && s.title === "新会话") {
+      if (!isResume && s.role === "subchat" && !s.turnId && !s.source && s.title === "新会话") {
         const first = text.trim().replace(/^\/delegate\s+/, "").replace(/\s+/g, " ");
         if (first && !first.startsWith("/")) s.title = Array.from(clean(first, 160)).slice(0, 36).join("");
       }
@@ -1954,6 +1976,7 @@ class Host {
         type: "user",
         delivery: result.delivery,
         text,
+        ...(isResume ? { synthetic: "resume" } : {}),
         pageText,
         reading,
         attachments,
@@ -1963,6 +1986,7 @@ class Host {
       }).id;
       if (j.operation(s, d.clientOperationId, hash, result)) throw Error("该操作已保存，请核对原消息");
       if (
+        !isResume &&
         !queued &&
         (!s.draft.clientOperationId || s.draft.clientOperationId === d.clientOperationId) &&
         // 页面确认委派会给原任务附加材料说明。只清除本次已投递的原始草稿。

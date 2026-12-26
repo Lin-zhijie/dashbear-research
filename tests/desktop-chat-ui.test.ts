@@ -181,10 +181,10 @@ it("左侧栏将主人自建会话与多 Bot 派工清晰分层，按真实发�
   expect(html).toContain("精读 Attention 变体");
   expect(html).toContain("由 课题助手 派发");
   expect(html).toContain("由 文献专家 派发");
-  expect(html).toContain("1 动工");
+  expect(html).toContain("1 进行中");
   expect(html).toContain("1 待处理");
-  // 已完成历史派工默认收拢在「已完成派工 · 2」内，不直接刷屏
-  expect(html).toContain("已完成派工 · 2");
+  // 已完成历史派工默认收拢在「已完成派工」内，不直接刷屏
+  expect(html.replace(/<[^>]*>/g, "")).toContain("已完成派工2");
   expect(html).not.toContain("归集证书与墙报");
   expect(html).not.toContain("核验参考文献");
 
@@ -222,12 +222,56 @@ it("左侧栏将主人自建会话与多 Bot 派工清晰分层，按真实发�
   });
   const statesHtml = nav([home, settledWithStaleUnread, askingBotWorker, failedWorker], "home");
   expect(statesHtml).not.toContain("已回报归档清理");
-  expect(statesHtml).toContain("已完成派工 · 1");
+  expect(statesHtml.replace(/<[^>]*>/g, "")).toContain("已完成派工1");
   expect(statesHtml).toContain("请示代审任务");
   expect(statesHtml).toContain("请示中");
   expect(statesHtml).not.toContain("1 待处理");
   expect(statesHtml).toContain("中断异常任务");
   expect(statesHtml).toContain("1 出错");
+});
+it("派工显示执行角色头像，状态点和派发来源不替代头像", () => {
+  const parent = session("editor", {
+    residentPage: "plugin:editor", roleName: "编辑专家", roleIcon: "data:image/png;base64,AAAA",
+  });
+  const worker = session("checker", {
+    title: "复核引文", parentSessionId: parent.sessionId, reportToParent: true,
+    roleName: "核查专家", roleIcon: "data:image/png;base64,BBBB", status: "replying",
+  });
+  const active = nav([home, parent, worker], "home");
+  expect(active).toContain("由 编辑专家 派发");
+  expect(active).toContain('alt="核查专家"');
+  expect(active).toContain('src="' + worker.roleIcon + '"');
+  expect(active).toContain('class="bc-worker-dot" data-state="replying"');
+
+  const done = { ...worker, status: "idle" as const, workerState: "settled" as const };
+  const history = nav([home, parent, done], done.sessionId);
+  expect(history).toContain('src="' + worker.roleIcon + '"');
+  expect(history).not.toContain("bc-worker-dot");
+  expect(nav([home, { ...done, archived: true }], "home")).toContain('src="' + worker.roleIcon + '"');
+});
+
+it("派工标题按短前缀分行，仍以完整标题供辅助技术读取", () => {
+  const title = "复盘波次二：百万规则基座、V4 检索评估";
+  const html = nav([home, session("worker", { title, reportToParent: true, status: "replying" })], "home");
+  expect(html).toContain('aria-label="' + title + ' · 工作中');
+  expect(html).toContain('class="bc-worker-title">复盘波次二</b>');
+  expect(html).toContain('class="bc-worker-detail">百万规则基座、V4 检索评估</span>');
+  expect(nav([home, session("personal", { title })], "home")).toContain("<b>" + title + "</b>");
+});
+
+it("没有当前派工时，历史计数只显示一次，选中的较早派工可见", () => {
+  const done = Array.from({ length: 54 }, (_, i) => session("closed-" + i, {
+    title: "复核数据 " + i, reportToParent: true, status: "idle", workerState: "settled", updatedAt: 1000 - i,
+  }));
+  const html = nav([home, ...done], "home");
+  expect(html).not.toContain("当前派工");
+  const text = html.replace(/<[^>]*>/g, "");
+  expect(text).toContain("已完成派工54");
+  expect(text.match(/54/g)).toHaveLength(1);
+  expect(html).not.toContain("复核数据 0");
+  const selected = nav([home, ...done], "closed-53");
+  expect(selected).toContain("复核数据 53");
+  expect(selected).not.toContain("复核数据 52");
 });
 it("主聊天固定，按最近活动排序，待答不插队，归档沉底", () => {
   const rows = [

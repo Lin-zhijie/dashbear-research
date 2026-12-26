@@ -13,11 +13,15 @@ const { assertInside, discoverPlugins, loadDiscoveredPlugin } = require("../../.
 const proposal = {
   name: "dashbear_propose_expert",
   description:
-    "派发一名独立执行者子会话到后台异步执行任务（默认自动直启，返回 sessionId 后可一句话报备并立刻结束本轮；完成后宿主会自动回报唤醒你核验；若研究者关闭了自动直启则提交确认卡）。支持双轴派工：代码/跨产物任务关联通用 Run（runId），单产物精修/精读/采编直接关联产物工作区（artifactRef / artifactRefs），亦可双轴并挂。",
+    "派发一名独立执行者子会话到后台异步执行任务（默认自动直启，返回 sessionId 后可一句话报备并立刻结束本轮；完成后宿主会自动回报唤醒你核验；若研究者关闭了自动直启则提交确认卡）。专业的事必须交给专业角色：先对照「可委派角色目录」按任务领域选用对应的专业 roleId（只有对应专业角色才挂载该域插件工具与引导），general 仅用于无专业角色覆盖的通用代码/实验/综合整理，严禁乱派。支持双轴派工：代码/跨产物任务关联通用 Run（runId），单产物精修/精读/采编直接关联产物工作区（artifactRef / artifactRefs），亦可双轴并挂。",
   inputSchema: {
     type: "object",
     properties: {
-      roleId: { type: "string", description: "当前专家目录中的稳定 ID 或通用助手 general" },
+      roleId: {
+        type: "string",
+        description:
+          "当前可委派角色目录中的稳定专业 ID（如 literature/diagram/news/paper/writing 等；凡属专业领域任务必须选对应专业角色以获得该域插件工具与引导）；仅无对应专业角色覆盖的通用代码/实验/综合整理才选 general，严禁图省事乱派 general 或错配角色",
+      },
       title: { type: "string", description: "简短清晰的子会话标题（选填，便于任务看板识别）" },
       task: { type: "string", description: "交付目标、材料要求与验收标准。" },
       runId: { type: "string", description: "可选：已准备好的本课题通用 Run ID" },

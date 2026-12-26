@@ -1,10 +1,10 @@
 import React, { useState } from "react";
 import type { ChatRole, SoulFile, SoulScope } from "../../chat-types.js";
-import { renderMarkdown } from "../../markdown.js";
+import { MarkdownView } from "@dashbear/document-kit";
 
-// 使用公共阅读器的被动模式。保留结构，不生成全局锚点，也不加载图片或激活链接。
+// 使用公共 MarkdownView 的被动模式：保留公式/嵌套列表/结构，不生成全局锚点，也不加载图片或激活链接。
 export const RoleText = React.memo(function RoleText({ text }: { text: string }) {
-  return <article className="db-role-prose" dangerouslySetInnerHTML={{ __html: renderMarkdown(text, { passive: true }) }} />;
+  return <MarkdownView as="article" passive className="db-role-prose" text={text} />;
 });
 
 export type EditControls = {

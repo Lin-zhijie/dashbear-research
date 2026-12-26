@@ -28,6 +28,7 @@ class Live {
     );
   }
   start(text, files, delegated = false, sentMemory = false, sentHandoff = false) {
+    this.redirecting = false;
     this.sentMemory = sentMemory;
     this.sentHandoff = sentHandoff;
     this.items.clear();
@@ -46,10 +47,13 @@ class Live {
     const result = this.j.delivery(s, "stored", "dispatching");
     this.adapter.send(text + suffix, files).then(
       () => {
-        if (this.closed || turn !== s.turnId) return;
+        if (this.closed || this.redirecting || turn !== s.turnId) return;
         this.finish();
       },
-      (error) => this.fail(error),
+      (error) => {
+        if (this.closed || this.redirecting || turn !== s.turnId) return;
+        this.fail(error);
+      },
     );
     return result;
   }
@@ -57,6 +61,7 @@ class Live {
     return !this.closed && this.s.status !== "idle";
   }
   finish() {
+    if (this.closed || this.redirecting) return;
     this.flush();
     if (this.requests.size) require("./outbox.cjs").hold(this.s, "请求过期，请确认后继续");
     this.expire();
@@ -157,7 +162,7 @@ class Live {
     this.timer.unref?.();
   }
   fail(error) {
-    if (this.closed) return;
+    if (this.closed || this.redirecting) return;
     this.flush();
     const text = clean(error?.message) || "连接失败，请核对后再发送";
     this.j.message(this.s, { type: "error", text });
@@ -531,17 +536,54 @@ class Live {
       this.j.message(s, { type: "notice", text: clean(e.text) });
     }
   }
-  close(recovery = "disconnect") {
+  async interruptForSteer() {
+    if (this.closed) return false;
+    this.redirecting = true;
+    clearTimeout(this.timer);
+    this.flush();
+    this.expire();
+    const s = this.s;
+    this.j.transaction(() => {
+      for (const m of this.items.values()) {
+        if (m.agent?.status === "running")
+          this.j.message(s, { agent: { ...m.agent, status: "cancelled" } }, m);
+        if (m.tool?.status === "running")
+          this.j.message(s, { tool: { ...m.tool, status: "cancelled" } }, m);
+      }
+      this.j.expire(s);
+      this.j.interrupt(s);
+      delete s.approvalEscalated;
+    });
+    this.host.releaseUnsettledApprovals?.(s);
+    if (typeof this.adapter.interruptTurn === "function") {
+      try {
+        const reused = await this.adapter.interruptTurn();
+        if (reused && !this.closed) {
+          this.redirecting = false;
+          this.items.clear();
+          this.last = null;
+          this.lastAnswer = null;
+          return true;
+        }
+      } catch {}
+    }
+    await this.close("stopped", { silent: true, keepOutbox: true });
+    return false;
+  }
+  close(recovery = "disconnect", opts = {}) {
     if (this.closed) return this.closing;
     this.closed = true;
+    const silent = Boolean(opts?.silent);
+    const keepOutbox = Boolean(opts?.keepOutbox);
     clearTimeout(this.timer);
     this.flush();
     this.expire();
     const s = this.s;
     if (s.status !== "idle") {
-      require("./outbox.cjs").hold(s, "本轮中断，确认后继续");
+      if (!keepOutbox) require("./outbox.cjs").hold(s, "本轮中断，确认后继续");
       this.j.expire(s);
-      if (!this.j.interrupt(s))
+      const hadStored = this.j.interrupt(s);
+      if (!silent && !hadStored)
         this.j.message(s, {
           type: "notice",
           recovery,
@@ -555,22 +597,24 @@ class Live {
               auth: "当前登录或权限不可用。请先在原客户端核对授权。",
             }[recovery] || "连接已结束，请核对上一轮结果，未自动重发。",
         });
-      s.status = "idle";
       delete s.approvalEscalated;
-      const managedWorker = Boolean(s.parentSessionId && s.reportToParent && !s.userOwned);
-      if (managedWorker) {
-        s.unread = 0;
-        s.workerState = recovery === "stopped" ? "settled" : "failed";
-        if (recovery === "disconnect") s.interruptedByRestart = true;
-        else delete s.interruptedByRestart;
-        s.reportedAt = Date.now();
-      } else if (recovery !== "stopped") {
-        s.unread++;
+      if (!silent) {
+        s.status = "idle";
+        const managedWorker = Boolean(s.parentSessionId && s.reportToParent && !s.userOwned);
+        if (managedWorker) {
+          s.unread = 0;
+          s.workerState = recovery === "stopped" ? "settled" : "failed";
+          if (recovery === "disconnect") s.interruptedByRestart = true;
+          else delete s.interruptedByRestart;
+          s.reportedAt = Date.now();
+        } else if (recovery !== "stopped") {
+          s.unread++;
+        }
+        this.j.update(s);
       }
-      this.j.update(s);
     }
     this.host.releaseUnsettledApprovals?.(s);
-    this.host.onTurnSettled?.(s, this);
+    if (!silent) this.host.onTurnSettled?.(s, this);
     this.closing = (async () => {
       if (this.adapter.active)
         await timeout(

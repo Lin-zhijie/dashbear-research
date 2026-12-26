@@ -401,6 +401,7 @@ class Journal {
     return this.db
       .prepare(
         `SELECT id FROM messages WHERE session=? AND
+      json_extract(data,'$.synthetic') IS NULL AND
       json_extract(data,'$.type') IN ('user','assistant','agent','tool') AND
       instr(chat_lower(CASE WHEN json_extract(data,'$.type')='tool'
         THEN chat_tool_text(data) ELSE json_extract(data,'$.text') END),?)>0 ORDER BY rowid`,
@@ -453,7 +454,7 @@ class Journal {
       // 正文事件与摘要在同一事务落盘。状态改变和请求各自保留时间顺序。
       if (message.agent || message.request?.agentMessageId)
         require("./child-history.cjs").append(this, s, message, previous, childEvent);
-      if (fields.text !== undefined && ["assistant", "user", "error", "request"].includes(message.type))
+      if (fields.text !== undefined && !message.synthetic && ["assistant", "user", "error", "request"].includes(message.type))
         s.preview = message.text.slice(-100);
       s.updatedAt = Date.now();
       s.seq++;

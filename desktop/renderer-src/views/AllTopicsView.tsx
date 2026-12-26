@@ -1,3 +1,4 @@
+import { useDialogFocus } from "../useDialogFocus.js";
 import React, { useState } from "react";
 import { TopicCollection, type TopicCollectionProps } from "./TopicCollection.js";
 import {
@@ -62,7 +63,11 @@ export const AllTopicsView: React.FC<Props> = ({ onCreateTopic, onCreateWithAi, 
     setPicking(true);
     try {
       const picked = await window.dashbear.chooseRoot("选择课题工作区目录");
-      if (picked) updateDraft({ workspaceRoot: picked });
+      if (picked) updateDraft({
+        workspaceRoot: picked,
+        ...(!draft.title.trim() || draft.title === defaultTopicTitle(draft.workspaceRoot)
+          ? { title: defaultTopicTitle(picked).slice(0, TOPIC_TITLE_MAX) } : {}),
+      });
     } catch (error) {
       setSubmitError(describeTopicCreateError(error));
     } finally {
@@ -101,10 +106,12 @@ export const AllTopicsView: React.FC<Props> = ({ onCreateTopic, onCreateWithAi, 
       <span style={{ fontSize: 11.5, color: "var(--db-danger)", marginTop: 4 }}>{fieldError.message}</span>
     ) : null;
 
+  const dialog = useDialogFocus(createOpen, closeCreateDialog);
   const createDialog = createOpen ? (
     <div className="db-modal-backdrop" onClick={closeCreateDialog}>
       <div
         className="db-modal"
+        ref={dialog} role="dialog" aria-modal="true" aria-label="新建课题"
         data-testid="create-topic-modal"
         style={{ width: 560, maxWidth: "92vw" }}
         onClick={e => e.stopPropagation()}
@@ -119,14 +126,42 @@ export const AllTopicsView: React.FC<Props> = ({ onCreateTopic, onCreateWithAi, 
           请选择已有目录。名称留空时采用目录名，研究目标可以稍后补充。若目录已登记，将直接打开原课题并保留原有信息。
         </p>
         <div className="db-field">
+          <label>工作区目录</label>
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <input
+              className="db-input"
+              data-initial-focus aria-label="工作区目录" required
+              data-testid="create-topic-workspace"
+              value={draft.workspaceRoot}
+              placeholder="选择一个已存在的绝对路径"
+              style={{ flex: 1, minWidth: 0 }}
+              disabled={creating}
+              onChange={e => updateDraft({ workspaceRoot: e.target.value })}
+            />
+            <button
+              type="button"
+              className="db-btn"
+              data-testid="create-topic-pick"
+              disabled={picking || creating}
+              onClick={() => void handlePickWorkspace()}
+            >
+              {picking ? "选择中..." : "选择目录"}
+            </button>
+          </div>
+          {errorFor("workspaceRoot")}
+          <span style={{ fontSize: 11.5, color: "var(--db-ink-muted)", marginTop: 4 }}>
+            可选择任意位置的已有文件夹。
+          </span>
+        </div>
+        <div className="db-field">
           <label>课题名称（可留空）</label>
           <input
             className="db-input"
+            aria-label="课题名称"
             data-testid="create-topic-title"
             value={draft.title}
             maxLength={TOPIC_TITLE_MAX}
             placeholder={defaultTopicTitle(draft.workspaceRoot) || "留空时使用工作区文件夹名"}
-            autoFocus
             disabled={creating}
             onChange={e => updateDraft({ title: e.target.value })}
           />
@@ -158,33 +193,6 @@ export const AllTopicsView: React.FC<Props> = ({ onCreateTopic, onCreateWithAi, 
             onChange={e => updateDraft({ goal: e.target.value })}
           />
           {errorFor("goal")}
-        </div>
-        <div className="db-field">
-          <label>工作区目录</label>
-          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-            <input
-              className="db-input"
-              data-testid="create-topic-workspace"
-              value={draft.workspaceRoot}
-              placeholder="选择一个已存在的绝对路径"
-              style={{ flex: 1, minWidth: 0 }}
-              disabled={creating}
-              onChange={e => updateDraft({ workspaceRoot: e.target.value })}
-            />
-            <button
-              type="button"
-              className="db-btn"
-              data-testid="create-topic-pick"
-              disabled={picking || creating}
-              onClick={() => void handlePickWorkspace()}
-            >
-              {picking ? "选择中..." : "选择目录"}
-            </button>
-          </div>
-          {errorFor("workspaceRoot")}
-          <span style={{ fontSize: 11.5, color: "var(--db-ink-muted)", marginTop: 4 }}>
-            可选择任意位置的已有文件夹。
-          </span>
         </div>
         {submitError !== null ? (
           <div

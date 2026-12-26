@@ -202,6 +202,10 @@ describe("Run 治理队列分级与自动归档", { timeout: 60000 }, () => {
     const first = await list({ view: "navigation", queue: "active" });
     expect(first.total).toBe(2);
     expect(first.queueCounts).toMatchObject({ active: 2, unlanded: 1 });
+    const topics = structuredContent<{ items: { activity?: unknown }[] }>(await k.client.invoke({
+      name: "research_list_topics", arguments: { includeActivity: true },
+    }));
+    expect(topics.items[0]?.activity).toMatchObject({ active: 2, unlanded: 1, latest: expect.any(String) });
     expect(first.items[0]).not.toHaveProperty("checklist");
     expect(first.items[0]!.run.directoryPath).toBeTruthy();
     expect(first.items[0]!.run).toMatchObject({ patchCount: 0 });
@@ -488,6 +492,9 @@ describe("Run 治理队列分级与自动归档", { timeout: 60000 }, () => {
     expect(byId.get(unlanded.run.id)?.suspended).toBe(true);
     expect(byId.get(unlanded.run.id)?.queue).toBe("suspended");
     expect(byId.get(reversed.run.id)?.suspended).toBe(true);
+    expect(k.service.topicActivity([topic.id]).get(topic.id)).toMatchObject({
+      active: listed.queueCounts.active, unlanded: listed.queueCounts.unlanded,
+    });
     expect(listed.queueCounts.archived ?? 0).toBe(0);
   });
 

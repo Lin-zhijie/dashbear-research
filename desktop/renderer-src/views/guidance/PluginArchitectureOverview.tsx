@@ -9,7 +9,7 @@ import {
   useOverviewDrawer,
 } from "./OverviewParts.js";
 import type { PluginGuidanceEntryFull, PluginGuidanceSnapshot } from "@dashbear/plugin-sdk";
-import { renderMarkdown } from "@dashbear/document-kit";
+import { MarkdownView } from "@dashbear/document-kit";
 import {
   extractPluginEntryExtended,
   extractPluginSnapshotExtended,
@@ -167,9 +167,9 @@ export const PluginArchitectureOverview: React.FC<PluginArchitectureOverviewProp
                 </div>
                 <div className="db-v-drawer-preview">
                   <div className="db-v-drawer-label">正文预览</div>
-                  <div
+                  <MarkdownView
                     className="db-prose db-v-mini-prose"
-                    dangerouslySetInnerHTML={{ __html: renderMarkdown(snapshot.philosophy || "") }}
+                    text={snapshot.philosophy || ""}
                   />
                 </div>
               </div>
@@ -196,9 +196,9 @@ export const PluginArchitectureOverview: React.FC<PluginArchitectureOverviewProp
                 </div>
                 <div className="db-v-drawer-preview">
                   <div className="db-v-drawer-label">正文预览</div>
-                  <div
+                  <MarkdownView
                     className="db-prose db-v-mini-prose"
-                    dangerouslySetInnerHTML={{ __html: renderMarkdown(selection.entry.content || "") }}
+                    text={selection.entry.content || ""}
                   />
                 </div>
               </div>

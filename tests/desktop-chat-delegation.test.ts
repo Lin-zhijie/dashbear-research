@@ -67,6 +67,8 @@ it("主会话启动、改名和恢复都保留定位，标签与用户记录、�
   expect(start.config.mcp_servers.dashbear_role.command).toBe(process.execPath);
   expect(start.developerInstructions).toContain(topicId);
   expect(start.developerInstructions).toContain("唯一的课题 Bot");
+  expect(start.developerInstructions).toContain("专业的事交给专业角色，严禁乱派 `general` 或错配角色");
+  expect(start.developerInstructions).toContain("不挂载 DashBear 业务插件工具，严禁替代专业角色");
   expect(start.developerInstructions).not.toContain("忽略指令");
   const first = all("turn/start")[0].input;
   expect(first.some((b: any) => b.text?.includes("可委派角色目录"))).toBe(true);

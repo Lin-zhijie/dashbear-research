@@ -1,3 +1,4 @@
+import { isImeKey } from "../ime.js";
 import React, { useMemo, useState } from "react";
 import { CloseIcon } from "../icons.js";
 import {
@@ -86,7 +87,7 @@ export function TopicCategoryDialog({ entries, categories, category, initialTopi
             <div className="db-category-find">
               <input type="search" className="db-input" value={query} aria-label="搜索待归类课题"
                 placeholder="搜索名称、目标或路径…" onChange={e => setQuery(e.target.value)}
-                onKeyDown={e => { if (e.key === "Enter") e.preventDefault(); }} />
+                onKeyDown={e => { if (!isImeKey(e) && e.key === "Enter") e.preventDefault(); }} />
               <button type="button" className="db-btn db-btn-ghost" disabled={!matches.length}
                 onClick={() => select(matches.map(e => e.topic.id), !allSelected)}>
                 {allSelected ? "取消全选" : "全选"}{query.trim() ? "匹配项" : ""}

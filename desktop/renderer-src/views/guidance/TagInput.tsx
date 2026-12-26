@@ -1,3 +1,4 @@
+import { isImeKey } from "../../ime.js";
 import React, { useState } from "react";
 
 interface TagInputProps {
@@ -61,6 +62,7 @@ export const TagInput: React.FC<TagInputProps> = ({
           }
         }}
         onKeyDown={e => {
+          if (isImeKey(e)) return;
           if (e.key === "Enter") {
             e.preventDefault();
             commit(draft);

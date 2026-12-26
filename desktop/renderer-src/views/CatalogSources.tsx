@@ -1,3 +1,4 @@
+import { isImeKey } from "../ime.js";
 import { useEffect, useRef, useState } from "react";
 import { BlocksIcon, ChevronDownIcon, PlugIcon, SearchIcon } from "../icons.js";
 import { visibleSources, type CatalogSource } from "../tool-catalog.js";
@@ -46,7 +47,7 @@ export function CatalogSources({ all, active, recent, onSelect, filtering }: {
   return <div className="tc-sources" role="group" aria-label="选择来源">
     {visible.map(s => button(s))}
     {visible.length < all.length && <div className="tc-more" ref={menu} onKeyDown={event => {
-      if (event.key === "Escape" && open) {
+      if (!isImeKey(event) && event.key === "Escape" && open) {
         event.stopPropagation();
         setOpen(false);
         trigger.current?.focus();
@@ -59,7 +60,7 @@ export function CatalogSources({ all, active, recent, onSelect, filtering }: {
         <label className="tc-search"><SearchIcon /><input type="search" autoFocus aria-label="查找插件"
           placeholder="输入插件名称或 ID" value={term} onChange={e => setTerm(e.target.value)}
           onKeyDown={e => {
-            if (e.key === "Enter" && !e.nativeEvent.isComposing && options[0]) select(options[0]);
+            if (e.key === "Enter" && !isImeKey(e) && options[0]) select(options[0]);
             if (e.key === "ArrowDown") menu.current?.querySelector<HTMLButtonElement>("[data-source]")?.focus();
           }} /></label>
         <div>{options.map(s => button(s, true))}{!options.length && <p>没有匹配的插件</p>}</div>

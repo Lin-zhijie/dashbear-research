@@ -39,6 +39,8 @@ type Props = {
   visible:boolean;
   enabled?:boolean;
   label?:string;
+  description?:string | undefined;
+  scenarios?:readonly string[] | undefined;
   title:string;
   origin?:string;
   link?:PageEvents["link"];
@@ -51,7 +53,7 @@ type Props = {
   children:React.ReactNode;
 };
 
-export function PageWorkspace({topic,pageId,visible,enabled=true,label,title,origin,link,openSession,children,
+export function PageWorkspace({topic,pageId,visible,enabled=true,label,description,scenarios,title,origin,link,openSession,children,
   visitSeq,originKey,originMessageId,onDismissOrigin,onLocated}:Props) {
   const [object,report] = useState<PageContext | null>(null);
   const [selection,select] = useState<string>();
@@ -108,7 +110,7 @@ export function PageWorkspace({topic,pageId,visible,enabled=true,label,title,ori
           visitSeq={visitSeq} locating={!!link} dismiss={onDismissOrigin}
           topicId={topic.id} workspaceRoot={topic.workspaceRoot} pageId={pageId}
           topicTitle={topic.title} roleId={plugin ? pageId.slice(7) : pageId==="tasks" ? "general" : "core"}
-          label={label} visible={visible}
+          label={label} description={description} scenarios={scenarios} visible={visible}
           context={selection ? {...material,selection} : material}
           onOpenSession={openSession} onResult={()=>refresh(n=>n+1)} />}
     </div>

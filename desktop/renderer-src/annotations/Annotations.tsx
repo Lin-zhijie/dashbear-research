@@ -1,9 +1,10 @@
-import React, { createContext, useContext, useEffect, useLayoutEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { watchDocumentSelection, type DocumentSelection } from "@dashbear/document-kit";
 import { AnnotationBox, type Anchor } from "./ReadingControls.js";
 import { acceptSelection, parseAnnotations, sourceOf, type Note } from "./model.js";
 import { useShelf } from "./store.js";
+import { isImeKey } from "../ime.js";
 import "./annotations.css";
 
 export function CommentIcon() {
@@ -37,6 +38,9 @@ type State = ReturnType<typeof useShelf> & {
   topic: string;
   edit: (note: Note) => void;
   jump: Props["jump"];
+  composerFocusSeq: number;
+  takeComposerFocus: () => boolean;
+  registerComposer: (mounted: boolean) => void;
 };
 const ReadingContext = createContext<State | null>(null);
 export function useReading() {
@@ -54,6 +58,21 @@ export function ReadingAnnotations({ topic, active, source, jump, openBot, notif
     null,
   );
   const [anchor, place] = useState<Anchor>();
+  const [composerFocusSeq, setComposerFocusSeq] = useState(0);
+  const pendingFocusUntil = useRef(0);
+  const composerCount = useRef(0);
+  const registerComposer = useCallback((mounted: boolean) => {
+    composerCount.current = Math.max(0, composerCount.current + (mounted ? 1 : -1));
+  }, []);
+  const requestComposerFocus = useCallback(() => {
+    pendingFocusUntil.current = performance.now() + 1500;
+    setComposerFocusSeq((n) => n + 1);
+  }, []);
+  const takeComposerFocus = useCallback(() => {
+    const valid = pendingFocusUntil.current > performance.now();
+    pendingFocusUntil.current = 0;
+    return valid;
+  }, []);
   useEffect(() => {
     setSelection(null);
     edit(null);
@@ -117,7 +136,7 @@ export function ReadingAnnotations({ topic, active, source, jump, openBot, notif
   useEffect(() => {
     if (!editor && !selection) return;
     const escape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+      if (event.key !== "Escape" || isImeKey(event) || event.defaultPrevented) return;
       if (editor) edit(null);
       else setSelection(null);
     };
@@ -140,14 +159,26 @@ export function ReadingAnnotations({ topic, active, source, jump, openBot, notif
     setSelection(null);
     if (quick) {
       shelf.put(note);
+      requestComposerFocus();
       openBot();
     } else edit(note);
   }
   function save() {
     if (!editor?.quote.trim() || !ready) return;
+    const isNew = !notes.some((n) => n.id === editor.id);
+    const hasComposer = composerCount.current > 0;
     shelf.put(editor);
     edit(null);
-    if (!notes.some((n) => n.id === editor.id)) notify("批注已保存，可在课题 Bot 主聊天中确认发送。");
+    if (hasComposer) {
+      requestComposerFocus();
+    }
+    if (isNew) {
+      notify(
+        hasComposer
+          ? "批注已加入，按 Enter 可直接发送。"
+          : "批注已保存，可在课题 Bot 主聊天中确认发送。",
+      );
+    }
   }
   return (
     <ReadingContext.Provider
@@ -155,6 +186,9 @@ export function ReadingAnnotations({ topic, active, source, jump, openBot, notif
         ...store,
         topic,
         jump,
+        composerFocusSeq,
+        takeComposerFocus,
+        registerComposer,
         edit: (note) => {
           place(undefined);
           edit(note);
@@ -190,6 +224,7 @@ export function ReadingAnnotations({ topic, active, source, jump, openBot, notif
             {editor && (
               <AnnotationBox
                 note={editor}
+                existing={notes.some((n) => n.id === editor.id)}
                 change={edit}
                 cancel={() => edit(null)}
                 save={save}

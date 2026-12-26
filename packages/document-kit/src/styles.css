@@ -7,12 +7,37 @@
   overflow-y: hidden;
   text-align: center;
 }
-:is(.bc-md, .db-prose) .katex {
+:is(.bc-md, .db-prose, .db-role-prose, .nw-prose) .katex {
   font-size: 1.04em;
   color: inherit;
 }
-:is(.bc-md, .db-prose) .katex-display {
+:is(.bc-md, .db-prose, .db-role-prose, .nw-prose) .katex-display {
   margin: 0;
+}
+
+/* ===== 统一列表与嵌套列表排版（聊天、报告、文档与插件共用） ===== */
+:is(.bc-md, .db-prose, .db-role-prose, .nw-prose) :is(ul, ol) {
+  margin: 0.55em 0;
+  padding-left: 1.55em;
+}
+:is(.bc-md, .db-prose, .db-role-prose, .nw-prose) li {
+  margin: 0.28em 0;
+}
+:is(.bc-md, .db-prose, .db-role-prose, .nw-prose) li > :is(ul, ol) {
+  margin: 0.3em 0 0.25em;
+  padding-left: 1.35em;
+}
+:is(.bc-md, .db-prose, .db-role-prose, .nw-prose) ul {
+  list-style-type: disc;
+}
+:is(.bc-md, .db-prose, .db-role-prose, .nw-prose) ul ul {
+  list-style-type: circle;
+}
+:is(.bc-md, .db-prose, .db-role-prose, .nw-prose) ul ul ul {
+  list-style-type: square;
+}
+:is(.bc-md, .db-prose, .db-role-prose, .nw-prose) ol {
+  list-style-type: decimal;
 }
 
 /* ===== Mermaid 流程图 / 架构图 ===== */

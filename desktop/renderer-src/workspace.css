@@ -393,3 +393,15 @@
   .db-chat-pending { padding: 2px; font-weight: 600; }
   .db-tab-main .db-tab-suffix span, .db-chat-pending span, .db-tab-done span { display: none; }
 }
+
+.db-topic-more { position: relative; }
+.db-topic-more summary { list-style: none; }
+.db-topic-more button { position: absolute; right: 0; top: calc(100% + 4px); z-index: 2; background: var(--card); }
+.db-overview-links, .db-overview-links > div { display: flex; align-items: center; flex-wrap: wrap; }
+.db-overview-links { margin-bottom: 16px; gap: 6px; }
+.db-overview-links > div { border: 1px solid var(--line-2); border-radius: 8px; }
+.db-overview-links span { color: var(--muted); }
+.db-overview-brief { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px,100%), 1fr)); gap: 14px; }
+.db-overview-brief > * { min-width: 0; line-height: 1.6; font-size: 13px; overflow-wrap: anywhere; }
+.db-overview-brief p { margin: 6px 0; color: var(--fg-2); }
+.db-overview-brief :is(p,strong) { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }

@@ -1,7 +1,7 @@
 import { globalViewTitles } from "../types.js";
 import { AppUpdateCard, OptionalPluginCard } from "./AppUpdateCard.js";
 import { RunSettingsCard } from "./RunSettingsCard.js";
-import { AgentConnections } from "./AgentConnections.js";
+import { AgentConnections, LinkSwitch } from "./AgentConnections.js";
 import React, { useEffect, useMemo, useState } from "react";
 import { ToolsView } from "./ToolsView.js";
 import type { ToolsSubRoute } from "../navigation-history.js";
@@ -14,7 +14,6 @@ import type {
 } from "../types.js";
 
 interface Props {
-  onOpenGuidance?: () => void;
   state: ManagerState | null;
   plugins: PluginDescriptor[];
   section: Exclude<GlobalViewId, "guidance">;
@@ -42,7 +41,6 @@ export const SettingsView: React.FC<Props> = ({
   onPluginsUpdated,
   onStateUpdated,
   onToast,
-  onOpenGuidance,
 }) => {
   const [installError, setInstallError] = useState("");
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -140,6 +138,9 @@ export const SettingsView: React.FC<Props> = ({
   const logs = state?.kernel?.logs ?? [];
   const pluginPaths = state?.config?.plugins?.paths ?? [];
   const kernelState = state?.kernel?.state ?? "stopped";
+  const running = kernelState === "running";
+  const transitioning = !!busyAction || ["starting", "building", "stopping"].includes(kernelState);
+  const endpoint = state?.config?.endpoint;
 
   return (
     <div className="db-page-scroll" data-testid={`view-global-${section}`}>
@@ -152,25 +153,29 @@ export const SettingsView: React.FC<Props> = ({
               <p className="db-page-subtitle">启停和重启内核时，嵌入插件同步生效。独立版服务不受影响。</p>
             </div>
             <div className="db-toolbar-group">
-              <button type="button" className="db-btn db-btn-primary" data-testid="btn-start-kernel" disabled={!!busyAction} onClick={() => void runAction("start", window.dashbear.startKernel, "内核已启动")}>启动</button>
-              <button type="button" className="db-btn" data-testid="btn-stop-kernel" disabled={!!busyAction} onClick={() => void runAction("stop", window.dashbear.stopKernel, "内核已停止")}>停止</button>
-              <button type="button" className="db-btn" data-testid="btn-restart-kernel" disabled={!!busyAction} onClick={() => void runAction("restart", window.dashbear.restartKernel, "内核已重启")}>重启</button>
+              <button type="button" className={running ? "db-btn" : "db-btn db-btn-primary"} data-testid="btn-start-kernel" disabled={transitioning || running} onClick={() => void runAction("start", window.dashbear.startKernel, "内核已启动")}>启动</button>
+              <button type="button" className="db-btn" data-testid="btn-stop-kernel" disabled={transitioning || !running} onClick={() => void runAction("stop", window.dashbear.stopKernel, "内核已停止")}>停止</button>
+              <button type="button" className={running ? "db-btn db-btn-primary" : "db-btn"} data-testid="btn-restart-kernel" disabled={transitioning || !running} onClick={() => void runAction("restart", window.dashbear.restartKernel, "内核已重启")}>重启</button>
               <button type="button" className="db-btn" data-testid="btn-reload-mcp" disabled={!!busyAction} onClick={() => void runAction("reload", window.dashbear.detectAgents, "已更新客户端和 MCP 探测结果")}>重新检测</button>
               <button type="button" className="db-btn db-btn-ghost" onClick={() => void window.dashbear.openConfig()}>打开配置目录</button>
             </div>
           </div>
 
-          <div className="db-grid-4" style={{ marginBottom: 16 }}>
+          <div className="db-kernel-metrics">
             <div className="db-metric-card">
               <span className="db-metric-label">内核状态</span>
               <span className="db-metric-value" style={{ fontSize: 16, display: "inline-flex", alignItems: "center", gap: 8 }}>
-                <span className={`db-dot is-${kernelState}`} />
-                {kernelState}
+                {{ running: "运行中", stopped: "已停止", starting: "启动中", stopping: "停止中", building: "构建中", error: "异常" }[kernelState]}
               </span>
             </div>
             <div className="db-metric-card">
               <span className="db-metric-label">MCP 端点</span>
-              <span style={{ fontFamily: "var(--db-font-mono)", fontSize: 12.5 }}>{state?.config?.endpoint ?? "-"}</span>
+              <button type="button" className="db-endpoint" disabled={!endpoint} title="复制 MCP 端点"
+                onClick={async () => {
+                  if (!endpoint) return;
+                  try { await navigator.clipboard.writeText(endpoint); onToast("已复制 MCP 端点"); }
+                  catch { onToast("未能复制，请手动选择地址", true); }
+                }}><code>{endpoint ?? "暂无地址"}</code>{endpoint && <span>复制</span>}</button>
             </div>
             <div className="db-metric-card">
               <span className="db-metric-label">进程 PID</span>
@@ -221,7 +226,96 @@ export const SettingsView: React.FC<Props> = ({
             </button>
           </div>
 
+          {plugins.map(p => (
+            <div key={p.manifest.id} className="db-section-card" data-plugin-card={p.manifest.id}>
+              <div className="db-section-head">
+                <div>
+                  <h3 style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                    {p.manifest.displayName}
+                    <span className="db-pill">{!p.enabled ? "未启用" : kernelState !== "running" ? "随内核暂停" : p.loadError ? "加载失败" : "随内核运行"}</span>
+                    <span className="db-pill">v{p.manifest.version}</span>
+                  </h3>
+                  <div style={{ fontSize: 12.5, color: "var(--db-ink-muted)", marginTop: 4 }}>
+                    {p.manifest.layer1.coverage}
+                  </div>
+                </div>
+                <div className="db-switch">
+                  <LinkSwitch label={p.manifest.displayName} enabled={p.enabled} busy={!!busyAction}
+                    pluginId={p.manifest.id} change={next => void handleTogglePlugin(p.manifest.id, next)} />
+                  <span>{p.enabled ? "已启用" : "已停用"}</span>
+                </div>
+              </div>
+
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginTop: 10, fontSize: 12.5 }}>
+                <div>
+                  <div style={{ fontWeight: 600, marginBottom: 4 }}>资产目录与独立经验</div>
+                  <div style={{ color: "var(--db-ink-secondary)", lineHeight: 1.6 }}>
+                    目录：<code>&lt;课题工作区&gt;/{p.manifest.workspaceDir}/</code><br />
+                    经验工具：<code>{p.manifest.layer1.bootstrapTool}</code><br />
+                    MCP 工具：{p.manifest.layer1.tools.length} 个
+                  </div>
+                </div>
+                <div>
+                  <div style={{ fontWeight: 600, marginBottom: 4 }}>运行环境依赖检测</div>
+                  <div style={{ color: "var(--db-ink-secondary)", lineHeight: 1.6 }}>
+                    {p.runtime.map(chk => (
+                      <div key={chk.id} style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <span className={`db-dot ${chk.available ? "is-running" : "is-error"}`} />
+                        <span>{chk.label}：{chk.detail}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div style={{ marginTop: 12, paddingTop: 10, borderTop: "1px solid var(--db-border-subtle)", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, fontSize: 12.5 }}>
+                <span style={{ color: "var(--db-ink-muted)" }}>
+                  独立启动 <code>{p.manifest.standalone?.commandHint ?? p.manifest.standaloneCommand}</code>
+                  {p.manifest.standalone
+                    ? `（端口 ${p.manifest.standalone.defaultPort}）`
+                    : "（暂不支持独立运行）"}
+                </span>
+                <div className="db-toolbar-group">
+                  {p.manifest.standalone ? (
+                    <button
+                      type="button"
+                      className="db-btn db-btn-primary"
+                      data-testid={`open-standalone-${p.manifest.id}`}
+                      disabled={busyAction === `standalone:${p.manifest.id}`}
+                      onClick={async () => {
+                        setBusyAction(`standalone:${p.manifest.id}`);
+                        try {
+                          const res = await window.dashbear.openPluginStandalone({ pluginId: p.manifest.id });
+                          onToast(res.started ? `已启动并打开 ${p.manifest.standaloneName} 独立主页（${res.uiUrl}）` : `已打开 ${p.manifest.standaloneName} 独立主页（${res.uiUrl}）`);
+                        } catch (error) {
+                          onToast(error instanceof Error ? error.message : String(error), true);
+                        } finally {
+                          setBusyAction(null);
+                        }
+                      }}
+                    >
+                      {busyAction === `standalone:${p.manifest.id}` ? "启动中..." : "独立窗口打开 ↗"}
+                    </button>
+                  ) : null}
+                  {p.manifest.standalone && <button
+                    type="button"
+                    className="db-btn"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(p.manifest.standalone?.commandHint ?? p.manifest.standaloneCommand);
+                        onToast("已复制独立启动命令");
+                      } catch { onToast("复制失败，请手动选择命令", true); }
+                    }}
+                  >
+                    复制启动命令
+                  </button>}
+                </div>
+              </div>
+            </div>
+          ))}
           <OptionalPluginCard key={JSON.stringify([pluginPaths, state?.config?.plugins?.enabled])} />
+          <details className="db-plugin-paths">
+            <summary>开发者本地挂载 · {pluginPaths.length} 个路径</summary>
 
           <div className="db-section-card" data-testid="settings-plugin-paths">
             <div className="db-section-head">
@@ -253,106 +347,14 @@ export const SettingsView: React.FC<Props> = ({
               <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                 {pluginPaths.map(item => (
                   <div key={item} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "6px 10px", border: "1px solid var(--db-border-subtle)", borderRadius: 7, fontSize: 12, fontFamily: "var(--db-font-mono)" }}>
-                    <span>{item}</span>
+                    <span style={{ overflowWrap: "anywhere" }}>{item}</span>
                     <button type="button" className="db-btn db-btn-ghost" disabled={!!busyAction} onClick={() => void handleRemovePluginPath(item)}>移除</button>
                   </div>
                 ))}
               </div>
             )}
           </div>
-
-          {plugins.map(p => (
-            <div key={p.manifest.id} className="db-section-card" data-plugin-card={p.manifest.id}>
-              <div className="db-section-head">
-                <div>
-                  <h3 style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                    {p.manifest.displayName}
-                    <span className="db-pill">{!p.enabled ? "未启用" : kernelState !== "running" ? "随内核暂停" : p.loadError ? "加载失败" : "随内核运行"}</span>
-                    <span className="db-pill">ID: {p.manifest.id}</span>
-                  </h3>
-                  <div style={{ fontSize: 12.5, color: "var(--db-ink-muted)", marginTop: 4 }}>
-                    {p.manifest.layer1.coverage}
-                  </div>
-                </div>
-                <label className="db-switch">
-                  <input
-                    type="checkbox"
-                    data-plugin-toggle={p.manifest.id}
-                    checked={p.enabled}
-                    disabled={!!busyAction}
-                    onChange={e => void handleTogglePlugin(p.manifest.id, e.target.checked)}
-                  />
-                  <span>{p.enabled ? "已启用" : "已停用"}</span>
-                </label>
-              </div>
-
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginTop: 10, fontSize: 12.5 }}>
-                <div>
-                  <div style={{ fontWeight: 600, marginBottom: 4 }}>资产目录与独立经验</div>
-                  <div style={{ color: "var(--db-ink-secondary)", lineHeight: 1.6 }}>
-                    目录：<code>&lt;课题工作区&gt;/{p.manifest.workspaceDir}/</code><br />
-                    经验工具：<code>{p.manifest.layer1.bootstrapTool}</code><br />
-                    MCP 工具：{p.manifest.layer1.tools.length} 个
-                  </div>
-                </div>
-                <div>
-                  <div style={{ fontWeight: 600, marginBottom: 4 }}>运行环境依赖检测</div>
-                  <div style={{ color: "var(--db-ink-secondary)", lineHeight: 1.6 }}>
-                    {p.runtime.map(chk => (
-                      <div key={chk.id} style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                        <span className={`db-dot ${chk.available ? "is-running" : "is-error"}`} />
-                        <span>{chk.label}：{chk.detail}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              <div style={{ marginTop: 12, paddingTop: 10, borderTop: "1px solid var(--db-border-subtle)", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, fontSize: 12.5 }}>
-                <span style={{ color: "var(--db-ink-muted)" }}>
-                  独立启动 <code>{p.manifest.standalone?.commandHint ?? p.manifest.standaloneCommand}</code>
-                  {p.manifest.standalone
-                    ? `（端口 ${p.manifest.standalone.defaultPort}）`
-                    : "（该插件未声明独立小核）"}
-                </span>
-                <div className="db-toolbar-group">
-                  {p.manifest.standalone ? (
-                    <button
-                      type="button"
-                      className="db-btn db-btn-primary"
-                      data-testid={`open-standalone-${p.manifest.id}`}
-                      disabled={busyAction === `standalone:${p.manifest.id}`}
-                      onClick={async () => {
-                        setBusyAction(`standalone:${p.manifest.id}`);
-                        try {
-                          const res = await window.dashbear.openPluginStandalone({ pluginId: p.manifest.id });
-                          onToast(res.started ? `已启动并打开 ${p.manifest.standaloneName} 独立主页（${res.uiUrl}）` : `已打开 ${p.manifest.standaloneName} 独立主页（${res.uiUrl}）`);
-                        } catch (error) {
-                          onToast(error instanceof Error ? error.message : String(error), true);
-                        } finally {
-                          setBusyAction(null);
-                        }
-                      }}
-                    >
-                      {busyAction === `standalone:${p.manifest.id}` ? "启动中..." : `打开 ${p.manifest.standaloneName} 独立主页 ↗`}
-                    </button>
-                  ) : null}
-                  {p.manifest.standalone && <button
-                    type="button"
-                    className="db-btn"
-                    onClick={async () => {
-                      try {
-                        await navigator.clipboard.writeText(p.manifest.standalone?.commandHint ?? p.manifest.standaloneCommand);
-                        onToast("已复制独立启动命令");
-                      } catch { onToast("复制失败，请手动选择命令", true); }
-                    }}
-                  >
-                    复制启动命令
-                  </button>}
-                </div>
-              </div>
-            </div>
-          ))}
+          </details>
         </div>
       )}
 
@@ -417,13 +419,6 @@ export const SettingsView: React.FC<Props> = ({
           </div>
 
           <AppUpdateCard />
-          {onOpenGuidance && <section className="db-section-card">
-            <div className="db-section-head">
-              <h3>AI 指导</h3>
-              <button className="db-btn" data-testid="open-guidance" onClick={onOpenGuidance}>打开 AI 指导中心</button>
-            </div>
-            <p className="db-page-subtitle">查看各角色的注入内容，编辑页面职责或预览完整指令。</p>
-          </section>}
           <div className="db-section-card">
             <div className="db-section-head"><h3>主题外观</h3></div>
             <div className="db-field">
@@ -462,6 +457,7 @@ export const SettingsView: React.FC<Props> = ({
                     data-accent-btn={id}
                     onClick={() => onAccentChange(id as AccentMode)}
                   >
+                    <span aria-hidden="true" className="db-accent-swatch" data-accent={id} />
                     {label}
                   </button>
                 ))}

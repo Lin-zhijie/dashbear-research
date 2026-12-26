@@ -329,7 +329,7 @@ export function LocalTools({
           </button>
         </div>
       )}
-      <div className="wb-tabs" role="tablist" aria-label="AI 工具管理分区">
+      <div className="wb-tabs" role="tablist" aria-label="AI 工具与调度分区">
         <button type="button" role="tab" aria-selected={tab === "agents"} aria-pressed={tab === "agents"} onClick={() => setTab("agents")}>
           Agent 配置
         </button>

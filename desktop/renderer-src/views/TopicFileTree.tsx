@@ -29,6 +29,7 @@ interface TreeProps {
   title: string;
 }
 interface BranchProps extends TreeProps {
+  showInternal: boolean;
   requests: TaskRequests;
   folders: Map<string, TopicFileEntry[]>;
   directory: string;
@@ -115,8 +116,11 @@ function Branch(props: BranchProps) {
     return () => { live = false; };
   }, [visible, active, entries, directory, key, revealKey, topicId, props.folders]);
 
-  const rows = React.useMemo(() => filter ? entries?.filter(e => e.directory || e.name.toLowerCase().includes(filter)) : entries,
-    [entries, filter]);
+  const rows = React.useMemo(() => entries?.filter(entry => {
+    if (!directory && !props.showInternal && !filter && entry.directory &&
+        [".git", ".dashbear"].includes(entry.name) && !isAncestorDir(entry.name + "/", active)) return false;
+    return !filter || entry.directory || entry.name.toLowerCase().includes(filter);
+  }), [entries, filter, directory, props.showInternal, active]);
   useEffect(() => setLimit(pageSize), [filter]);
 
   // Ensure the active file is within the rendered slice when paging large directories.
@@ -155,6 +159,7 @@ function Branch(props: BranchProps) {
 }
 
 export const TopicFileTree = memo(function TopicFileTree(props: TreeProps) {
+  const [showInternal, setShowInternal] = useState(false);
   const [filter, setFilter] = useState(props.group.treeFilter);
   const [revision, setRevision] = useState(0);
   const [expanded, setExpanded] = useState(props.group.treeOpen);
@@ -186,9 +191,11 @@ export const TopicFileTree = memo(function TopicFileTree(props: TreeProps) {
     {expanded && <>
       <input type="search" className="db-tree-search" aria-label="筛选已展开目录中的文件" placeholder="筛选已展开目录中的文件"
         value={filter} onChange={e => { props.group.treeFilter = e.target.value; props.group.persist(false); setFilter(e.target.value); }} />
+      <label className="db-switch db-file-note"><input type="checkbox" checked={showInternal}
+        onChange={e => setShowInternal(e.target.checked)} />显示内部目录</label>
       <div className="db-files-rows">
         <Branch key={props.topicId + "/" + revision} {...props} requests={requests.current} folders={folders.current}
-          directory="" depth={0} filter={filter.trim().toLowerCase()} revealKey={revealKey} scrolledRef={scrolledRef} />
+          showInternal={showInternal} directory="" depth={0} filter={filter.trim().toLowerCase()} revealKey={revealKey} scrolledRef={scrolledRef} />
       </div>
     </>}
   </>;

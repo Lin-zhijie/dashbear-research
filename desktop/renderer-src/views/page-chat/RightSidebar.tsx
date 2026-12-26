@@ -49,6 +49,7 @@ export function RightSidebar({
   const tools = useRef<HTMLDivElement>(null);
   const [host, setHost] = useState<HTMLDivElement | null>(null);
   const [available, measure] = useState(0);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [preferred, resize] = useState(() => Number(preference("width")) || 388);
   const width = sidebarWidth(preferred, available);
   const pinKey = "pinned." + page.topicId;
@@ -82,6 +83,7 @@ export function RightSidebar({
     const measureWorkspace = () => {
       const size = workspace.clientWidth;
       if (!size) return;
+      if (size >= minPage + minSidebar) setDrawerOpen(false);
       measure(size);
       expand(prev => prev ?? String(size >= minPage + minSidebar));
     };
@@ -110,7 +112,8 @@ export function RightSidebar({
 
   const expertName = page.label?.replace(/^问/, "") || "本页专家";
   const sessionTabLabel = sessionTitle || (visit.source ? "原会话" : "固定会话");
-  const open = !!visit.source || expanded === "true";
+  const compact = available > 0 && available < minPage + minSidebar;
+  const open = compact ? drawerOpen : !!visit.source || expanded === "true";
 
   const tabIds = useMemo<RightTabId[]>(() => {
     const list: RightTabId[] = [];
@@ -170,14 +173,15 @@ export function RightSidebar({
     if (!revealToolSeq || revealToolSeq === handledRevealRef.current) return;
     handledRevealRef.current = revealToolSeq;
     if (!toolLabel) return;
-    if (!open) {
+    if (compact) setDrawerOpen(true);
+    else if (!open) {
       expand("true");
       save("open", "true");
     }
     if (activeTopTab !== "tool" && activeBottomTab !== "tool") {
       setTopTab("tool");
     }
-  }, [revealToolSeq, toolLabel, open, activeTopTab, activeBottomTab, save, setTopTab]);
+  }, [revealToolSeq, toolLabel, compact, open, activeTopTab, activeBottomTab, save, setTopTab]);
 
   const showTools = open && !!toolLabel && (activeTopTab === "tool" || activeBottomTab === "tool");
   const showSession = open && !!sessionTabId && !locating && (activeTopTab === "session" || activeBottomTab === "session");
@@ -205,6 +209,7 @@ export function RightSidebar({
     dismiss?.();
   }
   function toggle() {
+    if (compact) { setDrawerOpen(!drawerOpen); return; }
     if (open) {
       setVisit({ ...visit, source: undefined, local: !pinned, forceChat: false });
       dismiss?.();
@@ -252,6 +257,7 @@ export function RightSidebar({
 
   return <aside className="db-right" ref={root} aria-label="右侧栏" data-testid="right-sidebar"
     hidden={!open} style={{ width }}>
+    {compact && <button className="db-btn db-btn-ghost" onClick={toggle}>返回材料</button>}
     <div className="db-right-resize" role="separator" aria-label="调整右侧栏宽度"
       aria-orientation="vertical" aria-valuemin={minSidebar} aria-valuenow={width}
       aria-valuemax={sidebarWidth(Infinity, available)} tabIndex={0}

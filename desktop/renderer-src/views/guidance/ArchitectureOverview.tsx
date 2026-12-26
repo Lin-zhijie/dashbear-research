@@ -9,7 +9,7 @@ import {
   OverviewStep,
   useOverviewDrawer,
 } from "./OverviewParts.js";
-import { renderMarkdown } from "@dashbear/document-kit";
+import { MarkdownView } from "@dashbear/document-kit";
 import type {
   CustomL4Rule,
   CustomL4RuleInput,
@@ -504,9 +504,9 @@ export const ArchitectureOverview: React.FC<ArchitectureOverviewProps> = ({
                   {drawerLoading ? (
                     <div className="db-empty"><span>正在加载正文…</span></div>
                   ) : (
-                    <div
+                    <MarkdownView
                       className="db-prose db-v-mini-prose"
-                      dangerouslySetInnerHTML={{ __html: renderMarkdown(drawerBody || selection.entry.summary || "") }}
+                      text={drawerBody || selection.entry.summary || ""}
                     />
                   )}
                 </div>

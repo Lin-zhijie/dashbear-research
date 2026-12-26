@@ -36,214 +36,18 @@
   gap: 22px;
 }
 
-/* Hero Telemetry Deck */
-.db-rpt-hero {
-  position: relative;
-  overflow: hidden;
-  border-radius: 18px;
-  padding: 26px 28px 24px;
-  border: 1px solid var(--rpt-card-border);
-  background:
-    radial-gradient(ellipse 68% 120% at 88% -10%, color-mix(in srgb, var(--rpt-accent) 16%, transparent), transparent 62%),
-    radial-gradient(ellipse 46% 90% at 6% 110%, color-mix(in srgb, var(--green) 8%, transparent), transparent 65%),
-    linear-gradient(180deg, color-mix(in srgb, var(--card) 96%, var(--bg)), var(--card));
-  box-shadow: 0 1px 0 color-mix(in srgb, #fff 28%, transparent) inset, 0 12px 32px -22px color-mix(in srgb, #000 35%, transparent);
-}
-
-.db-rpt-hero::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background-image:
-    linear-gradient(to right, var(--rpt-grid-line) 1px, transparent 1px),
-    linear-gradient(to bottom, var(--rpt-grid-line) 1px, transparent 1px);
-  background-size: 32px 32px;
-  mask-image: linear-gradient(135deg, rgba(0, 0, 0, 0.55) 0%, rgba(0, 0, 0, 0.12) 60%, transparent 100%);
-  -webkit-mask-image: linear-gradient(135deg, rgba(0, 0, 0, 0.55) 0%, rgba(0, 0, 0, 0.12) 60%, transparent 100%);
-}
-
-[data-theme="dark"] .db-rpt-hero {
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.05) inset, 0 18px 40px -24px rgba(0, 0, 0, 0.72);
-}
-
-.db-rpt-hero-top {
-  position: relative;
+.db-rpt-container > .db-page-header { margin: 0; flex-wrap: wrap; }
+.db-rpt-summary {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 20px;
+  align-items: center;
   flex-wrap: wrap;
-}
-
-.db-rpt-eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
+  gap: 8px 18px;
+  font-size: 13px;
   color: var(--muted);
-  margin-bottom: 8px;
 }
-
-.db-rpt-pulse {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--muted);
-  opacity: 0.5;
-}
-
-.db-rpt-pulse.is-live {
-  background: var(--green);
-  opacity: 1;
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 24%, transparent);
-  animation: db-rpt-breathe 2.6s ease-in-out infinite;
-}
-
-@keyframes db-rpt-breathe {
-  0%, 100% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--green) 24%, transparent); }
-  50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--green) 8%, transparent); }
-}
-
-.db-rpt-hero h1 {
-  margin: 0;
-  font-size: 26px;
-  font-weight: 700;
-  letter-spacing: -0.025em;
-  line-height: 1.2;
-}
-
-.db-rpt-hero-sub {
-  margin: 6px 0 0;
-  font-size: 13.5px;
-  line-height: 1.55;
-  color: var(--fg-2);
-  max-width: 60ch;
-}
-
-.db-rpt-hero-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-/* Telemetry grid + cadence spark chart */
-.db-rpt-telemetry {
-  position: relative;
-  margin-top: 22px;
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(200px, 1.35fr);
-  gap: 12px;
-}
-
-.db-rpt-metric {
-  border-radius: 12px;
-  padding: 13px 15px;
-  border: 1px solid color-mix(in srgb, var(--line) 82%, transparent);
-  background: color-mix(in srgb, var(--bg) 68%, transparent);
-  backdrop-filter: blur(8px);
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-
-.db-rpt-metric-label {
-  font-size: 11.5px;
-  color: var(--muted);
-  font-weight: 500;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-.db-rpt-metric-value {
-  font-family: var(--font-mono);
-  font-size: 22px;
-  font-weight: 700;
-  letter-spacing: -0.03em;
-  font-variant-numeric: tabular-nums;
-  line-height: 1.15;
-  color: var(--fg);
-}
-
-.db-rpt-metric-hint {
-  font-size: 11px;
-  color: var(--muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.db-rpt-cadence {
-  border-radius: 12px;
-  padding: 12px 15px;
-  border: 1px solid color-mix(in srgb, var(--line) 82%, transparent);
-  background: color-mix(in srgb, var(--bg) 68%, transparent);
-  backdrop-filter: blur(8px);
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
-}
-
-.db-rpt-cadence-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 11.5px;
-  color: var(--muted);
-  font-weight: 500;
-}
-
-.db-rpt-cadence-head span:last-child {
-  font-family: var(--font-mono);
-  font-size: 11px;
-}
-
-.db-rpt-bars {
-  display: flex;
-  align-items: flex-end;
-  gap: 5px;
-  height: 38px;
-}
-
-.db-rpt-bar-col {
-  flex: 1;
-  min-width: 8px;
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 3px;
-}
-
-.db-rpt-bar-fill {
-  width: 100%;
-  min-height: 4px;
-  border-radius: 3px 3px 1px 1px;
-  background: linear-gradient(180deg, var(--rpt-accent), color-mix(in srgb, var(--rpt-accent) 42%, transparent));
-  transition: height 280ms var(--ease), filter 160ms var(--ease);
-}
-
-.db-rpt-bar-col:hover .db-rpt-bar-fill {
-  filter: brightness(1.18);
-}
-
-.db-rpt-bar-label {
-  font-family: var(--font-mono);
-  font-size: 9.5px;
-  color: var(--muted);
-  line-height: 1;
-}
+.db-rpt-summary strong { color: var(--fg); }
+.db-rpt-bars { display: flex; align-items: end; gap: 4px; margin-inline-start: auto; }
+.db-rpt-bars span { width: 12px; border-radius: 3px 3px 0 0; background: var(--muted); }
 
 /* Filter command bar */
 .db-rpt-toolbar {
@@ -254,45 +58,11 @@
   flex-wrap: wrap;
 }
 
-.db-rpt-filters {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.db-rpt-pill {
-  height: 30px;
-  padding: 0 12px;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  background: transparent;
-  color: var(--fg-2);
-  font-size: 12.5px;
-  font-weight: 500;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  cursor: pointer;
-  transition: all 140ms var(--ease);
-}
-
-.db-rpt-pill:hover {
-  border-color: var(--rpt-card-border-hover);
-  color: var(--fg);
-  background: var(--pill);
-}
-
-.db-rpt-pill.is-active {
-  background: var(--fg);
-  color: var(--bg);
-  border-color: var(--fg);
-}
-
+.db-rpt-toolbar .db-seg { flex-wrap: wrap; }
 .db-rpt-pill-count {
   font-family: var(--font-mono);
-  font-size: 11px;
-  opacity: 0.72;
+  margin-inline-start: 5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -987,12 +757,6 @@
 
 /* Responsive collapse */
 @media (max-width: 1120px) {
-  .db-rpt-telemetry {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .db-rpt-cadence {
-    grid-column: 1 / -1;
-  }
   .db-rpt-reader-body {
     grid-template-columns: minmax(0, 1fr) 240px;
   }

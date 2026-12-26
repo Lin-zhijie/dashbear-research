@@ -73,7 +73,7 @@ export function resolveTitleBarReserve(
   rect: { x: number; width: number } | null | undefined,
   viewportWidth: number,
 ): number {
-  if (!rect || !Number.isFinite(rect.x) || !Number.isFinite(rect.width)) return 0;
+  if (!rect || !Number.isFinite(rect.x) || !Number.isFinite(rect.width) || rect.width <= 0) return 0;
   if (!Number.isFinite(viewportWidth) || viewportWidth <= 0) return 0;
   const reserve = viewportWidth - rect.x - rect.width;
   return reserve > 0 ? Math.round(reserve) : 0;

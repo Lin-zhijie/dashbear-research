@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import type { PluginGuidanceEntryFull, PluginGuidanceSnapshot } from "@dashbear/plugin-sdk";
-import { renderMarkdown, TextEditor } from "@dashbear/document-kit";
+import { MarkdownView, TextEditor } from "@dashbear/document-kit";
 import type { PluginGuidanceSavePayload } from "../../types.js";
 import { BuiltinDiffView } from "./BuiltinDiffView.js";
 import { TagInput } from "./TagInput.js";
@@ -397,10 +397,10 @@ export const PluginEntryWorkspace: React.FC<PluginEntryWorkspaceProps> = ({
         />
       ) : paneMode === "read" ? (
         <div className="db-g-reader-scroll">
-          <div
+          <MarkdownView
             className="db-prose db-g-prose"
             data-testid="plugin-guidance-prose"
-            dangerouslySetInnerHTML={{ __html: renderMarkdown(bootstrapFullView) }}
+            text={bootstrapFullView}
           />
         </div>
       ) : paneMode === "edit" ? (
@@ -428,9 +428,9 @@ export const PluginEntryWorkspace: React.FC<PluginEntryWorkspaceProps> = ({
           <div className="db-g-split-pane is-preview">
             <div className="db-g-pane-label">实时预览</div>
             <div className="db-g-preview-scroll">
-              <div
+              <MarkdownView
                 className="db-prose db-g-prose"
-                dangerouslySetInnerHTML={{ __html: renderMarkdown(contentDeferred) }}
+                text={contentDeferred}
               />
             </div>
           </div>

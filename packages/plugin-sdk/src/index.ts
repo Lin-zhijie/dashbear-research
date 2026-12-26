@@ -147,6 +147,12 @@ export interface ArtifactOutgoingReference {
   sourceKey: string;
   sourceTitle: string;
   sourceUri: string;
+  /** 引用源在其版本演进链中的状态（可选；缺省视作最新且未归档） */
+  sourceIsLatest?: boolean;
+  sourceArchived?: boolean;
+  sourceLineageRoot?: string;
+  sourceVersionIndex?: number;
+  sourceVersionTotal?: number;
   /** 被引用的目标插件与对象信息 */
   targetPluginId: string;
   targetKind: string;

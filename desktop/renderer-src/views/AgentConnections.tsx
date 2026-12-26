@@ -3,7 +3,6 @@ import React, { useEffect, useRef, useState } from "react";
 import { ChevronRightIcon, CopyIcon, RefreshIcon } from "../icons.js";
 import type { AgentConnection, ManagerState } from "../types.js";
 import "./agents.css";
-const ToolsButton=React.lazy(()=>import("./LocalTools.js"));
 
 interface Props {
   state: ManagerState | null;
@@ -11,18 +10,20 @@ interface Props {
   onToast: (message: string, isError?: boolean) => void;
 }
 
-function LinkSwitch({ agent, busy, change }: {
-  agent: AgentConnection;
+export function LinkSwitch({ label, enabled, agentId, pluginId, busy, change }: {
+  label: string;
+  enabled: boolean;
+  agentId?: string;
+  pluginId?: string;
   busy: boolean;
   change: (enabled: boolean) => void;
 }) {
   const start = useRef<number | null>(null);
   const dragged = useRef(false);
   const [position, setPosition] = useState<number>();
-  const enabled = !!agent.registered;
   const reset = () => { start.current = null; setPosition(undefined); };
-  return <button type="button" className="ag-switch" role="switch" aria-label={agent.name + " MCP"}
-    data-testid={"agent-switch-" + agent.id} aria-checked={enabled} disabled={busy}
+  return <button type="button" className="ag-switch" role="switch" aria-label={label}
+    data-testid={agentId && "agent-switch-" + agentId} data-plugin-toggle={pluginId} aria-checked={enabled} disabled={busy}
     onPointerDown={e => {
       if (!e.isPrimary || e.button !== 0) return;
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -59,6 +60,8 @@ export function AgentConnections({ state, onStateUpdated, onToast }: Props) {
   const [error, setError] = useState("");
   const status = state?.agentStatus;
   const agents = status?.agents ?? [];
+  const group = (agent: AgentConnection) => agent.kind === "blocked" || agent.needsHeader ? "需核对"
+    : agent.registered ? "已接入" : agent.kind === "manual" ? "手动接入" : "可一键接入";
   const endpoint = state?.config?.endpoint;
   const probe = status?.connectivity;
   const ready = state?.kernel.state === "running" && probe?.ready;
@@ -108,7 +111,6 @@ export function AgentConnections({ state, onStateUpdated, onToast }: Props) {
       <div><h1>{globalViewTitles.mcp}</h1>
         <p className="db-page-subtitle">将 DashBear 连接到你正在使用的 AI 客户端。</p>
       </div>
-      <React.Suspense fallback={null}><ToolsButton/></React.Suspense>
       <button className="db-btn" data-testid="detect-agents" onClick={refresh} disabled={!!busy}>
         <RefreshIcon />{busy === "scan" ? "检测中…" : "重新检测"}
       </button>
@@ -125,7 +127,11 @@ export function AgentConnections({ state, onStateUpdated, onToast }: Props) {
         {status?.checkedAt && <small>上次检测 {new Date(status.checkedAt).toLocaleTimeString()}</small>}
       </header>
       {!agents.length && <p>{busy || !status ? "正在查找本机客户端…" : "未发现支持的客户端。安装后首次启动客户端，再点重新检测。"}</p>}
-      {agents.map(agent => <div key={agent.id} className="ag-row" data-agent={agent.id}>
+      {["已接入", "可一键接入", "手动接入", "需核对"].map(label => {
+        const members = agents.filter(agent => group(agent) === label);
+        return members.length ? <React.Fragment key={label}>
+          <h3 className="ag-group">{label} · {members.length}</h3>
+          {members.map(agent => <div key={agent.id} className="ag-row" data-agent={agent.id}>
         <details>
           <summary>
             <ChevronRightIcon size={13} />
@@ -144,12 +150,14 @@ export function AgentConnections({ state, onStateUpdated, onToast }: Props) {
           {busy === agent.id ? <small role="status">处理中…</small> :
             <small>{agent.kind === "blocked" ? "需核对" : agent.needsHeader ? "待更新" :
               agent.registered ? "已登记" : agent.kind === "manual" ? "手动接入" : "未登记"}</small>}
-          {agent.kind === "switch" && <LinkSwitch agent={agent} busy={!!busy} change={value => change(agent, value)} />}
+          {agent.kind === "switch" && <LinkSwitch label={agent.name + " MCP"} enabled={!!agent.registered} agentId={agent.id} busy={!!busy} change={value => change(agent, value)} />}
           {agent.kind === "manual" && <button className="db-btn" disabled={!!busy || !endpoint} onClick={() => copy(agent)}>
             <CopyIcon size={13} />{agent.id === "mcode" ? "复制配置" : "复制地址"}
           </button>}
         </div>
-      </div>)}
+          </div>)}
+        </React.Fragment> : null;
+      })}
     </section>
     {agents.length > 0 && <p className="db-page-subtitle">接入后，重启客户端，在项目中新建会话并发送「把这个项目注册成课题」。</p>}
   </div>;

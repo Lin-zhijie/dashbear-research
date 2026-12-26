@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { renderMarkdown, TextEditor } from "@dashbear/document-kit";
+import { MarkdownView, TextEditor } from "@dashbear/document-kit";
 import type {
   CustomL4Rule,
   GuidanceCategoryView,
@@ -589,10 +589,10 @@ export const EntryEditorWorkspace: React.FC<EntryEditorWorkspaceProps> = ({
         <div className="db-empty"><span>正在加载完整指导正文…</span></div>
       ) : paneMode === "read" ? (
         <div className="db-g-reader-scroll">
-          <div
+          <MarkdownView
             className="db-prose db-g-prose"
             data-testid="core-guidance-prose"
-            dangerouslySetInnerHTML={{ __html: renderMarkdown(entryBody) }}
+            text={entryBody}
           />
           {entry && (entry.acceptanceChecks?.length ?? 0) > 0 && (
             <div className="db-g-checks-card">
@@ -632,9 +632,9 @@ export const EntryEditorWorkspace: React.FC<EntryEditorWorkspaceProps> = ({
           <div className="db-g-split-pane is-preview">
             <div className="db-g-pane-label">实时预览</div>
             <div className="db-g-preview-scroll">
-              <div
+              <MarkdownView
                 className="db-prose db-g-prose"
-                dangerouslySetInnerHTML={{ __html: renderMarkdown(draftContentDeferred) }}
+                text={draftContentDeferred}
               />
             </div>
           </div>

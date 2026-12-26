@@ -20,6 +20,7 @@ interface Props {
   refreshToken: number;
   visible: boolean;
   onNavigateModule: (module: TopicModuleId, options?: { tasksQueue?: string; reportKey?: string }) => void;
+  onAskBot: (prompt: string) => void;
   onTopicDeleted: (topicId: string) => void;
   onToast: (message: string, isError?: boolean) => void;
 }
@@ -30,13 +31,14 @@ export const TopicOverviewView: React.FC<Props> = ({
   refreshToken,
   visible,
   onNavigateModule,
+  onAskBot,
   onTopicDeleted,
   onToast,
 }) => {
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [recentCommits, setRecentCommits] = useState<any[]>([]);
   const [recentReports, setRecentReports] = useState<TopicReportItem[]>([]);
-  const [handoff, setHandoff] = useState<any>(null);
+  const [handoff, setHandoff] = useState<any>(undefined);
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [overviewCards, setOverviewCards] = useState<Record<string, PluginOverviewCard | null>>({});
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -91,7 +93,7 @@ export const TopicOverviewView: React.FC<Props> = ({
         if (alive) setRecentCommits(Array.isArray(res?.items) ? res.items : Array.isArray(res?.commits) ? res.commits : []);
       }).catch(() => undefined);
     void window.dashbear.getTopicHandoff(topic.id)
-      .then(res => { if (alive) setHandoff(res?.handoff ?? null); }).catch(() => undefined);
+      .then(res => { if (alive) setHandoff(res?.handoff ?? null); }).catch(() => { if (alive) setHandoff(false); });
     void window.dashbear.listTopicReports(topic.id)
       .then(res => { if (alive) setRecentReports(Array.isArray(res?.items) ? res.items.slice(0, 3) : []); })
       .catch(() => { if (alive) setRecentReports([]); });
@@ -171,76 +173,40 @@ export const TopicOverviewView: React.FC<Props> = ({
           </div>
         </div>
         <div className="db-toolbar-group">
-          <button
-            type="button"
-            className="db-btn db-btn-danger"
-            onClick={() => setDeleteOpen(true)}
-          >
-            取消登记
-          </button>
+          <button className="db-btn db-btn-primary" onClick={() => onAskBot("")}>打开课题 Bot</button>
+          <button className="db-btn" onClick={() => onNavigateModule("files")}>浏览文件</button>
+          <details className="db-topic-more">
+            <summary className="db-btn" aria-label="更多课题操作">•••</summary>
+            <button className="db-btn db-btn-danger" onClick={e => {
+              e.currentTarget.closest("details")?.removeAttribute("open");
+              setDeleteOpen(true);
+            }}>取消登记</button>
+          </details>
         </div>
       </div>
 
-      {/* Run Queue Overview */}
-      <div className="db-grid-3" style={{ marginBottom: 16 }}>
-        <div className="db-metric-card is-clickable" onClick={() => onNavigateModule("tasks", { tasksQueue: "unlanded" })}>
-          <span className="db-metric-label">未落地改动</span>
-          <span className="db-metric-value">{counts.unlanded ?? 0}</span>
-        </div>
-        <div className="db-metric-card is-clickable" onClick={() => onNavigateModule("tasks", { tasksQueue: "active" })}>
-          <span className="db-metric-label">活跃任务</span>
-          <span className="db-metric-value">{counts.active ?? 0}</span>
-        </div>
-        <div className="db-metric-card is-clickable" onClick={() => onNavigateModule("tasks", { tasksQueue: "archived" })}>
-          <span className="db-metric-label">已归档</span>
-          <span className="db-metric-value">{counts.archived ?? 0}</span>
-        </div>
-      </div>
-
-      <div className="db-grid-2">
-        {/* Latest Handoff Card */}
-        <div className="db-section-card">
-          <div className="db-section-head">
-            <h3>最新课题交接</h3>
-            <button
-              type="button"
-              className="db-btn db-btn-ghost"
-              data-testid="open-handoff-btn"
-              onClick={() => setHandoffOpen(true)}
-            >
-              查看完整交接
+      <nav className="db-overview-links" aria-label="课题任务与研究工具">
+        {([["active", "活跃"], ["unlanded", "未落地"], ["suspended", "挂起"], ["archived", "已归档"]] as const)
+          .filter(([key]) => counts[key] > 0).map(([key, label]) => (
+            <button key={key} className="db-btn sm" onClick={() => onNavigateModule("tasks", { tasksQueue: key })}>
+              {label}任务 {counts[key]}
             </button>
-          </div>
-          {handoff ? (
-            <div style={{ fontSize: 13, color: "var(--db-ink-secondary)", lineHeight: 1.6 }}>
-              <div style={{ fontWeight: 600, color: "var(--db-ink)", marginBottom: 4 }}>{handoff.summary}</div>
-              <div>{stateObj.currentState || "无当前状态说明"}</div>
-              {Array.isArray(stateObj.openQuestions) && stateObj.openQuestions.length > 0 && (
-                <div style={{ marginTop: 8, fontSize: 12, color: "var(--db-ink-muted)" }}>
-                  开放问题：{stateObj.openQuestions.length} 项
-                </div>
-              )}
-            </div>
-          ) : (
-            <div style={{ fontSize: 13, color: "var(--db-ink-muted)" }}>
-              尚未生成课题交接单。可在任务收口后调用 <code>research_topic_handoff</code> 记录交接事实。
-            </div>
-          )}
-        </div>
-
-        {/* 插件概览卡（通用扩展点：manifest.overview.action；未声明则完全不显示） */}
+          ))}
         {overviewPlugins.map(p => {
           const card = overviewCards[p.manifest.id];
-          const moduleId: TopicModuleId = `plugin:${p.manifest.id}`;
+          const metrics = card?.metrics.filter(m => m.value && m.value !== "0") ?? [];
           return (
-            <div className="db-section-card" key={p.manifest.id} data-plugin-overview={p.manifest.id}>
-              <div className="db-section-head">
-                <h3>{card?.title ?? p.manifest.overview?.title ?? p.manifest.displayName}</h3>
-                <div className="db-toolbar-group">
+            <div key={p.manifest.id} data-plugin-overview={p.manifest.id}>
+              <button className="db-btn db-btn-ghost sm" data-testid={"overview-open-plugin-" + p.manifest.id}
+                onClick={() => onNavigateModule(`plugin:${p.manifest.id}`)}>
+                {card?.title ?? p.manifest.overview?.title ?? p.manifest.displayName}
+                {metrics.map(m => <span key={m.label}>{m.label} {String(m.value)}</span>)}
+              </button>
                   {p.manifest.standalone ? (
                     <button
                       type="button"
-                      className="db-btn db-btn-ghost"
+                      className="db-btn db-btn-ghost sm"
+                      aria-label={p.manifest.displayName + " · 独立窗口打开"} title="独立窗口打开"
                       data-testid={"overview-open-standalone-" + p.manifest.id}
                       onClick={async () => {
                         try {
@@ -258,38 +224,31 @@ export const TopicOverviewView: React.FC<Props> = ({
                         }
                       }}
                     >
-                      打开小核主页 ↗
+                      ↗
                     </button>
                   ) : null}
-                  <button
-                    type="button"
-                    className="db-btn db-btn-ghost"
-                    data-testid={"overview-open-plugin-" + p.manifest.id}
-                    onClick={() => onNavigateModule(moduleId)}
-                  >
-                    进入模块
-                  </button>
-                </div>
-              </div>
-              {card && card.metrics.length > 0 ? (
-                <div style={{ display: "flex", gap: 18, fontSize: 13 }}>
-                  {card.metrics.map(metric => (
-                    <div key={metric.label}>
-                      <div className="db-metric-label">{metric.label}</div>
-                      <div style={{ fontSize: 18, fontWeight: 650 }}>{String(metric.value)}</div>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div style={{ fontSize: 13, color: "var(--db-ink-muted)" }}>
-                  该模块暂未提供概览指标。
-                </div>
-              )}
             </div>
           );
         })}
-      </div>
+      </nav>
 
+      <div className="db-overview-brief">
+        <section className="db-section-card">
+          <div className="db-section-head">
+            <h3>最新交接</h3>
+            {handoff && <button className="db-btn db-btn-ghost sm" data-testid="open-handoff-btn"
+              onClick={() => setHandoffOpen(true)}>查看完整交接</button>}
+          </div>
+          {handoff === undefined ? <p>正在读取交接…</p> : handoff === false ? <p>未能读取交接，请刷新重试。</p> : handoff ? <>
+            <strong>{handoff.summary}</strong>
+            {stateObj.currentState && <p>{stateObj.currentState}</p>}
+            {stateObj.nextChecks?.[0] && <p>下一步 · {stateObj.nextChecks[0]}</p>}
+            {stateObj.openQuestions?.[0] && <p>待确认 · {stateObj.openQuestions[0]}</p>}
+          </> : <>
+            <p>尚未生成交接摘要</p>
+            <button className="db-btn sm" onClick={() => onAskBot("请根据课题任务和证据，总结当前进展与下一步。")}>让课题 Bot 总结当前进展</button>
+          </>}
+        </section>
       {/* 重大报告速览（仅在 reports/ 非空时安静出现） */}
       {recentReports.length > 0 && (
         <div className="db-section-card" data-testid="overview-major-reports">
@@ -327,41 +286,6 @@ export const TopicOverviewView: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Recent Commits */}
-      <div className="db-section-card" data-testid="recent-commits">
-        <div className="db-section-head">
-          <h3>最近提交</h3>
-          <button type="button" className="db-btn db-btn-ghost" onClick={() => onNavigateModule("git")}>
-            前往 Git 历史
-          </button>
-        </div>
-        {recentCommits.length === 0 ? (
-          <div style={{ fontSize: 13, color: "var(--db-ink-muted)" }}>暂无 Git 提交记录或课题目录未初始化 Git。</div>
-        ) : (
-          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            {recentCommits.map((c: any) => (
-              <div
-                key={c.commit || c.hash || c.sha}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 12,
-                  padding: "6px 0",
-                  borderBottom: "1px solid var(--db-border-subtle)",
-                  fontSize: 13,
-                }}
-              >
-                <span style={{ fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                  {c.subject || c.message}
-                </span>
-                <span style={{ fontFamily: "var(--db-font-mono)", fontSize: 11.5, color: "var(--db-ink-muted)", flexShrink: 0 }}>
-                  {String(c.shortCommit || c.commit || c.hash || "").slice(0, 7)}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
       </div>
 
       {/* 课题文档：README.md 与 AGENTS.md 的查看、编辑与保存 */}
@@ -420,6 +344,43 @@ export const TopicOverviewView: React.FC<Props> = ({
             onReload={() => void agents.reload(true)}
             onSave={() => void handleSaveAgents()}
           />
+        )}
+      </div>
+
+      {/* Recent Commits */}
+      <div className="db-section-card" data-testid="recent-commits">
+        <div className="db-section-head">
+          <h3>最近提交</h3>
+          <button type="button" className="db-btn db-btn-ghost" onClick={() => onNavigateModule("git")}>
+            前往 Git 历史
+          </button>
+        </div>
+        {recentCommits.length === 0 ? (
+          <div style={{ fontSize: 13, color: "var(--db-ink-muted)" }}>暂无 Git 提交记录或课题目录未初始化 Git。</div>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            {recentCommits.map((c: any) => (
+              <div
+                key={c.commit || c.hash || c.sha}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 12,
+                  padding: "6px 0",
+                  borderBottom: "1px solid var(--db-border-subtle)",
+                  fontSize: 13,
+                }}
+              >
+                <span style={{ fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {c.subject || c.message}
+                </span>
+                <span style={{ fontFamily: "var(--db-font-mono)", fontSize: 11.5, color: "var(--db-ink-muted)", flexShrink: 0 }}>
+                  {String(c.shortCommit || c.commit || c.hash || "").slice(0, 7)}
+                </span>
+              </div>
+            ))}
+          </div>
         )}
       </div>
 

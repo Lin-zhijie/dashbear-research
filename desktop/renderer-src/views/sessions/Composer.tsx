@@ -1,3 +1,4 @@
+import { isImeKey } from "../../ime.js";
 import { NoteEditor, noteLabel, type NoteEdit } from "./Notes.js";
 import { Batch, useReading } from "../../annotations/Annotations.js";
 import { composeMessage } from "../../annotations/model.js";
@@ -74,6 +75,32 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
     alive = useRef(true);
   const [notes, setNotes] = useState(snapshot.draft.notes),
     [editing, editNote] = useState<NoteEdit>();
+  const refocusAfterNote = useRef(false);
+  useEffect(() => {
+    if (!main) return;
+    reading.registerComposer(true);
+    return () => reading.registerComposer(false);
+  }, [main, reading.registerComposer]);
+  useLayoutEffect(() => {
+    if (!main) return;
+    if (!reading.takeComposerFocus()) return;
+    const el = input.current;
+    if (!el || !el.isConnected || el.readOnly) return;
+    if (document.querySelector("dialog:modal")) return;
+    el.focus({ preventScroll: true });
+    const len = el.value.length;
+    el.setSelectionRange(len, len);
+  }, [main, reading.composerFocusSeq, reading.takeComposerFocus]);
+  useLayoutEffect(() => {
+    if (editing || !refocusAfterNote.current) return;
+    refocusAfterNote.current = false;
+    const el = input.current;
+    if (!el || !el.isConnected || el.readOnly) return;
+    if (document.querySelector("dialog:modal")) return;
+    el.focus({ preventScroll: true });
+    const len = el.value.length;
+    el.setSelectionRange(len, len);
+  }, [editing]);
   const [quote, cite] = useState(snapshot.draft.quote);
   const [failed, recover] = useState(snapshot.draft.clientOperationId);
   const [error, warn] = useState("");
@@ -222,6 +249,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
     const [old] = items.splice(index, 1, ...(next ? [next] : []));
     latest.current.notes = items.length ? items : undefined;
     setNotes(latest.current.notes);
+    refocusAfterNote.current = true;
     editNote(undefined);
     void save()
       .then(() => {
@@ -467,8 +495,21 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
     lock(true);
     const clientOperationId = crypto.randomUUID();
     const done = writingDraft(scope);
+    const optimisticSteer = action === "steer" && fromDraft;
+    const snapText = text;
+    const snapFiles = files;
+    const snapQuote = quote;
     try {
       if (fromDraft) await save();
+      if (optimisticSteer) {
+        onOptimistic?.({
+          clientOperationId,
+          text: snapText,
+          attachments: snapFiles,
+          quote: snapQuote,
+        });
+        clearInput();
+      }
       const data = {
         ...scope,
         clientOperationId,
@@ -476,13 +517,15 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
         version: box?.version ?? (0 as const),
         id,
         to,
-        ...(fromDraft ? { text, quote, attachmentIds: files.map((f) => f.id) } : { text: replacement }),
+        ...(fromDraft
+          ? { text: snapText, quote: snapQuote, attachmentIds: snapFiles.map((f) => f.id) }
+          : { text: replacement }),
       };
       const receipt =
         action === "steer"
           ? await chat.steerMessage({ ...data, fallbackInterrupt: true })
           : await chat.queueMessage({ ...data, action });
-      if (fromDraft) clearInput();
+      if (fromDraft && !optimisticSteer) clearInput();
       if (receipt.delivery === "unknown") fail("插话结果未知，请核对原轮，未重发");
       return true;
     } catch (e) {
@@ -490,8 +533,17 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
       if (fromDraft) {
         try {
           const receipt = await chat.getReceipt({ ...scope, clientOperationId });
-          if (receipt) clearInput();
+          if (receipt) {
+            clearInput();
+          } else if (optimisticSteer && alive.current) {
+            onOptimistic?.(undefined);
+            latest.current = { ...latest.current, text: snapText, files: snapFiles, quote: snapQuote };
+            setText(snapText);
+            setFiles(snapFiles);
+            cite(snapQuote);
+          }
         } catch {
+          if (optimisticSteer) onOptimistic?.(undefined);
           fail("连接中断，请先重新读取并核对队列");
           return false;
         }
@@ -546,25 +598,26 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
       fail(e);
     }
   }
-  async function send(value = text, afterStop = false) {
+  async function send(value = text, afterStop = false, resumeOpts?: { recovery?: string }) {
     if (editing) return;
-    const withReading = included.length > 0 && !value.trimStart().startsWith("/");
-    if (notes?.length && value.trimStart().startsWith("/")) return fail("批注只能随普通消息发送");
-    if (/^\/btw(?:\s|$)/.test(value.trim())) return prepareAside(value);
-    if (value.trim() === "/delegate") return fail("请在 /delegate 后写明子 Agent 的任务");
+    const isResume = !!resumeOpts;
+    const withReading = !isResume && included.length > 0 && !value.trimStart().startsWith("/");
+    if (!isResume && notes?.length && value.trimStart().startsWith("/")) return fail("批注只能随普通消息发送");
+    if (!isResume && /^\/btw(?:\s|$)/.test(value.trim())) return prepareAside(value);
+    if (!isResume && value.trim() === "/delegate") return fail("请在 /delegate 后写明子 Agent 的任务");
     if (pending) return fail("请先处理尚未投递的消息");
     if (box && idle && !failed) return fail("请先处理待发队列，输入框中的草稿已保留");
-    if ((!idle && !afterStop) || busy || (!value.trim() && !files.length && !notes?.length && !withReading)) return;
+    if ((!idle && !afterStop) || busy || (!isResume && !value.trim() && !files.length && !notes?.length && !withReading)) return;
     if (withReading && reading.pending) return;
     const sendingReading = withReading ? reading.shelf.get().notes.filter(n => n.included) : undefined;
     if (withReading && !sendingReading?.length) return;
-    if (value.trim() === "/new") {
+    if (!isResume && value.trim() === "/new") {
       if (files.length || quote) return fail("新会话不会继承附件或引用");
       if (value === text) update("");
       await create({});
       return;
     }
-    if (value.trim() === "/fork") {
+    if (!isResume && value.trim() === "/fork") {
       if (files.length || quote) return fail("分支命令不携带附件或引用");
       const last = snapshot.messages
         .slice()
@@ -582,23 +635,32 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
     }
     lock(true);
     display("");
-    const clientOperationId = failed || crypto.randomUUID();
+    const clientOperationId = isResume ? crypto.randomUUID() : failed || crypto.randomUUID();
     let accepted = false;
     if (sendingReading) reading.shelf.start();
     const done = writingDraft(scope);
-    const snapFiles = files;
-    const snapQuote = quote;
-    const snapNotes = notes;
+    const snapFiles = isResume ? [] : files;
+    const snapQuote = isResume ? undefined : quote;
+    const snapNotes = isResume ? undefined : notes;
     const confirmedReading = sendingReading ? composeMessage("", sendingReading) : undefined;
-    const isLocalSlash = /^\s*\//.test(value);
+    const isLocalSlash = !isResume && /^\s*\//.test(value);
     try {
-      latest.current.clientOperationId = clientOperationId;
-      latest.current.text = value;
-      const receipt = failed ? await chat.getReceipt({ ...scope, clientOperationId }) : null;
+      if (!isResume) {
+        latest.current.clientOperationId = clientOperationId;
+        latest.current.text = value;
+      }
+      const receipt = !isResume && failed ? await chat.getReceipt({ ...scope, clientOperationId }) : null;
       if (receipt?.delivery === "unknown") throw Error("投递结果未知，请先核对服务记录，未重发");
       if (receipt?.delivery === "dismissed") throw Error("该消息已放弃，未重发");
-      // 乐观上屏：常规消息点击发送后立即清空输入框并在消息流展示用户气泡与「正在思考…」，消除冷启动卡顿感。
-      if (!isLocalSlash && !receipt) {
+      // 乐观上屏：无感续跑仅切入思考态、不冒出假用户气泡；常规消息立即清空输入框并上屏气泡。
+      if (isResume) {
+        onOptimistic?.({
+          clientOperationId,
+          text: "",
+          attachments: [],
+          resume: true,
+        });
+      } else if (!isLocalSlash && !receipt) {
         onOptimistic?.({
           clientOperationId,
           text: value,
@@ -626,7 +688,8 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
           ? receipt
           : await chat.sendMessage({
               ...scope,
-              text: value,
+              text: isResume ? "" : value,
+              ...(isResume ? { resume: resumeOpts } : {}),
               confirmedReading,
               attachmentIds: snapFiles.map((f) => f.id),
               clientOperationId,
@@ -635,20 +698,24 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
             });
       accepted = (!receipt || receipt.delivery === "stored") &&
         (result.delivery === "dispatching" || result.delivery === "completed");
-      recover(undefined);
-      cite(undefined);
-      recall.current.index = 0;
-      if (!alive.current) return;
-      latest.current = {
-        text: "",
-        files: [],
-        quote: undefined,
-        clientOperationId: undefined,
-        notes: undefined,
-      };
-      setNotes(undefined);
-      setText("");
-      setFiles([]);
+      if (!isResume) {
+        recover(undefined);
+        cite(undefined);
+        recall.current.index = 0;
+        if (!alive.current) return;
+        latest.current = {
+          text: "",
+          files: [],
+          quote: undefined,
+          clientOperationId: undefined,
+          notes: undefined,
+        };
+        setNotes(undefined);
+        setText("");
+        setFiles([]);
+      } else if (!alive.current) {
+        return;
+      }
       if (result.sessionId !== s.sessionId) {
         onOptimistic?.(undefined);
         await select(result.sessionId);
@@ -660,21 +727,25 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
       else if (result.action === "/effort") open("effort");
     } catch (e) {
       onOptimistic?.(undefined);
-      if (!isLocalSlash && alive.current) {
-        latest.current = {
-          text: value,
-          files: snapFiles,
-          quote: snapQuote,
-          notes: snapNotes,
-          clientOperationId,
-        };
-        setText(value);
-        setFiles(snapFiles);
-        cite(snapQuote);
-        setNotes(snapNotes);
+      if (isResume) {
+        fail(e);
+      } else {
+        if (!isLocalSlash && alive.current) {
+          latest.current = {
+            text: value,
+            files: snapFiles,
+            quote: snapQuote,
+            notes: snapNotes,
+            clientOperationId,
+          };
+          setText(value);
+          setFiles(snapFiles);
+          cite(snapQuote);
+          setNotes(snapNotes);
+        }
+        recover(clientOperationId);
+        warn(String(e));
       }
-      recover(clientOperationId);
-      warn(String(e));
     } finally {
       done();
       if (sendingReading) reading.shelf.finish(accepted ? sendingReading : []);
@@ -718,7 +789,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
     close();
   }
   function navigate(e: React.KeyboardEvent, count: number, choose: (i: number) => void) {
-    if (e.nativeEvent.isComposing) return;
+    if (isImeKey(e)) return;
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
@@ -752,7 +823,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
       className="bc-compose"
       ref={root}
       onKeyDown={(e) => {
-        if (!menu || e.key !== "Escape" || e.nativeEvent.isComposing) return;
+        if (!menu || e.key !== "Escape" || isImeKey(e)) return;
         e.preventDefault();
         e.stopPropagation();
         if (picking) {
@@ -1026,10 +1097,14 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
             }
           }}
           onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing || e.shiftKey || failed || busy) return;
+            if (isImeKey(e) || e.shiftKey || failed || busy) return;
             const hasContent = !!(text.trim() || files.length);
             if (e.key === "Enter" && !idle && !menu) {
               e.preventDefault();
+              if (!hasContent && (notes?.length || included.length)) {
+                fail("批注只能随普通消息发送，请等待当前轮结束后按 Enter 发送");
+                return;
+              }
               // Ctrl/Cmd + Enter：立即引导发出（输入有内容发输入，输入为空则直接引导队首！）
               if (e.ctrlKey || e.metaKey) {
                 if (hasContent) {
@@ -1057,7 +1132,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
               ((up && el.selectionStart === 0) ||
                 (e.key === "ArrowDown" && el.selectionEnd === text.length && recall.current.index))
             ) {
-              const prompts = snapshot.messages.filter((m) => m.type === "user" && m.text).reverse();
+              const prompts = snapshot.messages.filter((m) => m.type === "user" && m.text && !m.synthetic).reverse();
               const cursor = recall.current;
               if (!cursor.index) cursor.original = text;
               cursor.index = Math.max(0, Math.min(prompts.length, cursor.index + (up ? 1 : -1)));
@@ -1187,14 +1262,6 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
               !(main && reading.pending) &&
               lastMsg?.type === "notice" &&
               (!!lastMsg.recovery || /连接已结束|连接中断/.test(lastMsg.text || ""));
-            const continuePrompt =
-              lastMsg?.recovery === "output"
-                ? "请核对上轮进度，只继续下一个未完成的步骤，简短汇报后暂停。"
-                : lastMsg?.recovery === "stopped"
-                  ? "请核对停止前的进度，从中断位置继续。"
-                  : lastMsg?.recovery === "context"
-                    ? "请仅列出已完成的步骤和剩余事项，暂不执行新操作。"
-                    : "请核对上轮已完成的步骤，从中断的位置继续，不要重复执行已完成的操作。";
             if (showStop) {
               return (
                 <button
@@ -1217,8 +1284,8 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
                   type="button"
                   className="bc-send is-continue"
                   aria-label="继续生成"
-                  title="点击直接继续上一轮（从中断位置续跑）"
-                  onClick={() => void send(continuePrompt)}
+                  title="无感继续上一轮（从中断位置续跑）"
+                  onClick={() => void send("", false, { recovery: lastMsg?.recovery })}
                 >
                   <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
                     <path d="M4.5 3.1a.7.7 0 0 1 1.06-.6l7.5 4.9a.7.7 0 0 1 0 1.2l-7.5 4.9a.7.7 0 0 1-1.06-.6V3.1Z" />

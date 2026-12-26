@@ -1,0 +1,105 @@
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { renderMarkdown } from "../packages/document-kit/src/markdown.js";
+import { MarkdownView } from "../packages/document-kit/src/reader.js";
+
+describe("document-kit nested lists, ordered list start numbering, and MarkdownView reuse", () => {
+  it("nests indented sublists inside parent <li> without resetting outer <ol> numbering", () => {
+    const md = [
+      "1. 补齐 4 篇卡脖子原文 PDF",
+      "2. 下一阶段主攻方向拍板：",
+      "   - 选项 A（推荐）：启动路线 1",
+      "   - 选项 B：转向路线 2",
+      "3. 独占裸机 Linux（带 `perf` PMU）环境确认",
+    ].join("\n");
+    const html = renderMarkdown(md);
+    expect(html).toBe(
+      [
+        "<ol>",
+        "<li>补齐 4 篇卡脖子原文 PDF</li>",
+        "<li>下一阶段主攻方向拍板：",
+        "<ul>",
+        "<li>选项 A（推荐）：启动路线 1</li>",
+        "<li>选项 B：转向路线 2</li>",
+        "</ul>",
+        "</li>",
+        "<li>独占裸机 Linux（带 <code>perf</code> PMU）环境确认</li>",
+        "</ol>",
+      ].join("\n"),
+    );
+  });
+
+  it("preserves <ol start=\"N\"> when an ordered list resumes after non-indented bullets, paragraphs, or code", () => {
+    const md = [
+      "1. 第一项",
+      "2. 第二项：",
+      "- 选项 A（未缩进）",
+      "- 选项 B（未缩进）",
+      "3. 第三项",
+      "",
+      "中间一段说明。",
+      "",
+      "4. 第四项",
+    ].join("\n");
+    const html = renderMarkdown(md);
+    expect(html).toContain('<ol start="3">\n<li>第三项</li>\n</ol>');
+    expect(html).toContain('<ol start="4">\n<li>第四项</li>\n</ol>');
+  });
+
+  it("supports loose lists with blank lines between items and nested multi-level lists", () => {
+    const md = [
+      "1. 第一项",
+      "",
+      "2. 第二项：",
+      "",
+      "   - 子项 A",
+      "     1. 孙项 1",
+      "     2. 孙项 2",
+      "",
+      "   - 子项 B",
+      "",
+      "3. 第三项（含公式 $O(n \\log n)$）",
+    ].join("\n");
+    const html = renderMarkdown(md);
+    expect(html.match(/<ol\b/g)).toHaveLength(2);
+    expect(html).not.toContain('<ol start="3">');
+    expect(html).toContain("<li>子项 A\n<ol>\n<li>孙项 1</li>\n<li>孙项 2</li>\n</ol>\n</li>");
+    expect(html).toContain("katex");
+    expect(html).toContain("</ul>\n</li>\n<li>第三项");
+  });
+
+  it("keeps indented tight continuation lines inside the same <li>", () => {
+    const md = [
+      "1. 第一行内容",
+      "   第二行延续说明",
+      "2. 下一条",
+    ].join("\n");
+    const html = renderMarkdown(md);
+    expect(html).toBe("<ol>\n<li>第一行内容<br />第二行延续说明</li>\n<li>下一条</li>\n</ol>");
+  });
+
+  it("MarkdownView unifies db-prose class, LaTeX, Mermaid placeholder, and passive mode", () => {
+    const activeHtml = renderToStaticMarkup(
+      React.createElement(MarkdownView, {
+        className: "db-g-prose",
+        text: "公式 $E=mc^2$\n\n```mermaid\ngraph LR\nA-->B\n```",
+      }),
+    );
+    expect(activeHtml).toContain('class="db-prose db-g-prose"');
+    expect(activeHtml).toContain("katex");
+    expect(activeHtml).toContain('class="db-md-mermaid"');
+
+    const passiveHtml = renderToStaticMarkup(
+      React.createElement(MarkdownView, {
+        as: "article",
+        passive: true,
+        className: "db-role-prose",
+        text: "公式 $a+b=c$\n\n1. 首项\n   - 子项\n2. 次项",
+      }),
+    );
+    expect(passiveHtml).toMatch(/^<article class="db-prose db-role-prose">/);
+    expect(passiveHtml).toContain("katex");
+    expect(passiveHtml).toContain("<ul>\n<li>子项</li>\n</ul>\n</li>\n<li>次项</li>");
+  });
+});

@@ -1,6 +1,84 @@
 import React, { useEffect, useMemo, useRef } from "react";
-import { renderMarkdownWithToc, type MarkdownImageState } from "./markdown.js";
+import { renderMarkdown, renderMarkdownWithToc, type MarkdownImageState } from "./markdown.js";
 import { classifyImageSource } from "./paths.js";
+
+/**
+ * 统一的 Mermaid 渲染与主题同步挂钩：供 MarkdownReader、MarkdownView 与聊天消息复用，
+ * 确保任意挂载 Markdown 的界面都自动支持 Mermaid 图表与浅/深色切换重绘。
+ */
+export function attachMermaidRendering(container: HTMLElement, isAlive: () => boolean): () => void {
+  if (!container.querySelector(".db-md-mermaid")) return () => {};
+  const runMermaid = (force = false) => {
+    void import("./mermaid.js")
+      .then(({ renderMermaidIn }) => renderMermaidIn(container, isAlive, force))
+      .catch(() => {});
+  };
+  runMermaid(false);
+  if (typeof MutationObserver === "undefined" || typeof document === "undefined") {
+    return () => {};
+  }
+  const themeObserver = new MutationObserver(() => runMermaid(true));
+  themeObserver.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["data-theme"],
+  });
+  return () => themeObserver.disconnect();
+}
+
+export type MarkdownViewProps = Omit<
+  React.HTMLAttributes<HTMLElement>,
+  "children" | "dangerouslySetInnerHTML"
+> & {
+  text?: string;
+  html?: string;
+  passive?: boolean;
+  visible?: boolean;
+  as?: "div" | "article";
+};
+
+/**
+ * 统一的轻量 Markdown 渲染组件（不含工作区本地图片懒加载）：
+ * 复用 @dashbear/document-kit 唯一解析器，自动获得 LaTeX、Mermaid、嵌套列表、裸链接与文件图标样式。
+ */
+export function MarkdownView({
+  text,
+  html,
+  passive,
+  visible = true,
+  as = "div",
+  className,
+  ...rest
+}: MarkdownViewProps) {
+  const root = useRef<HTMLElement>(null);
+  const markup = useMemo(
+    () => ({
+      __html: html ?? renderMarkdown(text ?? "", passive ? { passive: true } : undefined),
+    }),
+    [html, text, passive],
+  );
+  useEffect(() => {
+    const container = root.current;
+    if (!visible || !container || passive) return;
+    let live = true;
+    const cleanup = attachMermaidRendering(container, () => live);
+    return () => {
+      live = false;
+      cleanup();
+    };
+  }, [markup, visible, passive]);
+  const mergedClass = className
+    ? (/\bdb-prose\b/.test(className) ? className : `db-prose ${className}`)
+    : "db-prose";
+  const Tag = as;
+  return (
+    <Tag
+      ref={root as React.RefObject<never>}
+      className={mergedClass}
+      dangerouslySetInnerHTML={markup}
+      {...rest}
+    />
+  );
+}
 
 export type ImageLoader = (relativePath: string) => string | Promise<string>;
 
@@ -97,25 +175,12 @@ export function MarkdownReader({ text, path, workspaceRoot, prepared, loadImage,
     }, { rootMargin: "200px" });
     container.querySelectorAll(".db-md-image-pending").forEach(node => observer.observe(node));
 
-    let themeObserver: MutationObserver | undefined;
-    if (container.querySelector(".db-md-mermaid")) {
-      const runMermaid = (force = false) => {
-        void import("./mermaid.js")
-          .then(({ renderMermaidIn }) => renderMermaidIn(container, () => live, force))
-          .catch(() => {});
-      };
-      runMermaid(false);
-      themeObserver = new MutationObserver(() => runMermaid(true));
-      themeObserver.observe(document.documentElement, {
-        attributes: true,
-        attributeFilter: ["data-theme"],
-      });
-    }
+    const cleanupMermaid = attachMermaidRendering(container, () => live);
 
     return () => {
       live = false;
       observer.disconnect();
-      themeObserver?.disconnect();
+      cleanupMermaid();
       for (const [image, placeholder] of replacements) image.replaceWith(placeholder);
       for (const [node, alt] of errors) {
         node.className = "db-md-image db-md-image-pending";
