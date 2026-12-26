@@ -1,4 +1,4 @@
-import type { ChatBridge, ChatFrame, ChatScope, ChatSession, ChatSnapshot, HistoryPage } from "../../chat-types.js";
+import type { ChatBot, ChatBridge, ChatFrame, ChatScope, ChatSession, ChatSnapshot, HistoryPage } from "../../chat-types.js";
 import { draftReady } from "./draftHandoff.js";
 import { project } from "./logic.js";
 
@@ -8,6 +8,25 @@ type Recent = { id: string; page: HistoryPage; tail: Pick<HistoryPage, "seq" | "
 const pages = new Map<string, Recent>();
 const key = (s: ChatScope) => JSON.stringify([s.topicId, s.sessionId]);
 const limit = 32;
+
+export type RecentTopicSessions = {
+  bot: ChatBot;
+  sessions: ChatSession[];
+  dispatchers: Record<string, { name: string; icon?: string }>;
+};
+const topicSessionCache = new Map<string, RecentTopicSessions>();
+const topicLimit = 24;
+
+export function rememberTopicSessions(topicId: string, entry: RecentTopicSessions) {
+  if (!topicId) return;
+  topicSessionCache.delete(topicId);
+  topicSessionCache.set(topicId, entry);
+  if (topicSessionCache.size > topicLimit) topicSessionCache.delete(topicSessionCache.keys().next().value!);
+}
+
+export function recentTopicSessions(topicId: string): RecentTopicSessions | undefined {
+  return topicSessionCache.get(topicId);
+}
 
 export function rememberHistory(s: ChatSnapshot, page: HistoryPage) {
   const id = key(s.session);
@@ -39,10 +58,19 @@ export function watchConversation(
   receive: (snapshot: ChatSnapshot, frame: ChatFrame) => void,
   retry: () => void,
   fail: (message: string) => void,
+  options?: { timeoutMs?: number; canRetryOnTimeout?: boolean },
 ) {
   let current: ChatSnapshot | undefined, dispose: (() => void) | undefined, detached = false;
+  let watchdog: ReturnType<typeof setTimeout> | undefined;
+  const clearWatchdog = () => {
+    if (watchdog !== undefined) {
+      clearTimeout(watchdog);
+      watchdog = undefined;
+    }
+  };
   function stop() {
     detached = true;
+    clearWatchdog();
     dispose?.();
     dispose = undefined;
   }
@@ -50,7 +78,20 @@ export function watchConversation(
     if (detached) return;
     stop();
     forgetHistory(scope);
-    fail(String(error));
+    const msg = error instanceof Error ? error.message : String(error ?? "");
+    fail(msg.trim() || "读取会话失败，请点击重新读取");
+  }
+  const timeoutMs = options?.timeoutMs ?? 6000;
+  if (timeoutMs > 0) {
+    watchdog = setTimeout(() => {
+      if (detached || current) return;
+      if (options?.canRetryOnTimeout) {
+        stop();
+        retry();
+      } else {
+        offline("读取会话超时，请点击重新读取");
+      }
+    }, timeoutMs);
   }
   void draftReady(scope).then(() => {
     if (detached) return;
@@ -64,6 +105,7 @@ export function watchConversation(
         retry();
         return;
       }
+      clearWatchdog();
       if (next === current) return;
       current = next;
       receive(next, frame);

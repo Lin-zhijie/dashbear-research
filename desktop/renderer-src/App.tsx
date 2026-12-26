@@ -104,7 +104,7 @@ import { PageWorkspace, RightSidebarToggle } from "./views/PageWorkspace.js";
 import { GuidanceView } from "./views/GuidanceView.js";
 import { SettingsModal, type SettingsSectionId } from "./views/SettingsModal.js";
 
-const MAX_ALIVE_TOPICS = 3;
+const MAX_ALIVE_TOPICS = 10;
 const Sessions = React.lazy(() => import("./views/Sessions.js"));
 const Feedback = React.lazy(() => import("./views/Feedback.js"));
 /** 跨所有课题的插件 iframe LRU 上限：超出即卸载最久未访问的 iframe。 */

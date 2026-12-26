@@ -33,7 +33,13 @@ chat.subscribe = (scope, receive, onError) => {
     const pending = queue;
     queue = null;
     pending.forEach(accept);
-  }).catch(error => { if (active) { queue = null; active = false; onError?.(error.message); } });
+  }).catch(error => {
+    if (active) {
+      queue = null;
+      active = false;
+      onError?.(error?.message || String(error || "读取会话失败"));
+    }
+  });
   return () => {
     active = false;
     ipcRenderer.removeListener("chat:frame", listener);

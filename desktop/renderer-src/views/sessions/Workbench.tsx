@@ -18,7 +18,7 @@ import { SessionRoleSettings } from "../guidance/RoleRoot.js";
 import { RoleIcon } from "../RoleUI.js";
 import { RoleActions, workspaceLabel, type NewChat } from "./RoleActions.js";
 import { CreateChild, WorkspaceDialog } from "./RoleSessions.js";
-import { forgetHistory } from "./recentHistory.js";
+import { forgetHistory, recentTopicSessions, rememberTopicSessions } from "./recentHistory.js";
 
 const loadConversation = () => import("./Conversation.js");
 const Conversation = React.lazy(loadConversation);
@@ -66,14 +66,24 @@ export default function Workbench({
   syncPending: (rows: ChatSession[]) => void;
 }) {
   const topicId = topic.id;
+  const cachedTopic = useMemo(() => recentTopicSessions(topicId), [topicId]);
   const [targetTask, openTask] = useState<{ sessionId: string; card?: string }>();
-  const [bot, setBot] = useState<ChatBot>();
-  const [items, setItems] = useState<ChatSession[]>([]);
-  const [dispatchers, setDispatchers] = useState<Record<string, { name: string; icon?: string }>>({});
+  const [bot, setBot] = useState<ChatBot | undefined>(() => cachedTopic?.bot);
+  const [items, setItems] = useState<ChatSession[]>(() => cachedTopic?.sessions ?? []);
+  const [dispatchers, setDispatchers] = useState<Record<string, { name: string; icon?: string }>>(
+    () => cachedTopic?.dispatchers ?? {},
+  );
   const sidebar = useSidebar();
   // 全屏和右栏复用唯一的正文挂载点。借用侧栏不改变主导航的选中记录。
   const slot = !active && sidebar?.slot?.topicId === topicId ? sidebar.slot : undefined;
-  const [selectedId, pick] = useState(target?.sessionId || "");
+  const [selectedId, pick] = useState(() => {
+    if (target?.sessionId) return target.sessionId;
+    if (!cachedTopic) return "";
+    const preferred = cachedTopic.sessions.find(
+      (s) => s.sessionId === cachedTopic.bot.selectedSessionId && s.role !== "worker" && !s.archived,
+    );
+    return preferred?.sessionId || cachedTopic.bot.homeChatId || "";
+  });
   const id = slot?.sessionId ?? selectedId;
   const wantsHome = useRef(false);
   const [anchor, locate] = useState<string>();
@@ -166,7 +176,11 @@ export default function Workbench({
         setDispatchers(map);
         const sessions = all.filter(globalSession);
         setBot(bot);
-        setItems((old) => mergeSessions(sessions, old));
+        setItems((old) => {
+          const merged = mergeSessions(sessions, old);
+          rememberTopicSessions(topicId, { bot, sessions: merged, dispatchers: map });
+          return merged;
+        });
         const requestedHome = wantsHome.current;
         pick(
           (current) =>
@@ -190,6 +204,16 @@ export default function Workbench({
   useEffect(() => {
     if (bot) syncPending(items);
   }, [bot?.homeChatId, syncPending]);
+
+  // 同步最新课题会话列表缓存，切回任意已访问课题时首帧零白屏秒开。
+  useEffect(() => {
+    if (!bot || !items.length) return;
+    rememberTopicSessions(topicId, {
+      bot: selectedId ? { ...bot, selectedSessionId: selectedId } : bot,
+      sessions: items,
+      dispatchers,
+    });
+  }, [topicId, bot, items, dispatchers, selectedId]);
 
   useLayoutEffect(() => {
     if (!visible) {

@@ -168,7 +168,7 @@ class Live {
     this.j.message(this.s, { type: "error", text });
     const cause = require("./service.cjs").reason(error, this.s.provider);
     const finalCause = this.blocked && cause === "disconnect" ? "quota" : cause;
-    void this.close(finalCause).then(() => {
+    void this.close(finalCause, { fromError: true }).then(() => {
       if (finalCause === "quota") {
         void this.host.autoFallbackOnQuota?.(this.s);
       }
@@ -606,16 +606,19 @@ class Live {
         Boolean(s.parentSessionId && s.reportToParent && !s.userOwned);
       if (!silent) {
         s.status = "idle";
+        const fromError = Boolean(opts?.fromError);
         const managedWorker = Boolean(s.parentSessionId && s.reportToParent && !s.userOwned);
         if (managedWorker) {
           s.unread = 0;
           s.workerState = recovery === "stopped" ? "settled" : "failed";
-          if (recovery === "disconnect" || recovery === "plugin_changed") s.interruptedByRestart = true;
+          // API/运行期错误收束到父 Bot 自主处理（换线重派/归档），绝不标记为重启中断泄露到用户层。
+          if (!fromError && (recovery === "disconnect" || recovery === "plugin_changed"))
+            s.interruptedByRestart = true;
           else delete s.interruptedByRestart;
           s.reportedAt = Date.now();
         } else {
           if (recovery !== "stopped") s.unread++;
-          if (s.role === "home" && recovery === "disconnect" && !hadStored) {
+          if (!fromError && s.role === "home" && recovery === "disconnect" && !hadStored) {
             s.interruptedByRestart = true;
           } else {
             delete s.interruptedByRestart;

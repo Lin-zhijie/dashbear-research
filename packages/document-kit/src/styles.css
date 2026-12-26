@@ -95,6 +95,113 @@
 :is(.bc-md, .db-prose, .db-role-prose, .nw-prose) blockquote > :last-child {
   margin-bottom: 0;
 }
+
+/* ===== GFM Alerts / Callouts（说明 / 建议 / 重要 / 注意 / 警告） ===== */
+:is(.bc-md, .db-prose, .db-role-prose, .nw-prose) .db-md-alert {
+  --db-alert-accent: var(--db-link, #2563eb);
+  margin: 0.78em 0;
+  padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, var(--db-alert-accent) 22%, var(--db-border-subtle, var(--line-2, rgba(128, 128, 128, 0.2))));
+  border-left: 3.5px solid var(--db-alert-accent);
+  border-radius: var(--db-radius-md, 9px);
+  background: color-mix(in srgb, var(--db-alert-accent) 6.5%, var(--card, transparent));
+}
+:is(.bc-md, .db-prose, .db-role-prose, .nw-prose) .db-md-alert-note {
+  --db-alert-accent: var(--db-link, #2563eb);
+}
+:is(.bc-md, .db-prose, .db-role-prose, .nw-prose) .db-md-alert-tip {
+  --db-alert-accent: var(--green, #059669);
+}
+:is(.bc-md, .db-prose, .db-role-prose, .nw-prose) .db-md-alert-important {
+  --db-alert-accent: #7c3aed;
+}
+:is(.bc-md, .db-prose, .db-role-prose, .nw-prose) .db-md-alert-warning {
+  --db-alert-accent: var(--amber, #d97706);
+}
+:is(.bc-md, .db-prose, .db-role-prose, .nw-prose) .db-md-alert-caution {
+  --db-alert-accent: var(--red, #dc2626);
+}
+[data-theme="dark"] :is(.bc-md, .db-prose, .db-role-prose, .nw-prose) .db-md-alert-important {
+  --db-alert-accent: #a78bfa;
+}
+:is(.bc-md, .db-prose, .db-role-prose, .nw-prose) .db-md-alert-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 5px;
+  font-size: 0.88em;
+  font-weight: 650;
+  line-height: 1.35;
+  color: var(--db-alert-accent);
+}
+:is(.bc-md, .db-prose, .db-role-prose, .nw-prose) .db-md-alert-title:last-child {
+  margin-bottom: 0;
+}
+:is(.bc-md, .db-prose, .db-role-prose, .nw-prose) .db-md-alert-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+:is(.bc-md, .db-prose, .db-role-prose, .nw-prose) .db-md-alert-body > :first-child {
+  margin-top: 0;
+}
+:is(.bc-md, .db-prose, .db-role-prose, .nw-prose) .db-md-alert-body > :last-child {
+  margin-bottom: 0;
+}
+
+/* ===== GFM 任务清单（- [ ] / - [x]） ===== */
+:is(.bc-md, .db-prose, .db-role-prose, .nw-prose) li.db-md-task-item {
+  list-style: none;
+  position: relative;
+  padding-left: 1.55em;
+  margin-left: -1.55em;
+}
+:is(.bc-md, .db-prose, .db-role-prose, .nw-prose) .db-md-task-box {
+  position: absolute;
+  left: 0.08em;
+  top: 0.24em;
+  width: 1.05em;
+  height: 1.05em;
+  border-radius: 4px;
+  border: 1.5px solid var(--db-border, var(--line, rgba(128, 128, 128, 0.45)));
+  background: var(--bg, transparent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.72em;
+  font-weight: 700;
+  line-height: 1;
+  color: #ffffff;
+  user-select: none;
+}
+:is(.bc-md, .db-prose, .db-role-prose, .nw-prose) li.db-md-task-item.is-checked > .db-md-task-box {
+  border-color: var(--green, #059669);
+  background: var(--green, #059669);
+}
+:is(.bc-md, .db-prose, .db-role-prose, .nw-prose) li.db-md-task-item.is-checked > .db-md-task-label {
+  color: var(--muted, #64748b);
+}
+
+/* ===== 表格对齐与按键胶囊 ===== */
+:is(.bc-md, .db-prose, .db-role-prose, .nw-prose) :is(th, td).db-md-align-center {
+  text-align: center;
+}
+:is(.bc-md, .db-prose, .db-role-prose, .nw-prose) :is(th, td).db-md-align-right {
+  text-align: right;
+}
+:is(.bc-md, .db-prose, .db-role-prose, .nw-prose) kbd {
+  display: inline-block;
+  padding: 0.08em 0.42em;
+  font-family: var(--db-font-mono, var(--font-mono, ui-monospace, monospace));
+  font-size: 0.84em;
+  line-height: 1.35;
+  color: var(--fg, inherit);
+  background: color-mix(in srgb, var(--fg, #18181b) 5%, var(--bg, #fff));
+  border: 1px solid var(--db-border, var(--line, rgba(128, 128, 128, 0.35)));
+  border-bottom-width: 2px;
+  border-radius: 5px;
+}
 .db-md-code-bar {
   height: 28px;
   display: flex;

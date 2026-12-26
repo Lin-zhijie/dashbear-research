@@ -161,4 +161,50 @@ describe("document-kit nested lists, ordered list start numbering, and MarkdownV
       '<pre data-lang="vue.js"><code>&lt;template/&gt;</code></pre>',
     );
   });
+
+  it("renders GFM alerts ([!NOTE]/[!TIP]/[!IMPORTANT]/[!WARNING]/[!CAUTION]) cleanly without raw markers", () => {
+    const noteMd = [
+      "> [!NOTE]",
+      ">",
+      "> 检测到 [01-流水线技术-杨晨修改.pptx](01-流水线技术-杨晨修改.pptx) 当前处于锁定状态。",
+    ].join("\n");
+    const noteHtml = renderMarkdown(noteMd);
+    expect(noteHtml).toContain('class="db-md-alert db-md-alert-note"');
+    expect(noteHtml).toContain('data-alert-type="note"');
+    expect(noteHtml).toContain("<span>说明</span>");
+    expect(noteHtml).not.toContain("[!NOTE]");
+    expect(noteHtml).toContain('data-rel-href="01-流水线技术-杨晨修改.pptx"');
+
+    const customTitleHtml = renderMarkdown("> [!WARNING] 文件锁定提醒\n> 请先关闭 PowerPoint\n> - 再继续写回");
+    expect(customTitleHtml).toContain('class="db-md-alert db-md-alert-warning"');
+    expect(customTitleHtml).toContain("<span>文件锁定提醒</span>");
+    expect(customTitleHtml).toContain("<ul>\n<li>再继续写回</li>\n</ul>");
+
+    const singleLineHtml = renderMarkdown("> [!TIP] 建议先保存草稿");
+    expect(singleLineHtml).toContain('class="db-md-alert db-md-alert-tip"');
+    expect(singleLineHtml).toContain("<span>建议</span>");
+    expect(singleLineHtml).toContain("<p>建议先保存草稿</p>");
+
+    expect(renderMarkdown("> [!IMPORTANT]\n> 关键约束")).toContain('data-alert-type="important"');
+    expect(renderMarkdown("> [!CAUTION]\n> 危险操作")).toContain('data-alert-type="caution"');
+    // 普通引用保持原样
+    expect(renderMarkdown("> 普通引用文字")).toBe("<blockquote>普通引用文字</blockquote>");
+  });
+
+  it("supports GFM task lists, table column alignment, kbd, and bold-italic without mangling snake_case", () => {
+    const taskHtml = renderMarkdown("- [x] 已完成验收\n  - [ ] 子项待办\n- [ ] 待处理");
+    expect(taskHtml).toContain('class="db-md-task-item is-checked" data-checked="true"');
+    expect(taskHtml).toContain('class="db-md-task-item" data-checked="false"');
+    expect(taskHtml).not.toContain("[x]");
+    expect(taskHtml).not.toContain("[ ]");
+
+    const tableHtml = renderMarkdown("| 项目 | 状态 | 数值 |\n| :--- | :---: | ---: |\n| A | OK | 42 |");
+    expect(tableHtml).toContain('<th>项目</th><th class="db-md-align-center">状态</th><th class="db-md-align-right">数值</th>');
+    expect(tableHtml).toContain('<td>A</td><td class="db-md-align-center">OK</td><td class="db-md-align-right">42</td>');
+
+    expect(renderMarkdown("按 <kbd>Ctrl</kbd>+<kbd>C</kbd>，保留 snake_case_var，支持 __加粗__ 和 ***粗斜体***")).toBe(
+      "<p>按 <kbd>Ctrl</kbd>+<kbd>C</kbd>，保留 snake_case_var，支持 <strong>加粗</strong> 和 <strong><em>粗斜体</em></strong></p>",
+    );
+    expect(renderMarkdown("## 章节标题 ##")).toContain(">章节标题</h2>");
+  });
 });

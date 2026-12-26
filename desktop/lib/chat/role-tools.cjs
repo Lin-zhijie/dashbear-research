@@ -547,8 +547,8 @@ async function dispatch(s, binding, params, signal) {
         };
       }
       return { content: [{ type: "text", text: "已提交委派建议，等待用户确认，执行者尚未接单。" }] };
-    } catch {
-      return fail("无法提交委派建议，请检查专家是否可用、产物工作区是否有效以及当前轮次是否仍有效。");
+    } catch (err) {
+      return fail(err?.message || "无法提交委派建议，请检查专家是否可用、产物工作区是否有效以及当前轮次是否仍有效。");
     }
   }
   if (/^research_\w+$/.test(params.name))

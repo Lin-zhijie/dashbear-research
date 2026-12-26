@@ -119,8 +119,8 @@ export function applySessionActivity(
       !row.archived &&
       row.status === "idle" &&
       !row.residentPage &&
-      ((row.role === "home" && Boolean(row.interruptedByRestart)) ||
-        (dispatched && (row.workerState === "failed" || Boolean(row.interruptedByRestart))));
+      Boolean(row.interruptedByRestart) &&
+      (row.role === "home" || dispatched);
     const pendingCount =
       row.archived || row.role === "worker" || row.residentPage || row.workerState === "asking_bot"
         ? 0

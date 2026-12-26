@@ -214,9 +214,10 @@ function SourceSelect({
   const hasMatchedCustom =
     Boolean(provider && profileId) &&
     customSources.some((src) => src.provider === provider && src.profileId === profileId);
+  const orphanedCustom = Boolean(provider && profileId && !hasMatchedCustom);
   const currentValue = !provider
     ? ""
-    : profileId && hasMatchedCustom
+    : profileId
       ? encodeSourceChoice(provider, profileId)
       : encodeSourceChoice(provider);
 
@@ -236,6 +237,11 @@ function SourceSelect({
       }}
     >
       {allowEmpty && <option value="">{emptyLabel || "跟随默认"}</option>}
+      {orphanedCustom && (
+        <option value={currentValue} disabled>
+          已删除的内置供应商（{providers[provider!]}）
+        </option>
+      )}
       <optgroup label="官方 Agent CLI">
         {PROVIDER_LIST.map((p) => (
           <option key={`agent:${p}`} value={encodeSourceChoice(p)}>
@@ -446,27 +452,29 @@ export function ModelPolicyPanel() {
   const [draftRoute, setDraftRoute] = useState<ModelRoute>({ provider: "codex", effort: "high" });
   const strategyRef = useRef<HTMLTextAreaElement>(null);
 
+  const normalizePolicy = useCallback((pol: Partial<ModelPolicy> | null | undefined): ModelPolicy => ({
+    ...EMPTY_POLICY,
+    ...pol,
+    dispatch: {
+      autoStart: pol?.dispatch?.autoStart !== false,
+      wakeupParent: pol?.dispatch?.wakeupParent !== false,
+      workerPermission: pol?.dispatch?.workerPermission || "inherit",
+      botApproval: pol?.dispatch?.botApproval !== false,
+      runningSendMode: pol?.dispatch?.runningSendMode === "steer" ? "steer" : "queue",
+    },
+    routing: {
+      enabled: pol?.routing?.enabled !== false,
+      instructions: pol?.routing?.instructions || "",
+      rules: Array.isArray(pol?.routing?.rules) ? pol.routing.rules : [],
+    },
+  }), []);
+
   const loadAll = useCallback(async () => {
     const [pol, cat] = await Promise.all([
       window.dashbear.chat.getModelPolicy().catch(() => EMPTY_POLICY),
       window.dashbear.chat.listModelCatalog().catch(() => ({ byProvider: {}, profiles: [] })),
     ]);
-    const normalized: ModelPolicy = {
-      ...EMPTY_POLICY,
-      ...pol,
-      dispatch: {
-        autoStart: pol?.dispatch?.autoStart !== false,
-        wakeupParent: pol?.dispatch?.wakeupParent !== false,
-        workerPermission: pol?.dispatch?.workerPermission || "inherit",
-        botApproval: pol?.dispatch?.botApproval !== false,
-        runningSendMode: pol?.dispatch?.runningSendMode === "steer" ? "steer" : "queue",
-      },
-      routing: {
-        enabled: pol?.routing?.enabled !== false,
-        instructions: pol?.routing?.instructions || "",
-        rules: Array.isArray(pol?.routing?.rules) ? pol.routing.rules : [],
-      },
-    };
+    const normalized = normalizePolicy(pol);
     setPolicy(normalized);
     setStrategyDraft(normalized.routing?.instructions || "");
     if (normalized.routing?.instructions) setNotesOpen(true);
@@ -474,18 +482,27 @@ export function ModelPolicyPanel() {
     if (Object.keys(normalized.rolePolicies || {}).length > 0) setRolesOpen(true);
     if ((normalized.fallback?.order || []).length > 0) setFallbackOpen(true);
     setLoaded(true);
-  }, []);
+  }, [normalizePolicy]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
 
-  // 当「模型供应商」页新增、修改或删除内置供应商后，自动同步最新目录。
+  // 当「模型供应商」页新增、修改或删除内置供应商后，自动同步最新目录与模型策略（清理已删除供应商的残留项）。
   useEffect(() => {
     const stop = watchModelSettings(() => {
-      void window.dashbear.chat
-        .listModelCatalog()
-        .then((cat) => setCatalog(cat))
+      void Promise.all([
+        window.dashbear.chat.listModelCatalog(),
+        window.dashbear.chat.getModelPolicy(),
+      ])
+        .then(([cat, pol]) => {
+          setCatalog(cat);
+          if (pol) {
+            const normalized = normalizePolicy(pol);
+            setPolicy(normalized);
+            setStrategyDraft(normalized.routing?.instructions || "");
+          }
+        })
         .catch(() => {});
     });
     return () => {

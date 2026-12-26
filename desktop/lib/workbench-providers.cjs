@@ -653,6 +653,7 @@ function makeProviders(dir, storage, check = inspect, location = target, seal = 
       data.items = data.items.filter((v) => v.id !== item.id);
       await save(data);
       await fs.rm(keyFile(item.id), { force: true });
+      await require("./chat/model-policy.cjs").prunePolicyFile(dir, data.items).catch(() => {});
       return;
     }
     if (!["preview", "apply"].includes(action)) throw Error("不支持此操作");

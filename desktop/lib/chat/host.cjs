@@ -420,6 +420,14 @@ class Host {
     // 后台温和并发预热所有已安装但尚无模型缓存的客户端，结果全站共享。
     await Promise.allSettled(targets.map((p) => this.probeModelCatalog(p)));
   }
+  async syncPolicyWithProfiles(localProfiles) {
+    const list = Array.isArray(localProfiles) ? localProfiles : await profiles(this.dir).catch(() => []);
+    const { policy: pruned, changed } = modelPolicy.pruneDeletedProfiles(this.policy, list);
+    if (changed) {
+      this.policy = await modelPolicy.writePolicy(this.dir, pruned).catch(() => pruned);
+    }
+    return this.policy;
+  }
   async listModelCatalog(d = {}) {
     const target = typeof d?.provider === "string" && providers.includes(d.provider) ? d.provider : undefined;
     let probeError;
@@ -433,6 +441,7 @@ class Host {
     }
     const byProvider = {};
     const local = await profiles(this.dir).catch(() => []);
+    await this.syncPolicyWithProfiles(local);
     for (const p of providers) {
       const merged = [];
       const seen = new Set();
@@ -491,6 +500,7 @@ class Host {
   }
   async routingSnapshot() {
     const local = await profiles(this.dir).catch(() => []);
+    await this.syncPolicyWithProfiles(local);
     const catalogsByProvider = {};
     for (const p of providers) {
       const cached = this.modelCatalogs.get(JSON.stringify([p, ""]));
@@ -1265,9 +1275,11 @@ class Host {
     if (this.closed) throw Error("宿主已退出");
     if (op === "listProviders") return this.listProvidersCached(d?.refresh === true);
     if (op === "listModelCatalog") return this.listModelCatalog(d);
-    if (op === "getModelPolicy") return this.policy;
+    if (op === "getModelPolicy") return this.syncPolicyWithProfiles();
     if (op === "saveModelPolicy") {
-      this.policy = await modelPolicy.writePolicy(this.dir, d);
+      const local = await profiles(this.dir).catch(() => []);
+      const { policy: pruned } = modelPolicy.pruneDeletedProfiles(d, local);
+      this.policy = await modelPolicy.writePolicy(this.dir, pruned);
       return this.policy;
     }
     if (op === "listRoles") return this.roles.list();
@@ -1359,11 +1371,13 @@ class Host {
       const skipped = [];
       for (const allSubchats of subchatsByTopic.values()) {
         for (const s of allSubchats) {
+          const legacyUnstartedFailed =
+            Boolean(scopeTopicId) && s.workerState === "failed" && !s.turnId && Boolean(s.assignment);
           if (
             s.parentSessionId &&
             s.reportToParent &&
             s.status === "idle" &&
-            (s.workerState === "failed" || s.interruptedByRestart)
+            (Boolean(s.interruptedByRestart) || legacyUnstartedFailed)
           ) {
             // 权威存活/替代对账：若同 dispatchKey 或同 roleId+title 已有更新的活跃/已完工子会话，跳过复活防幽灵覆写。
             const superseded = allSubchats.some(
@@ -1447,6 +1461,16 @@ class Host {
     if (op === "listBotSessions") {
       await this.roles.ready;
       return j.list(topicId,cwd);
+    }
+    // 纯只读 SQLite 轻查询：跳过多余的 bots 读取与长锁，切换课题/会话时毫秒级直出。
+    if (["readHistory", "listTurnOutline", "findMessages", "getSnapshot", "getContextUsage"].includes(op)) {
+      const s = j.session(d);
+      if (s.role === "worker" && op !== "readHistory" && op !== "listTurnOutline") throw Error("工作会话仅供回看");
+      if (op === "readHistory") return j.history(s, d);
+      if (op === "listTurnOutline") return j.turnOutline(s);
+      if (op === "findMessages") return j.find(s, d.query);
+      if (op === "getSnapshot") return j.snapshot(s, d.historySeq);
+      return s.usage;
     }
     const bot = isCreator ? undefined : j.bot(topicId, cwd);
     if (op === "openResident") return require("./residents.cjs").open(this, bot, d);

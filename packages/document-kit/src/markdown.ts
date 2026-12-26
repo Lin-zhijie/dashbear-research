@@ -245,7 +245,13 @@ function splitInlineSegments(line: string): InlineSegment[] {
 
 function renderEmphasis(escaped: string): string {
   let out = escaped.replace(/&lt;br\s*\/?&gt;/gi, "<br />");
+  out = out.replace(/&lt;kbd&gt;([^&<\n]{1,40})&lt;\/kbd&gt;/gi, "<kbd>$1</kbd>");
+  out = out.replace(/\*\*\*([^*]+)\*\*\*/g, "<strong><em>$1</em></strong>");
   out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  out = out.replace(
+    /(^|[\s(（【「『])__([^_\n]+?)__(?=$|[\s.,;:!?。，；：！？)）】」』])/g,
+    "$1<strong>$2</strong>",
+  );
   out = out.replace(/(^|[^*])\*([^*]+)\*/g, "$1<em>$2</em>");
   return out.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
 }
@@ -587,6 +593,33 @@ export function inspectMarkdown(markdown: string) {
 
 const MAX_BLOCKQUOTE_DEPTH = 4;
 
+type AlertType = "note" | "tip" | "important" | "warning" | "caution";
+
+const ALERT_META: Record<AlertType, { label: string; icon: string }> = {
+  note: {
+    label: "说明",
+    icon: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.25"/><path d="M8 7.25v3.5"/><circle cx="8" cy="5" r="0.6" fill="currentColor" stroke="none"/></svg>',
+  },
+  tip: {
+    label: "建议",
+    icon: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.75 11.75h4.5M6.5 13.75h3M8 2.25a4 4 0 0 0-2.3 7.27c.48.35.8.9.8 1.48h3c0-.58.32-1.13.8-1.48A4 4 0 0 0 8 2.25Z"/></svg>',
+  },
+  important: {
+    label: "重要",
+    icon: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.25 3.75A1.5 1.5 0 0 1 4.75 2.25h6.5a1.5 1.5 0 0 1 1.5 1.5v6.5a1.5 1.5 0 0 1-1.5 1.5H6.5l-3.25 2v-10Z"/><path d="M8 5v2.75"/><circle cx="8" cy="9.8" r="0.6" fill="currentColor" stroke="none"/></svg>',
+  },
+  warning: {
+    label: "注意",
+    icon: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7.13 2.75a1 1 0 0 1 1.74 0l5.1 8.83A1 1 0 0 1 13.1 13H2.9a1 1 0 0 1-.87-1.42l5.1-8.83Z"/><path d="M8 6v3"/><circle cx="8" cy="11" r="0.6" fill="currentColor" stroke="none"/></svg>',
+  },
+  caution: {
+    label: "警告",
+    icon: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.4 2.25h5.2l3.15 3.15v5.2l-3.15 3.15H5.4L2.25 10.6V5.4L5.4 2.25Z"/><path d="M8 5.25v3.25"/><circle cx="8" cy="10.75" r="0.6" fill="currentColor" stroke="none"/></svg>',
+  },
+};
+
+const ALERT_HEADER_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t]+(.+))?$/i;
+
 function renderCodeBlockHtml(codeText: string, lang: string | undefined, options?: MarkdownRenderOptions): string {
   if (lang === "mermaid" && !options?.passive) {
     return (
@@ -622,7 +655,7 @@ function renderMarkdownBlock(
     const top = listStack.at(-1);
     if (!top?.liOpen) return;
     top.liOpen = false;
-    if (out.length && out[out.length - 1]!.startsWith("<li>")) {
+    if (out.length && out[out.length - 1]!.startsWith("<li")) {
       out[out.length - 1] += "</li>";
     } else {
       out.push("</li>");
@@ -636,6 +669,21 @@ function renderMarkdownBlock(
     }
   };
   const closeList = () => closeListTo(0);
+  const formatListItemOpen = (tag: "ul" | "ol", content: string) => {
+    if (tag === "ul") {
+      const task = /^\[([ xX])\](?:\s+(.*))?$/.exec(content);
+      if (task) {
+        const checked = task[1]!.toLowerCase() === "x";
+        const body = task[2] ?? "";
+        return (
+          `<li class="db-md-task-item${checked ? " is-checked" : ""}" data-checked="${checked ? "true" : "false"}">` +
+          `<span class="db-md-task-box" data-no-annotation="" aria-hidden="true">${checked ? "✓" : ""}</span>` +
+          `<span class="db-md-task-label">${renderInline(body, options)}</span>`
+        );
+      }
+    }
+    return `<li>${renderInline(content, options)}`;
+  };
   const pushListItem = (tag: "ul" | "ol", indent: number, content: string, start?: number) => {
     while (listStack.length && indent < listStack.at(-1)!.indent) {
       closeListTo(listStack.length - 1);
@@ -644,19 +692,19 @@ function renderMarkdownBlock(
     if (!top || indent > top.indent) {
       out.push(openListTag(tag, start));
       listStack.push({ tag, indent, liOpen: true });
-      out.push(`<li>${renderInline(content, options)}`);
+      out.push(formatListItemOpen(tag, content));
       return;
     }
     if (top.tag !== tag) {
       closeListTo(listStack.length - 1);
       out.push(openListTag(tag, start));
       listStack.push({ tag, indent, liOpen: true });
-      out.push(`<li>${renderInline(content, options)}`);
+      out.push(formatListItemOpen(tag, content));
       return;
     }
     closeTopLi();
     top.liOpen = true;
-    out.push(`<li>${renderInline(content, options)}`);
+    out.push(formatListItemOpen(tag, content));
   };
 
   for (let i = 0; i < lines.length; i++) {
@@ -722,7 +770,7 @@ function renderMarkdownBlock(
     if (heading) {
       closeList();
       const level = heading[1]!.length;
-      const text = heading[2]!.trim();
+      const text = heading[2]!.replace(/\s+#+\s*$/, "").trim();
       const id = `md-h-${++headingState.seq}`;
       if (depth === 0 && level <= 3) toc.push({ id, level, text });
       const anchor = options?.passive || depth > 0 ? "" : ` id="${id}"`;
@@ -747,6 +795,29 @@ function renderMarkdownBlock(
         j++;
       }
       i = j - 1;
+      const alertMatch = ALERT_HEADER_RE.exec((quoteLines[0] ?? "").trim());
+      if (alertMatch && depth < MAX_BLOCKQUOTE_DEPTH) {
+        const alertType = alertMatch[1]!.toLowerCase() as AlertType;
+        const meta = ALERT_META[alertType];
+        const trailing = alertMatch[2]?.trim() ?? "";
+        const restLines = quoteLines.slice(1);
+        while (restLines.length && !restLines[0]!.trim()) restLines.shift();
+        const hasBodyLines = restLines.length > 0;
+        const titleHtml =
+          hasBodyLines && trailing ? renderInline(trailing, options) : escapeHtml(meta.label);
+        const bodyHtml = hasBodyLines
+          ? renderMarkdownBlock(restLines.join("\n"), options, toc, headingState, depth + 1)
+          : trailing
+            ? `<p>${renderInline(trailing, options)}</p>`
+            : "";
+        out.push(
+          `<div class="db-md-alert db-md-alert-${alertType}" data-alert-type="${alertType}" role="note">` +
+            `<div class="db-md-alert-title"><span class="db-md-alert-icon" data-no-annotation="" aria-hidden="true">${meta.icon}</span><span>${titleHtml}</span></div>` +
+            (bodyHtml ? `<div class="db-md-alert-body">\n${bodyHtml}\n</div>` : "") +
+            `</div>`,
+        );
+        continue;
+      }
       const hasComplexContent =
         quoteLines.length > 1 ||
         /^(?:[ \t]*(?:[-*+]|\d+\.)\s|[ \t]*(?:`{3,}|~{3,})|#{1,6}\s|>|\$\$|\\\[)/.test(quoteLines[0] ?? "");
@@ -764,6 +835,14 @@ function renderMarkdownBlock(
       closeList();
       const parseRow = (row: string) => row.trim().replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map(c => c.replaceAll("\\|", "|").trim());
       const headers = parseRow(line);
+      const alignments = parseRow(next.text).map((cell) => {
+        const trimmedCell = cell.trim();
+        const left = trimmedCell.startsWith(":");
+        const right = trimmedCell.endsWith(":");
+        if (left && right) return ' class="db-md-align-center"';
+        if (right) return ' class="db-md-align-right"';
+        return "";
+      });
       i += 1;
       const rows: string[][] = [];
       while (i + 1 < lines.length && !lines[i + 1]!.code && lines[i + 1]!.text.includes("|")) {
@@ -771,8 +850,8 @@ function renderMarkdownBlock(
         rows.push(parseRow(lines[i]!.text));
       }
       out.push(
-        `<table><thead><tr>${headers.map(h => `<th>${renderInline(h, options)}</th>`).join("")}</tr></thead><tbody>${rows
-          .map(r => `<tr>${headers.map((_h, idx) => `<td>${renderInline(r[idx] ?? "", options)}</td>`).join("")}</tr>`)
+        `<table><thead><tr>${headers.map((h, idx) => `<th${alignments[idx] ?? ""}>${renderInline(h, options)}</th>`).join("")}</tr></thead><tbody>${rows
+          .map(r => `<tr>${headers.map((_h, idx) => `<td${alignments[idx] ?? ""}>${renderInline(r[idx] ?? "", options)}</td>`).join("")}</tr>`)
           .join("")}</tbody></table>`,
       );
       continue;
@@ -801,7 +880,7 @@ function renderMarkdownBlock(
       const leading = /^[ \t]+/.exec(line)?.[0] ?? "";
       if (leading && measureIndentWidth(leading) > listStack.at(-1)!.indent) {
         const top = listStack.at(-1)!;
-        if (top.liOpen && out.length && out[out.length - 1]!.startsWith("<li>")) {
+        if (top.liOpen && out.length && out[out.length - 1]!.startsWith("<li")) {
           out[out.length - 1] += `<br />${renderInline(line.trim(), options)}`;
           continue;
         }

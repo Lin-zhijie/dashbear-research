@@ -213,8 +213,10 @@ async function connection(host, s, live) {
     host.live.get(s.sessionId)?.connection === output && !host.live.get(s.sessionId)?.closed;
   if (!receiver(s)) return output;
   const checkTurn = () => {
-    if (!valid() || signature !== host.roles.signature || s.status === "idle" || !s.turnId ||
-        host.isConsultation?.(s)) throw Error("当前轮次不能发起协作");
+    // 热连接在插件/角色目录同步后会被复用以保住 KV 缓存，因此不再比对连接创建时的静态 roles.signature；
+    // 活连接身份由 valid() 保障，专家可用性由同步更新的 g.experts 实时校验。
+    if (!valid() || s.status === "idle" || !s.turnId || host.isConsultation?.(s))
+      throw Error("当前轮次不能发起协作");
   };
   output.onPageCollaboration = async (request) => {
     checkTurn();
@@ -332,6 +334,8 @@ async function sync(host, { revision, sources, force }) {
     if (!g || (g.id === "general" && !receiver(live.s))) continue;
     const active = roles.find((r) => r.id === g.id);
     if (g.id === "core" || g.id === "general") {
+      // 无论当前是否正在回复，实时刷新可委派专家目录，避免热连接在插件刷新后误拒派工或派向已卸载插件。
+      g.experts = experts;
       if (!live.active()) {
         // 系统规则文本与专家目录变化均不强杀连接，同步内存快照后下一轮自动走热注入，保住 KV 缓存前缀。
         if (active) {
@@ -342,7 +346,6 @@ async function sync(host, { revision, sources, force }) {
           g.systemVersion = systemPrefixVersion(live.connection);
           g.version = g.systemVersion;
         }
-        g.experts = experts;
       }
     } else if (
       !active ||

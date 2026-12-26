@@ -630,4 +630,84 @@ describe("丝滑引导切轮、无感续跑与文件附件卡片", () => {
     ).rejects.toThrow(/already has an active writer.*关闭占用该线程的 Codex 窗口/);
     expect(attempts).toBe(2);
   });
+
+  it("热连接在插件目录同步改变 roles.signature 后复用，仍可正常发起派工；且子会话 API 报错收束至主 Bot 不泄露到用户层恢复中断", async () => {
+    const root = await mkdtemp(join(tmpdir(), "dashbear-warm-dispatch-apierr-"));
+    roots.push(root);
+    const parentReports: string[] = [];
+    let homeTurn = 0;
+
+    const host = new Host(
+      join(root, "ui"),
+      () => {},
+      (s: any, _cwd: string, emit: (e: any) => void) => ({
+        async send(text: string) {
+          if (s.role === "home") {
+            homeTurn++;
+            if (text.includes("【子会话自动回报】")) {
+              parentReports.push(text);
+              emit({ type: "text", final: "已收到子会话 API 报错，改派其他线路" });
+              return;
+            }
+            if (homeTurn === 2) {
+              // 在热连接复用后的第 2 轮调用 onProposeExpert（此时 roles.signature 已发生变化）
+              const live = host.live.get(s.sessionId);
+              const receipt = await live.connection.onProposeExpert({
+                roleId: "general",
+                title: "API报错子任务",
+                task: "触发远端 API 报错",
+              });
+              expect(receipt?.dispatched?.sessionId).toBeTruthy();
+            }
+            emit({ type: "text", final: `主干第 ${homeTurn} 轮完成` });
+          } else {
+            // 派工子会话触发普通 API 报错（不带重启中断特征）
+            throw Error("API Error: 503 upstream provider unavailable");
+          }
+        },
+        async cancel() {},
+        async close() {},
+      }),
+    );
+    hosts.push(host);
+    host.policy.dispatch.autoStart = true;
+
+    const topicId = "top_warm_apierr";
+    const { bot } = await host.call("listBotSessions", topicId, root);
+    const homeScope = { topicId, sessionId: bot.homeChatId };
+
+    // 第 1 轮建立热连接
+    await host.call("sendMessage", { ...homeScope, text: "第一轮预热", clientOperationId: randomUUID() }, root);
+    await new Promise((r) => setTimeout(r, 60));
+    expect(host.live.get(bot.homeChatId)).toBeTruthy();
+
+    // 模拟后台插件同步刷新 roles.signature（不强杀核心热连接）
+    host.roles.signature = "sig-after-plugin-upgrade";
+
+    // 第 2 轮复用同一条热连接并在轮内调用 onProposeExpert，绝不因旧 signature 报「当前轮次不能发起协作」
+    await host.call("sendMessage", { ...homeScope, text: "第二轮派工", clientOperationId: randomUUID() }, root);
+    await new Promise((r) => setTimeout(r, 150));
+
+    // 主 Bot 应已收到子会话 API 报错自动回报
+    expect(parentReports.length).toBeGreaterThanOrEqual(1);
+    expect(parentReports[0]).toContain("API Error: 503 upstream provider unavailable");
+
+    // 核对出错子会话：workerState === "failed"，但绝不标记 interruptedByRestart，也不泄露到 listActivity / resumeInterruptedWorkers
+    const { sessions } = await host.call("listBotSessions", topicId, root);
+    const failedChild = sessions.find((item: any) => item.title === "API报错子任务");
+    expect(failedChild).toBeTruthy();
+    expect(failedChild.workerState).toBe("failed");
+    expect(failedChild.interruptedByRestart).toBeUndefined();
+
+    const activity = await host.call("listTopicActivity");
+    expect(activity.some((row: any) => row.sessionId === failedChild.sessionId)).toBe(false);
+
+    const resumeRes = await host.call("resumeInterruptedWorkers", {}, root);
+    expect(resumeRes.count).toBe(0);
+
+    // 验证前端 topic-activity 聚合也绝不会把普通 API failed 子会话计入全局「恢复中断」
+    const { applySessionActivity, listInterruptedSessions } = await import("../desktop/renderer-src/topic-activity.js");
+    const map = applySessionActivity({}, [failedChild]);
+    expect(listInterruptedSessions(map)).toHaveLength(0);
+  });
 });

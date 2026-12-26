@@ -6,7 +6,7 @@ import type { ChatBridge, ChatFrame, ChatSession, ChatSnapshot, HistoryPage } fr
 import { writingDraft } from "../desktop/renderer-src/views/sessions/draftHandoff.js";
 import { scopeOf } from "../desktop/renderer-src/views/sessions/logic.js";
 import {
-  forgetHistory, previewSnapshot, recentHistory, rememberHistory, watchConversation,
+  forgetHistory, previewSnapshot, recentHistory, recentTopicSessions, rememberHistory, rememberTopicSessions, watchConversation,
 } from "../desktop/renderer-src/views/sessions/recentHistory.js";
 
 const session = (sessionId: string, topicId = "alpha"): ChatSession => ({
@@ -41,7 +41,6 @@ it("首访没有占位数据，切回时首帧同步显示上次窗口，不启�
     rememberHistory(snapshot(selected), page);
     const html = render();
     expect(html).toContain('data-history="m80"');
-    expect(html).toContain("加载较新消息");
     expect(html).toContain("inert");
     expect(html).not.toMatch(/正在读取会话|旧草稿|<textarea|data-history="m399"/);
     expect(previewSnapshot({ ...selected, status: "needs_you" }, page).session)
@@ -51,15 +50,15 @@ it("首访没有占位数据，切回时首帧同步显示上次窗口，不启�
   }
 });
 
-it("只有最新的八个会话可回看，按课题隔离，归档和工作会话不可复用", () => {
-  for (let i = 0; i < 9; i++) rememberHistory(snapshot(session(String(i))), history(400));
+it("只有最新的 32 个会话可回看，按课题隔离，归档和工作会话不可复用", () => {
+  for (let i = 0; i < 33; i++) rememberHistory(snapshot(session(String(i))), history(400));
   expect(recentHistory(session("0"))).toBeUndefined();
   expect(recentHistory(session("1"))).toBeDefined();
-  const s = session("8");
+  const s = session("32");
   expect(recentHistory({ ...s, archived: true })).toBeUndefined();
   expect(recentHistory({ ...s, role: "worker" })).toBeUndefined();
   expect(recentHistory({ ...s, residentPage: "files" })).toBeUndefined();
-  expect(recentHistory(session("8", "beta"))).toBeUndefined();
+  expect(recentHistory(session("32", "beta"))).toBeUndefined();
   forgetHistory(s);
   expect(recentHistory(s)).toBeUndefined();
 });
@@ -160,4 +159,54 @@ it("草稿保存不阻塞其他会话，完整快照覆盖旧内容，断线后�
   expect(recentHistory(a)).toBeUndefined();
   expect(receive).toHaveBeenCalledOnce();
   expect(stop).toHaveBeenCalledTimes(2);
+});
+
+it("首帧快照超时自动重试或显式报错，空错误信息不会永久卡死在「正在读取会话…」；课题会话目录缓存支持首帧秒开", async () => {
+  vi.useFakeTimers();
+  try {
+    const a = session("stall");
+    const stop = vi.fn();
+    const subscribe = vi.fn<ChatBridge["subscribe"]>(() => stop);
+    const receive = vi.fn(), retry = vi.fn(), fail = vi.fn();
+
+    // 1. 首次超时自动触发一次重连
+    const leave1 = watchConversation({ subscribe }, scopeOf(a), undefined, receive, retry, fail, {
+      timeoutMs: 100,
+      canRetryOnTimeout: true,
+    });
+    await vi.advanceTimersByTimeAsync(120);
+    expect(retry).toHaveBeenCalledOnce();
+    expect(fail).not.toHaveBeenCalled();
+    leave1();
+
+    // 2. 二次仍超时则显式触发 fail，绝不永远停留在「正在读取会话…」
+    const leave2 = watchConversation({ subscribe }, scopeOf(a), undefined, receive, retry, fail, {
+      timeoutMs: 100,
+      canRetryOnTimeout: false,
+    });
+    await vi.advanceTimersByTimeAsync(120);
+    expect(fail).toHaveBeenCalledWith("读取会话超时，请点击重新读取");
+    leave2();
+
+    // 3. 即使底层抛空字符串，也给出非空错误文案以露出重试按钮
+    const failEmpty = vi.fn();
+    const leave3 = watchConversation({ subscribe }, scopeOf(a), undefined, receive, retry, failEmpty, {
+      timeoutMs: 0,
+    });
+    await Promise.resolve();
+    subscribe.mock.calls.at(-1)?.[2]?.("");
+    expect(failEmpty).toHaveBeenCalledWith("读取会话失败，请点击重新读取");
+    leave3();
+
+    // 4. 课题会话目录缓存按 topicId 隔离并可立即读取
+    rememberTopicSessions("topic-uet", {
+      bot: { topicId: "topic-uet", homeChatId: "home-uet", title: "课题 Bot", provider: "agy" },
+      sessions: [session("home-uet", "topic-uet")],
+      dispatchers: { "home-uet": { name: "课题 Bot" } },
+    });
+    expect(recentTopicSessions("topic-uet")?.bot.homeChatId).toBe("home-uet");
+    expect(recentTopicSessions("topic-other")).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
 });

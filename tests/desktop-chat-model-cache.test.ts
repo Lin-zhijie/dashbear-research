@@ -160,3 +160,63 @@ it("模型调用策略支持直选内置模型供应商并与官方模型清晰�
     model: "volcengine/deepseek-v4-1-flash:1m",
   });
 });
+
+it("删除内置供应商后自动清理策略、角色默认、兜底与助手默认中的残留项，不退化为官方线路", async () => {
+  const { createRequire } = await import("node:module");
+  const { mkdtempSync, rmSync, readFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const require = createRequire(import.meta.url);
+  const modelPolicy = require("../desktop/lib/chat/model-policy.cjs");
+
+  const keptId = "2d4e091b-4a37-454a-a3ff-15e218243678";
+  const deletedId = "2d566029-ff6e-4517-8ea2-e2a4e74f59f6";
+  const dir = mkdtempSync(join(tmpdir(), "dashbear-policy-prune-"));
+  try {
+    await modelPolicy.writePolicy(dir, {
+      routing: {
+        enabled: true,
+        instructions: "",
+        rules: [
+          { id: "r-official", enabled: true, provider: "claude", model: "claude-opus-5-5", tendency: "官方主力" },
+          { id: "r-kept", enabled: true, provider: "codex", profileId: keptId, model: "DeepSeek-Flash", effort: "high", tendency: "保留的内置" },
+          { id: "r-deleted", enabled: true, provider: "claude", profileId: deletedId, model: "DeepSeek-Flash", effort: "high", tendency: "将被删除" },
+        ],
+      },
+      agentDefaults: {
+        claude: { profileId: deletedId, model: "DeepSeek-Flash", effort: "high", effortByModel: { "claude-opus-5-5": "max" } },
+        codex: { profileId: keptId, model: "DeepSeek-Flash" },
+      },
+      rolePolicies: {
+        literature: { provider: "claude", profileId: deletedId, model: "DeepSeek-Flash" },
+        general: { provider: "codex", profileId: keptId, model: "DeepSeek-Flash" },
+      },
+      fallback: {
+        mode: "prompt",
+        order: [
+          { provider: "claude", profileId: deletedId, model: "DeepSeek-Flash" },
+          { provider: "codex", model: "gpt-6.3-astra" },
+        ],
+      },
+    });
+
+    const validProfiles = [{ id: keptId, name: "MiniMax - CYJ", urls: { codex: "https://api.minimaxi.com/v1" }, models: ["DeepSeek-Flash"] }];
+    const { changed, policy } = await modelPolicy.prunePolicyFile(dir, validProfiles);
+    expect(changed).toBe(true);
+    expect(policy.routing.rules.map((r: any) => r.id)).toEqual(["r-official", "r-kept"]);
+    expect(policy.rolePolicies.literature).toBeUndefined();
+    expect(policy.rolePolicies.general?.profileId).toBe(keptId);
+    expect(policy.fallback.order).toHaveLength(1);
+    expect(policy.fallback.order[0]?.provider).toBe("codex");
+    expect(policy.agentDefaults.claude?.profileId).toBeUndefined();
+    expect(policy.agentDefaults.claude?.model).toBeUndefined();
+    expect(policy.agentDefaults.claude?.effortByModel).toEqual({ "claude-opus-5-5": "max" });
+    expect(policy.agentDefaults.codex?.profileId).toBe(keptId);
+
+    // 确认已持久化到磁盘
+    const persisted = JSON.parse(readFileSync(join(dir, "model-policy.json"), "utf8"));
+    expect(persisted.routing.rules.map((r: any) => r.id)).toEqual(["r-official", "r-kept"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

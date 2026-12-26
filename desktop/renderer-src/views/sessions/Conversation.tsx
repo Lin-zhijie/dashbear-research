@@ -87,6 +87,7 @@ export default function Conversation({
     },
     () => refresh(x => x + 1),
     setDisconnect,
+    { timeoutMs: retry ? 6000 : 5000, canRetryOnTimeout: retry === 0 },
   ), [id, topic.id, retry, cached]);
   const reconnect = offline && (
     <button className="bc-center" title={disconnect} onClick={() => refresh((x) => x + 1)}>

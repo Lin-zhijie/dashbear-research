@@ -184,6 +184,83 @@ function readPolicySync(dir, { defaultAutoStart = true } = {}) {
   }
 }
 
+function isProfileAvailable(provider, profileId, validProfiles) {
+  if (!profileId) return true;
+  if (!Array.isArray(validProfiles)) return false;
+  return validProfiles.some((item) => item && item.id === profileId && Boolean(item.urls?.[provider]));
+}
+
+/**
+ * 根据当前仍存在的内置供应商列表清理失效的 profileId 关联：
+ * - routing.rules：直接删除关联已删除供应商的规则项
+ * - fallback.order：直接删除关联已删除供应商的兜底项
+ * - rolePolicies：删除关联已删除供应商的角色指定（回退为跟随默认）
+ * - agentDefaults：清除失效的 profileId/model/effort，保留其余模型的档位记忆
+ */
+function pruneDeletedProfiles(policy, validProfiles = []) {
+  const p = sanitizePolicy(policy);
+  let changed = false;
+
+  const rules = (p.routing.rules || []).filter((rule) => {
+    const keep = isProfileAvailable(rule.provider, rule.profileId, validProfiles);
+    if (!keep) changed = true;
+    return keep;
+  });
+
+  const fallbackOrder = (p.fallback.order || []).filter((route) => {
+    const keep = isProfileAvailable(route.provider, route.profileId, validProfiles);
+    if (!keep) changed = true;
+    return keep;
+  });
+
+  const rolePolicies = {};
+  for (const [roleKey, route] of Object.entries(p.rolePolicies || {})) {
+    if (isProfileAvailable(route.provider, route.profileId, validProfiles)) {
+      rolePolicies[roleKey] = route;
+    } else {
+      changed = true;
+    }
+  }
+
+  const agentDefaults = {};
+  for (const [prov, entry] of Object.entries(p.agentDefaults || {})) {
+    if (!entry) continue;
+    if (entry.profileId && !isProfileAvailable(prov, entry.profileId, validProfiles)) {
+      changed = true;
+      const effortByModel = entry.effortByModel && Object.keys(entry.effortByModel).length ? entry.effortByModel : undefined;
+      if (effortByModel) agentDefaults[prov] = { effortByModel };
+    } else {
+      agentDefaults[prov] = entry;
+    }
+  }
+
+  if (!changed) return { policy: p, changed: false };
+  return {
+    changed: true,
+    policy: sanitizePolicy({
+      ...p,
+      routing: { ...p.routing, rules },
+      agentDefaults,
+      rolePolicies,
+      fallback: { ...p.fallback, order: fallbackOrder },
+    }),
+  };
+}
+
+async function prunePolicyFile(dir, validProfiles = []) {
+  const file = policyFile(dir);
+  let raw;
+  try {
+    raw = JSON.parse(await fs.readFile(file, "utf8"));
+  } catch {
+    return { changed: false, policy: null };
+  }
+  const { policy: next, changed } = pruneDeletedProfiles(raw, validProfiles);
+  if (!changed) return { changed: false, policy: next };
+  const saved = await writePolicy(dir, next);
+  return { changed: true, policy: saved };
+}
+
 async function writePolicy(dir, next) {
   const clean = sanitizePolicy(next);
   const file = policyFile(dir);
@@ -437,7 +514,9 @@ function buildRoutingContext({ policy, providerStatuses = [], catalogsByProvider
     }
   }
 
-  const activeRules = (p.routing.rules || []).filter((r) => r.enabled);
+  const activeRules = (p.routing.rules || []).filter(
+    (r) => r.enabled && isProfileAvailable(r.provider, r.profileId, profiles),
+  );
   const compiledRules = activeRules.map((r) => {
     const provLabel = PROVIDER_LABELS[r.provider] || r.provider;
     const prof = r.profileId ? profiles.find((x) => x && x.id === r.profileId) : null;
@@ -502,6 +581,8 @@ function policyBrief(policy, roleNames = {}) {
 module.exports = {
   DEFAULT_POLICY,
   sanitizePolicy,
+  pruneDeletedProfiles,
+  prunePolicyFile,
   readPolicySync,
   writePolicy,
   resolveSelection,
