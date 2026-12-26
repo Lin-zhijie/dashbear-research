@@ -25,6 +25,7 @@ import {
 } from "./icons.js";
 import {
   readTitleBarColors,
+  resolveTitleBarHeight,
   resolveTitleBarReserve,
   type WindowControlsOverlayLike,
 } from "./titlebar-theme.js";
@@ -680,8 +681,11 @@ export const App: React.FC = () => {
     const overlay = (navigator as Navigator & { windowControlsOverlay?: WindowControlsOverlayLike })
       .windowControlsOverlay;
     const apply = () => {
-      const reserve = resolveTitleBarReserve(overlay?.getTitlebarAreaRect?.(), window.innerWidth);
+      const rect = overlay?.getTitlebarAreaRect?.();
+      const reserve = resolveTitleBarReserve(rect, window.innerWidth);
+      const height = resolveTitleBarHeight(rect);
       document.documentElement.style.setProperty("--db-titlebar-reserve", `${reserve}px`);
+      document.documentElement.style.setProperty("--db-titlebar-height", `${height}px`);
     };
     apply();
     overlay?.addEventListener?.("geometrychange", apply);

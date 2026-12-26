@@ -79,6 +79,19 @@ export function resolveTitleBarReserve(
   return reserve > 0 ? Math.round(reserve) : 0;
 }
 
+/**
+ * 计算全屏弹层（如 Mermaid 放大灯箱）顶部需要为系统窗口控制按钮让出的高度（像素）。
+ * 仅在标题栏覆盖激活（存在有效可用区高度）时返回向上取整的高度，否则返回 0。
+ */
+export function resolveTitleBarHeight(
+  rect: { y?: number; width: number; height: number } | null | undefined,
+): number {
+  if (!rect || !Number.isFinite(rect.width) || rect.width <= 0) return 0;
+  if (!Number.isFinite(rect.height) || rect.height <= 0) return 0;
+  const top = Number.isFinite(rect.y) && (rect.y as number) > 0 ? (rect.y as number) : 0;
+  return Math.ceil(top + rect.height);
+}
+
 /** 用给定的变量读取器（通常是 getComputedStyle(...).getPropertyValue）解析当前主题的标题栏配色。 */
 export function readTitleBarColors(readVariable: (name: string) => string): TitleBarOverlayColors {
   return resolveTitleBarColors({

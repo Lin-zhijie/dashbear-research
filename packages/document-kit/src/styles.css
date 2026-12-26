@@ -117,15 +117,17 @@
   z-index: 9999;
   display: flex;
   flex-direction: column;
+  padding-top: max(var(--db-titlebar-height, 0px), env(titlebar-area-height, 0px));
   background: color-mix(in srgb, var(--bg, #f8fafc) 86%, transparent);
   backdrop-filter: blur(10px);
+  -webkit-app-region: no-drag;
 }
 [data-theme="dark"] .db-mermaid-lightbox {
   background: rgba(15, 23, 42, 0.86);
 }
 .db-mermaid-lb-bar {
   position: fixed;
-  top: 16px;
+  top: calc(14px + max(var(--db-titlebar-height, 0px), env(titlebar-area-height, 0px)));
   right: 20px;
   z-index: 2;
   display: flex;
@@ -136,6 +138,7 @@
   border-radius: 10px;
   background: color-mix(in srgb, var(--card, #fff) 94%, transparent);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+  -webkit-app-region: no-drag;
 }
 .db-mermaid-lb-scale {
   min-width: 44px;
@@ -170,7 +173,7 @@
   align-items: center;
   justify-content: center;
   overflow: hidden;
-  padding: 24px;
+  padding: 64px 24px 24px;
 }
 .db-mermaid-lb-canvas {
   display: inline-flex;

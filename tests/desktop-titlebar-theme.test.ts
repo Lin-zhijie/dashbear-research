@@ -1,9 +1,12 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   FALLBACK_TITLE_BAR_COLORS,
   normalizeHexColor,
   readTitleBarColors,
   resolveTitleBarColors,
+  resolveTitleBarHeight,
   resolveTitleBarReserve,
 } from "../desktop/renderer-src/titlebar-theme.js";
 
@@ -69,6 +72,22 @@ describe("resolveTitleBarReserve", () => {
     expect(resolveTitleBarReserve({ x: Number.NaN, width: 763 }, 900)).toBe(0);
     expect(resolveTitleBarReserve({ x: 0, width: 763 }, 0)).toBe(0);
     expect(resolveTitleBarReserve({ x: 0, width: 1200 }, 900)).toBe(0);
+  });
+});
+
+describe("resolveTitleBarHeight", () => {
+  it("返回系统窗口标题栏覆盖区高度，并在未启用或非法矩形时返回 0", () => {
+    expect(resolveTitleBarHeight({ y: 0, width: 763, height: 44 })).toBe(44);
+    expect(resolveTitleBarHeight({ y: 2, width: 763, height: 43.2 })).toBe(46);
+    expect(resolveTitleBarHeight({ y: 0, width: 0, height: 44 })).toBe(0);
+    expect(resolveTitleBarHeight({ y: 0, width: 763, height: 0 })).toBe(0);
+    expect(resolveTitleBarHeight(null)).toBe(0);
+  });
+
+  it("Mermaid 放大灯箱工具栏避让系统标题栏覆盖高度", () => {
+    const css = readFileSync(resolve("packages/document-kit/src/styles.css"), "utf8");
+    expect(css).toContain("--db-titlebar-height");
+    expect(css).toContain("env(titlebar-area-height, 0px)");
   });
 });
 
