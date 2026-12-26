@@ -82,10 +82,20 @@ class Journal {
       .all()) {
       const s = this.cache.get(row.id) || JSON.parse(row.data);
       if (s.archived || (s.workerState === "failed" && s.interruptedByRestart && !s.userOwned)) continue;
-      const last = db
-        .prepare("SELECT json_extract(data,'$.type') AS type, json_extract(data,'$.recovery') AS recovery FROM messages WHERE session=? ORDER BY rowid DESC LIMIT 1")
-        .get(s.sessionId);
-      if (last?.type === "notice" && (last.recovery === "disconnect" || last.recovery === "restart")) {
+      const tail = db
+        .prepare("SELECT json_extract(data,'$.type') AS type, json_extract(data,'$.recovery') AS recovery, json_extract(data,'$.text') AS text FROM messages WHERE session=? ORDER BY rowid DESC LIMIT 2")
+        .all(s.sessionId);
+      const last = tail[0];
+      const prev = tail[1];
+      const interruptedNotice =
+        last?.type === "notice" &&
+        (last.recovery === "disconnect" ||
+          last.recovery === "restart" ||
+          last.recovery === "plugin_changed" ||
+          (last.recovery === "stopped" &&
+            prev?.type === "notice" &&
+            /专家已停用或版本已变化/.test(String(prev.text || ""))));
+      if (interruptedNotice) {
         this.cache.set(s.sessionId, s);
         this.transaction(() => {
           delete s.userOwned;

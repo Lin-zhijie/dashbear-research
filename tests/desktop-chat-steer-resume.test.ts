@@ -274,4 +274,188 @@ describe("丝滑引导切轮、无感续跑与文件附件卡片", () => {
       (globalThis as any).window = prevWindow;
     }
   });
+
+  it("插件版本升级或重构建瞬态不可用不强杀运行中专家；插件被彻底移除时标 failed 并自动回报父 Bot", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "dashbear-plugin-sync-"));
+    const root = await mkdtemp(join(tmpdir(), "dashbear-topic-sync-"));
+    roots.push(dir, root);
+    const pluginDir = join(dir, "mock-plugin");
+    const fs = await import("node:fs");
+    fs.mkdirSync(pluginDir, { recursive: true });
+    fs.writeFileSync(join(pluginDir, "lit.md"), "# 文献专家指导\n保持准确。");
+    const makeSource = (version: string, ready: boolean) => ({
+      pluginDir,
+      ready,
+      manifest: {
+        id: "literature",
+        displayName: "文献台",
+        version,
+        description: "文献插件",
+        workspaceDir: "literature",
+        entry: "./dist/entry.js",
+        layer1: { bootstrapTool: 'literature_get_guidance(category="bootstrap")' },
+        expert: { name: "文献专家", description: "检索与精读", instructions: "lit.md", icon: "missing.png" },
+      },
+    });
+    const stubAdapter = () => {
+      let pendingReject: ((e: Error) => void) | null = null;
+      return {
+        active: false,
+        canSteer: () => false,
+        async prepare() {},
+        send() {
+          this.active = true;
+          return new Promise<void>((_resolve, reject) => {
+            pendingReject = reject;
+          });
+        },
+        async cancel() {
+          this.active = false;
+          pendingReject?.(Error("cancelled"));
+        },
+        async close() {
+          this.active = false;
+          pendingReject?.(Error("closed"));
+        },
+      };
+    };
+    const host = new Host(dir, () => {}, () => stubAdapter());
+    hosts.push(host);
+    await host.syncRoles({ revision: 1, sources: [makeSource("0.1.4", true)] });
+    const topicId = "top_plugin_sync";
+    const { bot } = await host.call("listBotSessions", { topicId }, root);
+    const created = await host.call(
+      "createSession",
+      { topicId, title: "文献专家任务", roleId: "literature", parentSessionId: bot.homeChatId, reportToParent: true },
+      root,
+    );
+    await host.call(
+      "sendMessage",
+      { topicId, sessionId: created.sessionId, text: "深度精读五篇论文", clientOperationId: "op-lit-1" },
+      root,
+    );
+    const live = host.live.get(created.sessionId);
+    expect(live?.active()).toBe(true);
+
+    // 1. 仅升级版本号（0.1.4 -> 0.1.5）且构建中短暂 ready=false：绝不强杀运行中专家，仅标记下轮重连。
+    await host.syncRoles({ revision: 2, sources: [makeSource("0.1.5", false)] });
+    expect(host.live.get(created.sessionId)).toBe(live);
+    expect(live.active()).toBe(true);
+    expect(live.reconnect).toBe(true);
+
+    // 2. 插件被彻底卸载移除：强停并标记为 failed + interruptedByRestart，同时向父 Bot 自动投递回报。
+    await host.syncRoles({ revision: 3, sources: [] });
+    await new Promise((r) => setTimeout(r, 80));
+    const childSnap = await host.call("getSnapshot", { topicId, sessionId: created.sessionId }, root);
+    expect(childSnap.session.status).toBe("idle");
+    expect(childSnap.session.workerState).toBe("failed");
+    expect(childSnap.session.interruptedByRestart).toBe(true);
+    const parentSnap = await host.call("getSnapshot", { topicId, sessionId: bot.homeChatId }, root);
+    expect(
+      parentSnap.messages.some(
+        (m: any) =>
+          m.type === "user" &&
+          String(m.text || "").includes("【子会话自动回报】") &&
+          String(m.text || "").includes("文献专家任务"),
+      ),
+    ).toBe(true);
+  });
+
+  it("启动扫描自动自愈历史被插件变更误标为 settled 的受管子会话，使其可一键恢复", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "dashbear-journal-heal-"));
+    const root = await mkdtemp(join(tmpdir(), "dashbear-topic-heal-"));
+    roots.push(dir, root);
+    const dummyAdapter = () => ({
+      canSteer: () => false,
+      async prepare() {},
+      async send() {},
+      async cancel() {},
+      async close() {},
+    });
+    const host1 = new Host(dir, () => {}, () => dummyAdapter());
+    const topicId = "top_heal";
+    const { bot } = await host1.call("listBotSessions", { topicId }, root);
+    const created = await host1.call(
+      "createSession",
+      { topicId, title: "误杀文献专家", parentSessionId: bot.homeChatId, reportToParent: true },
+      root,
+    );
+    const child = host1.j.session({ topicId, sessionId: created.sessionId });
+    child.status = "idle";
+    child.workerState = "settled";
+    delete child.interruptedByRestart;
+    host1.j.message(child, { type: "notice", text: "专家已停用或版本已变化，已停止当前连接。" });
+    host1.j.message(child, { type: "notice", recovery: "stopped", text: "本轮已停止。已执行的操作不会撤销。" });
+    host1.j.update(child);
+    await host1.close();
+
+    // 重启后新 Host 应自动将它纠正为 failed + interruptedByRestart，可供一键恢复。
+    const host2 = new Host(dir, () => {}, () => dummyAdapter());
+    hosts.push(host2);
+    const snap = await host2.call("getSnapshot", { topicId, sessionId: created.sessionId }, root);
+    expect(snap.session.workerState).toBe("failed");
+    expect(snap.session.interruptedByRestart).toBe(true);
+  });
+
+  it("ACP 适配器 interruptTurn 发送 session/cancel 并复用热连接；乐观气泡与真实消息共享稳定 turn.key", async () => {
+    const { RpcAdapter } = await import("../desktop/lib/chat/rpc-adapter.cjs");
+    const notifications: any[] = [];
+    let finishPrompt!: (v: any) => void;
+    const rpc = {
+      call: (method: string) => {
+        if (method === "session/prompt") {
+          return new Promise((resolve) => {
+            finishPrompt = resolve;
+          });
+        }
+        return Promise.resolve({});
+      },
+      notify: (method: string, params: any) => {
+        notifications.push({ method, params });
+        if (method === "session/cancel") finishPrompt?.({ stopReason: "cancelled" });
+      },
+      close: () => Promise.resolve(),
+    };
+    const adapter = new RpcAdapter(
+      { provider: "agy", cwd: process.cwd() },
+      process.cwd(),
+      () => {},
+      () => Promise.reject(Error("no")),
+      () => rpc,
+    );
+    adapter.rpc = rpc;
+    adapter.id = "acp-sess-1";
+    adapter.caps = {};
+    const sendPromise = adapter.send("原任务", []).catch(() => {});
+    const reused = await adapter.interruptTurn();
+    await sendPromise;
+    expect(reused).toBe(true);
+    expect(notifications.some((n) => n.method === "session/cancel" && n.params?.sessionId === "acp-sess-1")).toBe(true);
+
+    const { conversationTurns } = await import("../desktop/renderer-src/views/conversation/work.js");
+    const opId = "op-stable-1";
+    const [optTurn] = conversationTurns([
+      {
+        id: "opt-" + opId,
+        turnId: "opt-" + opId,
+        type: "user",
+        text: "你好",
+        clientOperationId: opId,
+        delivery: "stored",
+        createdAt: 1,
+      },
+    ]);
+    const [realTurn] = conversationTurns([
+      {
+        id: "real-msg-uuid",
+        turnId: "real-turn-uuid",
+        type: "user",
+        text: "你好",
+        clientOperationId: opId,
+        delivery: "dispatching",
+        createdAt: 2,
+      },
+    ]);
+    expect(optTurn.key).toBe(realTurn.key);
+  });
 });

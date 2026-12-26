@@ -377,7 +377,8 @@ export function ConversationFeed<M extends Entry>({
   function row(i: number) {
     const m = messages[i]!;
     const origin = scope(m);
-    const key = origin.sessionId + ":" + m.id;
+    const stableRowId = m.type === "user" && m.clientOperationId ? "op:" + m.clientOperationId : m.id;
+    const key = origin.sessionId + ":" + stableRowId;
     if (m.type === "tool" || m.type === "thinking") return <Activity key={key} m={m} />;
     const receipt = m.type === "user" && !m.request ? parseSubsessionReceipt(m.text) : null;
     const body = m.request ? (

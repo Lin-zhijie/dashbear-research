@@ -50,12 +50,9 @@ export default function Conversation({
   useEffect(() => {
     setOptimistic(undefined);
   }, [id]);
-  useEffect(() => {
-    if (!optimistic || !snapshot) return;
-    if (snapshot.messages.some((m) => m.clientOperationId === optimistic.clientOperationId)) {
-      setOptimistic(undefined);
-    }
-  }, [optimistic, snapshot]);
+  const handleOptimisticSettled = React.useCallback((opId: string) => {
+    setOptimistic((cur) => (cur?.clientOperationId === opId ? undefined : cur));
+  }, []);
   async function branch(messageId: string, slash = false) {
     try {
       const result = await chat.getBranchOffer({ topicId: topic.id, sessionId: id, messageId });
@@ -127,6 +124,7 @@ export default function Conversation({
             anchor={anchor}
             snapshot={view}
             optimistic={optimistic}
+            onOptimisticSettled={handleOptimisticSettled}
             title={topic.title}
             fail={fail}
           />

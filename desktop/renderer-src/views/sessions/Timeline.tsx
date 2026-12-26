@@ -592,6 +592,7 @@ const SessionMessage = memo(function SessionMessage({
 export function Timeline({
   snapshot: s,
   optimistic,
+  onOptimisticSettled,
   listener,
   insert,
   branch,
@@ -603,6 +604,7 @@ export function Timeline({
 }: {
   snapshot: ChatSnapshot;
   optimistic?: OptimisticSend;
+  onOptimisticSettled?: (clientOperationId: string) => void;
   listener: Parameters<typeof useHistory>[3];
   insert: (v: Insert) => void;
   branch: (id: string) => void;
@@ -637,10 +639,14 @@ export function Timeline({
     looking,
     dismissSearch,
   } = useHistory(s, scope, anchor, listener, fail);
-  const showOptimistic =
-    !!optimistic &&
-    !page.later &&
-    !page.messages.some((m) => m.clientOperationId === optimistic.clientOperationId);
+  const optimisticMatched =
+    !!optimistic && page.messages.some((m) => m.clientOperationId === optimistic.clientOperationId);
+  const showOptimistic = !!optimistic && !page.later && !optimisticMatched;
+  useEffect(() => {
+    if (optimisticMatched && optimistic) {
+      onOptimisticSettled?.(optimistic.clientOperationId);
+    }
+  }, [optimisticMatched, optimistic?.clientOperationId, onOptimisticSettled]);
   const messages = React.useMemo<ChatMessage[]>(() => {
     if (!showOptimistic || !optimistic || optimistic.resume) return page.messages;
     const synthetic: ChatMessage = {
@@ -944,7 +950,7 @@ export function Timeline({
     return (
       <MessageActions
         scope={scope}
-        key={m.id}
+        key={m.type === "user" && m.clientOperationId ? "op:" + m.clientOperationId : m.id}
         m={m}
         latest={m.id === latest?.id}
         controls={controls}

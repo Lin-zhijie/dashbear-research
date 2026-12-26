@@ -588,8 +588,10 @@ class Live {
           type: "notice",
           recovery,
           text:
+            (recovery === "plugin_changed" && opts?.reason) ||
             {
               stopped: "本轮已停止。已执行的操作不会撤销。",
+              plugin_changed: "专家已停用或版本已变化，已停止当前连接。",
               output: "本轮已达输出或请求上限，请缩小范围后继续。",
               billing: "原服务报告计费异常，请先在原客户端核对。未切换账户或线路。",
               quota: "服务用量受限。请核对可用额度后再继续。",
@@ -598,19 +600,26 @@ class Live {
             }[recovery] || "连接已结束，请核对上一轮结果，未自动重发。",
         });
       delete s.approvalEscalated;
+      const shouldNotifyPluginChanged =
+        !silent &&
+        recovery === "plugin_changed" &&
+        Boolean(s.parentSessionId && s.reportToParent && !s.userOwned);
       if (!silent) {
         s.status = "idle";
         const managedWorker = Boolean(s.parentSessionId && s.reportToParent && !s.userOwned);
         if (managedWorker) {
           s.unread = 0;
           s.workerState = recovery === "stopped" ? "settled" : "failed";
-          if (recovery === "disconnect") s.interruptedByRestart = true;
+          if (recovery === "disconnect" || recovery === "plugin_changed") s.interruptedByRestart = true;
           else delete s.interruptedByRestart;
           s.reportedAt = Date.now();
         } else if (recovery !== "stopped") {
           s.unread++;
         }
         this.j.update(s);
+      }
+      if (shouldNotifyPluginChanged) {
+        this.notifyPluginChangedError = opts?.reason || "专家已停用或版本已变化，已停止当前连接。";
       }
     }
     this.host.releaseUnsettledApprovals?.(s);
@@ -624,6 +633,11 @@ class Live {
       await this.adapter.close();
     })().finally(() => {
       if (this.host.live.get(s.sessionId) === this) this.host.live.delete(s.sessionId);
+      if (this.notifyPluginChangedError) {
+        const errText = this.notifyPluginChangedError;
+        delete this.notifyPluginChangedError;
+        void this.host.notifyParentCompletion?.(s, { ok: false, error: errText });
+      }
     });
     return this.closing;
   }

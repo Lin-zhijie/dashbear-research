@@ -341,14 +341,23 @@ async function sync(host, { revision, sources, force }) {
         g.experts = experts;
       }
     } else if (
-      !active?.available ||
+      !active ||
       g.pluginRoot !== active.pluginRoot ||
-      g.pluginVersion !== active.pluginVersion ||
       g.workspaceDir !== active.workspaceDir
     ) {
-      if (live.active())
-        host.j.message(live.s, { type: "notice", text: "专家已停用或版本已变化，已停止当前连接。" });
-      await live.close("stopped");
+      const reason = "专家已停用或目录已变化，已停止当前连接。";
+      if (live.active()) {
+        await live.close("plugin_changed", { reason });
+      } else {
+        await live.close("stopped");
+      }
+    } else if (!active.available || g.pluginVersion !== active.pluginVersion) {
+      // 插件仍在目录中但正重构建/版本升级：绝不强杀正在执行任务的专家，标记下轮重连切到新版。
+      if (live.active()) {
+        live.reconnect = true;
+      } else {
+        await live.close("stopped");
+      }
     } else if (!live.active()) {
       g.instructions = active.instructions;
       g.pageInstructions = active.pageInstructions;

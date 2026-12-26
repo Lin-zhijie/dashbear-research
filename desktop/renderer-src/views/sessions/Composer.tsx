@@ -500,7 +500,6 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
     const snapFiles = files;
     const snapQuote = quote;
     try {
-      if (fromDraft) await save();
       if (optimisticSteer) {
         onOptimistic?.({
           clientOperationId,
@@ -509,6 +508,8 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
           quote: snapQuote,
         });
         clearInput();
+      } else if (fromDraft) {
+        await save();
       }
       const data = {
         ...scope,

@@ -725,7 +725,11 @@ class RpcAdapter {
       else if (f.image)
         prompt.push({ type: "text", text: "\n附件 " + f.name + " " + pathToFileURL(f.path).href });
     }
-    this.active = {};
+    let resolveDone;
+    const done = new Promise((resolve) => {
+      resolveDone = resolve;
+    });
+    this.active = { done };
     try {
       const request = this.rpc.call("session/prompt", { sessionId: this.id, prompt }, 0);
       if (!previousRole && this.roleSent && this.roleTools && !this.scopeNotice) {
@@ -736,6 +740,7 @@ class RpcAdapter {
         throw Object.assign(Error("会话结束 " + result.stopReason), { acpStop: result.stopReason });
     } finally {
       this.active = null;
+      resolveDone();
     }
   }
   fail(error) {
@@ -1102,7 +1107,23 @@ class RpcAdapter {
     if (!this.codex) this.rpc.notify("session/cancel", { sessionId: this.id });
   }
   async interruptTurn() {
-    if (!this.codex || !this.active || !this.id || !this.turn || this.closed) return false;
+    if (!this.active || !this.id || this.closed) return false;
+    if (!this.codex) {
+      const done = this.active.done;
+      if (!done) return false;
+      this.abortCalls();
+      try {
+        this.rpc.notify("session/cancel", { sessionId: this.id });
+        const settled = await timeout(
+          done.then(() => true),
+          1500,
+        ).catch(() => false);
+        return Boolean(settled) && !this.closed && !this.active;
+      } catch {
+        return false;
+      }
+    }
+    if (!this.turn) return false;
     const turn = this.active;
     let settled = false;
     const done = new Promise((resolve) => {

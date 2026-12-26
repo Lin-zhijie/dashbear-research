@@ -133,7 +133,11 @@ export function conversationTurns(messages: Entry[], earlier = false, later = fa
     }
 
     // 成员交错发言时，同一轮可能分成几段，不能跨成员共用开合状态。
-    const id = identity(first);
+    // 用户开轮消息使用 clientOperationId 稳定键，确保乐观上屏过渡到服务端落库时 DOM 零卸载、零视觉撕裂。
+    const id =
+      first.type === "user" && first.clientOperationId && !first.steer
+        ? JSON.stringify([first.sessionId, "op:" + first.clientOperationId, !!first.inherited])
+        : identity(first);
     const key = seen.has(id) ? id + first.id : id;
     seen.add(id);
     turns.push({ start: from, end: to, key, activities, duration, partial: truncated });
