@@ -56,7 +56,7 @@ interface Props {
   open: boolean;
   onToggleOpen: (next: boolean) => void;
   refreshToken: number;
-  onSelectSession?: (sessionId: string) => void;
+  onSelectSession?: (sessionId: string, anchor?: string) => void;
   onOpenRunPage: (runId: string, docPath?: string) => void;
   onOpenFilePage: (path: string) => void;
   onOpenPluginPage: (item: ArtifactTabItem) => void;
@@ -366,14 +366,20 @@ export function SessionRightPane({
     });
   }, [topic.id, editors, onToggleOpen, setArtifacts, setFilePath, setRunDocPath, setSelectedRunId, activateTab]);
 
+  const pendingDecisionCount = useMemo(
+    () => sessions.filter((s) => !s.archived && Boolean(s.pendingDecision)).length,
+    [sessions],
+  );
   const [counts, setCounts] = useState({ attention: 0, active: 0 });
   const handleCounts = useCallback(
     (next: { attention: number; active: number }) => {
       setCounts(next);
-      onBoardCount?.(next);
     },
-    [onBoardCount],
+    [],
   );
+  useEffect(() => {
+    onBoardCount?.({ attention: counts.attention + pendingDecisionCount, active: counts.active });
+  }, [counts.attention, counts.active, pendingDecisionCount, onBoardCount]);
 
   useEffect(() => {
     if (open) return;
@@ -763,7 +769,7 @@ function RunBoardTab({
   refreshToken: number;
   onSelectRun: (runId: string | null, initialTab?: CockpitTab) => void;
   onSelectDoc: (path: string) => void;
-  onSelectSession?: (sessionId: string) => void;
+  onSelectSession?: (sessionId: string, anchor?: string) => void;
   onRefresh: () => void;
   onOpenRunPage: (runId: string, docPath?: string) => void;
   onOpenFile: (path: string, anchor?: string) => void;
@@ -1053,6 +1059,41 @@ function RunBoardTab({
           </button>
         </div>
       </div>
+
+      {/* 待用户决策事项：直接置顶在右侧任务栏，点击直跳对应决策卡片 */}
+      {(() => {
+        const pendingDecisions = sessions.filter((s) => !s.archived && Boolean(s.pendingDecision));
+        if (!pendingDecisions.length) return null;
+        return (
+          <section className="srp-decision-box" aria-label="待你决策">
+            <div className="srp-decision-head">
+              <span className="srp-dot-warn" aria-hidden="true" />
+              <span>待你决策</span>
+              <span className="srp-section-count">{pendingDecisions.length}</span>
+            </div>
+            <div className="srp-decision-list">
+              {pendingDecisions.map((s) => {
+                const dec = s.pendingDecision!;
+                return (
+                  <button
+                    key={dec.decisionId}
+                    type="button"
+                    className="srp-decision-item"
+                    title={`${dec.title}：${dec.question}`}
+                    onClick={() => onSelectSession?.(s.sessionId, dec.messageId)}
+                  >
+                    <div className="srp-decision-item-top">
+                      <strong>{dec.title}</strong>
+                      <span>{relativeTime(dec.createdAt)}</span>
+                    </div>
+                    <p className="srp-decision-item-q">{dec.question}</p>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        );
+      })()}
 
       {/* 实时动工雷达：展示当前所有正在执行或等你确认的会话与所属 Run */}
       {filter === "overview" && liveWorkingSessions.length > 0 && (

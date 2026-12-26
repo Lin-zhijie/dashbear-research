@@ -6,6 +6,13 @@ import { ChatNavigation } from "../desktop/renderer-src/views/sessions/ChatNavig
 import { expect, it } from "vitest";
 import { workerTree } from "../desktop/renderer-src/views/sessions/ChildTasks.js";
 import {
+  extractTurnAnchors,
+  mergeTurnAnchors,
+  MessageTurnRail,
+  selectRailTicks,
+} from "../desktop/renderer-src/views/sessions/MessageTurnRail.js";
+import { applySessionActivity, listInterruptedSessions } from "../desktop/renderer-src/topic-activity.js";
+import {
   project,
   turns,
   branchName,
@@ -457,4 +464,107 @@ it("同名工作会话只认同题父标识，环、断链、其它课题均不�
   ]);
   expect(rows[1]?.root).toBe(home);
   expect(rows[1]?.depth).toBe(2);
+});
+
+it("侧边消息定位轨仅提取真实用户消息，跳过续跑与子会话自动回执并生成简洁预览", () => {
+  const mk = (id: string, extra: Partial<ChatMessage>): ChatMessage => ({
+    ...message,
+    id,
+    turnId: "t-" + id,
+    ...extra,
+  });
+  const list: ChatMessage[] = [
+    mk("u1", { type: "user", text: "## 排查 **Markdown** 代码块问题\n见 [说明](file:///a.md)" }),
+    mk("a1", { type: "assistant", text: "好的" }),
+    mk("r1", { type: "user", text: "继续", synthetic: "resume" }),
+    mk("sub1", { type: "user", text: "【子会话自动回报】执行者「文献专家」已完成本轮执行。" }),
+    mk("u2", {
+      type: "user",
+      text: "",
+      attachments: [{ id: "f1", name: "paper.pdf", mime: "application/pdf", size: 1024 }],
+    }),
+    mk("u3", {
+      type: "user",
+      text: "",
+      notes: [{ kind: "text", messageId: "a1", start: 0, text: "好的", comment: "改这里" }],
+    }),
+  ];
+  const anchors = extractTurnAnchors(list);
+  expect(anchors.map((a) => [a.id, a.index, a.label])).toEqual([
+    ["u1", 1, "排查 Markdown 代码块问题 见 说明"],
+    ["u2", 2, "[附件] paper.pdf"],
+    ["u3", 3, "[批注 ×1]"],
+  ]);
+
+  const ref = { current: null };
+  // 少于两条真实用户消息时不显示定位轨
+  expect(
+    renderToStaticMarkup(
+      React.createElement(MessageTurnRail, { messages: list.slice(0, 2), scrollerRef: ref, bodyRef: ref }),
+    ),
+  ).toBe("");
+  // 两条及以上时渲染对应数量的圆点按钮
+  const railHtml = renderToStaticMarkup(
+    React.createElement(MessageTurnRail, { messages: list, scrollerRef: ref, bodyRef: ref }),
+  );
+  expect(railHtml).toContain('class="bc-turn-rail"');
+  expect(railHtml).toContain('data-turn-dot="u1"');
+  expect(railHtml).toContain('data-turn-dot="u2"');
+  expect(railHtml).toContain('data-turn-dot="u3"');
+  expect(railHtml).not.toContain('data-turn-dot="r1"');
+  expect(railHtml).not.toContain('data-turn-dot="sub1"');
+
+  // 超长对话轨道均匀抽样至不超过上限，始终保留首末与当前活跃项
+  const many = Array.from({ length: 45 }, (_, i) => ({
+    id: "m" + (i + 1),
+    index: i + 1,
+    label: "问题 " + (i + 1),
+  }));
+  const sampled = selectRailTicks(many, ["m23"], 12);
+  expect(sampled.length).toBeLessThanOrEqual(12);
+  expect(sampled[0]?.id).toBe("m1");
+  expect(sampled[sampled.length - 1]?.id).toBe("m45");
+  expect(sampled.some((t) => t.id === "m23")).toBe(true);
+
+  // 全量目录与当前页新增消息无重复合并
+  const merged = mergeTurnAnchors(
+    [
+      { id: "old1", text: "第一轮历史消息", createdAt: 10 },
+      { id: "u1", text: "第一页里已有", createdAt: 20 },
+    ],
+    list,
+  );
+  expect(merged.map((m) => m.id)).toEqual(["old1", "u1", "u2", "u3"]);
+  expect(merged[0]?.index).toBe(1);
+  expect(merged[3]?.index).toBe(4);
+});
+
+it("中断会话（含主干 Bot）在侧栏仅保留状态胶囊，恢复入口全局收口到顶栏聚合列表", () => {
+  const interruptedHome: ChatSession = { ...home, interruptedByRestart: true };
+  const interruptedWorker = session("w1", {
+    title: "文献专家",
+    parentSessionId: "home",
+    reportToParent: true,
+    workerState: "failed",
+    interruptedByRestart: true,
+  });
+  const otherTopicHome: ChatSession = {
+    ...home,
+    topicId: "beta",
+    sessionId: "home-beta",
+    title: "另一课题 Bot",
+    interruptedByRestart: true,
+  };
+  const html = nav([interruptedHome, interruptedWorker], "home");
+  expect(html).toContain("已中断");
+  expect(html).not.toContain("bc-resume-actions");
+
+  // 全局跨课题中断聚合：同时收录多课题主干与派工，恢复或归档后自动消退
+  let map = applySessionActivity({}, [interruptedHome, interruptedWorker, otherTopicHome]);
+  expect(listInterruptedSessions(map).map((x) => x.sessionId)).toEqual(["home", "home-beta", "w1"]);
+  map = applySessionActivity(map, [
+    { ...interruptedHome, status: "replying", interruptedByRestart: undefined, seq: interruptedHome.seq + 1 },
+    { ...interruptedWorker, archived: true, seq: interruptedWorker.seq + 1 },
+  ]);
+  expect(listInterruptedSessions(map).map((x) => x.sessionId)).toEqual(["home-beta"]);
 });

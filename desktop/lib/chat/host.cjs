@@ -1027,6 +1027,73 @@ class Host {
       purgedReports: Number(purgedReports) || 0,
     };
   }
+  settlePendingDecision(s, resolution) {
+    const pending = s?.pendingDecision;
+    if (!pending) return false;
+    const j = this.j;
+    const row = pending.messageId
+      ? j.db.prepare("SELECT data FROM messages WHERE session=? AND id=?").get(s.sessionId, pending.messageId)
+      : null;
+    if (row) {
+      try {
+        const msg = JSON.parse(row.data);
+        if (msg?.decision?.state === "pending") {
+          j.message(
+            s,
+            {
+              decision: {
+                ...msg.decision,
+                state: resolution.state || "superseded",
+                ...(resolution.selectedOptionId ? { selectedOptionId: resolution.selectedOptionId } : {}),
+                ...(resolution.selectedLabel ? { selectedLabel: resolution.selectedLabel } : {}),
+                ...(resolution.customReply ? { customReply: resolution.customReply } : {}),
+                ...(resolution.resolvedByMessageId ? { resolvedByMessageId: resolution.resolvedByMessageId } : {}),
+                resolvedAt: Date.now(),
+              },
+            },
+            msg,
+          );
+        }
+      } catch {}
+    }
+    delete s.pendingDecision;
+    return true;
+  }
+  askUserDecision(s, input) {
+    const j = this.j;
+    const decisionId = crypto.randomUUID();
+    const title = clean(String(input.title || ""), 60);
+    const question = clean(String(input.question || ""), 280);
+    const context = input.context ? clean(String(input.context), 400) : undefined;
+    const options = Array.isArray(input.options) ? input.options.slice(0, 6) : [];
+    let msg;
+    j.transaction(() => {
+      // 新决策自动顶替同会话尚未作答的旧决策，保证待决策唯一且干净。
+      if (s.pendingDecision) this.settlePendingDecision(s, { state: "superseded" });
+      msg = j.message(s, {
+        type: "notice",
+        text: `${title}：${question}`,
+        decision: {
+          decisionId,
+          title,
+          question,
+          ...(context ? { context } : {}),
+          options,
+          allowCustom: true,
+          state: "pending",
+        },
+      });
+      s.pendingDecision = {
+        decisionId,
+        messageId: msg.id,
+        title,
+        question,
+        createdAt: msg.createdAt,
+      };
+      j.update(s);
+    });
+    return { decisionId, messageId: msg.id, title };
+  }
   async steerWorker(
     parentSession,
     { sessionId, sessionIds, scope, message, mode = "steer", runId, artifactRef, artifactRefs },
@@ -1268,6 +1335,103 @@ class Host {
       await this.roles.ready;
       return this.j.listActivity();
     }
+    if (op === "resumeInterruptedWorkers") {
+      const j = this.j;
+      const scopeTopicId = typeof d === "string" ? d : typeof d?.topicId === "string" && d.topicId.trim() ? d.topicId.trim() : "";
+      const rows = scopeTopicId
+        ? j.db.prepare("SELECT id, data FROM sessions WHERE topic=?").all(scopeTopicId)
+        : j.db.prepare("SELECT id, data FROM sessions").all();
+      const subchatsByTopic = new Map();
+      const interruptedHomes = [];
+      for (const row of rows) {
+        const raw = JSON.parse(row.data);
+        const s = j.cache.get(row.id) || raw;
+        if (s.archived) continue;
+        if (s.role === "home" && s.status === "idle" && s.interruptedByRestart && !s.deliveryOp) {
+          interruptedHomes.push(s);
+        } else if (s.role === "subchat" && !s.residentPage) {
+          const list = subchatsByTopic.get(s.topicId) || [];
+          list.push(s);
+          subchatsByTopic.set(s.topicId, list);
+        }
+      }
+      const targets = [];
+      const skipped = [];
+      for (const allSubchats of subchatsByTopic.values()) {
+        for (const s of allSubchats) {
+          if (
+            s.parentSessionId &&
+            s.reportToParent &&
+            s.status === "idle" &&
+            (s.workerState === "failed" || s.interruptedByRestart)
+          ) {
+            // 权威存活/替代对账：若同 dispatchKey 或同 roleId+title 已有更新的活跃/已完工子会话，跳过复活防幽灵覆写。
+            const superseded = allSubchats.some(
+              (other) =>
+                other.sessionId !== s.sessionId &&
+                (other.status !== "idle" || other.workerState === "running" || other.workerState === "settled") &&
+                ((s.dispatchKey && other.dispatchKey === s.dispatchKey) ||
+                  (s.roleId && other.roleId === s.roleId && s.title && other.title === s.title && (other.updatedAt || 0) >= (s.updatedAt || 0))),
+            );
+            if (superseded) {
+              delete s.interruptedByRestart;
+              s.workerState = "superseded";
+              j.update(s);
+              skipped.push({ sessionId: s.sessionId, title: s.title, reason: "已被同目标更新会话接替" });
+            } else {
+              targets.push(s);
+            }
+          }
+        }
+      }
+      const resumed = [];
+      for (const homeTarget of interruptedHomes) {
+        delete homeTarget.interruptedByRestart;
+        j.update(homeTarget);
+        resumed.push({ sessionId: homeTarget.sessionId, title: homeTarget.title || "主聊天", topicId: homeTarget.topicId });
+        void this.call(
+          "sendMessage",
+          {
+            topicId: homeTarget.topicId,
+            sessionId: homeTarget.sessionId,
+            text: "",
+            resume: { recovery: "restart" },
+            internalDispatch: true,
+            bypassOutbox: true,
+            clientOperationId: crypto.randomUUID(),
+          },
+          homeTarget.cwd || cwd,
+        ).catch(() => {
+          homeTarget.interruptedByRestart = true;
+          j.update(homeTarget);
+        });
+      }
+      for (const target of targets) {
+        delete target.userOwned;
+        delete target.interruptedByRestart;
+        delete target.pluginUpdateRequired;
+        target.workerState = "running";
+        j.update(target);
+        resumed.push({ sessionId: target.sessionId, title: target.title, topicId: target.topicId });
+        const firstStart = !target.turnId && Boolean(target.assignment);
+        void this.call(
+          "sendMessage",
+          {
+            topicId: target.topicId,
+            sessionId: target.sessionId,
+            text: firstStart ? target.assignment : "",
+            ...(firstStart ? {} : { resume: { recovery: "restart" } }),
+            internalDispatch: true,
+            bypassOutbox: true,
+            clientOperationId: crypto.randomUUID(),
+          },
+          target.cwd || cwd,
+        ).catch((err) => {
+          this.failWorkerStart(target, err, "恢复派工启动失败", { notifyParent: false });
+        });
+      }
+      return { count: resumed.length, resumed, ...(skipped.length ? { skipped } : {}) };
+    }
     const topicId = typeof d === "string" ? d : d.topicId;
     if (typeof topicId !== "string" || !topicId) throw Error("缺少课题");
     const j = this.j;
@@ -1283,72 +1447,6 @@ class Host {
     if (op === "listBotSessions") {
       await this.roles.ready;
       return j.list(topicId,cwd);
-    }
-    if (op === "resumeInterruptedWorkers") {
-      const rows = j.db
-        .prepare("SELECT id, data FROM sessions WHERE topic=?")
-        .all(topicId);
-      const allSubchats = [];
-      for (const row of rows) {
-        const raw = JSON.parse(row.data);
-        const s = j.cache.get(row.id) || raw;
-        if (!s.archived && s.role === "subchat" && !s.residentPage) {
-          allSubchats.push(s);
-        }
-      }
-      const targets = [];
-      const skipped = [];
-      for (const s of allSubchats) {
-        if (
-          s.parentSessionId &&
-          s.reportToParent &&
-          s.status === "idle" &&
-          (s.workerState === "failed" || s.interruptedByRestart)
-        ) {
-          // 权威存活/替代对账：若同 dispatchKey 或同 roleId+title 已有更新的活跃/已完工子会话，跳过复活防幽灵覆写。
-          const superseded = allSubchats.some(
-            (other) =>
-              other.sessionId !== s.sessionId &&
-              (other.status !== "idle" || other.workerState === "running" || other.workerState === "settled") &&
-              ((s.dispatchKey && other.dispatchKey === s.dispatchKey) ||
-                (s.roleId && other.roleId === s.roleId && s.title && other.title === s.title && (other.updatedAt || 0) >= (s.updatedAt || 0))),
-          );
-          if (superseded) {
-            delete s.interruptedByRestart;
-            s.workerState = "superseded";
-            j.update(s);
-            skipped.push({ sessionId: s.sessionId, title: s.title, reason: "已被同目标更新会话接替" });
-          } else {
-            targets.push(s);
-          }
-        }
-      }
-      const resumed = [];
-      for (const target of targets) {
-        delete target.userOwned;
-        delete target.interruptedByRestart;
-        delete target.pluginUpdateRequired;
-        target.workerState = "running";
-        j.update(target);
-        resumed.push({ sessionId: target.sessionId, title: target.title });
-        const firstStart = !target.turnId && Boolean(target.assignment);
-        void this.call(
-          "sendMessage",
-          {
-            topicId: target.topicId,
-            sessionId: target.sessionId,
-            text: firstStart ? target.assignment : "",
-            ...(firstStart ? {} : { resume: { recovery: "restart" } }),
-            internalDispatch: true,
-            bypassOutbox: true,
-            clientOperationId: crypto.randomUUID(),
-          },
-          target.cwd,
-        ).catch((err) => {
-          this.failWorkerStart(target, err, "恢复派工启动失败", { notifyParent: false });
-        });
-      }
-      return { count: resumed.length, resumed, ...(skipped.length ? { skipped } : {}) };
     }
     const bot = isCreator ? undefined : j.bot(topicId, cwd);
     if (op === "openResident") return require("./residents.cjs").open(this, bot, d);
@@ -1407,13 +1505,58 @@ class Host {
     if (op === "listChildTasks") return require("./child-history.cjs").list(j, s);
     if (op === "readChildHistory") return require("./child-history.cjs").history(j, s, d);
     // 显式关联的工作会话没有普通输入或控制入口，不能通过手工 IPC 恢复或发送。
-    if (s.role === "worker" && op !== "readHistory") throw Error("工作会话仅供回看");
+    if (s.role === "worker" && op !== "readHistory" && op !== "listTurnOutline") throw Error("工作会话仅供回看");
     if (op === "readHistory") return j.history(s, d);
+    if (op === "listTurnOutline") return j.turnOutline(s);
     if (op === "findMessages") return j.find(s, d.query);
     if (op === "getSnapshot") return j.snapshot(s, d.historySeq);
     if (op === "getContextUsage") return s.usage;
+    // selectSession / markRead / saveDraft 为纯 SQLite 轻写入，直接同步完成，绝不被正在启动 CLI 的 sendMessage 长锁卡住导致切会话白屏。
+    if (op === "selectSession") {
+      if (s.archived) throw Error("请先恢复会话");
+      if (s.residentPage) throw Error("请在所属页面打开常驻助手");
+      this.selectionTickets.set(topicId, d);
+      const bot = topicCreator.isCreatorTopicId(s.topicId) ? undefined : j.bot(s.topicId);
+      if (bot && bot.selectedSessionId !== s.sessionId) {
+        bot.selectedSessionId = s.sessionId;
+        j.saveBot(bot);
+      }
+      if (s.workerState === "failed" && s.turnId) {
+        s.workerState = "settled";
+        j.update(s);
+      } else if (s.unread) {
+        j.update(s);
+      }
+      return j.public(s);
+    }
+    if (op === "markRead") {
+      if (s.archived) throw Error("请先恢复会话");
+      if (d.seq !== s.seq || !s.unread) return;
+      s.unread = 0;
+      j.update(s);
+      return j.public(s);
+    }
+    if (op === "saveDraft") {
+      if (s.archived) throw Error("请先恢复会话");
+      if (
+        typeof d.text !== "string" ||
+        d.text.length > 1000000 ||
+        !Array.isArray(d.attachmentIds) ||
+        d.attachmentIds.length > 24
+      )
+        throw Error("无效草稿");
+      for (const fileId of d.attachmentIds) j.file(s, fileId);
+      s.draft = {
+        text: d.text,
+        attachmentIds: d.attachmentIds,
+        quote: quote(j, s, d.quote),
+        notes: checkedNotes(j, s, d.notes, d.attachmentIds),
+        clientOperationId: d.clientOperationId,
+      };
+      j.update(s);
+      return;
+    }
     const id = s.sessionId;
-    if (op === "selectSession") this.selectionTickets.set(topicId, d);
     if (op === "getBranchOffer") {
       try {
         return require("./branches.cjs").plan(j, s, d).offer;
@@ -1476,9 +1619,30 @@ class Host {
       case "queueMessage":
         if (d.notes?.length || d.confirmedReading !== undefined) throw Error("批注只能随普通消息发送");
         return outbox.change(this, s, d, quote);
-      case "steerMessage":
+      case "steerMessage": {
         if (d.notes?.length || d.confirmedReading !== undefined) throw Error("批注只能随普通消息发送");
-        return outbox.steer(this, s, d, quote, bot);
+        const steerResult = await outbox.steer(this, s, d, quote, bot);
+        if (!d.internalDispatch && s.pendingDecision) {
+          j.transaction(() => {
+            const ans = d.decisionAnswer;
+            const matched = ans && ans.decisionId === s.pendingDecision.decisionId;
+            this.settlePendingDecision(
+              s,
+              matched
+                ? {
+                    state: "answered",
+                    selectedOptionId: ans.optionId,
+                    selectedLabel: ans.selectedLabel,
+                    customReply: ans.customReply,
+                    resolvedByMessageId: steerResult?.messageId,
+                  }
+                : { state: "superseded", resolvedByMessageId: steerResult?.messageId },
+            );
+            j.update(s);
+          });
+        }
+        return steerResult;
+      }
       case "dismissDelivery":
         if (s.status !== "idle" || !s.deliveryOp || s.deliveryOp !== d.clientOperationId)
           throw Error("只能放弃尚未开始的原消息");
@@ -1878,6 +2042,7 @@ class Host {
           delete s.pendingPrefixRefresh;
           s.nativeId = undefined;
           delete s.nativeTools;
+          if (s.pendingDecision) this.settlePendingDecision(s, { state: "superseded" });
           s.usage = null;
           s.preview = "";
           j.message(s, { type: "notice", boundary: true, text: "已清空模型上下文，以上记录仅供查阅" });
@@ -1944,11 +2109,27 @@ class Host {
     j.transaction(() => {
       s.status = "replying";
       delete s.approvalEscalated;
+      delete s.interruptedByRestart;
       if (s.parentSessionId && s.reportToParent) {
         // 派工子会话即使中途被研究者手动「继续」或补充要求，也继续保留与父 Bot 的回报归属。
         delete s.userOwned;
-        delete s.interruptedByRestart;
         s.workerState = "running";
+      }
+      // 机制保障：收到用户亲自发出的任何新回复（无论是否点击决策卡），自动收敛当前未决的待用户决策。
+      if (!isResume && !d.internalDispatch && !fromReportQueue && s.pendingDecision) {
+        const ans = d.decisionAnswer;
+        const matched = ans && ans.decisionId === s.pendingDecision.decisionId;
+        this.settlePendingDecision(
+          s,
+          matched
+            ? {
+                state: "answered",
+                selectedOptionId: ans.optionId,
+                selectedLabel: ans.selectedLabel,
+                customReply: ans.customReply,
+              }
+            : { state: "superseded" },
+        );
       }
       // 已提交但尚未进入调用区间。沿用原行、附件和轮次，不触碰后来输入的草稿。
       if (receipt) {

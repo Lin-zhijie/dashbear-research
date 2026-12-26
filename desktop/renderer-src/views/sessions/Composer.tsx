@@ -325,8 +325,13 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
   }, [insertion]);
   useLayoutEffect(() => {
     const el = input.current!;
+    const area = el.closest<HTMLElement>(".bc-composer-area");
+    // 测量前临时锁住输入区外层高度，防止 height="auto" 瞬间塌陷导致上方对话滚动区被浏览器截断 scrollTop。
+    const prevHeight = area ? area.offsetHeight : 0;
+    if (area && prevHeight) area.style.minHeight = prevHeight + "px";
     el.style.height = "auto";
     el.style.height = Math.min(144, el.scrollHeight) + "px";
+    if (area) area.style.minHeight = "";
   }, [text]);
   useLayoutEffect(() => {
     if (menu === "slash")
@@ -494,7 +499,6 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
     }
     lock(true);
     const clientOperationId = crypto.randomUUID();
-    const done = writingDraft(scope);
     const optimisticSteer = action === "steer" && fromDraft;
     const snapText = text;
     const snapFiles = files;
@@ -552,7 +556,6 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
       fail(e);
       return false;
     } finally {
-      done();
       lock(false);
     }
   }
@@ -639,7 +642,6 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
     const clientOperationId = isResume ? crypto.randomUUID() : failed || crypto.randomUUID();
     let accepted = false;
     if (sendingReading) reading.shelf.start();
-    const done = writingDraft(scope);
     const snapFiles = isResume ? [] : files;
     const snapQuote = isResume ? undefined : quote;
     const snapNotes = isResume ? undefined : notes;
@@ -748,7 +750,6 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
         warn(String(e));
       }
     } finally {
-      done();
       if (sendingReading) reading.shelf.finish(accepted ? sendingReading : []);
       lock(false);
       input.current?.focus();
@@ -1073,12 +1074,17 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
           aria-activedescendant={menu === "slash" ? "opt-" + index : undefined}
           rows={2}
           maxLength={1000000}
-          readOnly={busy || !!failed}
+          readOnly={busy}
           aria-label="发送消息"
           placeholder="输入消息，@ 引用资料，/ 查看命令"
           value={text}
           onChange={(e) => {
             const value = e.target.value;
+            if (failed) {
+              latest.current.clientOperationId = undefined;
+              recover(undefined);
+              warn("");
+            }
             recall.current.index = 0;
             update(value);
             if (/^\/[^\s/]*$/.test(value)) {
@@ -1090,14 +1096,25 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
           onPaste={(e) => {
             if (e.clipboardData.files.length) {
               e.preventDefault();
+              if (failed) {
+                latest.current.clientOperationId = undefined;
+                recover(undefined);
+                warn("");
+              }
               const mixed = e.clipboardData.getData("text/plain"),
                 el = e.currentTarget;
-              if (mixed && !busy && !failed)
+              if (mixed && !busy)
                 update(text.slice(0, el.selectionStart) + mixed + text.slice(el.selectionEnd));
               void attach(Array.from(e.clipboardData.files));
             }
           }}
           onKeyDown={(e) => {
+            // 输入框内 Ctrl/Cmd+A 始终仅全选输入文本，绝不误选整页。
+            if (!isImeKey(e) && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "a") {
+              e.preventDefault();
+              e.currentTarget.select();
+              return;
+            }
             if (isImeKey(e) || e.shiftKey || failed || busy) return;
             const hasContent = !!(text.trim() || files.length);
             if (e.key === "Enter" && !idle && !menu) {

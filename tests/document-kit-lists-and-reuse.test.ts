@@ -102,4 +102,63 @@ describe("document-kit nested lists, ordered list start numbering, and MarkdownV
     expect(passiveHtml).toContain("katex");
     expect(passiveHtml).toContain("<ul>\n<li>子项</li>\n</ul>\n</li>\n<li>次项</li>");
   });
+
+  it("renders nested blockquote -> list -> indented fenced code block cleanly", () => {
+    const md = [
+      "> **回收效果预估**：",
+      "> - **不删** `ton-*`/`ms-*`：只压缩当前已清出的 13 GB",
+      "> - *压缩命令（需主人以管理员 PowerShell 执行）*：",
+      ">   ```powershell",
+      ">   wsl --shutdown",
+      ">   wsl --manage Ubuntu-22.04 --set-sparse true",
+      ">   # 或用 diskpart compact vdisk 立刻收回空块",
+      ">   ```",
+    ].join("\n");
+    const html = renderMarkdown(md);
+    expect(html.match(/<blockquote>/g)).toHaveLength(1);
+    expect(html).toContain("<ul>");
+    expect(html).toContain(
+      '<pre data-lang="powershell"><code>wsl --shutdown\nwsl --manage Ubuntu-22.04 --set-sparse true\n# 或用 diskpart compact vdisk 立刻收回空块</code></pre>',
+    );
+    expect(html).not.toContain("```powershell");
+  });
+
+  it("supports 4-space and tab indented fenced code blocks inside ordered and nested lists without breaking numbering", () => {
+    const md = [
+      "1. 安装依赖：",
+      "",
+      "    ```bash",
+      "    npm install",
+      "    npm run build",
+      "    ```",
+      "",
+      "2. 嵌套子项：",
+      "   - 示例 C++ 代码：",
+      "\t```c++",
+      "\tint x = 1;",
+      "\t  int y = 2;",
+      "\t```",
+      "3. 完成",
+    ].join("\n");
+    const html = renderMarkdown(md);
+    expect(html.match(/<ol\b/g)).toHaveLength(1);
+    expect(html).not.toContain('<ol start="2">');
+    expect(html).not.toContain('<ol start="3">');
+    expect(html).toContain('<pre data-lang="bash"><code>npm install\nnpm run build</code></pre>');
+    expect(html).toContain('<pre data-lang="c++"><code>int x = 1;\n  int y = 2;</code></pre>');
+    expect(html).toContain("<li>完成</li>");
+  });
+
+  it("supports multi-backtick inline code containing backticks and extended fence language names", () => {
+    expect(renderMarkdown("用 `` `code` `` 和 ``` ``a`` ``` 表示代码")).toBe(
+      "<p>用 <code>`code`</code> 和 <code>``a``</code> 表示代码</p>",
+    );
+    expect(renderMarkdown("未闭合反引号 ` 保持原样")).toBe("<p>未闭合反引号 ` 保持原样</p>");
+    expect(renderMarkdown("```c#:example\nConsole.WriteLine();\n```")).toBe(
+      '<pre data-lang="c#"><code>Console.WriteLine();</code></pre>',
+    );
+    expect(renderMarkdown("```vue.js {1,3}\n<template/>\n```")).toBe(
+      '<pre data-lang="vue.js"><code>&lt;template/&gt;</code></pre>',
+    );
+  });
 });

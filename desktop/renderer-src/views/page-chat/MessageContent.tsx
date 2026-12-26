@@ -136,27 +136,6 @@ export const Markdown = memo(function Markdown({ text, origin }: { text: string;
         src,
       ),
     });
-    const fences = text
-      .split(/\r?\n/)
-      .map((x) => x.trim())
-      .filter((x) => /^(`{3,}|~{3,})/.test(x));
-    node.querySelectorAll("pre:not(.db-md-mermaid-source)").forEach((pre, i) => {
-      const bar = document.createElement("div"),
-        copy = document.createElement("button");
-      bar.className = "bc-codebar";
-      bar.textContent = (pre as HTMLElement).dataset.lang || fences[2 * i]?.slice(3).trim().split(/\s/)[0] || "代码";
-      copy.textContent = "复制";
-      copy.onclick = async () => {
-        try {
-          await navigator.clipboard.writeText(pre.textContent || "");
-          copy.textContent = "已复制";
-        } catch {
-          copy.textContent = "复制失败";
-        }
-      };
-      bar.append(copy);
-      pre.before(bar);
-    });
 
     let alive = true;
     const cleanups: Array<() => void> = [];

@@ -22,7 +22,7 @@ function visible(root: Element) {
   const nodes: Text[] = [];
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   while (walker.nextNode())
-    if (!walker.currentNode.parentElement?.closest("button,.bc-codebar"))
+    if (!walker.currentNode.parentElement?.closest("button,.bc-codebar,.db-md-code-bar,[data-no-annotation]"))
       nodes.push(walker.currentNode as Text);
   return { nodes, value: nodes.map((n) => n.data).join("") };
 }

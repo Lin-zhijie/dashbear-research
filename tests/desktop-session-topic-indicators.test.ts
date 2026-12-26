@@ -144,7 +144,7 @@ describe("会话与课题标签：工作中 vs 工作完成双态提示", () => 
     expect(isCompletedNoticeSession(residentIdleUnread)).toBe(false);
   });
 
-  it("跨课题活动聚合支持同一课题同时展示工作中与工作完成，并随查看与停工自动消退", () => {
+  it("跨课题活动聚合严格收敛：进行中/待决策不与已完成并存，进行中与待决策可并存，最后一条待决策优先于进行中", () => {
     let map: TopicActivityMap = {};
     const homeDone = makeSession("home-a", {
       role: "home",
@@ -192,6 +192,7 @@ describe("会话与课题标签：工作中 vs 工作完成双态提示", () => 
       seq: 1,
     });
 
+    // 1. 有派工/常驻在工作中时：只提示「工作中」，绝不同时提示「已完成」
     map = applySessionActivity(map, [
       homeDone,
       subDone,
@@ -200,42 +201,83 @@ describe("会话与课题标签：工作中 vs 工作完成双态提示", () => 
       workerDoneUnread,
       creatorTemp,
     ]);
+    const runningSummary = summarizeTopicActivity(map, "top_a");
+    expect(runningSummary.workingCount).toBe(2);
+    expect(runningSummary.workingSessions.map((s) => s.sessionId)).toEqual(["res-diag", "w-run"]);
+    expect(runningSummary.workingResidentPages).toEqual(["plugin:diagram"]);
+    expect(runningSummary.completedCount).toBe(0);
+    expect(runningSummary.decisionCount).toBe(0);
 
-    const summary = summarizeTopicActivity(map, "top_a");
-    // 工作中包含派工子 Agent + 插件常驻专家
-    expect(summary.workingCount).toBe(2);
-    expect(summary.workingSessions.map((s) => s.sessionId)).toEqual(["res-diag", "w-run"]);
-    expect(summary.workingResidentPages).toEqual(["plugin:diagram"]);
-    // 工作完成仅包含主聊天 + 主人自建子会话（按最近更新时间倒序），严格排除派工子 Agent
-    expect(summary.completedCount).toBe(2);
-    expect(summary.completedSessions.map((s) => s.sessionId)).toEqual(["sub-done", "home-a"]);
-    expect(summary.pendingCount).toBe(0);
-
-    const tip = topicTabTooltip("科研课题甲", summary);
+    // 2. 主 Bot 推送待决策（即使同轮尚未完全回 idle）+ 后台仍有派工在跑：待决策与进行中并存，且不提示已完成
+    const homeWithDecision = {
+      ...homeDone,
+      status: "replying" as const,
+      seq: 6,
+      pendingDecision: {
+        decisionId: "dec-1",
+        messageId: "msg-dec-1",
+        title: "主攻路线拍板",
+        question: "选路线 1 还是路线 2？",
+        createdAt: 600,
+      },
+    };
+    expect(sessionDisplayState(homeWithDecision)).toMatchObject({
+      kind: "needs_you",
+      label: "待决策",
+      cls: "is-warn",
+    });
+    expect(isWorkingSession(homeWithDecision)).toBe(false);
+    map = applySessionActivity(map, [homeWithDecision]);
+    const decisionAndWork = summarizeTopicActivity(map, "top_a");
+    expect(decisionAndWork.decisionCount).toBe(1);
+    expect(decisionAndWork.workingCount).toBe(2);
+    expect(decisionAndWork.completedCount).toBe(0);
+    const tip = topicTabTooltip("科研课题甲", decisionAndWork);
+    expect(tip).toContain("1 项待决策（主攻路线拍板）");
     expect(tip).toContain("2 个 AI 工作中");
-    expect(tip).toContain("2 个会话已完成");
+    expect(tip).not.toContain("已完成");
+
+    // 3. 后台全停但仍挂待决策：只显示待决策，绝不显示进行中或已完成
+    map = applySessionActivity(map, [
+      { ...workerRunning, seq: 5, status: "idle", unread: 0 },
+      { ...residentRunning, seq: 3, status: "idle", unread: 1 },
+      { ...homeWithDecision, seq: 7, status: "idle", unread: 1 },
+    ]);
+    const onlyDecision = summarizeTopicActivity(map, "top_a");
+    expect(onlyDecision.decisionCount).toBe(1);
+    expect(onlyDecision.workingCount).toBe(0);
+    expect(onlyDecision.completedCount).toBe(0);
+
+    // 4. 决策已解决 + 全部会话结束 + 主 Bot 向用户回报最终轮：此时才提示「已完成」
+    map = applySessionActivity(map, [
+      { ...homeDone, seq: 8, status: "idle", unread: 1, pendingDecision: undefined },
+    ]);
+    const finished = summarizeTopicActivity(map, "top_a");
+    expect(finished.workingCount).toBe(0);
+    expect(finished.decisionCount).toBe(0);
+    expect(finished.completedCount).toBe(1);
+    expect(finished.completedSessions.map((s) => s.sessionId)).toEqual(["home-a"]);
 
     // 过期旧 seq 帧不得覆盖新状态
-    const sameRef = applySessionActivity(map, [{ ...subDone, seq: 2, unread: 0 }]);
+    const sameRef = applySessionActivity(map, [{ ...homeDone, seq: 2, unread: 0 }]);
     expect(sameRef).toBe(map);
 
     // 查看并已读后自动消退完成提示
     map = applySessionActivity(map, [
       { ...subDone, seq: 4, unread: 0 },
-      { ...homeDone, seq: 6, unread: 0 },
-      { ...workerRunning, seq: 5, status: "idle", unread: 0 },
-      { ...residentRunning, seq: 3, status: "idle", unread: 1 },
+      { ...homeDone, seq: 9, unread: 0 },
     ]);
     expect(summarizeTopicActivity(map, "top_a")).toMatchObject({
       workingCount: 0,
       completedCount: 0,
+      decisionCount: 0,
       pendingCount: 0,
       workingResidentPages: [],
     });
     expect(Object.keys(map)).toHaveLength(0);
 
     // 删除课题时清理残留状态
-    map = applySessionActivity(map, [subDone]);
+    map = applySessionActivity(map, [homeDone]);
     map = pruneTopicActivity(map, "top_a");
     expect(summarizeTopicActivity(map, "top_a").completedCount).toBe(0);
   });

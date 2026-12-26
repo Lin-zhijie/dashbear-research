@@ -624,6 +624,10 @@
   margin: 0 auto;
 }
 
+.db-rpt-paper :is(h1, h2, h3, h4, h5, h6) {
+  scroll-margin-top: 20px;
+}
+
 .db-rpt-paper-head {
   padding-bottom: 20px;
   margin-bottom: 24px;

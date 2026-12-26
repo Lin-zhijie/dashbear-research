@@ -88,13 +88,37 @@ function reason(error, id) {
   if (error.message === "no rollout found for thread id " + id) return "missing";
 }
 
+const ACTIVE_WRITER_RE = /already has an active writer/i;
+
+function activeWriterError() {
+  return Error(
+    "Codex 原生线程正被本机其他 Codex 客户端或后台进程占用（already has an active writer）。请关闭占用该线程的 Codex 窗口后点击「核对并重试」，或输入 /clear 另起新上下文继续。",
+  );
+}
+
+async function callResumeWithWriterRetry(resume) {
+  try {
+    return await resume();
+  } catch (error) {
+    if (!ACTIVE_WRITER_RE.test(String(error?.message || ""))) throw error;
+    await new Promise((r) => setTimeout(r, 600));
+    try {
+      return await resume();
+    } catch (retryError) {
+      if (ACTIVE_WRITER_RE.test(String(retryError?.message || ""))) throw activeWriterError();
+      throw retryError;
+    }
+  }
+}
+
 async function connectHome({ home, rpc, route, id, cwd, start, resume }) {
-  if (!home) return { out: await (id ? resume() : start()) };
+  const safeResume = () => callResumeWithWriterRetry(resume);
+  if (!home) return { out: await (id ? safeResume() : start()) };
   const old = home.previous;
   const firstAccount = !old || home.pending ? accountKey(rpc) : undefined;
   let out, recovery, account;
   try {
-    out = await (id ? resume() : start());
+    out = await (id ? safeResume() : start());
   } catch (error) {
     recovery = reason(error, id);
     if (!recovery) throw error;

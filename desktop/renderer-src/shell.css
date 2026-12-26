@@ -758,6 +758,70 @@
   gap: 4px;
   flex: none;
 }
+.db-topbar-resume {
+  -webkit-app-region: no-drag;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid color-mix(in srgb, var(--red, #dc2626) 30%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--red, #dc2626) 8%, transparent);
+  color: var(--red, #dc2626);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 540;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
+}
+.db-topbar-resume:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--red, #dc2626) 14%, transparent);
+  border-color: color-mix(in srgb, var(--red, #dc2626) 48%, transparent);
+}
+.db-topbar-resume:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.db-topbar-resume-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+.db-tab-decision {
+  -webkit-app-region: no-drag;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  margin-right: 2px;
+  border: 1px solid color-mix(in srgb, var(--amber, #d97706) 36%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--amber, #d97706) 12%, transparent);
+  color: var(--amber, #b45309);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 580;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.db-tab-decision:hover {
+  background: color-mix(in srgb, var(--amber, #d97706) 20%, transparent);
+}
+.db-tab-decision-dot {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
 .db-topbar-plugin { display: flex; justify-content: flex-end; min-width: 0; height: 28px; }
 .db-topbar-plugin .db-btn { max-width: 100%; }
 .db-topbar-plugin svg { flex: none; }

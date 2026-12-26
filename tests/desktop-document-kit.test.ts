@@ -5,13 +5,14 @@ import {
   DocumentModes, MarkdownReader, imageLoader, prepareMarkdown, renderMarkdown, resolveRunRelativeImagePath,
   collectMarkdownImageSources, inspectMarkdown, renderMarkdownWithToc,
 } from "@dashbear/document-kit";
+import { revealAnchor } from "../desktop/renderer-src/document-link.js";
 
 describe("shared document components", () => {
   it("renders a report command with either kind of code fence", () => {
     const command = "node ../../../experiment/transfer.mjs artifacts";
     for (const fence of ["~~~", "```"]) {
       const md = [fence + "sh", command, fence, "下一步"].join("\r\n");
-      expect(prepareMarkdown(md, "README.md").html).toBe(`<pre><code>${command}</code></pre>\n<p>下一步</p>`);
+      expect(prepareMarkdown(md, "README.md").html).toBe(`<pre data-lang="sh"><code>${command}</code></pre>\n<p>下一步</p>`);
     }
   });
 
@@ -21,7 +22,7 @@ describe("shared document components", () => {
       "<!--原样-->", "![图](skip.png) [链接](skip.md)", " ~~~~~  ", "# 正文", "![图](show.png)",
     ].join("\n");
     const { html, toc } = renderMarkdownWithToc(md);
-    expect(html).toContain("<pre><code># 示例\n~~~\n```\n~~~~ text\n&lt;!--原样--&gt;\n![图](skip.png) [链接](skip.md)</code></pre>");
+    expect(html).toContain('<pre data-lang="md"><code># 示例\n~~~\n```\n~~~~ text\n&lt;!--原样--&gt;\n![图](skip.png) [链接](skip.md)</code></pre>');
     expect(toc.map(h => h.text)).toEqual(["正文"]);
     expect(collectMarkdownImageSources(md)).toEqual([{ src: "show.png", alt: "图" }]);
     expect(inspectMarkdown(md)).toEqual({
@@ -32,7 +33,7 @@ describe("shared document components", () => {
 
   it("keeps an unterminated block separate from the previous table", () => {
     const md = ["a | b", "--|--", "1 | 2", "````sh", "cat file | head", "```", "~~~", "# literal"].join("\n");
-    expect(renderMarkdown(md)).toContain("</table>\n<pre><code>cat file | head\n```\n~~~\n# literal</code></pre>");
+    expect(renderMarkdown(md)).toContain('</table>\n<pre data-lang="sh"><code>cat file | head\n```\n~~~\n# literal</code></pre>');
     expect(inspectMarkdown(md).headings).toEqual([]);
   });
 
@@ -135,5 +136,46 @@ describe("shared document components", () => {
     expect(modes()).toContain('data-file-mode="split"');
     expect(modes("topic-agents")).toContain('data-testid="topic-agents-mode-split"');
     expect(modes("topic-agents")).not.toContain("data-file-mode");
+  });
+
+  it("reveals headings by generated md-h id, raw text, and punctuation-stripped markdown slugs", () => {
+    const scrolled: string[] = [];
+    const makeHeading = (id: string, text: string) => ({
+      id,
+      innerText: text,
+      textContent: text,
+      scrollIntoView: () => scrolled.push(id),
+    });
+    const headings = [
+      makeHeading("md-h-2", "一、博士大论文现状与四线真实家底体检"),
+      makeHeading("md-h-3", "1.2 四条成果线真实水位表"),
+      makeHeading("md-h-8", "四、后续最可行的三条工作路线（按投入产出比与毕业确定性排序）"),
+      makeHeading("md-h-9", "核心结论"),
+      makeHeading("md-h-10", "核心结论"),
+    ];
+    const root = {
+      querySelectorAll: () => headings,
+      querySelector: () => null,
+    } as unknown as HTMLElement;
+    const toast = vi.fn();
+
+    // 1. 精确命中 renderMarkdownWithToc 生成的 md-h-N（可区分同名标题）
+    expect(revealAnchor(root, "md-h-10", toast)).toBe(true);
+    expect(scrolled.at(-1)).toBe("md-h-10");
+
+    // 2. 兼容去掉中英文标点的 GitHub / outline slug
+    expect(revealAnchor(root, "四后续最可行的三条工作路线按投入产出比与毕业确定性排序", toast)).toBe(true);
+    expect(scrolled.at(-1)).toBe("md-h-8");
+    expect(revealAnchor(root, "12-四条成果线真实水位表", toast)).toBe(true);
+    expect(scrolled.at(-1)).toBe("md-h-3");
+
+    // 3. 兼容带标点的原始标题文本
+    expect(revealAnchor(root, "1.2 四条成果线真实水位表", toast)).toBe(true);
+    expect(scrolled.at(-1)).toBe("md-h-3");
+    expect(toast).not.toHaveBeenCalled();
+
+    // 4. 找不到时返回 false 并给出提示
+    expect(revealAnchor(root, "不存在的章节", toast)).toBe(false);
+    expect(toast).toHaveBeenCalledWith("文件已打开，未找到指定位置");
   });
 });

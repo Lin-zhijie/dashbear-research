@@ -157,7 +157,7 @@
 .tc article > table td { color: var(--muted); }
 .tc article > table code, .tc article > table strong { color: var(--fg); }
 .tc article > table td div { margin-top: 3px; }
-.tc .db-prose :is(table,pre) { display: block; overflow: auto; }
+.tc .db-prose :is(table, pre:not(.db-md-code)) { display: block; overflow: auto; }
 @container (max-width: 780px) {
   .tc-panel { grid-template-columns: 205px minmax(0, 1fr); }
   .tc-tabs, .tc-toolbar { gap: 7px; }

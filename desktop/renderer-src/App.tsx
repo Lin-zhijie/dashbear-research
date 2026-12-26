@@ -77,6 +77,7 @@ import {
 import { createTopicRefresh, watchAllTopics } from "./topic-refresh.js";
 import {
   applySessionActivity,
+  listInterruptedSessions,
   pruneTopicActivity,
   summarizeTopicActivity,
   topicTabTooltip,
@@ -1266,11 +1267,38 @@ export const App: React.FC = () => {
   const cancelReveal = useRef<(() => void) | undefined>(undefined);
   // 课题第一次激活时只建立本机主聊天指针。后台失败由打开会话时重新查询和展示。
   useEffect(() => () => cancelReveal.current?.(), [activeTopicId]);
-  // 保留跨课题的轻状态活动索引（工作中 / 工作完成 / 待答），仅在投影变化时刷新主壳，不持有正文与草稿。
+  // 保留跨课题的轻状态活动索引（工作中 / 工作完成 / 待答 / 重启中断），仅在投影变化时刷新主壳，不持有正文与草稿。
   const [topicActivity, setTopicActivity] = useState<TopicActivityMap>({});
+  const [resumingInterrupted, setResumingInterrupted] = useState(false);
   const syncPending = useCallback((rows: import("./chat-types.js").ChatSession[]) => {
     setTopicActivity((old) => applySessionActivity(old, rows));
   }, []);
+  const interruptedSessions = useMemo(() => listInterruptedSessions(topicActivity), [topicActivity]);
+  const interruptedTooltip = useMemo(() => {
+    if (!interruptedSessions.length) return "";
+    const topicTitleById = new Map(topics.map((t) => [t.id, t.title]));
+    const items = interruptedSessions.slice(0, 5).map((item) => {
+      const topicName = topicTitleById.get(item.topicId);
+      const roleTag = item.role === "home" ? "主干" : item.title;
+      return topicName ? `${topicName}·${roleTag}` : roleTag;
+    });
+    const more = interruptedSessions.length > 5 ? ` 等 ${interruptedSessions.length} 个` : "";
+    return `一键无感恢复 ${interruptedSessions.length} 个中断会话（${items.join("、")}${more}）`;
+  }, [interruptedSessions, topics]);
+  const handleGlobalResumeInterrupted = useCallback(async () => {
+    if (resumingInterrupted || !interruptedSessions.length) return;
+    setResumingInterrupted(true);
+    try {
+      const res = await window.dashbear.chat.resumeInterruptedWorkers({});
+      if (res?.count) showToast(`已恢复 ${res.count} 个中断会话`);
+      const rows = await window.dashbear.chat.listTopicActivity?.();
+      if (Array.isArray(rows) && rows.length) syncPending(rows);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setResumingInterrupted(false);
+    }
+  }, [interruptedSessions.length, resumingInterrupted, showToast, syncPending]);
   useEffect(() => {
     let alive = true;
     const dispose = window.dashbear.chat.onSessionChanged((row) => syncPending([row]));
@@ -1295,6 +1323,16 @@ export const App: React.FC = () => {
     if (!sessionId) return;
     selectTopic(topicId, "sessions");
     routeChat({ topicId, sessionId });
+  }
+  function openDecisionTopicSession(topicId: string) {
+    const summary = summarizeTopicActivity(topicActivity, topicId);
+    const target = summary.decisionSessions[0];
+    if (!target) {
+      activateTopicTab(topicId);
+      return;
+    }
+    selectTopic(topicId, "sessions");
+    routeChat({ topicId, sessionId: target.sessionId, messageId: target.messageId });
   }
   function openCompletedTopicSession(topicId: string) {
     const summary = summarizeTopicActivity(topicActivity, topicId);
@@ -1713,6 +1751,7 @@ export const App: React.FC = () => {
               const short = peers.length && distinct < 0 ? String(index + 1) : distinct >= 0 ? chars[distinct] : chars.at(-1);
               const activity = summarizeTopicActivity(topicActivity, t.id);
               const pending = activity.pendingCount;
+              const decisions = activity.decisionCount;
               const working = activity.workingCount;
               const completed = activity.completedCount;
               const tabTip = topicTabTooltip(t.title, activity);
@@ -1723,6 +1762,7 @@ export const App: React.FC = () => {
                   data-topic-tab={t.id}
                   data-working={working > 0 ? "true" : undefined}
                   data-completed={completed > 0 ? "true" : undefined}
+                  data-decision={decisions > 0 ? "true" : undefined}
                   data-pending={pending > 0 ? "true" : undefined}
                   draggable
                   onDragStart={e => {
@@ -1805,6 +1845,22 @@ export const App: React.FC = () => {
                       <span>{completed > 1 ? completed : "完成"}</span>
                     </button>
                   )}
+                  {decisions > 0 && (
+                    <button
+                      type="button"
+                      className="db-tab-decision"
+                      data-testid={`topic-tab-decision-${t.id}`}
+                      title={`${t.title} · ${decisions} 项待决策（${activity.decisionSessions[0]?.title || ""}），点击查看`}
+                      aria-label={`${t.title} · ${decisions} 项待决策`}
+                      onClick={e => {
+                        e.stopPropagation();
+                        openDecisionTopicSession(t.id);
+                      }}
+                    >
+                      <span className="db-tab-decision-dot" aria-hidden="true" />
+                      <span>{decisions > 1 ? `${decisions} 待决策` : "待决策"}</span>
+                    </button>
+                  )}
                   {pending > 0 && (
                     <button type="button" className="db-chat-pending"
                       title={t.title + " · " + pending + " 待答"}
@@ -1840,6 +1896,26 @@ export const App: React.FC = () => {
         </div>
 
         <div className="db-topbar-right">
+          {interruptedSessions.length > 0 && (
+            <button
+              type="button"
+              className="db-topbar-resume"
+              data-testid="topbar-resume-interrupted"
+              disabled={resumingInterrupted}
+              title={interruptedTooltip}
+              aria-label={interruptedTooltip}
+              onClick={() => void handleGlobalResumeInterrupted()}
+            >
+              <span className="db-topbar-resume-dot" aria-hidden="true" />
+              <span>
+                {resumingInterrupted
+                  ? "恢复中…"
+                  : interruptedSessions.length === 1
+                    ? "恢复中断"
+                    : `恢复中断 · ${interruptedSessions.length}`}
+              </span>
+            </button>
+          )}
           <div className="db-topbar-plugin">
             {activeStandalonePlugin && (
               <button

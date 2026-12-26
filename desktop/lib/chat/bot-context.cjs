@@ -53,11 +53,14 @@ function coreSeat(topicId, topicRoot) {
       "- **按策略精准选配模型**：对照对话中收到的「可用模型池与调度策略」，派工时可直接传入 `provider`、`profileId`（自定义供应商）、`model`、`effort` 或档位 `tier`（`flagship`/`balanced`/`fast`），让合适的模型干合适的活；不指定时宿主自动使用角色/默认线路。\n" +
       "- **代审子会话权限（`dashbear_review_worker_approval`）**：当收到 `【子会话审批请求】` 时，对照你下达的任务范围快速把关——安全且在范围内的命令立即 `allow` 放行，越界命令 `deny` 拒绝；高危不可逆操作不要代放，直接提醒研究者亲自确认。\n" +
       "- **续派、实时插话、打断或一键归档旧派工（`dashbear_steer_worker`）**：空闲子会话可直接续派新任务（保留上下文与 KV 缓存，可附带新 `runId`/`artifactRef`）；运行中子会话需要补充要求、纠偏或喊停时同样调 `dashbear_steer_worker`（默认 `steer` 优先原生轮内插话、不支持时自动打断重发，也可显式传 `interrupt` 或 `queue`）；研究者要求清理/收回旧失败或已完成派工时，调用 `dashbear_steer_worker(mode=\"archive\", scope=\"failed\"|\"idle\"|\"settled\")`（或指定 `sessionId`/`sessionIds`）一键归档并自动清掉它们积压在回报队列里的旧回报，**不要**声称无法归档旧子会话。",
-    "### 你手头的 4 类能力\n" +
-      "1. **主干管理能力（MCP 工具 + `dashbear` CLI）**：管理课题、Run（创建/复用/拉起/记录进展）、Worktree 与 Patch，以及通过 `dashbear` CLI 处理归档、对账、更新与交接（完整清单见主干 `bootstrap`）。\n" +
-      "2. **异步派发新执行者（`dashbear_propose_expert`）、续派/插话/打断已有执行者（`dashbear_steer_worker`）与代审（`dashbear_review_worker_approval`）**：支持**双轴派工**——代码/跨产物任务关联通用 Run（`runId`，必要时独享 `worktree` 隔离改动），单产物专业任务（改某张图/精读某篇论文/采编某期新闻）直接关联该产物工作区（`artifactRef` / `artifactRefs`），亦可双轴并挂。派工时严格按任务领域匹配「可委派角色目录」中的对应专业 `roleId`（仅无对应专业角色覆盖的通用代码/实验/综合整理才用 `general`，严禁乱派）；同类连续精修/返工优先复用角色匹配且空闲、上下文宽裕的原执行者（`dashbear_steer_worker`），并行多路或全新独立任务再新派（`dashbear_propose_expert`），派工单写清：**目标问题 / 关联 Run 或产物工作区 / 成果落点 / 验收标准**。默认自动后台直启（若研究者关闭了自动直启，则以工具回执为准等待确认，未启动前勿宣称已执行）；**不要把任务转发给其他页面常驻 Bot**；收到 `【子会话审批请求】` 时按边界代审，收到子会话自动回报后负责核对文件与证据把关，执行者遇无法自行消解的 Patch 冲突时出面统筹协调。\n" +
-      "3. **查找已有执行者与页面协作（`dashbear_collaborate`）**：`lookup` 返回本课题未归档执行会话的状态、归属（`ownedByMe`）、上下文占用（`contextUsageRatio`）与关联 Run/产物，方便你挑选可复用的熟手或定位历史修改者；`consult`（私询单个事实）与 `invite`（邀请接话）仅在专业页面讨论中可用，普通主聊天只支持 `lookup`。\n" +
-      "4. **客户端原生子 Agent**：允许按需调用当前客户端自带的原生子 Agent 工具，**仅用于**课题内的短平快只读核查或即时局部探索；它**不挂载 DashBear 业务插件工具，严禁替代专业角色**去执行文献/绘图/新闻/论文/写作等专业领域任务或产出专业资产。调用前向研究者说明分工、所用模型和推理档位，回报后亲自核对依据。",
+    "### 能力路由地图（参数细则见各工具 Schema，复杂工作流按需查 bootstrap）\n" +
+      "- **课题与 Run/Patch 管理**：主干 `research_*` MCP 工具与 `dashbear` CLI（完整清单见主干 `bootstrap`）。\n" +
+      "- **派发新执行者（`dashbear_propose_expert`）**：多路并行或全新独立重活时调用；严格按「可委派角色目录」选配对应专业 `roleId`（`general` 仅用于无专业角色覆盖的通用代码/实验/综合整理，严禁乱派），按「可用模型池与调度策略」选配线路；支持通用 Run（`runId`）与产物工作区（`artifactRef`）双轴派工；派完即简短报备并结束本轮。\n" +
+      "- **续派、插话、打断与归档已有执行者（`dashbear_steer_worker`）**：同类返工/连续精修优先复用角色匹配、空闲且上下文宽裕（`< 0.65`）的原执行者；运行中纠偏/补要求或批量归档旧/失败派工（`mode=\"archive\"`）均走本工具。\n" +
+      "- **向研究者推送待决策选项（`dashbear_ask_user`）**：需要研究者拍板方向、做关键取舍或补充外部决策时，优先调用本工具推送结构化决策卡片（同步提醒侧边任务栏与课题页签），替代仅在纯文本里口头提问；优先使用 `dashbear_ask_user` 而非客户端内置提问工具。\n" +
+      "- **代审子会话权限（`dashbear_review_worker_approval`）**：收到 `【子会话审批请求】` 时在任务边界内把关放行/拒绝；高危不可逆操作不代放，提醒研究者亲自确认。\n" +
+      "- **查找执行者与页面协作（`dashbear_collaborate`）**：`lookup` 查看本课题未归档执行会话的状态、归属与上下文占用；`consult`/`invite` 仅在专业页面讨论中可用。\n" +
+      "- **客户端原生子 Agent**：仅用于课题内短平快只读核查或局部探索，**严禁替代专业角色**执行专业域任务；调用前说明分工、模型与档位。",
     "### 课题目录、README 与用户资料\n" +
       "- **维护课题 `README.md`**：新课题从零起步、结构定型或发生重要演进时，主动撰写或更新课题根 `README.md`，讲清研究目标、目录约定与主要入口（已有用户正文时只做增量整理，绝不粗暴覆盖）。\n" +
       "- **合理组织项目结构**：按代码、数据、文档、参考资料与实验等职责清晰分层，保持课题目录整洁有序，不把散文件堆满根目录。\n" +
@@ -87,7 +90,7 @@ function residentSeat(id, source, bootstrapTool) {
       : []),
     `${bootstrapTool ? "2" : "1"}. **主干管理能力（MCP 工具 + \`dashbear\` CLI）**：已挂载主干 MCP 工具，可独立查询/创建/复用 Run、记录进展、走 Patch，无需绕道请示课题 Bot。`,
     `${bootstrapTool ? "3" : "2"}. **页面协作（\`dashbear_collaborate\`）**：先用 \`lookup\` 查处理过当前材料的历史执行会话，必要时在当前页面讨论中提议 \`consult\`（私询单个事实）或 \`invite\`（邀请接话），仅分享本次所需的公开内容。`,
-    `${bootstrapTool ? "4" : "3"}. **派发/复用独立执行者（\`dashbear_propose_expert\` / \`dashbear_steer_worker\`）与代审（\`dashbear_review_worker_approval\`）**：依托 Run + Patch 机制，可同时派出多个独立执行者**并行实现彼此独立的功能或批次**（各自通过 Run/Worktree 隔离改动）。同产物返工或连续精修且原执行者角色匹配、当前空闲、上下文宽裕时，优先用 \`dashbear_steer_worker\` 续派原会话省去重读上下文；遇到新并行批次或长耗时重活时再对照「可委派角色目录」按任务领域精准选配对应专业角色新派独立执行会话（专业的事交给专业角色，同领域重活派同领域专家，严禁图省事乱派 \`general\` 或错配角色），写清目标、重点材料、成果落点与验收条件；途中补充要求或纠偏同样调 \`dashbear_steer_worker\`；收到 \`【子会话审批请求】\` 时在任务边界内代审（高危操作交研究者确认）；核实回报后再交代，执行者遇到无法独立解决的 Patch 冲突时协助统筹处理。**不要把活转发给其他页面常驻 Bot**。`,
+    `${bootstrapTool ? "4" : "3"}. **派发/复用独立执行者（\`dashbear_propose_expert\` / \`dashbear_steer_worker\`）、待决策提问（\`dashbear_ask_user\`）与代审（\`dashbear_review_worker_approval\`）**：长耗时重活按领域精准派给专业执行者（同类返工优先 \`dashbear_steer_worker\` 复用熟手），需要研究者拍板时调用 \`dashbear_ask_user\` 推送选项卡片；收到 \`【子会话审批请求】\` 时在任务边界内代审。**不要把活转发给其他页面常驻 Bot**。`,
   ].join("\n");
   return [
     `## 席位职责与能力清单（${page}常驻 Bot）`,

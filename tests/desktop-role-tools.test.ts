@@ -215,6 +215,7 @@ it("Bot 可用主干与委派建议，外部连接仍可使用原插件，建议
   expect(names).toEqual([
     ...external.filter((n) => n.startsWith("research_")),
     "dashbear_propose_expert",
+    "dashbear_ask_user",
     "dashbear_review_worker_approval",
     "dashbear_steer_worker",
     "dashbear_collaborate",

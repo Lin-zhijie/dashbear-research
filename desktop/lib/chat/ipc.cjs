@@ -4,7 +4,7 @@ const path = require("node:path"),
 const { fork } = require("node:child_process");
 const { isCreatorTopicId } = require("./topic-creator.cjs");
 const operations = new Set(
-    "listRoles saveRole readSouls saveSoul previewRole openOutput prepareRun setSessionRuns refreshSessionRuns listProviders listModelCatalog getModelPolicy saveModelPolicy switchToFallback openTopicCreator updateTopicCreatorContext discardTopicCreator listTopicActivity listBotSessions openResident pageChat searchSessions configureBot createSession selectSession renameSession archiveSession restoreSession resumeInterruptedWorkers getSnapshot readHistory listChildTasks readChildHistory findMessages getBranchOffer branchSession markRead getReceipt dismissDelivery saveDraft queueMessage steerMessage sendMessage stopTurn respond getOptions stopAgent serviceStatus setOption getContextUsage uploadAttachment readAttachment removeAttachment".split(
+    "listRoles saveRole readSouls saveSoul previewRole openOutput prepareRun setSessionRuns refreshSessionRuns listProviders listModelCatalog getModelPolicy saveModelPolicy switchToFallback openTopicCreator updateTopicCreatorContext discardTopicCreator listTopicActivity listBotSessions openResident pageChat searchSessions configureBot createSession selectSession renameSession archiveSession restoreSession resumeInterruptedWorkers getSnapshot readHistory listTurnOutline listChildTasks readChildHistory findMessages getBranchOffer branchSession markRead getReceipt dismissDelivery saveDraft queueMessage steerMessage sendMessage stopTurn respond getOptions stopAgent serviceStatus setOption getContextUsage uploadAttachment readAttachment removeAttachment".split(
     " ",
   ),
 );

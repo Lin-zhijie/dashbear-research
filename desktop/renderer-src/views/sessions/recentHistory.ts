@@ -7,7 +7,7 @@ import { project } from "./logic.js";
 type Recent = { id: string; page: HistoryPage; tail: Pick<HistoryPage, "seq" | "messages" | "earlier"> };
 const pages = new Map<string, Recent>();
 const key = (s: ChatScope) => JSON.stringify([s.topicId, s.sessionId]);
-const limit = 8;
+const limit = 32;
 
 export function rememberHistory(s: ChatSnapshot, page: HistoryPage) {
   const id = key(s.session);

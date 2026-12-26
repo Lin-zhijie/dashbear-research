@@ -524,7 +524,7 @@ export default function Workbench({
                   open={paneOpen}
                   onToggleOpen={(next) => togglePane(next, true)}
                   refreshToken={refreshToken}
-                  onSelectSession={(sessionId) => void navigate(sessionId)}
+                  onSelectSession={(sessionId, anchorId) => void navigate(sessionId, anchorId)}
                   onOpenRunPage={(runId, docPath) => openRun(runId, docPath)}
                   onOpenFilePage={(filePath) => openFile?.(filePath)}
                   onOpenPluginPage={(item) => openPlugin?.(item, selected.sessionId)}

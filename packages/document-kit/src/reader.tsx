@@ -3,11 +3,71 @@ import { renderMarkdown, renderMarkdownWithToc, type MarkdownImageState } from "
 import { classifyImageSource } from "./paths.js";
 
 /**
- * 统一的 Mermaid 渲染与主题同步挂钩：供 MarkdownReader、MarkdownView 与聊天消息复用，
- * 确保任意挂载 Markdown 的界面都自动支持 Mermaid 图表与浅/深色切换重绘。
+ * 为容器内的普通围栏代码块挂载语言角标与一键复制按钮（跳过 Mermaid 源块）。
+ * 控件标记 data-no-annotation=""，绝不污染划词批注或代码文本选区。
+ */
+export function attachCodeBlockControls(container: HTMLElement): () => void {
+  const blocks = Array.from(container.querySelectorAll<HTMLPreElement>("pre:not(.db-md-mermaid-source)"));
+  const added: Array<{ pre: HTMLPreElement; bar: HTMLElement }> = [];
+  for (const pre of blocks) {
+    const code = pre.querySelector(":scope > code");
+    if (!code || pre.querySelector(":scope > .db-md-code-bar")) continue;
+    pre.classList.add("db-md-code");
+    const bar = document.createElement("div");
+    bar.className = "db-md-code-bar";
+    bar.setAttribute("data-no-annotation", "");
+    const lang = pre.dataset.lang?.trim();
+    const badge = document.createElement("span");
+    badge.className = "db-md-code-lang";
+    badge.textContent = lang || "代码";
+    bar.append(badge);
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "db-md-code-copy";
+    copyBtn.textContent = "复制";
+    copyBtn.title = "复制代码";
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    copyBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const raw = code.textContent ?? "";
+      void navigator.clipboard?.writeText(raw).then(
+        () => {
+          copyBtn.textContent = "已复制";
+          copyBtn.dataset.copied = "1";
+          clearTimeout(timer);
+          timer = setTimeout(() => {
+            copyBtn.textContent = "复制";
+            delete copyBtn.dataset.copied;
+          }, 1500);
+        },
+        () => {
+          copyBtn.textContent = "复制失败";
+          clearTimeout(timer);
+          timer = setTimeout(() => {
+            copyBtn.textContent = "复制";
+          }, 1500);
+        },
+      );
+    });
+    bar.append(copyBtn);
+    pre.prepend(bar);
+    added.push({ pre, bar });
+  }
+  return () => {
+    for (const { pre, bar } of added) {
+      bar.remove();
+      pre.classList.remove("db-md-code");
+    }
+  };
+}
+
+/**
+ * 统一的 Markdown 交互增强挂钩（Mermaid 渲染与主题同步 + 代码块语言标与复制按钮）：
+ * 供 MarkdownReader、MarkdownView 与聊天消息复用，确保全站任意 Markdown 界面能力完全一致。
  */
 export function attachMermaidRendering(container: HTMLElement, isAlive: () => boolean): () => void {
-  if (!container.querySelector(".db-md-mermaid")) return () => {};
+  const cleanupCode = attachCodeBlockControls(container);
+  if (!container.querySelector(".db-md-mermaid")) return cleanupCode;
   const runMermaid = (force = false) => {
     void import("./mermaid.js")
       .then(({ renderMermaidIn }) => renderMermaidIn(container, isAlive, force))
@@ -15,14 +75,17 @@ export function attachMermaidRendering(container: HTMLElement, isAlive: () => bo
   };
   runMermaid(false);
   if (typeof MutationObserver === "undefined" || typeof document === "undefined") {
-    return () => {};
+    return cleanupCode;
   }
   const themeObserver = new MutationObserver(() => runMermaid(true));
   themeObserver.observe(document.documentElement, {
     attributes: true,
     attributeFilter: ["data-theme"],
   });
-  return () => themeObserver.disconnect();
+  return () => {
+    cleanupCode();
+    themeObserver.disconnect();
+  };
 }
 
 export type MarkdownViewProps = Omit<

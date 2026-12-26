@@ -185,6 +185,7 @@ export interface ChatSession extends ChatScope, ChatSelection {
   reportToParent?: boolean;
   workerState?: "running" | "asking_bot" | "needs_you" | "settled" | "failed";
   interruptedByRestart?: boolean;
+  pendingDecision?: ChatPendingDecisionSummary;
   pluginUpdateRequired?: boolean;
   createdAt?: number;
   reportedAt?: number;
@@ -274,8 +275,42 @@ export type ChildPage = {
   status: string;
   requestId?: string;
 };
+export type ChatDecisionOption = {
+  id: string;
+  label: string;
+  description?: string;
+  recommended?: boolean;
+};
+export type ChatDecision = {
+  decisionId: string;
+  title: string;
+  question: string;
+  context?: string;
+  options: ChatDecisionOption[];
+  allowCustom?: boolean;
+  state: "pending" | "answered" | "superseded";
+  selectedOptionId?: string;
+  selectedLabel?: string;
+  customReply?: string;
+  resolvedAt?: number;
+  resolvedByMessageId?: string;
+};
+export type ChatPendingDecisionSummary = {
+  decisionId: string;
+  messageId: string;
+  title: string;
+  question: string;
+  createdAt: number;
+};
+export type ChatDecisionAnswer = {
+  decisionId: string;
+  optionId?: string;
+  selectedLabel?: string;
+  customReply?: string;
+};
 export interface ChatMessage {
   expertProposal?: { roleId: string; task: string; runId?: string; artifactRefs?: string[]; inputs?: string[] };
+  decision?: ChatDecision;
   dispatchedSessionId?: string;
   dispatchedRoute?: {
     provider: ChatProvider;
@@ -518,16 +553,16 @@ export interface ChatBridge {
   selectSession(input: ChatScope): Promise<ChatSession>;
   renameSession(input: ChatScope & { title: string }): Promise<ChatSession>;
   archiveSession(input: ChatScope): Promise<ChatSession>;
-  resumeInterruptedWorkers(input: { topicId: string }): Promise<{
+  resumeInterruptedWorkers(input?: { topicId?: string }): Promise<{
     count: number;
-    resumed: { sessionId: string; title: string }[];
+    resumed: { sessionId: string; title: string; topicId?: string }[];
   }>;
   restoreSession(input: ChatScope): Promise<ChatSession>;
   getBranchOffer(
     input: ChatScope & { messageId: string },
   ): Promise<BranchOffer | { mode: "unsupported"; reason: string }>;
   queueMessage(input: QueueInput & { action: QueueAction }): Promise<ChatSendResult>;
-  steerMessage(input: QueueInput & { fallbackInterrupt?: boolean }): Promise<ChatSendResult>;
+  steerMessage(input: QueueInput & { fallbackInterrupt?: boolean; decisionAnswer?: ChatDecisionAnswer }): Promise<ChatSendResult>;
   branchSession(
     input: ChatScope & {
       messageId: string;
@@ -543,6 +578,18 @@ export interface ChatBridge {
   dismissDelivery(input: ChatScope & { clientOperationId: string }): Promise<ChatSendResult>;
   getReceipt(input: ChatScope & { clientOperationId: string }): Promise<ChatSendResult | null>;
   readHistory(input: ChatScope & { before?: string; after?: string; around?: string }): Promise<HistoryPage>;
+  listTurnOutline?(input: ChatScope): Promise<
+    Array<{
+      id: string;
+      createdAt?: number;
+      text: string;
+      firstAttachment?: string;
+      attachmentCount?: number;
+      noteCount?: number;
+      quoteText?: string;
+      hasReading?: boolean;
+    }>
+  >;
   listChildTasks(input: ChatScope): Promise<ChildTask[]>;
   readChildHistory(input: ChatScope & { card: string; before?: number; after?: number }): Promise<ChildPage>;
   findMessages(input: ChatScope & { query: string }): Promise<string[]>;
@@ -561,6 +608,7 @@ export interface ChatBridge {
       notes?: ChatNote[];
       quote?: Quote;
       resume?: boolean | { recovery?: string };
+      decisionAnswer?: ChatDecisionAnswer;
       text: string;
       attachmentIds?: string[];
       clientOperationId: string;

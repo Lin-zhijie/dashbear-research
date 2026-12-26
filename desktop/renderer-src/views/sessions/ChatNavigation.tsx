@@ -307,8 +307,6 @@ function Results({
     ),
   );
   const [originFilter, setOriginFilter] = useState("all");
-  const [resuming, setResuming] = useState(false);
-  const [archivingInterrupted, setArchivingInterrupted] = useState(false);
   const query = search ? value.trim() : "";
   const [result, update] = useState<{ query: string; hits: Set<string> }>();
   const [, tick] = useState(0);
@@ -361,11 +359,8 @@ function Results({
   const doneWorkers = dispatched
     .filter((s) => !isLiveWorker(s) && !query)
     .sort(compareWorkersStable);
-  const resumableWorkers = dispatched.filter(
-    (s) => s.status === "idle" && (s.workerState === "failed" || s.interruptedByRestart),
-  );
   const pluginReloadWorkers = dispatched.filter((s) => Boolean(s.pluginUpdateRequired));
-  const showDispatch = liveWorkers.length > 0 || resumableWorkers.length > 0 || pluginReloadWorkers.length > 0;
+  const showDispatch = liveWorkers.length > 0 || pluginReloadWorkers.length > 0;
   const [reloadingPlugins, setReloadingPlugins] = useState(false);
   const handleReloadPlugins = useCallback(async () => {
     if (reloadingPlugins) return;
@@ -391,28 +386,6 @@ function Results({
   }).length;
   const waitingWorkers = dispatched.filter((s) => sessionDisplayState(s).needsUserAttention).length;
   const failedWorkers = dispatched.filter((s) => sessionDisplayState(s).kind === "failed").length;
-  const handleResumeInterrupted = useCallback(async () => {
-    if (resuming || archivingInterrupted) return;
-    setResuming(true);
-    try {
-      await window.dashbear.chat.resumeInterruptedWorkers({ topicId: bot.topicId });
-    } catch (err) {
-      fail(err);
-    } finally {
-      setResuming(false);
-    }
-  }, [archivingInterrupted, bot.topicId, fail, resuming]);
-  const handleArchiveInterrupted = useCallback(async () => {
-    if (!archiveMany || resuming || archivingInterrupted || !resumableWorkers.length) return;
-    setArchivingInterrupted(true);
-    try {
-      await archiveMany(resumableWorkers);
-    } catch (err) {
-      fail(err);
-    } finally {
-      setArchivingInterrupted(false);
-    }
-  }, [archiveMany, archivingInterrupted, fail, resumableWorkers, resuming]);
 
   // 若历史派工来自 ≥2 位不同发起者（如课题 Bot + 文献专家），展开时提供轻筛选胶囊。
   const doneOrigins = Array.from(
@@ -534,30 +507,6 @@ function Results({
                       {reloadingPlugins ? "正在重载插件…" : `插件已更新被拦截（${pluginReloadWorkers.length}）· 一键重载`}
                     </span>
                   </button>
-                </div>
-              )}
-              {resumableWorkers.length > 0 && (
-                <div className="bc-resume-actions">
-                  <button
-                    type="button"
-                    className="bc-resume-bar"
-                    disabled={resuming || archivingInterrupted}
-                    title="将全部因重启或出错中断的派工子会话恢复推进，完成后仍会自动向父 Bot 回报"
-                    onClick={() => void handleResumeInterrupted()}
-                  >
-                    <span>{resuming ? "正在恢复…" : `恢复中断 · ${resumableWorkers.length}`}</span>
-                  </button>
-                  {archiveMany && (
-                    <button
-                      type="button"
-                      className="bc-dismiss-bar"
-                      disabled={resuming || archivingInterrupted}
-                      title={`将全部 ${resumableWorkers.length} 条出错或中断的派工一键收纳进「已归档」，并自动清理其积压的旧回报`}
-                      onClick={() => void handleArchiveInterrupted()}
-                    >
-                      <span>{archivingInterrupted ? "归档中…" : "一键归档"}</span>
-                    </button>
-                  )}
                 </div>
               )}
               {liveWorkers.map((s) => row(s, { workerStyle: true }))}

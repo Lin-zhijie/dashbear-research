@@ -7,7 +7,14 @@ import { rememberHistory } from "./recentHistory.js";
 
 export const HistoryPreview = createContext<HistoryPage | undefined>(undefined);
 
-type Mark = { fold?: "work" | "group" | undefined; note?: ChatNote; id: string; top?: number; focusRequest?: boolean };
+type Mark = {
+  fold?: "work" | "group" | undefined;
+  note?: ChatNote;
+  id: string;
+  top?: number;
+  alignTop?: boolean;
+  focusRequest?: boolean;
+};
 type Move = "before" | "after" | "around";
 const chat = window.dashbear.chat;
 type Change = ChatFrame & { type: "appended" | "replacement" };
@@ -53,6 +60,7 @@ export function useHistory(
     seq: s.session.seq,
   });
   const [busy, loading] = useState(false);
+  const [loadError, setLoadError] = useState<"" | "before" | "after">("");
   const ticket = useRef(0),
     changes = useRef<Change[] | null>(null);
   const key = "chat.position." + scope.topicId + "." + scope.sessionId;
@@ -109,9 +117,20 @@ export function useHistory(
     if (m.focusRequest && el.dataset.state === "pending")
       el.querySelector<HTMLElement>(".bc-line")?.focus({ preventScroll: true });
     const offset = el.getBoundingClientRect().top - node.getBoundingClientRect().top;
-    node.scrollTop += offset - (m.top ?? Math.max(0, (node.clientHeight - el.offsetHeight) / 2));
-    if (m.top === undefined)
-      el.animate([{ background: "var(--accent-soft)" }, { background: "transparent" }], 1200);
+    const targetY = m.top ?? (m.alignTop ? 20 : Math.max(0, (node.clientHeight - el.offsetHeight) / 2));
+    node.scrollTop += offset - targetY;
+    if (m.top === undefined) {
+      const highlightEl = m.alignTop ? el.querySelector<HTMLElement>(".bc-user") ?? el : el;
+      highlightEl.animate?.(
+        m.alignTop
+          ? [
+              { boxShadow: "0 0 0 2px color-mix(in srgb, var(--accent) 46%, transparent)" },
+              { boxShadow: "0 0 0 0 transparent" },
+            ]
+          : [{ background: "var(--accent-soft)" }, { background: "transparent" }],
+        m.alignTop ? 920 : 1200,
+      );
+    }
     if (m.note) revealSelection(el, page.messages.find((x) => x.id === m.id)?.text || "", m.note);
     return true;
   }
@@ -150,29 +169,37 @@ export function useHistory(
     }
     const id = ticket.current;
     loading(true);
+    setLoadError("");
     changes.current = [];
     try {
       const cursor = target?.id || (direction === "before" ? page.messages[0] : page.messages.at(-1))?.id;
       const result = await chat.readHistory({ ...scope, [direction]: cursor });
       if (id !== ticket.current) return;
-      // 读取期间也可滚动。合并前再取得可见行，裁掉远离视口的一端。
+      // 读取期间也可滚动。合并前再取得可见行，裁掉远离视口的一端，保持 DOM 恒定不超过 240 条。
       const older = direction === "before";
+      const empty = !target && result.messages.length === 0;
       const joined = older ? [...result.messages, ...page.messages] : [...page.messages, ...result.messages];
       const next = target
         ? result
-        : {
-            seq: page.seq,
-            messages: older ? joined.slice(0, 240) : joined.slice(-240),
-            earlier: older ? result.earlier : page.earlier || joined.length > 240,
-            later: older ? page.later || joined.length > 240 : result.later,
-          };
-      pending.current = target || mark();
-      pin(false);
+        : empty
+          ? { ...page, earlier: older ? false : page.earlier, later: older ? page.later : false }
+          : {
+              seq: page.seq,
+              messages: older ? joined.slice(0, 240) : joined.slice(-240),
+              earlier: older ? result.earlier : page.earlier || joined.length > 240,
+              later: older ? page.later || joined.length > 240 : result.later,
+            };
+      const preserveBottom = older && !target && follow.current && !page.later;
+      pending.current = preserveBottom ? null : target || mark();
+      if (!preserveBottom) pin(false);
       // 向后翻到尾页时，已在结果中的追加按 ID 去重，旧页的替换仍须重放。
       const frames = changes.current || [];
-      set(frames.reduce((p, f) => applyChange(p, f, false), next));
+      set(frames.reduce((p, f) => applyChange(p, f, preserveBottom), next));
     } catch (e) {
-      if (id === ticket.current) fail(e);
+      if (id === ticket.current) {
+        if (!target && (direction === "before" || direction === "after")) setLoadError(direction);
+        fail(e);
+      }
     } finally {
       if (id === ticket.current) {
         changes.current = null;
@@ -304,6 +331,7 @@ export function useHistory(
     bottom,
     load,
     busy,
+    loadError,
     find,
     search,
     position,

@@ -585,6 +585,26 @@ function createWindow() {
       });
     }
   });
+  // 原生编辑右键菜单：为所有输入框与选中文本补齐 剪切/复制/粘贴/全选（自定义右键菜单已 preventDefault 时不会触发）。
+  mainWindow.webContents.on("context-menu", (_event, params) => {
+    const hasSelection = Boolean(params.selectionText && params.selectionText.trim());
+    if (!params.isEditable && !hasSelection) return;
+    const template = params.isEditable
+      ? [
+          { label: "撤销", role: "undo", enabled: params.editFlags.canUndo },
+          { label: "重做", role: "redo", enabled: params.editFlags.canRedo },
+          { type: "separator" },
+          { label: "剪切", role: "cut", enabled: params.editFlags.canCut },
+          { label: "复制", role: "copy", enabled: params.editFlags.canCopy },
+          { label: "粘贴", role: "paste", enabled: params.editFlags.canPaste },
+          { type: "separator" },
+          { label: "全选", role: "selectAll", enabled: params.editFlags.canSelectAll },
+        ]
+      : [
+          { label: "复制", role: "copy", enabled: params.editFlags.canCopy },
+        ];
+    Menu.buildFromTemplate(template).popup({ window: mainWindow });
+  });
   mainWindow.once("ready-to-show", () => {
     if (smokeScreenshot && process.env.DASHBEAR_DESKTOP_SMOKE_HIDDEN === "1") {
       mainWindow.setContentSize(1920, 1030);

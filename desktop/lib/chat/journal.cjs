@@ -63,6 +63,9 @@ class Journal {
           s.reportedAt = Date.now();
         } else {
           s.unread++;
+          if (s.role === "home" && !stored) {
+            s.interruptedByRestart = true;
+          }
         }
         if (!stored)
           this.message(s, {
@@ -117,6 +120,25 @@ class Journal {
             type: "notice",
             text: "派工启动失败：重启前未能进入首轮（可能因插件已更新或启动异常）。可点击「一键恢复中断派工」或直接发送继续。",
           });
+          this.update(s);
+        });
+      }
+    }
+    // 兼容主干 Bot：若主干会话在重启/断连后停在中断提示且无待确认未投递消息，补齐 interruptedByRestart，纳入一键恢复。
+    for (const row of db
+      .prepare(
+        "SELECT id, data FROM sessions WHERE json_extract(data,'$.status')='idle' AND json_extract(data,'$.role')='home'",
+      )
+      .all()) {
+      const s = this.cache.get(row.id) || JSON.parse(row.data);
+      if (s.archived || s.interruptedByRestart || s.deliveryOp) continue;
+      const last = db
+        .prepare("SELECT json_extract(data,'$.type') AS type, json_extract(data,'$.recovery') AS recovery FROM messages WHERE session=? ORDER BY rowid DESC LIMIT 1")
+        .get(s.sessionId);
+      if (last?.type === "notice" && (last.recovery === "restart" || last.recovery === "disconnect")) {
+        this.cache.set(s.sessionId, s);
+        this.transaction(() => {
+          s.interruptedByRestart = true;
           this.update(s);
         });
       }
@@ -213,7 +235,11 @@ class Journal {
       }
     } else {
       delete session.workerState;
-      delete session.interruptedByRestart;
+      if (s.role === "home" && s.status === "idle" && s.interruptedByRestart) {
+        session.interruptedByRestart = true;
+      } else {
+        delete session.interruptedByRestart;
+      }
     }
     if (Array.isArray(reportQueue) && reportQueue.length) {
       session.reportQueue = reportQueue.map(({ id, kind, title, createdAt, preview }) => ({
@@ -320,6 +346,9 @@ class Journal {
              json_extract(data,'$.status') != 'idle'
              OR IFNULL(json_extract(data,'$.unread'), 0) > 0
              OR IFNULL(json_extract(data,'$.pendingCount'), 0) > 0
+             OR IFNULL(json_extract(data,'$.interruptedByRestart'), 0) = 1
+             OR json_extract(data,'$.workerState') = 'failed'
+             OR json_extract(data,'$.pendingDecision') IS NOT NULL
            )`,
       )
       .all();
@@ -418,6 +447,44 @@ class Journal {
       )
       .all(s.sessionId, query.toLowerCase())
       .map((row) => row.id);
+  }
+  turnOutline(s) {
+    // 仅回传全会话真实用户消息的极轻量索引，供右侧消息定位轨跨页直达任意消息，避免拉取全量正文。
+    const rows = this.db
+      .prepare(
+        `SELECT id,
+          json_extract(data,'$.createdAt') AS createdAt,
+          substr(COALESCE(json_extract(data,'$.text'),''), 1, 220) AS text,
+          json_extract(data,'$.attachments[0].name') AS firstAttachment,
+          COALESCE(json_array_length(json_extract(data,'$.attachments')), 0) AS attachmentCount,
+          COALESCE(json_array_length(json_extract(data,'$.notes')), 0) AS noteCount,
+          substr(COALESCE(json_extract(data,'$.quote.text'),''), 1, 140) AS quoteText,
+          CASE WHEN json_extract(data,'$.reading') IS NOT NULL AND length(json_extract(data,'$.reading')) > 0 THEN 1 ELSE 0 END AS hasReading
+        FROM messages
+        WHERE session=?
+          AND json_extract(data,'$.type')='user'
+          AND json_extract(data,'$.synthetic') IS NULL
+          AND json_extract(data,'$.request') IS NULL
+        ORDER BY rowid`,
+      )
+      .all(s.sessionId);
+    const out = [];
+    for (const r of rows) {
+      const text = String(r.text || "").trim();
+      if (text && /^【子会话(?:自动回报|批量回报|审批请求)/.test(text)) continue;
+      out.push({
+        id: r.id,
+        ...(typeof r.createdAt === "number" ? { createdAt: r.createdAt } : {}),
+        text,
+        ...(r.attachmentCount > 0
+          ? { firstAttachment: String(r.firstAttachment || ""), attachmentCount: r.attachmentCount }
+          : {}),
+        ...(r.noteCount > 0 ? { noteCount: r.noteCount } : {}),
+        ...(r.quoteText ? { quoteText: String(r.quoteText) } : {}),
+        ...(r.hasReading ? { hasReading: true } : {}),
+      });
+    }
+    return out;
   }
   snapshot(s, historySeq) {
     // 仅在重新打开时补齐草稿附件的展示信息，不把二进制数据放入事件流。

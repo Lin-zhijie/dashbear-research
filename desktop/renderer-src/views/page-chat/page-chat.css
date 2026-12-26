@@ -508,7 +508,8 @@
 }
 .pc-log article[data-kind="error"] { color: var(--red); font-size: 12.5px; }
 .pc-log article[data-kind="notice"] { font-size: 12px; color: var(--muted); }
-.pc-log .bc-md pre, .pc-log .bc-md table { max-width: 100%; overflow: auto; }
+.pc-log .bc-md pre:not(.db-md-code), .pc-log .bc-md table { max-width: 100%; overflow: auto; }
+.pc-log .bc-md pre.db-md-code { max-width: 100%; }
 .pc-load-earlier {
   align-self: center;
   padding: 4px 12px;

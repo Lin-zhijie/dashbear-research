@@ -613,8 +613,13 @@ class Live {
           if (recovery === "disconnect" || recovery === "plugin_changed") s.interruptedByRestart = true;
           else delete s.interruptedByRestart;
           s.reportedAt = Date.now();
-        } else if (recovery !== "stopped") {
-          s.unread++;
+        } else {
+          if (recovery !== "stopped") s.unread++;
+          if (s.role === "home" && recovery === "disconnect" && !hadStored) {
+            s.interruptedByRestart = true;
+          } else {
+            delete s.interruptedByRestart;
+          }
         }
         this.j.update(s);
       }

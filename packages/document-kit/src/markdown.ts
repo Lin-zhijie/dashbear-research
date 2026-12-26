@@ -47,8 +47,6 @@ const LINK_TITLE = String.raw`(?:\s+(?:"[^"]*"|'[^']*'))?`;
 
 const INLINE_TOKEN_PATTERN = new RegExp(
   [
-    // 行内代码：内部不再解析任何语法
-    String.raw`(` + "`+" + String.raw`)([^` + "`" + String.raw`]+?)\1`,
     String.raw`!\[(` + NESTED_LABEL + String.raw`)\]\(\s*` + LINK_TARGET + LINK_TITLE + String.raw`\s*\)`,
     String.raw`\[(` + NESTED_LABEL + String.raw`)\]\(\s*` + LINK_TARGET + LINK_TITLE + String.raw`\s*\)`,
     // 内嵌 HTML <img>：只取 src/alt 和数字宽度
@@ -142,19 +140,16 @@ function parseHtmlImgTag(tag: string): (MarkdownImageSource & { width?: number }
   return { src, alt, ...(width ? { width: Number(width[1]) } : {}) };
 }
 
-function splitInlineSegments(line: string): InlineSegment[] {
-  const segments: InlineSegment[] = [];
+function pushPlainInlineTokens(text: string, segments: InlineSegment[]): void {
   const pattern = new RegExp(INLINE_TOKEN_PATTERN.source, "gi");
   let lastIndex = 0;
   let match: RegExpExecArray | null;
-  while ((match = pattern.exec(line)) !== null) {
+  while ((match = pattern.exec(text)) !== null) {
     if (match.index > lastIndex) {
-      segments.push({ kind: "text", text: line.slice(lastIndex, match.index) });
+      segments.push({ kind: "text", text: text.slice(lastIndex, match.index) });
     }
     const [
       full,
-      codeFence,
-      codeBody,
       imageAlt,
       imageTarget,
       linkLabel,
@@ -164,9 +159,7 @@ function splitInlineSegments(line: string): InlineSegment[] {
       dollarMath,
       bareUrl,
     ] = match;
-    if (codeFence !== undefined) {
-      segments.push({ kind: "code", text: codeBody ?? "" });
-    } else if (imageTarget !== undefined) {
+    if (imageTarget !== undefined) {
       segments.push({ kind: "image", alt: imageAlt ?? "", src: stripAngleBrackets(imageTarget) });
     } else if (linkTarget !== undefined) {
       segments.push({ kind: "link", label: linkLabel ?? "", target: stripAngleBrackets(linkTarget) });
@@ -192,8 +185,60 @@ function splitInlineSegments(line: string): InlineSegment[] {
     }
     lastIndex = pattern.lastIndex;
   }
-  if (lastIndex < line.length) {
-    segments.push({ kind: "text", text: line.slice(lastIndex) });
+  if (lastIndex < text.length) {
+    segments.push({ kind: "text", text: text.slice(lastIndex) });
+  }
+}
+
+/**
+ * 按 CommonMark 规范先精确切出行内代码（支持多反引号包裹单反引号与首尾成对空格剥离），
+ * 再对其余文本片段解析链接、图片、公式与自动链接，确保代码内任何字符都不被误解析。
+ */
+function splitInlineSegments(line: string): InlineSegment[] {
+  const segments: InlineSegment[] = [];
+  let plainStart = 0;
+  let i = 0;
+  while (i < line.length) {
+    if (line[i] !== "`") {
+      i++;
+      continue;
+    }
+    let tickEnd = i;
+    while (tickEnd < line.length && line[tickEnd] === "`") tickEnd++;
+    const tickLen = tickEnd - i;
+    // 查找严格等长的闭合反引号串
+    let search = tickEnd;
+    let closeStart = -1;
+    while (search < line.length) {
+      const next = line.indexOf("`", search);
+      if (next === -1) break;
+      let runEnd = next;
+      while (runEnd < line.length && line[runEnd] === "`") runEnd++;
+      if (runEnd - next === tickLen) {
+        closeStart = next;
+        break;
+      }
+      search = runEnd;
+    }
+    if (closeStart === -1) {
+      // 未闭合的反引号保留为普通字符
+      i = tickEnd;
+      continue;
+    }
+    if (i > plainStart) {
+      pushPlainInlineTokens(line.slice(plainStart, i), segments);
+    }
+    let body = line.slice(tickEnd, closeStart);
+    // CommonMark: 首尾各有一个空格且不全为空格时剥去一对空格（如 `` `foo` `` -> `foo`）
+    if (body.length >= 2 && body.startsWith(" ") && body.endsWith(" ") && /[^ ]/.test(body)) {
+      body = body.slice(1, -1);
+    }
+    segments.push({ kind: "code", text: body });
+    i = closeStart + tickLen;
+    plainStart = i;
+  }
+  if (plainStart < line.length) {
+    pushPlainInlineTokens(line.slice(plainStart), segments);
   }
   return segments;
 }
@@ -381,10 +426,50 @@ function renderInline(raw: string, options?: MarkdownRenderOptions, depth = 0, i
   return out.join("");
 }
 
-// 围栏内的内容整体保留为纯文本。渲染、引用检查和图片收集共用边界与原文行号。
-function documentLines(markdown: string) {
+function measureIndentWidth(prefix: string): number {
+  let width = 0;
+  for (const ch of prefix) width += ch === "\t" ? 4 : 1;
+  return width;
+}
+
+function stripIndentWidth(raw: string, cols: number): string {
+  if (!cols || !raw) return raw;
+  let removed = 0;
+  let idx = 0;
+  while (idx < raw.length && removed < cols) {
+    const ch = raw[idx];
+    if (ch === " ") {
+      removed += 1;
+      idx += 1;
+    } else if (ch === "\t") {
+      removed += 4;
+      idx += 1;
+    } else {
+      break;
+    }
+  }
+  return raw.slice(idx);
+}
+
+function normalizeCodeLang(info: string): string {
+  const token = info.trim().split(/[\s{]+/)[0] ?? "";
+  const primary = token.split(":")[0]?.toLowerCase() ?? "";
+  return primary && /^[a-z0-9_+.#-]+$/i.test(primary) ? primary : "";
+}
+
+type DocumentLine = {
+  line: number;
+  text: string;
+  code: boolean;
+  indent: number;
+  lang?: string;
+  math?: boolean;
+};
+
+// 围栏内的内容整体保留为纯文本（支持列表/引用内任意缩进围栏）。渲染、引用检查和图片收集共用边界与原文行号。
+function documentLines(markdown: string): DocumentLine[] {
   const lines = String(markdown ?? "").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").split("\n");
-  const result: { line: number; text: string; code: boolean; lang?: string; math?: boolean }[] = [];
+  const result: DocumentLine[] = [];
   let comment = false;
   for (let i = 0; i < lines.length; i++) {
     const line = i + 1;
@@ -394,34 +479,34 @@ function documentLines(markdown: string) {
       comment = end === -1;
       text = comment ? "" : text.slice(end + 3);
     }
-    const open = /^( {0,3})(`{3,}|~{3,})(.*)$/.exec(text);
+    const open = /^([ \t]*)(`{3,}|~{3,})(.*)$/.exec(text);
     if (open && !(open[2]![0] === "`" && open[3]!.includes("`"))) {
       const marker = open[2]!;
-      const indent = open[1]!.length;
-      const lang = open[3]!.trim().split(/\s+/)[0]?.toLowerCase() || "";
+      const indent = measureIndentWidth(open[1]!);
+      const lang = normalizeCodeLang(open[3]!);
       const body: string[] = [];
       while (++i < lines.length) {
         const raw = lines[i]!;
-        const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(raw);
-        if (close?.[1]?.startsWith(marker)) break;
-        let offset = 0;
-        while (offset < indent && raw[offset] === " ") offset++;
-        body.push(raw.slice(offset));
+        const close = /^[ \t]*(`{3,}|~{3,})[ \t]*$/.exec(raw);
+        if (close && close[1]![0] === marker[0] && close[1]!.length >= marker.length) break;
+        body.push(stripIndentWidth(raw, indent));
       }
-      result.push({ line, text: body.join("\n"), code: true, ...(lang ? { lang } : {}) });
+      result.push({ line, text: body.join("\n"), code: true, indent, ...(lang ? { lang } : {}) });
       continue;
     }
 
+    const leadingSpace = /^[ \t]*/.exec(text)?.[0] ?? "";
+    const lineIndent = measureIndentWidth(leadingSpace);
     const trimmed = text.trim();
     // Single-line display math: $$...$$ or \[...\]
     const singleDollar = /^\$\$(.+?)\$\$$/.exec(trimmed);
     if (singleDollar) {
-      result.push({ line, text: singleDollar[1]!.trim(), code: false, math: true });
+      result.push({ line, text: singleDollar[1]!.trim(), code: false, indent: lineIndent, math: true });
       continue;
     }
     const singleBracket = /^\\\[(.+?)\\\]$/.exec(trimmed);
     if (singleBracket) {
-      result.push({ line, text: singleBracket[1]!.trim(), code: false, math: true });
+      result.push({ line, text: singleBracket[1]!.trim(), code: false, indent: lineIndent, math: true });
       continue;
     }
     // Multi-line display math: $$ ... $$ or \[ ... \]
@@ -436,16 +521,16 @@ function documentLines(markdown: string) {
           closed = true;
           break;
         }
-        body.push(raw);
+        body.push(stripIndentWidth(raw, lineIndent));
       }
       if (closed) {
-        result.push({ line, text: body.join("\n").trim(), code: false, math: true });
+        result.push({ line, text: body.join("\n").trim(), code: false, indent: lineIndent, math: true });
         continue;
       }
       i = startIndex;
     }
 
-    result.push({ line, text, code: false });
+    result.push({ line, text, code: false, indent: lineIndent });
   }
   return result;
 }
@@ -500,25 +585,35 @@ export function inspectMarkdown(markdown: string) {
   return { headings, references };
 }
 
-export function renderMarkdownWithToc(
+const MAX_BLOCKQUOTE_DEPTH = 4;
+
+function renderCodeBlockHtml(codeText: string, lang: string | undefined, options?: MarkdownRenderOptions): string {
+  if (lang === "mermaid" && !options?.passive) {
+    return (
+      `<div class="db-md-mermaid" data-mermaid-pending="1">` +
+      `<pre class="db-md-mermaid-source"><code class="language-mermaid">${escapeHtml(codeText)}</code></pre>` +
+      `</div>`
+    );
+  }
+  const langAttr = lang && /^[a-z0-9_+.#-]+$/i.test(lang) ? ` data-lang="${escapeHtml(lang)}"` : "";
+  return `<pre${langAttr}><code>${escapeHtml(codeText)}</code></pre>`;
+}
+
+function renderMarkdownBlock(
   markdown: string,
-  options?: MarkdownRenderOptions,
-): { html: string; toc: TocHeading[] } {
+  options: MarkdownRenderOptions | undefined,
+  toc: TocHeading[],
+  headingState: { seq: number },
+  depth: number,
+): string {
   const lines = documentLines(markdown);
   const out: string[] = [];
-  const toc: TocHeading[] = [];
   type ListFrame = { tag: "ul" | "ol"; indent: number; liOpen: boolean };
   const listStack: ListFrame[] = [];
-  let headingSeq = 0;
   const blocks: { name: string; tag: string }[] = [];
 
   const UL_ITEM_RE = /^([ \t]*)[-*+]\s+(.+)$/;
   const OL_ITEM_RE = /^([ \t]*)(\d+)\.\s+(.+)$/;
-  const measureIndent = (prefix: string) => {
-    let width = 0;
-    for (const ch of prefix) width += ch === "\t" ? 4 : 1;
-    return width;
-  };
   const openListTag = (tag: "ul" | "ol", start?: number) =>
     tag === "ol" && start !== undefined && Number.isSafeInteger(start) && start !== 1
       ? `<ol start="${start}">`
@@ -565,23 +660,19 @@ export function renderMarkdownWithToc(
   };
 
   for (let i = 0; i < lines.length; i++) {
-    const { text: line, code, lang, math } = lines[i]!;
+    const { text: line, code, lang, math, indent } = lines[i]!;
     if (code) {
-      closeList();
-      if (lang === "mermaid" && !options?.passive) {
-        out.push(
-          `<div class="db-md-mermaid" data-mermaid-pending="1">` +
-            `<pre class="db-md-mermaid-source"><code class="language-mermaid">${escapeHtml(line)}</code></pre>` +
-            `</div>`,
-        );
-      } else {
-        const langAttr = lang && /^[a-z0-9_+-]+$/i.test(lang) ? ` data-lang="${escapeHtml(lang)}"` : "";
-        out.push(`<pre${langAttr}><code>${escapeHtml(line)}</code></pre>`);
+      // 列表项内的缩进代码块留在当前 <li> 内，不打断列表与编号连续性；退缩进则回退至对应父层。
+      while (listStack.length && indent <= listStack.at(-1)!.indent) {
+        closeListTo(listStack.length - 1);
       }
+      out.push(renderCodeBlockHtml(line, lang, options));
       continue;
     }
     if (math) {
-      closeList();
+      while (listStack.length && indent <= listStack.at(-1)!.indent) {
+        closeListTo(listStack.length - 1);
+      }
       out.push(`<div class="db-md-math-block">${renderMath(line, true)}</div>`);
       continue;
     }
@@ -590,12 +681,14 @@ export function renderMarkdownWithToc(
         let j = i + 1;
         while (j < lines.length && !lines[j]!.code && !lines[j]!.math && !lines[j]!.text.trim()) j++;
         const upcoming = lines[j];
-        const upcomingIsList =
+        const minIndent = listStack.at(-1)!.indent;
+        const upcomingContinuesList =
           !!upcoming &&
-          !upcoming.code &&
-          !upcoming.math &&
-          (UL_ITEM_RE.test(upcoming.text) || OL_ITEM_RE.test(upcoming.text));
-        if (!upcomingIsList) closeList();
+          ((!upcoming.code &&
+            !upcoming.math &&
+            (UL_ITEM_RE.test(upcoming.text) || OL_ITEM_RE.test(upcoming.text))) ||
+            ((upcoming.code || upcoming.math) && upcoming.indent > minIndent));
+        if (!upcomingContinuesList) closeList();
       }
       continue;
     }
@@ -630,9 +723,9 @@ export function renderMarkdownWithToc(
       closeList();
       const level = heading[1]!.length;
       const text = heading[2]!.trim();
-      const id = `md-h-${++headingSeq}`;
-      if (level <= 3) toc.push({ id, level, text });
-      const anchor = options?.passive ? "" : ` id="${id}"`;
+      const id = `md-h-${++headingState.seq}`;
+      if (depth === 0 && level <= 3) toc.push({ id, level, text });
+      const anchor = options?.passive || depth > 0 ? "" : ` id="${id}"`;
       out.push(`<h${level}${anchor}>${renderInline(text, options)}</h${level}>`);
       continue;
     }
@@ -643,9 +736,26 @@ export function renderMarkdownWithToc(
       continue;
     }
 
-    if (line.trim().startsWith(">")) {
-      closeList();
-      out.push(`<blockquote>${renderInline(line.trim().replace(/^>\s?/, ""), options)}</blockquote>`);
+    if (line.trimStart().startsWith(">")) {
+      while (listStack.length && indent <= listStack.at(-1)!.indent) {
+        closeListTo(listStack.length - 1);
+      }
+      const quoteLines: string[] = [];
+      let j = i;
+      while (j < lines.length && !lines[j]!.code && !lines[j]!.math && lines[j]!.text.trimStart().startsWith(">")) {
+        quoteLines.push(lines[j]!.text.replace(/^[ \t]*>[ \t]?/, ""));
+        j++;
+      }
+      i = j - 1;
+      const hasComplexContent =
+        quoteLines.length > 1 ||
+        /^(?:[ \t]*(?:[-*+]|\d+\.)\s|[ \t]*(?:`{3,}|~{3,})|#{1,6}\s|>|\$\$|\\\[)/.test(quoteLines[0] ?? "");
+      if (hasComplexContent && depth < MAX_BLOCKQUOTE_DEPTH) {
+        const innerHtml = renderMarkdownBlock(quoteLines.join("\n"), options, toc, headingState, depth + 1);
+        out.push(`<blockquote>\n${innerHtml}\n</blockquote>`);
+      } else {
+        out.push(`<blockquote>${renderInline(quoteLines.join("\n").trim(), options)}</blockquote>`);
+      }
       continue;
     }
 
@@ -670,13 +780,13 @@ export function renderMarkdownWithToc(
 
     const ulMatch = UL_ITEM_RE.exec(line);
     if (ulMatch) {
-      pushListItem("ul", measureIndent(ulMatch[1]!), ulMatch[2]!);
+      pushListItem("ul", measureIndentWidth(ulMatch[1]!), ulMatch[2]!);
       continue;
     }
 
     const olMatch = OL_ITEM_RE.exec(line);
     if (olMatch) {
-      pushListItem("ol", measureIndent(olMatch[1]!), olMatch[3]!, Number(olMatch[2]!));
+      pushListItem("ol", measureIndentWidth(olMatch[1]!), olMatch[3]!, Number(olMatch[2]!));
       continue;
     }
 
@@ -689,7 +799,7 @@ export function renderMarkdownWithToc(
       lines[i - 1]!.text.trim() !== ""
     ) {
       const leading = /^[ \t]+/.exec(line)?.[0] ?? "";
-      if (leading && measureIndent(leading) > listStack.at(-1)!.indent) {
+      if (leading && measureIndentWidth(leading) > listStack.at(-1)!.indent) {
         const top = listStack.at(-1)!;
         if (top.liOpen && out.length && out[out.length - 1]!.startsWith("<li>")) {
           out[out.length - 1] += `<br />${renderInline(line.trim(), options)}`;
@@ -704,7 +814,16 @@ export function renderMarkdownWithToc(
 
   closeList();
   while (blocks.length) out.push(`</${blocks.pop()!.tag}>`);
-  return { html: out.join("\n"), toc };
+  return out.join("\n");
+}
+
+export function renderMarkdownWithToc(
+  markdown: string,
+  options?: MarkdownRenderOptions,
+): { html: string; toc: TocHeading[] } {
+  const toc: TocHeading[] = [];
+  const html = renderMarkdownBlock(markdown, options, toc, { seq: 0 }, 0);
+  return { html, toc };
 }
 
 export function renderMarkdown(markdown: string, options?: MarkdownRenderOptions): string {

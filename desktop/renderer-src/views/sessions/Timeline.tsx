@@ -17,6 +17,8 @@ import { ConversationFeed } from "../conversation/ConversationFeed.js";
 import { MessageActions, type Insert } from "./MessageActions.js";
 import { providers, scopeOf, turns, branchName } from "./logic.js";
 import { cachedPdfThumbnail, renderPdfThumbnail } from "./pdfThumbnail.js";
+import { MessageTurnRail } from "./MessageTurnRail.js";
+import { DecisionCard } from "./DecisionCard.js";
 import "./attachment-card.css";
 const chat = window.dashbear.chat;
 
@@ -631,6 +633,7 @@ export function Timeline({
     bottom,
     load,
     busy,
+    loadError,
     find,
     search,
     position,
@@ -675,6 +678,9 @@ export function Timeline({
   // 保持历史行的回调稳定，流式更新时只刷新发生变化的消息。
   const reader = useRef(load);
   const suppressUnpinUntil = useRef(0);
+  const topSentinelRef = useRef<HTMLDivElement>(null);
+  const bottomSentinelRef = useRef<HTMLDivElement>(null);
+  const underfillRef = useRef({ sessionId: "", pages: 0 });
   useLayoutEffect(() => {
     reader.current = load;
   });
@@ -682,6 +688,52 @@ export function Timeline({
     (note: ChatNote) => void reader.current("around", { id: note.messageId!, note }),
     [],
   );
+  const locateCrossPage = React.useCallback(
+    (id: string) => void reader.current("around", { id, alignTop: true }),
+    [],
+  );
+  const unpinView = React.useCallback(() => pin(false), []);
+
+  // 双向无感自动分页（借鉴 Orca IntersectionObserver 哨兵，保持 DOM ≤ 240 条且无缝上下滚读全部历史）。
+  useEffect(() => {
+    const root = pane.current;
+    if (!root || busy || typeof IntersectionObserver === "undefined") return;
+    if (underfillRef.current.sessionId !== scope.sessionId) {
+      underfillRef.current = { sessionId: scope.sessionId, pages: 0 };
+    }
+    const cleanups: Array<() => void> = [];
+    if (page.earlier && loadError !== "before" && topSentinelRef.current) {
+      let triggered = false;
+      const obs = new IntersectionObserver(
+        (entries) => {
+          if (triggered || !entries.at(-1)?.isIntersecting) return;
+          if (follow.current) {
+            if (root.scrollHeight > root.clientHeight + 64 || underfillRef.current.pages >= 2) return;
+            underfillRef.current.pages += 1;
+          }
+          triggered = true;
+          void reader.current("before");
+        },
+        { root, rootMargin: "520px 0px 0px 0px" },
+      );
+      obs.observe(topSentinelRef.current);
+      cleanups.push(() => obs.disconnect());
+    }
+    if (page.later && loadError !== "after" && bottomSentinelRef.current) {
+      let triggered = false;
+      const obs = new IntersectionObserver(
+        (entries) => {
+          if (triggered || !entries.at(-1)?.isIntersecting) return;
+          triggered = true;
+          void reader.current("after");
+        },
+        { root, rootMargin: "0px 0px 520px 0px" },
+      );
+      obs.observe(bottomSentinelRef.current);
+      cleanups.push(() => obs.disconnect());
+    }
+    return () => cleanups.forEach((fn) => fn());
+  }, [page.earlier, page.later, busy, loadError, scope.sessionId]);
   const turn =
     s.session.activeTurnId ||
     s.messages
@@ -794,7 +846,15 @@ export function Timeline({
                   : "连接已中断";
       return (
         <div key={m.id} data-history={m.id}>
-          {m.type === "notice" && m.switchDivider ? (
+          {m.type === "notice" && m.decision ? (
+            <DecisionCard
+              scope={scope}
+              decision={m.decision}
+              sessionStatus={s.session.status}
+              activeTurnId={s.session.activeTurnId}
+              onError={fail}
+            />
+          ) : m.type === "notice" && m.switchDivider ? (
             <div className="bc-switch-divider" role="status">
               <span className="bc-switch-line" />
               <span className="bc-switch-pill">
@@ -1075,6 +1135,17 @@ export function Timeline({
             const nearBottom = !page.later && el.scrollHeight - el.scrollTop - el.clientHeight < 48;
             if (!nearBottom && Date.now() < suppressUnpinUntil.current) return;
             pin(nearBottom);
+            if (!busy) {
+              if (page.earlier && loadError !== "before" && !nearBottom && el.scrollTop < 480) {
+                void reader.current("before");
+              } else if (
+                page.later &&
+                loadError !== "after" &&
+                el.scrollHeight - el.scrollTop - el.clientHeight < 480
+              ) {
+                void reader.current("after");
+              }
+            }
           }}
         >
           <div ref={body} className="bc-feed">
@@ -1125,9 +1196,24 @@ export function Timeline({
               </div>
             )}
             {page.earlier && (
-              <button disabled={busy} onClick={() => void load("before")}>
-                加载更早消息
-              </button>
+              <div
+                ref={topSentinelRef}
+                className="bc-history-sentinel"
+                data-busy={busy ? "1" : "0"}
+                data-error={loadError === "before" ? "1" : "0"}
+              >
+                {loadError === "before" ? (
+                  <button
+                    type="button"
+                    className="bc-history-retry"
+                    onClick={() => void load("before")}
+                  >
+                    加载更早消息失败 · 点击重试
+                  </button>
+                ) : busy ? (
+                  <span>正在加载更早消息…</span>
+                ) : null}
+              </div>
             )}
             <ConversationFeed
               messages={messages}
@@ -1153,12 +1239,36 @@ export function Timeline({
               </div>
             )}
             {page.later && (
-              <button disabled={busy} onClick={() => void load("after")}>
-                加载较新消息
-              </button>
+              <div
+                ref={bottomSentinelRef}
+                className="bc-history-sentinel"
+                data-busy={busy ? "1" : "0"}
+                data-error={loadError === "after" ? "1" : "0"}
+              >
+                {loadError === "after" ? (
+                  <button
+                    type="button"
+                    className="bc-history-retry"
+                    onClick={() => void load("after")}
+                  >
+                    加载较新消息失败 · 点击重试
+                  </button>
+                ) : busy ? (
+                  <span>正在加载较新消息…</span>
+                ) : null}
+              </div>
             )}
           </div>
         </div>
+        <MessageTurnRail
+          scope={scope}
+          messages={messages}
+          hasLater={page.later}
+          scrollerRef={pane}
+          bodyRef={body}
+          onLocateCrossPage={locateCrossPage}
+          onUnpin={unpinView}
+        />
       </div>
       {(away || waiting) && (
         <div className="bc-running">

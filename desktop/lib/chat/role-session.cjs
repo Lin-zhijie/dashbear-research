@@ -232,6 +232,10 @@ async function connection(host, s, live) {
     checkTurn();
     return host.steerWorker(s, input);
   };
+  output.onAskUser = async (input) => {
+    checkTurn();
+    return host.askUserDecision(s, input);
+  };
   output.onProposeExpert = ({
     roleId,
     title,

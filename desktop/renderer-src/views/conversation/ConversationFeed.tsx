@@ -309,6 +309,7 @@ const actionNames: Record<string, string> = {
   research_get_topic: "查看课题",
   research_get_guidance: "读取课题指导",
   dashbear_propose_expert: "提出专家派工建议",
+  dashbear_ask_user: "推送待决策选项",
   dashbear_review_worker_approval: "代审子会话权限请求",
   literature_get_guidance: "读取文献台指导",
 };

@@ -74,13 +74,16 @@ export function isDispatchedWorker(s: ChatSession) {
 /** 任意 AI（课题 Bot、自建子会话、派工子 Agent、插件常驻专家）是否正处于工作中。 */
 export function isWorkingSession(s: ChatSession) {
   if (s.archived || s.role === "worker") return false;
+  // 若当前会话正挂着「待用户决策」，状态应是待决策而非进行中。
+  if (s.pendingDecision) return false;
   return s.status === "replying" || s.workerState === "running" || s.workerState === "asking_bot";
 }
-/** 非派工普通会话（课题主聊天与主人自建子会话）是否已工作完成且尚待主人查看；派工子 Agent 严格排除。 */
+/** 非派工普通会话（课题主聊天与主人自建子会话）是否已工作完成且尚待主人查看；派工子 Agent、待决策与中断态严格排除。 */
 export function isCompletedNoticeSession(s: ChatSession) {
   if (s.archived || s.role === "worker" || s.residentPage) return false;
   if (isDispatchedWorker(s)) return false;
-  if (s.status !== "idle" || s.pendingCount || s.workerState === "failed") return false;
+  if (s.status !== "idle" || s.pendingCount || s.pendingDecision || s.workerState === "failed" || s.interruptedByRestart)
+    return false;
   return Boolean(s.unread && s.unread > 0);
 }
 export type SessionDisplayKind =
@@ -125,6 +128,16 @@ export function sessionDisplayState(s: ChatSession): SessionDisplayState {
       isActiveWorker: true,
     };
   }
+  if (s.pendingDecision) {
+    return {
+      kind: "needs_you",
+      label: "待决策",
+      dotState: "needs_you",
+      cls: "is-warn",
+      needsUserAttention: true,
+      isActiveWorker: true,
+    };
+  }
   if (s.workerState === "needs_you" || s.status === "needs_you" || !!s.pendingCount) {
     return {
       kind: "needs_you",
@@ -153,6 +166,16 @@ export function sessionDisplayState(s: ChatSession): SessionDisplayState {
       cls: "is-failed",
       needsUserAttention: false,
       isActiveWorker: true,
+    };
+  }
+  if (s.role === "home" && s.status === "idle" && s.interruptedByRestart) {
+    return {
+      kind: "failed",
+      label: "已中断",
+      dotState: "failed",
+      cls: "is-failed",
+      needsUserAttention: false,
+      isActiveWorker: false,
     };
   }
   if (s.queuedCount) {

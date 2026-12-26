@@ -18,7 +18,15 @@ export function writingDraft(scope: ChatScope) {
   };
 }
 
-export async function draftReady(scope: ChatScope) {
+export async function draftReady(scope: ChatScope, maxWaitMs = 350) {
   const key = keyOf(scope);
-  while (pending.has(key)) await Promise.all(pending.get(key)!);
+  const deadline = Date.now() + maxWaitMs;
+  while (pending.has(key)) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return;
+    await Promise.race([
+      Promise.all(pending.get(key)!),
+      new Promise<void>((resolve) => setTimeout(resolve, remaining)),
+    ]);
+  }
 }

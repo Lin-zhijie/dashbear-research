@@ -458,4 +458,176 @@ describe("丝滑引导切轮、无感续跑与文件附件卡片", () => {
     ]);
     expect(optTurn.key).toBe(realTurn.key);
   });
+
+  it("一键恢复中断同时恢复主干 Bot 与派工子会话，且 listTurnOutline 返回全会话轻量目录", async () => {
+    const root = await mkdtemp(join(tmpdir(), "dashbear-home-resume-outline-"));
+    roots.push(root);
+    const resumedRoles: string[] = [];
+
+    const host = new Host(
+      join(root, "ui"),
+      () => {},
+      (session: any) => ({
+        async prepare() {},
+        send(prompt: string) {
+          if (prompt.includes("桌面已重启恢复")) resumedRoles.push(session.role);
+          return new Promise(() => {});
+        },
+        async cancel() {},
+        async close() {},
+      }),
+    );
+    hosts.push(host);
+
+    const topicId = "top_home_and_worker";
+    const { bot } = await host.call("listBotSessions", topicId, root);
+    const homeScope = { topicId, sessionId: bot.homeChatId };
+    const homeSess = host.j.session(homeScope);
+    // 写入多条历史消息，含真实用户消息、助手回复、隐形 resume 和子会话自动回执
+    host.j.message(homeSess, { type: "user", text: "第一轮提问" });
+    host.j.message(homeSess, { type: "assistant", text: "第一轮回答" });
+    host.j.message(homeSess, { type: "user", text: "继续", synthetic: "resume" });
+    host.j.message(homeSess, { type: "user", text: "【子会话自动回报】执行者「文献专家」已完成本轮执行。" });
+    host.j.message(homeSess, { type: "user", text: "第二轮提问" });
+    homeSess.turnId = randomUUID();
+    homeSess.status = "idle";
+    homeSess.interruptedByRestart = true;
+    host.j.save(homeSess);
+
+    // 验证 listTurnOutline 仅返回真实用户消息
+    const outline = await host.call("listTurnOutline", homeScope, root);
+    expect(outline.map((x: any) => x.text)).toEqual(["第一轮提问", "第二轮提问"]);
+
+    // 同时放一个重启中断的派工子会话
+    const c = await host.call("createSession", { topicId, roleId: "general", title: "中断派工" }, root);
+    const worker = host.j.session({ topicId, sessionId: c.sessionId });
+    worker.parentSessionId = bot.homeChatId;
+    worker.reportToParent = true;
+    worker.turnId = randomUUID();
+    worker.status = "idle";
+    worker.workerState = "failed";
+    worker.interruptedByRestart = true;
+    host.j.save(worker);
+
+    // listTopicActivity 跨课题上报中断的主干与派工，供右上角全局按钮展示
+    const activity = await host.call("listTopicActivity", undefined, root);
+    const activityIds = activity.map((x: any) => x.sessionId);
+    expect(activityIds).toContain(bot.homeChatId);
+    expect(activityIds).toContain(c.sessionId);
+
+    // 全局一键恢复中断（不传 topicId）：主干 + 派工同时无感恢复
+    const res = await host.call("resumeInterruptedWorkers", {}, root);
+    expect(res.count).toBe(2);
+    expect(res.resumed.map((r: any) => r.sessionId).sort()).toEqual([bot.homeChatId, c.sessionId].sort());
+    await new Promise((r) => setTimeout(r, 60));
+    expect(resumedRoles.sort()).toEqual(["home", "subchat"]);
+    expect(host.j.session(homeScope).interruptedByRestart).toBeUndefined();
+  });
+
+  it("待用户决策支持推送选项、用户自由回复自动作废、点选收敛为 answered，且 selectSession/saveDraft 不被慢 sendMessage 阻塞", async () => {
+    const root = await mkdtemp(join(tmpdir(), "dashbear-ask-user-decision-"));
+    roots.push(root);
+    let releasePrepare: (() => void) | undefined;
+
+    const host = new Host(
+      join(root, "ui"),
+      () => {},
+      () => ({
+        async prepare() {
+          if (releasePrepare) return;
+          await new Promise<void>((resolve) => {
+            releasePrepare = resolve;
+          });
+        },
+        async send() {},
+        async cancel() {},
+        async close() {},
+      }),
+    );
+    hosts.push(host);
+
+    const topicId = "top_decision";
+    const { bot } = await host.call("listBotSessions", topicId, root);
+    const scope = { topicId, sessionId: bot.homeChatId };
+    const homeSess = host.j.session(scope);
+
+    // 1. 推送第一个待决策，再推送第二个时旧的自动作废
+    const d1 = host.askUserDecision(homeSess, {
+      title: "旧问题",
+      question: "先做 A 还是 B？",
+      options: [{ id: "opt-1", label: "选 A" }],
+    });
+    const d2 = host.askUserDecision(homeSess, {
+      title: "路线拍板",
+      question: "下一阶段主攻路线 1 还是路线 2？",
+      options: [
+        { id: "opt-1", label: "路线 1", recommended: true },
+        { id: "opt-2", label: "路线 2" },
+      ],
+    });
+    expect(host.j.session(scope).pendingDecision?.decisionId).toBe(d2.decisionId);
+    const snap1 = await host.call("getSnapshot", scope, root);
+    const m1 = snap1.messages.find((m: any) => m.id === d1.messageId);
+    expect(m1?.decision?.state).toBe("superseded");
+
+    // 2. 启动一条卡在 prepare() 的慢 sendMessage，同时验证 selectSession 与 saveDraft 毫秒级直出不阻塞
+    const slowSend = host.call(
+      "sendMessage",
+      { ...scope, text: "我直接文字回复：先走路线 1 并补裸机测试", clientOperationId: randomUUID() },
+      root,
+    );
+    await new Promise((r) => setTimeout(r, 25));
+    const t0 = Date.now();
+    await host.call("selectSession", scope, root);
+    await host.call("saveDraft", { ...scope, text: "临时草稿", attachmentIds: [] }, root);
+    expect(Date.now() - t0).toBeLessThan(300);
+
+    // 放行 prepare()，用户直接文字回复未点选卡片 -> 待决策自动作废（superseded）
+    releasePrepare?.();
+    await slowSend;
+    await new Promise((r) => setTimeout(r, 30));
+    expect(host.j.session(scope).pendingDecision).toBeUndefined();
+    const snap2 = await host.call("getSnapshot", scope, root);
+    const m2 = snap2.messages.find((m: any) => m.id === d2.messageId);
+    expect(m2?.decision?.state).toBe("superseded");
+
+    // 3. 推送新决策并通过 decisionAnswer 点选 -> 状态收敛为 answered
+    const d3 = host.askUserDecision(homeSess, {
+      title: "是否继续",
+      question: "是否启动 2026 补检？",
+      options: [{ id: "opt-1", label: "立即启动" }],
+    });
+    await host.call(
+      "sendMessage",
+      {
+        ...scope,
+        text: "关于「是否继续」，我选择：立即启动",
+        clientOperationId: randomUUID(),
+        decisionAnswer: { decisionId: d3.decisionId, optionId: "opt-1", selectedLabel: "立即启动" },
+      },
+      root,
+    );
+    await new Promise((r) => setTimeout(r, 30));
+    expect(host.j.session(scope).pendingDecision).toBeUndefined();
+    const snap3 = await host.call("getSnapshot", scope, root);
+    const m3 = snap3.messages.find((m: any) => m.id === d3.messageId);
+    expect(m3?.decision?.state).toBe("answered");
+    expect(m3?.decision?.selectedLabel).toBe("立即启动");
+
+    // 4. Codex active writer 冲突：短暂重试一次后仍冲突时给出清晰中文指引
+    const { connectHome } = require("../desktop/lib/chat/codex-recovery.cjs");
+    let attempts = 0;
+    await expect(
+      connectHome({
+        home: undefined,
+        id: "thread-x",
+        resume: async () => {
+          attempts++;
+          throw Error("thread thread-x already has an active writer");
+        },
+        start: async () => ({ thread: { id: "new" } }),
+      }),
+    ).rejects.toThrow(/already has an active writer.*关闭占用该线程的 Codex 窗口/);
+    expect(attempts).toBe(2);
+  });
 });

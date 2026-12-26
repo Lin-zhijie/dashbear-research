@@ -403,7 +403,7 @@ async function gesture(step) {
     await wait('[data-request="' + request + '"][data-state=pending]');
     await wait(() => query(box)?.value === "请保留原始记录。");
     await wait('.bc-ring[title*="24,200 / 128,000"]');
-    await wait(".bc-codebar");
+    await wait(".db-md-code-bar");
     await wait(".bc-md strong code");
     return request;
   }

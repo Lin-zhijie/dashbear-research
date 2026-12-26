@@ -40,6 +40,106 @@
   list-style-type: decimal;
 }
 
+/* ===== 统一代码块与嵌套引用排版（全站共享） ===== */
+:is(.bc-md, .db-prose, .db-role-prose, .nw-prose) pre:not(.db-md-mermaid-source) {
+  position: relative;
+  display: block;
+  margin: 0.72em 0;
+  padding: 12px 14px;
+  border: 1px solid var(--db-border-subtle, var(--line-2, rgba(128, 128, 128, 0.2)));
+  border-radius: var(--db-radius-md, 9px);
+  background: var(--code-bg, var(--card-2, color-mix(in srgb, var(--fg, #18181b) 3.5%, var(--bg, #ffffff))));
+  color: var(--fg, inherit);
+  font-family: var(--db-font-mono, var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace));
+  font-size: 0.875em;
+  line-height: 1.58;
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-width: 100%;
+  box-sizing: border-box;
+  tab-size: 2;
+}
+:is(.bc-md, .db-prose, .db-role-prose, .nw-prose) pre.db-md-code {
+  padding: 0;
+  overflow: hidden;
+  white-space: normal;
+}
+:is(.bc-md, .db-prose, .db-role-prose, .nw-prose) pre:not(.db-md-mermaid-source) > code {
+  display: block;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+:is(.bc-md, .db-prose, .db-role-prose, .nw-prose) pre.db-md-code > code {
+  padding: 10px 14px;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+:is(.bc-md, .db-prose, .db-role-prose, .nw-prose) :is(li, blockquote) > pre:not(.db-md-mermaid-source) {
+  margin: 0.5em 0 0.55em;
+}
+:is(.bc-md, .db-prose, .db-role-prose, .nw-prose) blockquote {
+  margin: 0.65em 0;
+  padding: 0.2em 0 0.2em 0.95em;
+  border-left: 3px solid var(--db-border, var(--line, rgba(128, 128, 128, 0.32)));
+}
+:is(.bc-md, .db-prose, .db-role-prose, .nw-prose) blockquote > :first-child {
+  margin-top: 0;
+}
+:is(.bc-md, .db-prose, .db-role-prose, .nw-prose) blockquote > :last-child {
+  margin-bottom: 0;
+}
+.db-md-code-bar {
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 8px 0 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--db-border-subtle, var(--line-2, rgba(128, 128, 128, 0.2))) 75%, transparent);
+  background: color-mix(in srgb, var(--fg, #18181b) 3%, transparent);
+  font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+  user-select: none;
+  pointer-events: auto;
+}
+.db-md-code-lang {
+  font-family: var(--db-font-mono, var(--font-mono, ui-monospace, monospace));
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--muted, #64748b);
+  text-transform: lowercase;
+}
+.db-md-code-copy {
+  margin-left: auto;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted, #64748b);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition: color 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+}
+.db-md-code-copy:hover {
+  color: var(--fg, #1f2937);
+  background: var(--pill, rgba(128, 128, 128, 0.12));
+  border-color: var(--db-border-subtle, var(--line-2, rgba(128, 128, 128, 0.2)));
+}
+.db-md-code-copy[data-copied="1"] {
+  color: var(--green, #059669);
+}
+
 /* ===== Mermaid 流程图 / 架构图 ===== */
 .db-md-mermaid {
   position: relative;

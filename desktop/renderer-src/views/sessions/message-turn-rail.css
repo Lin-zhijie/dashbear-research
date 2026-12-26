@@ -1,0 +1,200 @@
+/* 对话流右侧悬浮消息定位圆点轨与悬浮目录卡 */
+.bc-turn-rail {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  padding: 6px 2px;
+  pointer-events: auto;
+}
+
+.bc-turn-rail-dots {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  padding: 4px 2px;
+}
+
+/* 使用 .bc 作用域避免被 chat.css 中 .bc button 的通用 padding/hover 规则挤压成竖条 */
+.bc .bc-turn-dot-btn,
+.bc-turn-dot-btn {
+  flex: none;
+  width: 16px;
+  height: 11px;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.bc .bc-turn-dot-btn:not(:disabled):hover {
+  background: transparent;
+}
+.bc .bc-turn-dot-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.bc-turn-dot {
+  flex: none;
+  display: block;
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--fg) 18%, transparent);
+  transition: transform 0.16s ease, background-color 0.16s ease;
+}
+
+.bc-turn-dot-btn[data-active="1"] .bc-turn-dot {
+  background: color-mix(in srgb, var(--fg) 70%, transparent);
+  transform: scale(1.18);
+}
+
+.bc-turn-dot-btn:hover .bc-turn-dot,
+.bc-turn-dot-btn[data-hover="1"] .bc-turn-dot {
+  background: var(--accent, color-mix(in srgb, var(--fg) 88%, transparent));
+  transform: scale(1.32);
+}
+
+/* 悬浮目录卡（贴在圆点轨左侧，预留透明桥接区避免移入断触） */
+.bc-turn-rail-pop {
+  position: absolute;
+  right: calc(100% + 4px);
+  top: 50%;
+  transform: translateY(-50%);
+  width: 256px;
+  max-height: min(360px, 60vh);
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  border: 1px solid var(--line-2);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--card) 94%, transparent);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.12), 0 1px 3px rgba(0, 0, 0, 0.05);
+  animation: bc-turn-pop-in 0.14s ease-out;
+}
+.bc-turn-rail-pop::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 100%;
+  width: 10px;
+}
+
+@keyframes bc-turn-pop-in {
+  from {
+    opacity: 0;
+    transform: translate(6px, -50%);
+  }
+  to {
+    opacity: 1;
+    transform: translate(0, -50%);
+  }
+}
+
+.bc-turn-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 3px 8px 6px;
+  border-bottom: 1px solid color-mix(in srgb, var(--line-2) 72%, transparent);
+  margin-bottom: 4px;
+  font-size: 11px;
+  font-weight: 560;
+  color: var(--muted);
+}
+
+.bc-turn-pop-count {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
+}
+
+.bc-turn-pop-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  min-height: 0;
+}
+
+.bc .bc-turn-pop-item,
+.bc-turn-pop-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 7px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--fg-2);
+  font-size: 12px;
+  line-height: 1.45;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.bc .bc-turn-pop-item:not(:disabled):hover,
+.bc .bc-turn-pop-item[data-hover="1"] {
+  background: var(--pill);
+  color: var(--fg);
+}
+
+.bc .bc-turn-pop-item[data-active="1"] {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--fg);
+  font-weight: 550;
+}
+
+.bc-turn-pop-idx {
+  flex: none;
+  min-width: 18px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  text-align: right;
+}
+.bc-turn-pop-item[data-active="1"] .bc-turn-pop-idx {
+  color: var(--accent);
+}
+
+.bc-turn-pop-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bc-turn-pop-time {
+  flex: none;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  opacity: 0.72;
+}
+
+[data-theme="dark"] .bc-turn-rail-pop {
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+}
+
+/* 窄分屏下隐藏侧边定位轨，避免遮挡对话内容 */
+@container conversation (width < 580px) {
+  .bc-turn-rail {
+    display: none;
+  }
+}

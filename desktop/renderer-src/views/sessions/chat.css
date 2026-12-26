@@ -71,8 +71,7 @@
 .bc-choices,
 .bc-tray,
 .bc-row-top,
-.bc-error,
-.bc-codebar {
+.bc-error {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -790,6 +789,23 @@
   inset: 0;
   overflow: auto;
   overscroll-behavior: contain;
+  overflow-anchor: none;
+}
+.bc-history-sentinel {
+  min-height: 1px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-size: 12px;
+}
+.bc-history-sentinel[data-busy="1"],
+.bc-history-sentinel[data-error="1"] {
+  padding: 6px 0;
+}
+.bc-history-retry {
+  font-size: 12px;
+  color: var(--accent);
 }
 .bc-feed,
 .bc-compose,
@@ -886,18 +902,13 @@
 .bc-md strong code {
   font-weight: bold;
 }
-.bc-md pre {
-  display: block;
-  overflow: auto;
-  max-width: 100%;
-  padding: 12px 14px;
+.bc-md pre:not(.db-md-mermaid-source) {
   background: var(--card-2);
   border: 1px solid var(--line-2);
-  border-radius: 0 0 9px 9px;
+  border-radius: 9px;
 }
 .bc-md pre code {
   background: none;
-  padding: 0;
 }
 .bc-md img {
   max-width: 100%;
@@ -931,15 +942,6 @@
 }
 .bc-md tbody tr:hover td {
   background: color-mix(in srgb, var(--fg) 2.5%, transparent);
-}
-.bc-codebar {
-  background: var(--pill);
-  justify-content: space-between;
-  font-size: 12px;
-  color: var(--muted);
-  padding: 1px 6px 1px 14px;
-  border-radius: 9px 9px 0 0;
-  margin: 0;
 }
 .bc-activity,
 .bc-notice {

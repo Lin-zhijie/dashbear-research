@@ -1,6 +1,6 @@
 import { isImeKey } from "../ime.js";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { PdfReader, TextReader } from "@dashbear/document-kit";
+import { PdfReader, prepareMarkdown, TextReader } from "@dashbear/document-kit";
 import { clickedMarkdownHref } from "@dashbear/document-kit/markdown";
 import {
   ArrowLeftIcon,
@@ -68,6 +68,21 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+
+function stripHeadingMarkdown(raw: string): string {
+  return raw
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/_([^_]+)_/g, "$1")
+    .replace(/~~([^~]+)~~/g, "$1")
+    .replace(/\s+#+\s*$/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
 function extractRunHint(href: string): string | null {
   const m = /(runs\/(?:explore|change|daily|archive)\/([^/#?]+))/i.exec(href);
@@ -224,6 +239,36 @@ export const TopicReportsView: React.FC<Props> = ({
       });
   }, [visible, selectedItem, topic.id, refreshToken, localRefresh]);
 
+  const preparedMarkdown = useMemo(() => {
+    if (!selectedItem || selectedItem.kind !== "markdown" || !selectedItem.primaryPath || !docText) {
+      return null;
+    }
+    return prepareMarkdown(docText, selectedItem.primaryPath, topic.workspaceRoot);
+  }, [selectedItem, docText, topic.workspaceRoot]);
+
+  const readerOutline = useMemo(() => {
+    if (preparedMarkdown) {
+      const subHeadings = preparedMarkdown.toc.filter((h) => h.level >= 2);
+      const source = subHeadings.length > 0 ? subHeadings : preparedMarkdown.toc;
+      return source.map((h) => ({
+        id: h.id,
+        level: h.level,
+        text: stripHeadingMarkdown(h.text) || h.text,
+      }));
+    }
+    return selectedItem?.outline ?? [];
+  }, [preparedMarkdown, selectedItem]);
+
+  useEffect(() => {
+    if (!readerOutline.length) {
+      setActiveHeadingId("");
+      return;
+    }
+    setActiveHeadingId((prev) =>
+      readerOutline.some((item) => item.id === prev) ? prev : readerOutline[0]!.id,
+    );
+  }, [readerOutline]);
+
   // Scroll progress + heading scroll-spy inside reader stage
   const handleStageScroll = useCallback(() => {
     const el = stageRef.current;
@@ -232,23 +277,23 @@ export const TopicReportsView: React.FC<Props> = ({
     setReadProgress(max > 8 ? Math.min(100, Math.max(0, (el.scrollTop / max) * 100)) : 0);
 
     const paper = paperRef.current;
-    if (!paper || !selectedItem?.outline.length) return;
-    const headings = Array.from(paper.querySelectorAll<HTMLElement>("h2, h3"));
+    if (!paper || !readerOutline.length) return;
+    const outlineIds = new Set(readerOutline.map((item) => item.id));
+    const headings = Array.from(paper.querySelectorAll<HTMLElement>("h1[id], h2[id], h3[id]")).filter((h) =>
+      outlineIds.has(h.id),
+    );
     if (!headings.length) return;
     const stageTop = el.getBoundingClientRect().top + 96;
-    let currentId = "";
+    let currentId = headings[0]!.id;
     for (const h of headings) {
       if (h.getBoundingClientRect().top <= stageTop) {
-        currentId = h.id || h.innerText.toLowerCase().trim().replace(/\s+/g, "-");
+        currentId = h.id;
       } else {
         break;
       }
     }
-    if (!currentId && headings[0]) {
-      currentId = headings[0].id || headings[0].innerText.toLowerCase().trim().replace(/\s+/g, "-");
-    }
-    if (currentId) setActiveHeadingId(currentId);
-  }, [selectedItem]);
+    setActiveHeadingId(currentId);
+  }, [readerOutline]);
 
   const selectReport = useCallback(
     (key: string | null) => {
@@ -390,7 +435,7 @@ export const TopicReportsView: React.FC<Props> = ({
     const isPdf = selectedItem.kind === "pdf" && Boolean(selectedItem.primaryPath);
     const isReadableText =
       (selectedItem.kind === "markdown" || selectedItem.kind === "text") && Boolean(selectedItem.primaryPath);
-    const hasOutline = isReadableText && selectedItem.outline.length > 0;
+    const hasOutline = isReadableText && readerOutline.length > 0;
     const hasRail = selectedItem.references.length > 0 || selectedItem.assets.length > 0;
     const bodyClass = [
       "db-rpt-reader-body",
@@ -491,14 +536,18 @@ export const TopicReportsView: React.FC<Props> = ({
               <aside className="db-rpt-rail-left" aria-label="章节导读">
                 <h3 className="db-rpt-rail-title">章节导读</h3>
                 <nav className="db-rpt-toc">
-                  {selectedItem.outline.map((item, idx) => {
+                  {readerOutline.map((item, idx) => {
                     const active = activeHeadingId === item.id;
                     return (
                       <button
                         key={`${item.id}-${idx}`}
                         type="button"
                         className={`db-rpt-toc-item ${item.level >= 3 ? "is-h3" : ""} ${active ? "is-active" : ""}`}
-                        onClick={() => revealAnchor(paperRef.current, item.id || item.text, onToast)}
+                        onClick={() => {
+                          if (revealAnchor(paperRef.current, item.id || item.text, onToast)) {
+                            setActiveHeadingId(item.id);
+                          }
+                        }}
                       >
                         {item.text}
                       </button>
@@ -574,14 +623,25 @@ export const TopicReportsView: React.FC<Props> = ({
                           </div>
                         )}
                         {selectedItem.kind === "markdown" ? (
-                          <TopicMarkdown
-                            path={selectedItem.primaryPath!}
-                            topicId={topic.id}
-                            workspaceRoot={topic.workspaceRoot}
-                            text={docText}
-                            visible={visible}
-                            follow={handleMarkdownClick}
-                          />
+                          preparedMarkdown ? (
+                            <TopicMarkdown
+                              path={selectedItem.primaryPath!}
+                              topicId={topic.id}
+                              workspaceRoot={topic.workspaceRoot}
+                              prepared={preparedMarkdown}
+                              visible={visible}
+                              follow={handleMarkdownClick}
+                            />
+                          ) : (
+                            <TopicMarkdown
+                              path={selectedItem.primaryPath!}
+                              topicId={topic.id}
+                              workspaceRoot={topic.workspaceRoot}
+                              text={docText}
+                              visible={visible}
+                              follow={handleMarkdownClick}
+                            />
+                          )
                         ) : (
                           <TextReader text={docText} />
                         )}

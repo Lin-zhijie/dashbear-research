@@ -146,7 +146,8 @@ export function MessageActions({
           start: selectionStart(root.current?.querySelector("[data-note-body]") ?? null, m.text, sel),
           left: Math.max(8, Math.min(innerWidth - 210, e.clientX)),
           top: Math.max(8, Math.min(innerHeight - 310, e.clientY)),
-          code: target.closest("pre")?.textContent || undefined,
+          code:
+            (target.closest("pre")?.querySelector(":scope > code") ?? target.closest("pre"))?.textContent || undefined,
           link: markdownHref(target),
         });
       }}

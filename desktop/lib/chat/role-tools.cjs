@@ -73,6 +73,36 @@ const proposal = {
     additionalProperties: false,
   },
 };
+const askUser = {
+  name: "dashbear_ask_user",
+  description:
+    "向研究者推送一张「待用户决策」选项卡片，同步在侧边任务栏与课题页签提示。用于需要研究者拍板方向、做关键取舍或补充外部条件时；推送后可简短收尾并结束本轮，等待研究者点选或直接输入回复。",
+  inputSchema: {
+    type: "object",
+    properties: {
+      title: { type: "string", description: "简短事项标题（1–60 字，显示在侧边任务栏与课题提示中）" },
+      question: { type: "string", description: "需要研究者明确拍板的问题（1–280 字）" },
+      context: { type: "string", description: "可选：简短背景或取舍依据（≤400 字）" },
+      options: {
+        type: "array",
+        maxItems: 6,
+        description: "可选：1–6 个建议选项，研究者可一键点选，也可自由输入意见",
+        items: {
+          type: "object",
+          properties: {
+            label: { type: "string", description: "选项标题（1–80 字）" },
+            description: { type: "string", description: "可选：简短说明或后果（≤200 字）" },
+            recommended: { type: "boolean", description: "可选：是否为推荐选项" },
+          },
+          required: ["label"],
+          additionalProperties: false,
+        },
+      },
+    },
+    required: ["title", "question"],
+    additionalProperties: false,
+  },
+};
 const reviewApproval = {
   name: "dashbear_review_worker_approval",
   description:
@@ -172,6 +202,7 @@ async function definitions(s, binding, signal) {
   }
   const tools = await internal.catalog(binding, signal);
   if (receiver(s) && s.onProposeExpert) tools.push(proposal);
+  if (receiver(s) && s.onAskUser) tools.push(askUser);
   if (receiver(s) && s.onReviewWorkerApproval) tools.push(reviewApproval);
   if (receiver(s) && s.onSteerWorker) tools.push(steerWorker);
   if (receiver(s) && s.onPageCollaboration) tools.push(collaboration);
@@ -220,6 +251,63 @@ async function dispatch(s, binding, params, signal) {
     }
   }
   if (params.name === collaboration.name && receiver(s) && s.onPageCollaboration) return collaborate(s, args);
+  if (params.name === askUser.name && receiver(s) && s.onAskUser) {
+    const { title, question, context, options } = params.arguments || {};
+    if (Object.keys(params.arguments || {}).some((key) => !Object.hasOwn(askUser.inputSchema.properties, key))) {
+      return fail("dashbear_ask_user 仅支持 title、question、context、options 字段。");
+    }
+    if (typeof title !== "string" || !title.trim() || title.trim().length > 60) {
+      return fail("请提供 1–60 字的简短事项标题 title。");
+    }
+    if (typeof question !== "string" || !question.trim() || question.trim().length > 280) {
+      return fail("请提供 1–280 字的明确决策问题 question。");
+    }
+    if (context !== undefined && (typeof context !== "string" || context.length > 400)) {
+      return fail("context 应为不超过 400 字的字符串。");
+    }
+    let normalizedOptions = [];
+    if (options !== undefined) {
+      if (!Array.isArray(options) || options.length > 6) {
+        return fail("options 最多包含 6 个选项。");
+      }
+      for (let i = 0; i < options.length; i++) {
+        const opt = options[i];
+        if (!opt || typeof opt !== "object" || Array.isArray(opt)) {
+          return fail("每个选项必须是对象。");
+        }
+        if (typeof opt.label !== "string" || !opt.label.trim() || opt.label.trim().length > 80) {
+          return fail("每个选项必须提供 1–80 字的 label。");
+        }
+        if (opt.description !== undefined && (typeof opt.description !== "string" || opt.description.length > 200)) {
+          return fail("选项 description 不得超过 200 字。");
+        }
+        normalizedOptions.push({
+          id: "opt-" + (i + 1),
+          label: opt.label.trim(),
+          ...(opt.description && opt.description.trim() ? { description: opt.description.trim() } : {}),
+          ...(opt.recommended === true ? { recommended: true } : {}),
+        });
+      }
+    }
+    try {
+      const res = await s.onAskUser({
+        title: title.trim(),
+        question: question.trim(),
+        ...(context && context.trim() ? { context: context.trim() } : {}),
+        options: normalizedOptions,
+      });
+      return {
+        content: [
+          {
+            type: "text",
+            text: `已推送待决策卡片「${res.title}」（decisionId: ${res.decisionId}）。可简短收尾并结束本轮，等待研究者选择或回复。`,
+          },
+        ],
+      };
+    } catch (err) {
+      return fail(err?.message || "推送待决策卡片失败，请稍后重试。");
+    }
+  }
   if (params.name === reviewApproval.name && receiver(s) && s.onReviewWorkerApproval) {
     const { sessionId, requestId, decision, reason } = params.arguments || {};
     if (

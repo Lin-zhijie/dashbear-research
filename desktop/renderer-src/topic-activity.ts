@@ -19,7 +19,14 @@ export interface SessionActivityEntry {
   residentPage?: string;
   working: boolean;
   completed: boolean;
+  interrupted: boolean;
   pendingCount: number;
+  decision?: {
+    decisionId: string;
+    messageId: string;
+    title: string;
+    question: string;
+  };
   dispatched: boolean;
   seq: number;
   updatedAt: number;
@@ -40,6 +47,10 @@ export interface TopicActivitySummary {
   pendingCount: number;
   /** 优先跳转的待答会话 ID */
   pendingSessionId?: string;
+  /** 待用户决策数量 */
+  decisionCount: number;
+  /** 待用户决策列表（按最近活动倒序） */
+  decisionSessions: { sessionId: string; messageId: string; title: string; question: string }[];
   /** 当前有常驻专家正在工作的插件模块 ID 列表（如 "plugin:literature"） */
   workingResidentPages: string[];
 }
@@ -50,6 +61,8 @@ const EMPTY_SUMMARY: TopicActivitySummary = {
   completedCount: 0,
   completedSessions: [],
   pendingCount: 0,
+  decisionCount: 0,
+  decisionSessions: [],
   workingResidentPages: [],
 };
 
@@ -65,7 +78,10 @@ function sameEntry(a: SessionActivityEntry, b: SessionActivityEntry): boolean {
     a.residentPage === b.residentPage &&
     a.working === b.working &&
     a.completed === b.completed &&
+    a.interrupted === b.interrupted &&
     a.pendingCount === b.pendingCount &&
+    a.decision?.decisionId === b.decision?.decisionId &&
+    a.decision?.title === b.decision?.title &&
     a.dispatched === b.dispatched &&
     a.seq === b.seq &&
     a.updatedAt === b.updatedAt
@@ -86,14 +102,31 @@ export function applySessionActivity(
     const existing = topicBucket?.[row.sessionId];
     if (existing && row.seq < existing.seq) continue;
 
-    const working = isWorkingSession(row);
-    const completed = isCompletedNoticeSession(row);
+    const dispatched = isDispatchedWorker(row);
+    const decision =
+      !row.archived && row.role !== "worker" && !row.residentPage && row.pendingDecision
+        ? {
+            decisionId: row.pendingDecision.decisionId,
+            messageId: row.pendingDecision.messageId,
+            title: row.pendingDecision.title,
+            question: row.pendingDecision.question,
+          }
+        : undefined;
+    // 若最后一条是待决策，该会话归为「待决策」而不是「进行中」或「已完成」。
+    const working = !decision && isWorkingSession(row);
+    const completed = !decision && isCompletedNoticeSession(row);
+    const interrupted =
+      !row.archived &&
+      row.status === "idle" &&
+      !row.residentPage &&
+      ((row.role === "home" && Boolean(row.interruptedByRestart)) ||
+        (dispatched && (row.workerState === "failed" || Boolean(row.interruptedByRestart))));
     const pendingCount =
       row.archived || row.role === "worker" || row.residentPage || row.workerState === "asking_bot"
         ? 0
         : row.pendingCount || 0;
 
-    if (!working && !completed && pendingCount === 0) {
+    if (!working && !completed && !interrupted && !decision && pendingCount === 0) {
       if (!existing) continue;
       if (root === prev) root = { ...prev };
       const nextBucket = { ...root[topicId] };
@@ -111,8 +144,10 @@ export function applySessionActivity(
       ...(row.residentPage ? { residentPage: row.residentPage } : {}),
       working,
       completed,
+      interrupted,
       pendingCount,
-      dispatched: isDispatchedWorker(row),
+      ...(decision ? { decision } : {}),
+      dispatched,
       seq: row.seq,
       updatedAt: row.updatedAt,
     };
@@ -140,26 +175,38 @@ export function summarizeTopicActivity(map: TopicActivityMap, topicId: string): 
   if (!entries.length) return EMPTY_SUMMARY;
 
   const workingList: SessionActivityEntry[] = [];
-  const completedList: SessionActivityEntry[] = [];
+  const homeCompletedList: SessionActivityEntry[] = [];
   const pendingList: SessionActivityEntry[] = [];
+  const decisionList: SessionActivityEntry[] = [];
   const residentPages = new Set<string>();
 
   for (const e of entries) {
-    if (e.working) {
+    if (e.decision) {
+      decisionList.push(e);
+    } else if (e.working) {
       workingList.push(e);
       if (e.residentPage) residentPages.add(e.residentPage);
     }
-    if (e.completed) completedList.push(e);
+    // 课题页签「已完成」只认主干 Bot 向用户回报的那一轮，且与进行中、待决策、待答严格互斥。
+    if (e.role === "home" && e.completed) homeCompletedList.push(e);
     if (e.pendingCount > 0) pendingList.push(e);
   }
 
-  if (!workingList.length && !completedList.length && !pendingList.length) return EMPTY_SUMMARY;
+  if (!workingList.length && !homeCompletedList.length && !pendingList.length && !decisionList.length) {
+    return EMPTY_SUMMARY;
+  }
 
   const byRecent = (a: SessionActivityEntry, b: SessionActivityEntry) =>
     b.updatedAt - a.updatedAt || a.sessionId.localeCompare(b.sessionId);
   workingList.sort(byRecent);
-  completedList.sort(byRecent);
+  homeCompletedList.sort(byRecent);
   pendingList.sort(byRecent);
+  decisionList.sort(byRecent);
+
+  const totalPending = pendingList.reduce((sum, e) => sum + e.pendingCount, 0);
+  // 只有所有会话结束且无待决策/待审批时，主干回报才显示「已完成」；进行中与待决策可并存。
+  const effectiveCompleted =
+    workingList.length === 0 && decisionList.length === 0 && totalPending === 0 ? homeCompletedList : [];
 
   return {
     workingCount: workingList.length,
@@ -169,20 +216,34 @@ export function summarizeTopicActivity(map: TopicActivityMap, topicId: string): 
       ...(e.residentPage ? { residentPage: e.residentPage } : {}),
       dispatched: e.dispatched,
     })),
-    completedCount: completedList.length,
-    completedSessions: completedList.map((e) => ({
+    completedCount: effectiveCompleted.length,
+    completedSessions: effectiveCompleted.map((e) => ({
       sessionId: e.sessionId,
       title: e.title,
     })),
-    pendingCount: pendingList.reduce((sum, e) => sum + e.pendingCount, 0),
+    pendingCount: totalPending,
     pendingSessionId: pendingList[0]?.sessionId,
+    decisionCount: decisionList.length,
+    decisionSessions: decisionList.map((e) => ({
+      sessionId: e.sessionId,
+      messageId: e.decision!.messageId,
+      title: e.decision!.title,
+      question: e.decision!.question,
+    })),
     workingResidentPages: [...residentPages],
   };
 }
 
-/** 生成课题页签悬停提示文案，清晰列出当前动工与已完成会话。 */
+/** 生成课题页签悬停提示文案，清晰列出当前动工、待决策与已完成状态。 */
 export function topicTabTooltip(topicTitle: string, summary: TopicActivitySummary): string {
   const parts: string[] = [topicTitle];
+  if (summary.decisionCount > 0) {
+    const names = summary.decisionSessions
+      .slice(0, 2)
+      .map((s) => s.title)
+      .join("、");
+    parts.push(`${summary.decisionCount} 项待决策（${names}）`);
+  }
   if (summary.workingCount > 0) {
     const names = summary.workingSessions
       .slice(0, 3)
@@ -192,15 +253,27 @@ export function topicTabTooltip(topicTitle: string, summary: TopicActivitySummar
     parts.push(`${summary.workingCount} 个 AI 工作中（${names}${more}）`);
   }
   if (summary.completedCount > 0) {
-    const names = summary.completedSessions
-      .slice(0, 3)
-      .map((s) => s.title)
-      .join("、");
-    const more = summary.completedCount > 3 ? ` 等 ${summary.completedCount} 个` : "";
-    parts.push(`${summary.completedCount} 个会话已完成（${names}${more}）`);
+    parts.push("已完成汇报，点击查看");
   }
   if (summary.pendingCount > 0) {
     parts.push(`${summary.pendingCount} 项待答`);
   }
   return parts.length === 1 ? `切换到课题：${topicTitle}` : parts.join(" · ");
+}
+
+/** 汇总全应用跨课题的重启/异常中断会话，供右上角单一全局恢复入口展示与一键恢复。 */
+export function listInterruptedSessions(map: TopicActivityMap): SessionActivityEntry[] {
+  const out: SessionActivityEntry[] = [];
+  for (const bucket of Object.values(map)) {
+    for (const entry of Object.values(bucket)) {
+      if (entry.interrupted) out.push(entry);
+    }
+  }
+  out.sort(
+    (a, b) =>
+      Number(b.role === "home") - Number(a.role === "home") ||
+      b.updatedAt - a.updatedAt ||
+      a.sessionId.localeCompare(b.sessionId),
+  );
+  return out;
 }
