@@ -20,7 +20,7 @@ import {
 } from "../icons.js";
 import { ToolIcon } from "./ToolIcon.js";
 import { providers } from "./sessions/logic.js";
-import { recentModels } from "./sessions/modelCatalog.js";
+import { recentModels, watchModelSettings } from "./sessions/modelCatalog.js";
 import { useAutoModelDiscovery } from "./modelCatalogSync.js";
 import "./model-policy.css";
 
@@ -89,19 +89,78 @@ const EMPTY_POLICY: ModelPolicy = {
 };
 
 const MANUAL_OPTION = "__manual__";
+const CUSTOM_AGENTS: ChatProvider[] = ["codex", "claude"];
 
-function encodeModelChoice(profileId: string | undefined, model: string | undefined) {
+export type CustomProviderSource = {
+  value: string;
+  provider: ChatProvider;
+  profileId: string;
+  profileName: string;
+  models: string[];
+};
+
+export function encodeModelChoice(profileId: string | undefined, model: string | undefined) {
   if (!model) return "";
-  return `${profileId || ""}\0${model}`;
+  return profileId ? `p:${profileId}:${model}` : `o:${model}`;
 }
 
-function decodeModelChoice(value: string): { profileId?: string; model?: string } {
+export function decodeModelChoice(value: string): { profileId?: string; model?: string } {
   if (!value) return {};
-  const sep = value.indexOf("\0");
-  if (sep < 0) return { model: value };
-  const profileId = value.slice(0, sep) || undefined;
-  const model = value.slice(sep + 1) || undefined;
-  return { ...(profileId ? { profileId } : {}), ...(model ? { model } : {}) };
+  if (value.startsWith("p:")) {
+    const second = value.indexOf(":", 2);
+    if (second > 2) {
+      const profileId = value.slice(2, second) || undefined;
+      const model = value.slice(second + 1) || undefined;
+      return { ...(profileId ? { profileId } : {}), ...(model ? { model } : {}) };
+    }
+  }
+  if (value.startsWith("o:")) {
+    const model = value.slice(2) || undefined;
+    return model ? { model } : {};
+  }
+  return { model: value };
+}
+
+export function encodeSourceChoice(provider: ChatProvider, profileId?: string) {
+  return profileId ? `profile:${provider}:${profileId}` : `agent:${provider}`;
+}
+
+export function decodeSourceChoice(value: string): { provider: ChatProvider; profileId?: string } {
+  if (value.startsWith("profile:")) {
+    const rest = value.slice("profile:".length);
+    const sep = rest.indexOf(":");
+    if (sep > 0) {
+      return {
+        provider: rest.slice(0, sep) as ChatProvider,
+        profileId: rest.slice(sep + 1) || undefined,
+      };
+    }
+  }
+  if (value.startsWith("agent:")) {
+    return { provider: value.slice("agent:".length) as ChatProvider };
+  }
+  return { provider: value as ChatProvider };
+}
+
+export function buildCustomProviderSources(
+  profiles: ModelCatalogSnapshot["profiles"] | undefined,
+): CustomProviderSource[] {
+  if (!Array.isArray(profiles) || !profiles.length) return [];
+  const out: CustomProviderSource[] = [];
+  for (const prof of profiles) {
+    if (!prof?.id || !prof?.urls) continue;
+    for (const agent of CUSTOM_AGENTS) {
+      if (!prof.urls[agent]) continue;
+      out.push({
+        value: encodeSourceChoice(agent, prof.id),
+        provider: agent,
+        profileId: prof.id,
+        profileName: prof.name || "内置供应商",
+        models: Array.isArray(prof.models) ? prof.models : [],
+      });
+    }
+  }
+  return out;
 }
 
 function mergeCatalogModels(
@@ -131,48 +190,130 @@ function mergeCatalogModels(
   return out;
 }
 
+function SourceSelect({
+  provider,
+  profileId,
+  customSources,
+  allowEmpty,
+  emptyLabel,
+  className,
+  ariaLabel,
+  disabled,
+  onChange,
+}: {
+  provider?: ChatProvider;
+  profileId?: string;
+  customSources: CustomProviderSource[];
+  allowEmpty?: boolean;
+  emptyLabel?: string;
+  className?: string;
+  ariaLabel: string;
+  disabled?: boolean;
+  onChange: (next: { provider: ChatProvider; profileId?: string } | null) => void;
+}) {
+  const hasMatchedCustom =
+    Boolean(provider && profileId) &&
+    customSources.some((src) => src.provider === provider && src.profileId === profileId);
+  const currentValue = !provider
+    ? ""
+    : profileId && hasMatchedCustom
+      ? encodeSourceChoice(provider, profileId)
+      : encodeSourceChoice(provider);
+
+  return (
+    <select
+      className={className || "db-select mp-rule-agent-sel"}
+      aria-label={ariaLabel}
+      disabled={disabled}
+      value={currentValue}
+      onChange={(e) => {
+        const val = e.target.value;
+        if (!val) {
+          onChange(null);
+          return;
+        }
+        onChange(decodeSourceChoice(val));
+      }}
+    >
+      {allowEmpty && <option value="">{emptyLabel || "跟随默认"}</option>}
+      <optgroup label="官方 Agent CLI">
+        {PROVIDER_LIST.map((p) => (
+          <option key={`agent:${p}`} value={encodeSourceChoice(p)}>
+            {providers[p]}（官方）
+          </option>
+        ))}
+      </optgroup>
+      {customSources.length > 0 && (
+        <optgroup label="内置模型供应商（自配线路）">
+          {customSources.map((src) => (
+            <option key={src.value} value={src.value}>
+              内置 · {src.profileName}（{providers[src.provider]}）
+            </option>
+          ))}
+        </optgroup>
+      )}
+    </select>
+  );
+}
+
 function ModelSelect({
   provider,
   profileId,
+  scopedProfileId,
+  scopedProfileName,
   model,
   effort,
   models,
   ariaLabel,
   probing,
+  disabled,
   onEnsureModels,
   onChange,
 }: {
   provider: ChatProvider;
   profileId?: string;
+  scopedProfileId?: string;
+  scopedProfileName?: string;
   model?: string;
   effort?: string;
   models: CachedCatalogModel[];
   ariaLabel: string;
   probing?: boolean;
+  disabled?: boolean;
   onEnsureModels?: () => void;
   onChange: (next: { profileId?: string; model?: string; effort?: string }) => void;
 }) {
-  const official = useMemo(() => models.filter((m) => !m.profileId), [models]);
+  const scopedModels = useMemo(
+    () => (scopedProfileId ? models.filter((m) => m.profileId === scopedProfileId) : []),
+    [models, scopedProfileId],
+  );
+  const official = useMemo(
+    () => (scopedProfileId ? [] : models.filter((m) => !m.profileId)),
+    [models, scopedProfileId],
+  );
   const customGroups = useMemo(() => {
+    if (scopedProfileId) return [];
     const map = new Map<string, CachedCatalogModel[]>();
     for (const m of models) {
       if (!m.profileId) continue;
-      const g = m.group || "自定义供应商";
+      const g = m.group || "内置供应商";
       const list = map.get(g) || [];
       list.push(m);
       map.set(g, list);
     }
     return [...map.entries()];
-  }, [models]);
+  }, [models, scopedProfileId]);
 
-  const currentValue = encodeModelChoice(profileId, model);
-  const inCatalog = !model || models.some((m) => encodeModelChoice(m.profileId, m.id) === currentValue);
+  const effectiveProfileId = scopedProfileId || profileId;
+  const activePool = scopedProfileId ? scopedModels : models;
+  const currentValue = encodeModelChoice(effectiveProfileId, model);
+  const inCatalog = !model || activePool.some((m) => encodeModelChoice(m.profileId, m.id) === currentValue);
   const [manualOpen, setManualOpen] = useState(false);
   const showManual = manualOpen || (!inCatalog && !!model);
 
   const selectedMeta = useMemo(
-    () => models.find((m) => encodeModelChoice(m.profileId, m.id) === currentValue),
-    [models, currentValue],
+    () => activePool.find((m) => encodeModelChoice(m.profileId, m.id) === currentValue),
+    [activePool, currentValue],
   );
   const effortChoices = useMemo(() => {
     const raw = selectedMeta?.efforts?.length ? selectedMeta.efforts : DEFAULT_EFFORTS;
@@ -186,6 +327,7 @@ function ModelSelect({
       <select
         className="db-select mp-model-sel"
         aria-label={`${ariaLabel}模型`}
+        disabled={disabled}
         value={showManual ? MANUAL_OPTION : currentValue}
         onFocus={() => onEnsureModels?.()}
         onMouseDown={() => onEnsureModels?.()}
@@ -196,20 +338,50 @@ function ModelSelect({
             return;
           }
           setManualOpen(false);
+          if (!val) {
+            onChange({ ...(scopedProfileId ? { profileId: scopedProfileId } : {}), effort });
+            return;
+          }
           const decoded = decodeModelChoice(val);
-          const meta = models.find((m) => encodeModelChoice(m.profileId, m.id) === val);
+          const resolvedProfileId = scopedProfileId || decoded.profileId;
+          const meta = activePool.find((m) => encodeModelChoice(m.profileId, m.id) === val);
           const nextEffort =
             effort && (!meta?.efforts?.length || meta.efforts.includes(effort)) ? effort : undefined;
-          onChange({ ...decoded, effort: nextEffort });
+          onChange({
+            ...(resolvedProfileId ? { profileId: resolvedProfileId } : {}),
+            ...(decoded.model ? { model: decoded.model } : {}),
+            effort: nextEffort,
+          });
         }}
       >
         <option value="">
-          {probing && official.length === 0
-            ? `正在检测 ${providers[provider]} 可用模型…`
-            : `默认（跟随 ${providers[provider]}）`}
+          {scopedProfileId
+            ? `默认（跟随 ${scopedProfileName || "该供应商"} 首个模型）`
+            : probing && official.length === 0
+              ? `正在检测 ${providers[provider]} 可用模型…`
+              : `默认（跟随 ${providers[provider]} 官方）`}
         </option>
-        {official.length > 0 && (
-          <optgroup label={`${providers[provider]} · 官方模型`}>
+        {scopedProfileId && scopedModels.length > 0 && (
+          <optgroup label={`内置模型供应商 · ${scopedProfileName || scopedModels[0]?.group || "自配线路"}`}>
+            {scopedModels.map((m) => (
+              <option key={encodeModelChoice(m.profileId, m.id)} value={encodeModelChoice(m.profileId, m.id)}>
+                {m.label}
+              </option>
+            ))}
+          </optgroup>
+        )}
+        {!scopedProfileId &&
+          customGroups.map(([groupName, list]) => (
+            <optgroup key={groupName} label={`内置模型供应商 · ${groupName}`}>
+              {list.map((m) => (
+                <option key={encodeModelChoice(m.profileId, m.id)} value={encodeModelChoice(m.profileId, m.id)}>
+                  [内置 · {groupName}] {m.label}
+                </option>
+              ))}
+            </optgroup>
+          ))}
+        {!scopedProfileId && official.length > 0 && (
+          <optgroup label={`官方模型 · ${providers[provider]}`}>
             {official.map((m) => (
               <option key={encodeModelChoice(undefined, m.id)} value={encodeModelChoice(undefined, m.id)}>
                 {m.label !== m.id ? `${m.label} (${m.id})` : m.id}
@@ -217,15 +389,6 @@ function ModelSelect({
             ))}
           </optgroup>
         )}
-        {customGroups.map(([groupName, list]) => (
-          <optgroup key={groupName} label={`自定义供应商 · ${groupName}`}>
-            {list.map((m) => (
-              <option key={encodeModelChoice(m.profileId, m.id)} value={encodeModelChoice(m.profileId, m.id)}>
-                {m.label}
-              </option>
-            ))}
-          </optgroup>
-        ))}
         <option value={MANUAL_OPTION}>手动输入其他模型 ID…</option>
       </select>
 
@@ -234,16 +397,30 @@ function ModelSelect({
           className="db-input mp-manual-input"
           placeholder="输入模型 ID（回车保存）"
           aria-label={`${ariaLabel}自定义模型 ID`}
+          disabled={disabled}
           value={model || ""}
-          onChange={(e) => onChange({ profileId, model: e.target.value.trim() || undefined, effort })}
+          onChange={(e) =>
+            onChange({
+              ...(effectiveProfileId ? { profileId: effectiveProfileId } : {}),
+              model: e.target.value.trim() || undefined,
+              effort,
+            })
+          }
         />
       )}
 
       <select
         className="db-select mp-effort-sel"
         aria-label={`${ariaLabel}推理强度`}
+        disabled={disabled}
         value={effort || ""}
-        onChange={(e) => onChange({ profileId, model, effort: e.target.value || undefined })}
+        onChange={(e) =>
+          onChange({
+            ...(effectiveProfileId ? { profileId: effectiveProfileId } : {}),
+            model,
+            effort: e.target.value || undefined,
+          })
+        }
       >
         <option value="">默认强度</option>
         {effortChoices.map((lv) => (
@@ -303,6 +480,19 @@ export function ModelPolicyPanel() {
     void loadAll();
   }, [loadAll]);
 
+  // 当「模型供应商」页新增、修改或删除内置供应商后，自动同步最新目录。
+  useEffect(() => {
+    const stop = watchModelSettings(() => {
+      void window.dashbear.chat
+        .listModelCatalog()
+        .then((cat) => setCatalog(cat))
+        .catch(() => {});
+    });
+    return () => {
+      stop();
+    };
+  }, []);
+
   const showToast = useCallback((note: string) => {
     setStatus(note);
     window.setTimeout(() => setStatus((prev) => (prev === note ? "" : prev)), 2400);
@@ -333,6 +523,11 @@ export function ModelPolicyPanel() {
     for (const p of PROVIDER_LIST) map[p] = mergeCatalogModels(p, catalog);
     return map;
   }, [catalog]);
+
+  const customSources = useMemo(
+    () => buildCustomProviderSources(catalog?.profiles),
+    [catalog?.profiles],
+  );
 
   const rules = policy.routing?.rules || [];
 
@@ -473,7 +668,12 @@ export function ModelPolicyPanel() {
   }
 
   const profileName = useMemo(
-    () => (id?: string) => (id ? catalog?.profiles.find((p) => p.id === id)?.name || "自定义供应商" : "官方 / CLI"),
+    () => (id?: string) => (id ? `内置供应商 · ${catalog?.profiles.find((p) => p.id === id)?.name || "自配线路"}` : "官方直连"),
+    [catalog],
+  );
+
+  const rawProfileName = useMemo(
+    () => (id?: string) => (id ? catalog?.profiles.find((p) => p.id === id)?.name || "内置供应商" : ""),
     [catalog],
   );
 
@@ -541,10 +741,12 @@ export function ModelPolicyPanel() {
           <div className="mp-rules-list">
             {rules.map((rule) => {
               const list = modelsByProvider[rule.provider] || [];
+              const isCustom = Boolean(rule.profileId);
+              const customLabel = rawProfileName(rule.profileId);
               return (
                 <div
                   key={rule.id}
-                  className={`mp-rule-card ${rule.enabled && routingEnabled ? "" : "is-muted"}`}
+                  className={`mp-rule-card ${isCustom ? "is-custom-provider" : "is-official-provider"} ${rule.enabled && routingEnabled ? "" : "is-muted"}`}
                 >
                   <div className="mp-rule-top">
                     <label className="mp-rule-toggle" title={rule.enabled ? "已启用" : "已停用"}>
@@ -557,39 +759,50 @@ export function ModelPolicyPanel() {
                     </label>
                     <div className="mp-rule-agent-wrap">
                       <ToolIcon kind={rule.provider} />
-                      <select
-                        className="db-select mp-rule-agent-sel"
-                        aria-label="选择 Agent"
+                      <SourceSelect
+                        provider={rule.provider}
+                        profileId={rule.profileId}
+                        customSources={customSources}
+                        ariaLabel="选择官方 Agent 或内置模型供应商"
                         disabled={!routingEnabled}
-                        value={rule.provider}
-                        onChange={(e) => {
-                          const nextProv = e.target.value as ChatProvider;
-                          ensureProviderModels(nextProv);
-                          const nextFirst = modelsByProvider[nextProv]?.[0];
+                        onChange={(picked) => {
+                          if (!picked) return;
+                          ensureProviderModels(picked.provider);
+                          const pool = modelsByProvider[picked.provider] || [];
+                          const nextFirst = picked.profileId
+                            ? pool.find((m) => m.profileId === picked.profileId)
+                            : pool.find((m) => !m.profileId) || pool[0];
                           updatePolicyRule(rule.id, {
-                            provider: nextProv,
-                            profileId: nextFirst?.profileId,
+                            provider: picked.provider,
+                            profileId: picked.profileId,
                             model: nextFirst?.id,
                             effort: undefined,
                           });
                         }}
+                      />
+                      <span
+                        className={`mp-origin-badge ${isCustom ? "is-custom" : "is-official"}`}
+                        title={
+                          isCustom
+                            ? `通过 ${providers[rule.provider]} 调用内置模型供应商「${customLabel}」`
+                            : `直接使用 ${providers[rule.provider]} 官方线路`
+                        }
                       >
-                        {PROVIDER_LIST.map((p) => (
-                          <option key={p} value={p}>
-                            {providers[p]}
-                          </option>
-                        ))}
-                      </select>
+                        {isCustom ? "内置供应商" : "官方"}
+                      </span>
                     </div>
                     <div className="mp-rule-model-wrap">
                       <ModelSelect
                         provider={rule.provider}
                         profileId={rule.profileId}
+                        scopedProfileId={rule.profileId}
+                        scopedProfileName={customLabel}
                         model={rule.model}
                         effort={rule.effort}
                         models={list}
-                        ariaLabel={`${providers[rule.provider]} 策略`}
+                        ariaLabel={`${isCustom ? `内置供应商 ${customLabel}` : providers[rule.provider]} 策略`}
                         probing={!!probing[rule.provider]}
+                        disabled={!routingEnabled}
                         onEnsureModels={() => ensureProviderModels(rule.provider)}
                         onChange={(next) => updatePolicyRule(rule.id, next)}
                       />
@@ -931,30 +1144,37 @@ export function ModelPolicyPanel() {
                       <small>{slot.hint}</small>
                     </div>
                     <div className="mp-controls">
-                      <select
+                      <SourceSelect
+                        provider={bound?.provider}
+                        profileId={bound?.profileId}
+                        customSources={customSources}
+                        allowEmpty
+                        emptyLabel="跟随课题默认"
                         className="db-select mp-agent-sel"
-                        aria-label={`${slot.name} 使用的助手`}
-                        value={bound ? bound.provider : ""}
-                        onChange={(e) => {
-                          const val = e.target.value as ChatProvider | "";
-                          if (!val) updateRolePolicy(slot.id, null);
-                          else {
-                            ensureProviderModels(val);
-                            updateRolePolicy(slot.id, { provider: val });
+                        ariaLabel={`${slot.name} 使用的助手或内置供应商`}
+                        onChange={(picked) => {
+                          if (!picked) {
+                            updateRolePolicy(slot.id, null);
+                            return;
                           }
+                          ensureProviderModels(picked.provider);
+                          const pool = modelsByProvider[picked.provider] || [];
+                          const first = picked.profileId
+                            ? pool.find((m) => m.profileId === picked.profileId)
+                            : undefined;
+                          updateRolePolicy(slot.id, {
+                            provider: picked.provider,
+                            ...(picked.profileId ? { profileId: picked.profileId } : {}),
+                            ...(first?.id ? { model: first.id } : {}),
+                          });
                         }}
-                      >
-                        <option value="">跟随课题默认</option>
-                        {PROVIDER_LIST.map((p) => (
-                          <option key={p} value={p}>
-                            {providers[p]}
-                          </option>
-                        ))}
-                      </select>
+                      />
                       {bound && (
                         <ModelSelect
                           provider={bound.provider}
                           profileId={bound.profileId}
+                          scopedProfileId={bound.profileId}
+                          scopedProfileName={rawProfileName(bound.profileId)}
                           model={bound.model}
                           effort={bound.effort}
                           models={list}
@@ -1028,6 +1248,9 @@ export function ModelPolicyPanel() {
                     <div className="mp-fallback-info">
                       <strong>
                         {providers[item.provider]} · {item.model || "默认模型"}
+                        <span className={`mp-origin-badge ${item.profileId ? "is-custom" : "is-official"}`} style={{ marginLeft: 6 }}>
+                          {item.profileId ? "内置供应商" : "官方"}
+                        </span>
                       </strong>
                       <small>
                         {profileName(item.profileId)}
@@ -1077,25 +1300,32 @@ export function ModelPolicyPanel() {
             )}
 
             <div className="mp-add-fallback">
-              <select
+              <SourceSelect
+                provider={draftRoute.provider}
+                profileId={draftRoute.profileId}
+                customSources={customSources}
                 className="db-select mp-agent-sel"
-                aria-label="新增兜底助手"
-                value={draftRoute.provider}
-                onChange={(e) => {
-                  const provider = e.target.value as ChatProvider;
-                  ensureProviderModels(provider);
-                  setDraftRoute({ provider, effort: draftRoute.effort });
+                ariaLabel="新增兜底助手或内置供应商"
+                onChange={(picked) => {
+                  if (!picked) return;
+                  ensureProviderModels(picked.provider);
+                  const pool = modelsByProvider[picked.provider] || [];
+                  const first = picked.profileId
+                    ? pool.find((m) => m.profileId === picked.profileId)
+                    : undefined;
+                  setDraftRoute({
+                    provider: picked.provider,
+                    ...(picked.profileId ? { profileId: picked.profileId } : {}),
+                    ...(first?.id ? { model: first.id } : {}),
+                    effort: draftRoute.effort,
+                  });
                 }}
-              >
-                {PROVIDER_LIST.map((p) => (
-                  <option key={p} value={p}>
-                    {providers[p]}
-                  </option>
-                ))}
-              </select>
+              />
               <ModelSelect
                 provider={draftRoute.provider}
                 profileId={draftRoute.profileId}
+                scopedProfileId={draftRoute.profileId}
+                scopedProfileName={rawProfileName(draftRoute.profileId)}
                 model={draftRoute.model}
                 effort={draftRoute.effort}
                 models={modelsByProvider[draftRoute.provider] || []}

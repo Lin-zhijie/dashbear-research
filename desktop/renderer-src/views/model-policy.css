@@ -162,8 +162,20 @@
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
   transition: border-color 0.16s, opacity 0.16s;
 }
+.mp-rule-card.is-custom-provider {
+  border-left: 3px solid color-mix(in srgb, #d97706 72%, var(--accent));
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, #f59e0b 6%, var(--bg)) 0%,
+    var(--bg) 38%
+  );
+}
 .mp-rule-card:hover {
   border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
+}
+.mp-rule-card.is-custom-provider:hover {
+  border-color: color-mix(in srgb, #d97706 46%, var(--line));
+  border-left-color: color-mix(in srgb, #d97706 86%, var(--accent));
 }
 .mp-rule-card.is-muted {
   opacity: 0.56;
@@ -187,7 +199,30 @@
   flex: 0 0 auto;
 }
 .mp-rule-agent-sel {
-  min-width: 128px;
+  min-width: 148px;
+  max-width: 240px;
+}
+.mp-origin-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  flex: none;
+}
+.mp-origin-badge.is-official {
+  color: var(--muted);
+  background: var(--pill, var(--card-2));
+  border: 1px solid var(--line-2);
+}
+.mp-origin-badge.is-custom {
+  color: color-mix(in srgb, #b45309 88%, var(--fg));
+  background: color-mix(in srgb, #f59e0b 14%, var(--bg));
+  border: 1px solid color-mix(in srgb, #d97706 36%, transparent);
 }
 .mp-rule-model-wrap {
   flex: 1 1 280px;

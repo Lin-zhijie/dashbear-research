@@ -109,3 +109,54 @@ it("跨会话和切参数时通过线路快照实现瞬时预览，失效时一�
   invalidateModels();
   expect(recentModels("codex")).toBeUndefined();
 });
+
+it("模型调用策略支持直选内置模型供应商并与官方模型清晰区分（无控制字符编码）", async () => {
+  const {
+    buildCustomProviderSources,
+    decodeModelChoice,
+    decodeSourceChoice,
+    encodeModelChoice,
+    encodeSourceChoice,
+  } = await import("../desktop/renderer-src/views/ModelPolicyPanel.js");
+
+  const sources = buildCustomProviderSources([
+    {
+      id: "2d4e091b-4a37-454a-a3ff-15e218243678",
+      name: "MiniMax - CYJ",
+      urls: { codex: "https://api.minimaxi.com/v1", claude: "https://api.minimaxi.com/anthropic" },
+      models: ["DeepSeek-Flash", "MiniMax-M4"],
+    },
+    {
+      id: "2d566029-ff6e-4517-8ea2-e2a4e74f59f6",
+      name: "MiniMax（国内）",
+      urls: { claude: "https://api.minimaxi.com/anthropic" },
+      models: ["MiniMax-M4"],
+    },
+  ]);
+  expect(sources).toHaveLength(3);
+  expect(sources.map((s) => `${s.provider}:${s.profileName}`)).toEqual([
+    "codex:MiniMax - CYJ",
+    "claude:MiniMax - CYJ",
+    "claude:MiniMax（国内）",
+  ]);
+
+  const customSrcVal = encodeSourceChoice("codex", "2d4e091b-4a37-454a-a3ff-15e218243678");
+  expect(customSrcVal).not.toContain("\0");
+  expect(decodeSourceChoice(customSrcVal)).toEqual({
+    provider: "codex",
+    profileId: "2d4e091b-4a37-454a-a3ff-15e218243678",
+  });
+  expect(decodeSourceChoice(encodeSourceChoice("agy"))).toEqual({ provider: "agy" });
+
+  const customModelVal = encodeModelChoice("2d4e091b-4a37-454a-a3ff-15e218243678", "MiniMax-M4");
+  const officialModelVal = encodeModelChoice(undefined, "volcengine/deepseek-v4-1-flash:1m");
+  expect(customModelVal).not.toContain("\0");
+  expect(officialModelVal).not.toContain("\0");
+  expect(decodeModelChoice(customModelVal)).toEqual({
+    profileId: "2d4e091b-4a37-454a-a3ff-15e218243678",
+    model: "MiniMax-M4",
+  });
+  expect(decodeModelChoice(officialModelVal)).toEqual({
+    model: "volcengine/deepseek-v4-1-flash:1m",
+  });
+});
