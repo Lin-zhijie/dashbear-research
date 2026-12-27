@@ -289,6 +289,13 @@ it("preload 先接收再取快照，跨页和过期增量不污染当前订阅",
   emit(4);
   expect(stream.map((f) => f.seq)).toEqual([1, 2, 3]);
   expect(stream[0]!.type).toBe("snapshot");
+  const offline = vi.fn();
+  const dispose = bridge.onSessionChanged(vi.fn(), offline);
+  ipc.emit("chat:offline", {});
+  dispose();
+  ipc.emit("chat:offline", {});
+  expect(offline).toHaveBeenCalledTimes(1);
+  expect(ipc.listenerCount("chat:offline")).toBe(0);
   expect(ipc.listenerCount("chat:frame")).toBe(0);
 });
 it("意外退出后 journal 将旧审批记为失效，不重投旧消息", async () => {

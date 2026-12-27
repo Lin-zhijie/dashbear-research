@@ -14,7 +14,6 @@ import {
   FileTextIcon,
   FolderIcon,
   GitBranchIcon,
-  HistoryIcon,
   ListChecksIcon,
   OverviewIcon,
   RefreshIcon,
@@ -28,6 +27,7 @@ import { RoleIcon } from "../RoleUI.js";
 import { topicImageUrl, TopicMarkdown, useTopicImages } from "../TopicMarkdown.js";
 import { compareWorkersStable, providers, sessionDisplayState } from "./logic.js";
 import {
+  builtInTabs,
   getSessionPaneSnapshot,
   patchSessionPaneSnapshot,
   subscribeSessionPane,
@@ -43,6 +43,7 @@ import {
   useRightSplitDock,
 } from "../RightSplitDock.js";
 import SessionConsole from "../SessionConsole.js";
+import { isTopicPage, pageLabels, TopicPane, TopicPaneOutlet } from "./TopicPane.js";
 import "./session-right-pane.css";
 
 const TopicFilesView = lazy(() => import("../TopicFilesView.js").then((m) => ({ default: m.TopicFilesView })));
@@ -51,14 +52,15 @@ export type { PaneTab };
 
 interface Props {
   topic: TopicRecord;
-  session: ChatSession;
+  session: Pick<ChatSession, "sessionId" | "linkedRuns">;
   sessions?: ChatSession[];
   open: boolean;
   onToggleOpen: (next: boolean) => void;
   refreshToken: number;
   onSelectSession?: (sessionId: string, anchor?: string) => void;
   onOpenRunPage: (runId: string, docPath?: string) => void;
-  onOpenFilePage: (path: string) => void;
+  maximized: boolean;
+  onMaximize: (next: boolean) => void;
   onOpenPluginPage: (item: ArtifactTabItem) => void;
   onNotify: (message: string, error?: boolean) => void;
   onBoardCount?: (counts: { attention: number; active: number }) => void;
@@ -198,8 +200,6 @@ function queueStatusBadge(run: BoardRunItem): { text: string; cls: string } | nu
 }
 
 type CockpitTab = "overview" | "doc" | "patches" | "files";
-type BoardFilter = "overview" | "active" | "attention" | "archived";
-
 export function SessionRightPane({
   topic,
   session,
@@ -209,11 +209,13 @@ export function SessionRightPane({
   refreshToken,
   onSelectSession,
   onOpenRunPage,
-  onOpenFilePage,
+  maximized,
+  onMaximize,
   onOpenPluginPage,
   onNotify,
   onBoardCount,
 }: Props) {
+  const pane = React.useContext(TopicPane);
   const initial = getSessionPaneSnapshot(topic.id, session.sessionId);
   const [tab, setTabState] = useState<PaneTab>(initial.tab);
   const [bottomTab, setBottomTabState] = useState<PaneTab | null>(initial.bottomTab);
@@ -286,7 +288,7 @@ export function SessionRightPane({
   const hasDirtyFiles = editors.tabs.some((t) => dirty(t));
 
   // Restore exact per-session right-pane state whenever switching topic or session
-  useEffect(() => {
+  React.useLayoutEffect(() => {
     const snap = getSessionPaneSnapshot(topic.id, session.sessionId);
     setTabState(snap.tab);
     setBottomTabState(snap.bottomTab);
@@ -304,7 +306,7 @@ export function SessionRightPane({
   }, [topic.id, session.sessionId, editors]);
 
   const tabIds = useMemo<PaneTab[]>(
-    () => ["board", "files", "terminal", ...artifacts.map((a): PaneTab => `artifact:${a.id}`)],
+    () => [...builtInTabs, ...artifacts.map((a): PaneTab => `artifact:${a.id}`)],
     [artifacts],
   );
 
@@ -336,6 +338,35 @@ export function SessionRightPane({
     }
   }, [activeTopTab, activeBottomTab, filePath, editors.tabs.length, setFilePath]);
 
+  // Replay explicit navigation only once. A pane tab click or a chat switch
+  // must not reopen a cached path from another session.
+  const opened = useRef(false);
+  const lastRequest = useRef<number | undefined>(undefined);
+  React.useLayoutEffect(() => {
+    const request = pane.request;
+    const first = !opened.current;
+    opened.current = true;
+    if (!first && (!request || lastRequest.current === request.seq)) return;
+    const page = request?.page ?? pane.module;
+    if (!isTopicPage(page)) return;
+    lastRequest.current = request?.seq;
+    if (!open) onToggleOpen(true);
+    if (page === "overview" && request) setSelectedRunId(null);
+    if (page === "files" && request?.path) {
+      setFileAnchor(undefined);
+      editors.open(request.path);
+      setFilePath(request.path);
+      setFileRevealSeq(n => n + 1);
+    }
+    activateTab(page === "overview" ? "board" : page);
+  }, [pane.request?.seq, pane.module, editors, activateTab, onToggleOpen, setFilePath, setSelectedRunId]);
+
+  const tabsRef = useRef<HTMLDivElement>(null);
+  React.useLayoutEffect(() => {
+    if (open) tabsRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')
+      ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [activeTopTab, open, maximized]);
+
   // Listen to session-pane link requests (file / run / artifact / terminal / board)
   useEffect(() => {
     return subscribeSessionPane((req) => {
@@ -346,7 +377,8 @@ export function SessionRightPane({
         setFilePath(req.path);
         setFileRevealSeq((n) => n + 1);
         activateTab("files");
-        if (req.anchor) setFileAnchor((prev) => ({ seq: (prev?.seq ?? 0) + 1, value: req.anchor! }));
+        pane.select("files", req.path);
+        setFileAnchor(prev => req.anchor ? { seq: (prev?.seq ?? 0) + 1, value: req.anchor } : undefined);
       } else if (req.kind === "run") {
         setSelectedRunId(req.runId);
         setRunDocPath(req.path || "README.md");
@@ -364,7 +396,7 @@ export function SessionRightPane({
         activateTab("board");
       }
     });
-  }, [topic.id, editors, onToggleOpen, setArtifacts, setFilePath, setRunDocPath, setSelectedRunId, activateTab]);
+  }, [topic.id, editors, pane, onToggleOpen, setArtifacts, setFilePath, setRunDocPath, setSelectedRunId, activateTab]);
 
   const pendingDecisionCount = useMemo(
     () => sessions.filter((s) => !s.archived && Boolean(s.pendingDecision)).length,
@@ -382,7 +414,7 @@ export function SessionRightPane({
   }, [counts.attention, counts.active, pendingDecisionCount, onBoardCount]);
 
   useEffect(() => {
-    if (open) return;
+    if (open && (activeTopTab === "board" || activeBottomTab === "board")) return;
     let alive = true;
     void window.dashbear
       .listRuns({ topicId: topic.id, view: "counts" })
@@ -397,7 +429,7 @@ export function SessionRightPane({
     return () => {
       alive = false;
     };
-  }, [topic.id, open, refreshToken, handleCounts]);
+  }, [topic.id, open, refreshToken, handleCounts, activeTopTab, activeBottomTab]);
 
   if (!open) return null;
 
@@ -418,7 +450,8 @@ export function SessionRightPane({
   };
 
   const tabMeta = (id: PaneTab): { label: string; icon?: React.ReactNode } => {
-    if (id === "board") return { label: "任务" };
+    if (id === "board") return { label: pageLabels.overview };
+    if (id === "tasks" || id === "reports" || id === "git") return { label: pageLabels[id] };
     if (id === "files") return { label: "文件", icon: <FileIcon size={12} /> };
     if (id === "terminal") return { label: "终端", icon: <TerminalIcon size={12} /> };
     const art = artifacts.find((x) => `artifact:${x.id}` === id);
@@ -426,6 +459,9 @@ export function SessionRightPane({
   };
 
   const handleTopTabClick = (clicked: PaneTab) => {
+    if (clicked === "board") setSelectedRunId(null);
+    const page = clicked === "board" ? "overview" : isTopicPage(clicked) ? clicked : "sessions";
+    pane.select(page, page === "files" ? filePath : undefined);
     const next = computeTopTabClick(tabIds, activeTopTab, activeBottomTab, clicked);
     setTab(next.topTab);
     if (next.bottomTab !== activeBottomTab) {
@@ -434,6 +470,9 @@ export function SessionRightPane({
   };
 
   const renderPanel = (panelTab: PaneTab) => {
+    if (panelTab === "tasks" || panelTab === "reports" || panelTab === "git") {
+      return <TopicPaneOutlet page={panelTab} />;
+    }
     if (panelTab === "board") {
       return (
         <RunBoardTab
@@ -459,6 +498,7 @@ export function SessionRightPane({
             setFilePath(p);
             setFileRevealSeq((n) => n + 1);
             activateTab("files");
+            pane.select("files", p);
             if (anchor) setFileAnchor((prev) => ({ seq: (prev?.seq ?? 0) + 1, value: anchor }));
           }}
           onCounts={handleCounts}
@@ -468,20 +508,19 @@ export function SessionRightPane({
     }
     if (panelTab === "files") {
       return (
-        <div className="srp-files-wrap">
+        <div className="srp-files-wrap" data-reply-source="文件">
           <Suspense fallback={<div className="db-empty">正在打开文件工作区…</div>}>
             <TopicFilesView
               topic={topic}
               visible={open && (activeTopTab === "files" || activeBottomTab === "files")}
               refreshToken={refreshToken}
               path={filePath}
-              onNavigate={(p) => setFilePath(p)}
+              onNavigate={(p, mode) => { setFileAnchor(undefined); setFilePath(p); pane.navigateFile(p, mode); }}
               onToast={onNotify}
               embedded={{
                 editors,
                 treeOpen: fileTreeOpen,
                 onToggleTree: () => setFileTreeOpen((v) => !v),
-                onOpenFullPage: (p) => onOpenFilePage(p),
                 anchor: fileAnchor,
                 revealSeq: fileRevealSeq,
               }}
@@ -515,6 +554,7 @@ export function SessionRightPane({
             setFilePath(relPath);
             setFileRevealSeq((n) => n + 1);
             activateTab("files");
+            pane.select("files", relPath);
           }}
           onNotify={onNotify}
         />
@@ -548,67 +588,30 @@ export function SessionRightPane({
           if (rect.width > 0) updatePercent(((rect.right - e.clientX) * 100) / rect.width);
         }}
       />
-      <aside className="srp" aria-label="会话工作区侧栏" data-testid="session-right-pane" style={{ width: `${percent}%` }}>
+      <aside className={`srp ${maximized ? "is-maximized" : ""}`} aria-label="会话工作区侧栏" data-testid="session-right-pane" style={{ width: `${percent}%` }}>
         <div
           className={`srp-head ${split.dropZone === "top" ? "db-split-head-drop-active" : ""}`}
           onDragOver={split.onTopBarDragOver}
           onDrop={split.onTopBarDrop}
         >
-          <div className="srp-tabs" role="tablist" aria-label="工作区标签">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTopTab === "board"}
-              className={`srp-tab ${activeTopTab === "board" ? "is-active" : ""} ${activeBottomTab === "board" ? "is-bottom-docked" : ""}`}
-              data-testid="srp-tab-board"
-              title="点击切换；向下拖到侧栏下半区可上下分栏"
-              draggable={split.canSplit}
-              onDragStart={(e) => split.startTabDrag("board", e, "top")}
-              onDragEnd={split.endTabDrag}
-              onClick={() => handleTopTabClick("board")}
-            >
-              <span className="srp-tab-label">任务</span>
-              {(counts.attention > 0 || counts.active > 0) && (
-                <span className={`srp-tab-badge ${counts.attention > 0 ? "is-warn" : ""}`}>
-                  {counts.attention > 0 ? counts.attention : counts.active}
-                </span>
-              )}
-              {activeBottomTab === "board" && <span className="db-tab-bottom-badge">下</span>}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTopTab === "files"}
-              className={`srp-tab ${activeTopTab === "files" ? "is-active" : ""} ${activeBottomTab === "files" ? "is-bottom-docked" : ""}`}
-              data-testid="srp-tab-files"
-              title="点击切换；向下拖到侧栏下半区可上下分栏"
-              draggable={split.canSplit}
-              onDragStart={(e) => split.startTabDrag("files", e, "top")}
-              onDragEnd={split.endTabDrag}
-              onClick={() => handleTopTabClick("files")}
-            >
-              <FileIcon size={13} />
-              <span className="srp-tab-label">文件</span>
-              {hasDirtyFiles && <span className="srp-tab-dot is-dirty" title="有未保存更改" />}
-              {activeBottomTab === "files" && <span className="db-tab-bottom-badge">下</span>}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTopTab === "terminal"}
-              className={`srp-tab ${activeTopTab === "terminal" ? "is-active" : ""} ${activeBottomTab === "terminal" ? "is-bottom-docked" : ""}`}
-              data-testid="srp-tab-terminal"
-              title="点击切换；向下拖到侧栏下半区可上下分栏"
-              draggable={split.canSplit}
-              onDragStart={(e) => split.startTabDrag("terminal", e, "top")}
-              onDragEnd={split.endTabDrag}
-              onClick={() => handleTopTabClick("terminal")}
-            >
-              <TerminalIcon size={13} />
-              <span className="srp-tab-label">终端</span>
-              {shellId && <span className="srp-tab-dot is-live" title="终端运行中" />}
-              {activeBottomTab === "terminal" && <span className="db-tab-bottom-badge">下</span>}
-            </button>
+          <div ref={tabsRef} className="srp-tabs" role="tablist" aria-label="工作区标签">
+            {builtInTabs.map(id => (
+              <button key={id} type="button" role="tab" aria-selected={activeTopTab === id}
+                className={`srp-tab ${activeTopTab === id ? "is-active" : ""} ${activeBottomTab === id ? "is-bottom-docked" : ""}`}
+                data-testid={`srp-tab-${id}`} draggable={split.canSplit}
+                onDragStart={e => split.startTabDrag(id, e, "top")} onDragEnd={split.endTabDrag}
+                onClick={() => handleTopTabClick(id)}>
+                <span className="srp-tab-label">{tabMeta(id).label}</span>
+                {id === "tasks" && (counts.attention > 0 || counts.active > 0) && (
+                  <span className={`srp-tab-badge ${counts.attention > 0 ? "is-warn" : ""}`}>
+                    {counts.attention || counts.active}
+                  </span>
+                )}
+                {id === "files" && hasDirtyFiles && <span className="srp-tab-dot is-dirty" title="有未保存更改" />}
+                {id === "terminal" && shellId && <span className="srp-tab-dot is-live" title="终端运行中" />}
+                {activeBottomTab === id && <span className="db-tab-bottom-badge">下</span>}
+              </button>
+            ))}
             {artifacts.map((item, idx) => {
               const key: PaneTab = `artifact:${item.id}`;
               return (
@@ -687,6 +690,13 @@ export function SessionRightPane({
               <SplitVerticalIcon size={14} />
             </button>
           )}
+          <button type="button" className="db-split-toggle-btn srp-maximize" data-testid="srp-maximize"
+            aria-label={maximized ? "取消最大化" : "最大化侧栏"} title={maximized ? "取消最大化" : "最大化侧栏"}
+            aria-pressed={maximized} onClick={() => onMaximize(!maximized)}>
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
+              <path d={maximized ? "M2 6h4V2m4 0v4h4M2 10h4v4m4 0v-4h4" : "M2 6V2h4m4 0h4v4M2 10v4h4m4 0h4v-4"} />
+            </svg>
+          </button>
         </div>
 
         <div
@@ -778,14 +788,15 @@ function RunBoardTab({
 }) {
   const [runs, setRuns] = useState<BoardRunItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const [filter, setFilter] = useState<BoardFilter>("overview");
+  const pane = React.useContext(TopicPane);
+  const [totals, setTotals] = useState<Record<string, number>>({});
   const [expandedWorkers, setExpandedWorkers] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     let alive = true;
     setLoading(true);
     void Promise.all([
-      window.dashbear.listRuns({ topicId: topic.id, view: "summary", limit: 40 }).catch(() => null),
+      window.dashbear.listRuns({ topicId: topic.id, view: "summary", includeArchived: false, limit: 40 }).catch(() => null),
       window.dashbear
         .listRuns({ topicId: topic.id, queue: "archived", includeArchived: true, view: "summary", limit: 15 })
         .catch(() => null),
@@ -802,13 +813,11 @@ function RunBoardTab({
         if (!byId.has(r.id)) byId.set(r.id, r);
       }
       setRuns([...byId.values()]);
-      const attention = openItems.filter(
-        (r) => r.status !== "archived" && (r.queue === "unlanded" || r.queue === "suspended"),
-      ).length;
-      const active = openItems.filter(
-        (r) => r.status !== "archived" && r.queue !== "unlanded" && r.queue !== "suspended",
-      ).length;
-      onCounts({ attention, active });
+      // Queue totals are calculated before the queue filter and pagination.
+      const all = archRes?.queueCounts ?? {};
+      setTotals(all);
+      const current = openRes?.queueCounts ?? all;
+      onCounts({ attention: (current.unlanded ?? 0) + (current.suspended ?? 0), active: current.active ?? 0 });
       setLoading(false);
     });
     return () => {
@@ -860,10 +869,6 @@ function RunBoardTab({
     return kind === "running" || kind === "asking_bot";
   }).length;
   const waitingCount = liveWorkingSessions.filter((s) => sessionDisplayState(s).needsUserAttention).length;
-
-  const toggleFilter = (next: Exclude<BoardFilter, "overview">) => {
-    setFilter((prev) => (prev === next ? "overview" : next));
-  };
 
   const renderCard = (run: BoardRunItem, tone: "warn" | "active" | "archived") => {
     const typeInfo = runTypeLabel(run.runType);
@@ -989,7 +994,7 @@ function RunBoardTab({
       <div className="srp-board-hero">
         <div className="srp-board-hero-top">
           <div className="srp-board-title">
-            <strong title={topic.title}>{topic.title}</strong>
+            <strong data-testid="overview-topic-title" title={topic.title}>{topic.title}</strong>
             {replyingCount > 0 ? (
               <span className="srp-live-badge is-live">
                 <i />
@@ -1001,7 +1006,7 @@ function RunBoardTab({
                 {waitingCount} 个待确认
               </span>
             ) : (
-              <span className="srp-board-sub">任务调度</span>
+              <span className="srp-board-sub">课题概览</span>
             )}
           </div>
           <div className="srp-board-actions">
@@ -1020,43 +1025,19 @@ function RunBoardTab({
           </div>
         </div>
 
-        <div className="srp-metrics" role="group" aria-label="按队列筛选任务">
-          <button
-            type="button"
-            className={`srp-metric ${filter === "active" ? "is-selected" : ""}`}
-            aria-pressed={filter === "active"}
-            onClick={() => toggleFilter("active")}
-          >
-            <span className="srp-metric-head">
-              <span className={activeRuns.length > 0 ? "srp-pulse" : "srp-dot-muted"} />
-              活跃
-            </span>
-            <span className="srp-metric-val">{activeRuns.length}</span>
-          </button>
-          <button
-            type="button"
-            className={`srp-metric ${filter === "attention" ? "is-selected" : ""} ${attentionRuns.length > 0 ? "has-warn" : ""}`}
-            aria-pressed={filter === "attention"}
-            onClick={() => toggleFilter("attention")}
-          >
-            <span className="srp-metric-head">
-              <span className={attentionRuns.length > 0 ? "srp-dot-warn" : "srp-dot-muted"} />
-              未落地
-            </span>
-            <span className="srp-metric-val">{attentionRuns.length}</span>
-          </button>
-          <button
-            type="button"
-            className={`srp-metric ${filter === "archived" ? "is-selected" : ""}`}
-            aria-pressed={filter === "archived"}
-            onClick={() => toggleFilter("archived")}
-          >
-            <span className="srp-metric-head">
-              <span className="srp-dot-muted" />
-              已归档
-            </span>
-            <span className="srp-metric-val">{archivedRuns.length}</span>
-          </button>
+        <div className="srp-metrics" role="group" aria-label="按队列查看任务">
+          {([["active", "活跃"], ["unlanded", "未落地"], ["suspended", "挂起"], ["archived", "已归档"]] as const).map(([key, label]) => {
+            const count = totals[key];
+            const warn = (key === "unlanded" || key === "suspended") && (count ?? 0) > 0;
+            return <button key={key} type="button" className={`srp-metric ${warn ? "has-warn" : ""}`}
+              onClick={() => pane.queue(key)}>
+              <span className="srp-metric-head">
+                <span className={warn ? "srp-dot-warn" : key === "active" && (count ?? 0) > 0 ? "srp-pulse" : "srp-dot-muted"} />
+                {label}
+              </span>
+              <span className="srp-metric-val">{count ?? "—"}</span>
+            </button>;
+          })}
         </div>
       </div>
 
@@ -1096,7 +1077,7 @@ function RunBoardTab({
       })()}
 
       {/* 实时动工雷达：展示当前所有正在执行或等你确认的会话与所属 Run */}
-      {filter === "overview" && liveWorkingSessions.length > 0 && (
+      {liveWorkingSessions.length > 0 && (
         <section className="srp-radar" aria-label="实时动工会话">
           <div className="srp-radar-head">
             <ActivityIcon size={13} />
@@ -1144,49 +1125,8 @@ function RunBoardTab({
         </section>
       )}
 
-      {filter !== "overview" && (
-        <div className="srp-filter-bar">
-          <span>
-            {filter === "active"
-              ? `仅看活跃任务（${activeRuns.length}）`
-              : filter === "attention"
-                ? `仅看待处理（${attentionRuns.length}）`
-                : `已归档任务（${archivedRuns.length}）`}
-          </span>
-          <button type="button" className="srp-link-btn" onClick={() => setFilter("overview")}>
-            返回全部
-          </button>
-        </div>
-      )}
-
-      {loading && runs.length === 0 ? (
-        <div className="srp-empty-card">正在同步课题任务…</div>
-      ) : filter === "archived" ? (
-        <section className="srp-section">
-          {archivedRuns.length === 0 ? (
-            <div className="srp-empty-card">暂无已归档任务</div>
-          ) : (
-            archivedRuns.map((r) => renderCard(r, "archived"))
-          )}
-        </section>
-      ) : filter === "attention" ? (
-        <section className="srp-section">
-          {attentionRuns.length === 0 ? (
-            <div className="srp-empty-card">当前没有未落地补丁或挂起任务</div>
-          ) : (
-            attentionRuns.map((r) => renderCard(r, "warn"))
-          )}
-        </section>
-      ) : filter === "active" ? (
-        <section className="srp-section">
-          {activeRuns.length === 0 ? (
-            <div className="srp-empty-card">当前没有活跃的课题任务</div>
-          ) : (
-            activeRuns.map((r) => renderCard(r, "active"))
-          )}
-        </section>
-      ) : (
-        <>
+      <details className="srp-recent">
+        <summary>最近任务{loading ? " · 正在同步…" : ""}</summary>
           {attentionRuns.length > 0 && (
             <section className="srp-section">
               {renderSectionHead("待你处理", attentionRuns.length, "is-warn")}
@@ -1207,21 +1147,13 @@ function RunBoardTab({
           </section>
 
           {archivedRuns.length > 0 && (
-            <button
-              type="button"
-              className="srp-archive-bar"
-              onClick={() => setFilter("archived")}
-            >
-              <HistoryIcon size={14} />
-              <span className="srp-archive-bar-title">近期归档</span>
-              <span className="srp-section-count">{archivedRuns.length}</span>
-              <span className="srp-archive-bar-go">
-                浏览 <ChevronRightIcon size={13} />
-              </span>
-            </button>
+            <section className="srp-section">
+              {renderSectionHead("近期归档", archivedRuns.length, "")}
+              {archivedRuns.map(r => renderCard(r, "archived"))}
+            </section>
           )}
-        </>
-      )}
+      </details>
+      <TopicPaneOutlet page="overview" />
     </div>
   );
 }

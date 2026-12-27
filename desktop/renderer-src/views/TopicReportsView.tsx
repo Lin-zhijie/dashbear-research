@@ -13,7 +13,7 @@ import {
   SearchIcon,
 } from "../icons.js";
 import { requestLink } from "../links.js";
-import { revealAnchor } from "../document-link.js";
+import { copyObjectLink, revealAnchor } from "../document-link.js";
 import { TopicMarkdown } from "./TopicMarkdown.js";
 import type {
   TopicRecord,
@@ -169,7 +169,7 @@ export const TopicReportsView: React.FC<Props> = ({
   useEffect(() => {
     if (!visible) return;
     void loadReports();
-  }, [visible, refreshToken, localRefresh, loadReports]);
+  }, [visible, refreshToken, localRefresh, loadReports, navRequest?.seq]);
 
   // Reset reader when switching topic
   useEffect(() => {
@@ -494,6 +494,10 @@ export const TopicReportsView: React.FC<Props> = ({
               >
                 <BotIcon size={14} />
                 问课题 Bot
+              </button>
+              <button type="button" className="db-btn db-btn-ghost"
+                onClick={() => void copyObjectLink({ type: "report", topicId: topic.id, path: selectedItem.key }, onToast)}>
+                复制报告链接
               </button>
               {selectedItem.primaryPath && (
                 <button

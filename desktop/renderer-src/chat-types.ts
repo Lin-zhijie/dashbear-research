@@ -185,6 +185,7 @@ export interface ChatSession extends ChatScope, ChatSelection {
   reportToParent?: boolean;
   workerState?: "running" | "asking_bot" | "needs_you" | "settled" | "failed";
   interruptedByRestart?: boolean;
+  lastTurnFailed?: boolean;
   pendingDecision?: ChatPendingDecisionSummary;
   pluginUpdateRequired?: boolean;
   createdAt?: number;
@@ -333,7 +334,8 @@ export interface ChatMessage {
   };
   /** 仅主聊天普通消息携带，保留已确认的课题阅读批注原文。 */
   reading?: string;
-  recovery?: "billing" | "output" | "stopped" | "quota" | "disconnect" | "auth" | "context" | "restart";
+  repairFailed?: boolean;
+  recovery?: "billing" | "output" | "stopped" | "quota" | "disconnect" | "auth" | "context" | "restart" | "invalid_request";
   /** 内部合成触发行（如无感续跑），不作为用户气泡渲染。 */
   synthetic?: "resume";
   notes?: ChatNote[];
@@ -599,7 +601,7 @@ export interface ChatBridge {
     onFrame: (frame: ChatFrame) => void,
     onError?: (message: string) => void,
   ): () => void;
-  onSessionChanged(callback: (session: ChatSession) => void): () => void;
+  onSessionChanged(callback: (session: ChatSession) => void, onOffline?: () => void): () => void;
   onPageActivity(callback: (scope: ChatScope) => void): () => void;
   saveDraft(input: ChatScope & ChatDraft): Promise<void>;
   sendMessage(
@@ -622,7 +624,6 @@ export interface ChatBridge {
   listModelCatalog(input?: { provider?: ChatProvider; refresh?: boolean }): Promise<ModelCatalogSnapshot>;
   getModelPolicy(): Promise<ModelPolicy>;
   saveModelPolicy(policy: ModelPolicy): Promise<ModelPolicy>;
-  switchToFallback(input: ChatScope): Promise<ChatSession>;
   stopAgent(
     input: ChatScope & { turnId: string; agentID: string; taskId: string; runId: string },
   ): Promise<void>;

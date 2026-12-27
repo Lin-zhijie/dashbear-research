@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PluginDescriptor, TopicModuleId, TopicRecord } from "./types.js";
 import type { MaterialLocation, NavLocation } from "./navigation-history.js";
-import { parseLink, type LinkRequest } from "./links.js";
+import { parseLink, resolveReportTarget, type LinkRequest } from "./links.js";
 import { dispatchSessionPane, type ArtifactPreview } from "./views/sessions/session-pane-bus.js";
 
 function fallbackPreviewFromPath(path: string, title: string, page?: number, anchor?: string): ArtifactPreview | null {
@@ -133,20 +133,25 @@ export function useResourceNavigation(options:Options) {
     if (!topicId || request?.topicId !== topicId) return;
     let ticket = sequence.current;
     try {
-      const target = parseLink(request,plugins);
-      if (target.type === "web") {
-        await window.dashbear.openExternalUrl(target.url);
+      const address = parseLink(request,plugins);
+      if (address.type === "web") {
+        await window.dashbear.openExternalUrl(address.url);
         return;
       }
-      if (!topics.some(t=>t.id === target.topicId)) throw Error("链接指向的课题不可用");
+      if (!topics.some(t=>t.id === address.topicId)) throw Error("链接指向的课题不可用");
       ticket = ++sequence.current;
       if (pending.current?.link) publish();
+      const target = await resolveReportTarget(address, request, id => window.dashbear.listTopicReports(id));
+      if (sequence.current !== ticket) return;
       const dest = target.topicId;
       const source = request.sessionId && request.messageId ?
         {sessionId:request.sessionId,messageId:request.messageId} : undefined;
       let loc:Location;
       const inSessionsSameTopic = module === "sessions" && dest === topicId;
       switch(target.type) {
+        case "report":
+          loc = { kind: "topic", topicId: dest, module: "reports", reportKey: target.path };
+          break;
         case "session": {
           const {sessions} = await window.dashbear.chat.listBotSessions(dest);
           if (!sessions.some(s=>s.topicId===dest && s.sessionId===target.sessionId && !s.archived &&

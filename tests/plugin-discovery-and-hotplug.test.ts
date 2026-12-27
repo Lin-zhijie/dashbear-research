@@ -276,6 +276,11 @@ describe("插件路径热拔插：路径增删在下一个请求生效", () => {
     expect((await get()).structuredContent).not.toHaveProperty("linkCatalog");
     const catalog = () => get({ type: "catalog" }).then(result => result.structuredContent);
     expect(await catalog()).toMatchObject({ linkCatalog: { plugins: [{ ...link, pluginId: "fake", workspaceDir: "fake" }] } });
+    expect(await catalog()).toMatchObject({ linkCatalog: { types: expect.arrayContaining(["report"]) } });
+    expect((await get({ type: "report", path: "reports/milestone" })).structuredContent).toMatchObject({
+      link: { label: "重大报告", href: "dashbear://report/reports%2Fmilestone?topic=" + topic.id },
+    });
+    expect((await get({ type: "report", path: "runs/a" })).isError).toBe(true);
     const target = { type: "plugin", pluginId: "fake", kind: "map", key: "A/B" };
     expect((await get(target)).structuredContent).toMatchObject({
       link: { label: "地图", href: "dashbear://plugin/fake/map/A%2FB?topic=" + topic.id },

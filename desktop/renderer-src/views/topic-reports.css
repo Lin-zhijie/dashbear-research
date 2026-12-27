@@ -1,6 +1,7 @@
 /* 课题重大报告中心：展示态（遥测概览 + 时间轴陈列）与沉浸阅读态（进度条 + 导读 + 证据脉络）。 */
 
 .db-reports {
+  container: reports / inline-size;
   --rpt-accent: var(--accent);
   --rpt-glow: color-mix(in srgb, var(--accent) 18%, transparent);
   --rpt-glow-soft: color-mix(in srgb, var(--accent) 8%, transparent);
@@ -760,7 +761,7 @@
 }
 
 /* Responsive collapse */
-@media (max-width: 1120px) {
+@container reports (max-width: 1120px) {
   .db-rpt-reader-body {
     grid-template-columns: minmax(0, 1fr) 240px;
   }
@@ -769,7 +770,7 @@
   }
 }
 
-@media (max-width: 820px) {
+@container reports (max-width: 820px) {
   .db-rpt-scroll {
     padding: 16px 16px 36px;
   }
@@ -784,4 +785,14 @@
   .db-rpt-rail-right {
     display: none;
   }
+}
+
+@container reports (max-width: 620px) {
+  .db-rpt-reader-bar, .db-rpt-reader-actions { flex-wrap: wrap; gap: 6px; }
+  .db-rpt-reader-bar { padding: 8px 12px; }
+  .db-rpt-reader-left { flex-basis: 100%; }
+  .db-rpt-reader-actions { max-width: 100%; }
+  .db-rpt-reader-stats, .db-rpt-bars { display: none; }
+  .db-rpt-search { min-width: 0; }
+  .db-rpt-paper-head h1 { overflow-wrap: anywhere; }
 }

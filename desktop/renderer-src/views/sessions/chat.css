@@ -9,14 +9,14 @@
   font-size: 13px;
   position: relative;
 }
-.bc button,
-.bc input,
-.bc textarea {
+.bc button:not(:where(.srp-topic-host *)),
+.bc input:not(:where(.srp-topic-host *)),
+.bc textarea:not(:where(.srp-topic-host *)) {
   font: inherit;
   color: inherit;
 }
-.bc button,
-.bc summary {
+.bc button:not(:where(.srp-topic-host *)),
+.bc summary:not(:where(.srp-topic-host *)) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -29,12 +29,12 @@
   min-width: 0;
   white-space: nowrap;
 }
-.bc button:not(:disabled):hover,
-.bc summary:hover {
+.bc button:not(:where(.srp-topic-host *)):not(:disabled):hover,
+.bc summary:not(:where(.srp-topic-host *)):hover {
   background: var(--pill-hover);
   color: var(--fg);
 }
-.bc button:disabled {
+.bc button:not(:where(.srp-topic-host *)):disabled {
   opacity: 0.53;
   cursor: default;
 }
@@ -42,12 +42,12 @@
   opacity: 0.82;
 }
 
-.bc svg,
-.bc button img {
+.bc svg:not(:where(.srp-topic-host *)),
+.bc button:not(:where(.srp-topic-host *)) img {
   flex: none;
 }
-.bc b,
-.bc strong {
+.bc b:not(:where(.srp-topic-host *)),
+.bc strong:not(:where(.srp-topic-host *)) {
   font-weight: 550;
 }
 .bc .bc-plus {
@@ -56,8 +56,8 @@
   height: 28px;
   padding: 0;
 }
-.bc button:focus-visible,
-.bc summary:focus-visible {
+.bc button:not(:where(.srp-topic-host *)):focus-visible,
+.bc summary:not(:where(.srp-topic-host *)):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
@@ -2141,7 +2141,7 @@
   scrollbar-width: thin;
   scrollbar-color: var(--line) transparent;
 }
-.bc button {
+.bc button:not(:where(.srp-topic-host *)) {
   transition:
     background-color 140ms,
     color 140ms;

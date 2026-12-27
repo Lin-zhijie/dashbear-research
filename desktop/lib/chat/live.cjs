@@ -1,4 +1,5 @@
 // 一个会话至多拥有一条活连接。请求回调只留在相应连接中，磁盘只保存展示信息。
+const { acceptAgyThread, invalidArgument } = require("./agy-recovery.cjs");
 const { randomUUID } = require("node:crypto");
 const { timeout } = require("./transport.cjs");
 const { clean, publicTool, statusOf } = require("./tool-activity.cjs");
@@ -63,6 +64,14 @@ class Live {
   finish() {
     if (this.closed || this.redirecting) return;
     this.flush();
+    // Antigravity 有时用普通文本块发送服务错误，随后仍以 end_turn 收尾。
+    // 只识别最后一个独立文本块的完整诊断，不匹配回答中引用的错误示例。
+    if (
+      this.s.provider === "agy" && this.last &&
+      this.lastAnswer?.text?.trim() === invalidArgument
+    ) {
+      return this.fail(Object.assign(Error(this.lastAnswer.text.trim()), { code: 400 }), this.lastAnswer);
+    }
     if (this.requests.size) require("./outbox.cjs").hold(this.s, "请求过期，请确认后继续");
     this.expire();
     const s = this.s;
@@ -85,6 +94,7 @@ class Live {
         this.j.delivery(s, "dispatching", "unknown", "steerOp");
       }
       s.status = "idle";
+      delete s.lastTurnFailed;
       delete s.approvalEscalated;
       const managedWorker = Boolean(s.parentSessionId && s.reportToParent && !s.userOwned);
       if (managedWorker) {
@@ -161,17 +171,15 @@ class Live {
     this.timer = setTimeout(() => this.close(), 15 * 60 * 1000);
     this.timer.unref?.();
   }
-  fail(error) {
+  fail(error, previous) {
     if (this.closed || this.redirecting) return;
     this.flush();
     const text = clean(error?.message) || "连接失败，请核对后再发送";
-    this.j.message(this.s, { type: "error", text });
+    const turnDurationMs = this.turnDurationMs ?? Math.max(0, Date.now() - this.startedAt);
+    this.j.message(this.s, { type: "error", text, ...(Number.isFinite(turnDurationMs) ? { turnDurationMs } : {}) }, previous);
     const cause = require("./service.cjs").reason(error, this.s.provider);
     const finalCause = this.blocked && cause === "disconnect" ? "quota" : cause;
     void this.close(finalCause, { fromError: true }).then(() => {
-      if (finalCause === "quota") {
-        void this.host.autoFallbackOnQuota?.(this.s);
-      }
       if (this.s.parentSessionId && this.s.reportToParent && !this.s.userOwned) {
         void this.host.notifyParentCompletion?.(this.s, { ok: false, error: text });
       }
@@ -361,6 +369,7 @@ class Live {
       )
         throw Error("子会话不能复用父会话");
       this.j.transaction(() => {
+        if (this.connection.repairFrom) acceptAgyThread(this.j, s, this.connection, e.id);
         s.nativeFork = e.fork;
         s.nativeId = e.id;
         if (e.nativeTools !== undefined) s.nativeTools = e.nativeTools;
@@ -587,12 +596,16 @@ class Live {
         this.j.message(s, {
           type: "notice",
           recovery,
+          ...(recovery === "invalid_request" && s.pendingHandoff?.recovery === "agy" ? { repairFailed: true } : {}),
           text:
             (recovery === "plugin_changed" && opts?.reason) ||
             {
               stopped: "本轮已停止。已执行的操作不会撤销。",
               plugin_changed: "专家已停用或版本已变化，已停止当前连接。",
               output: "本轮已达输出或请求上限，请缩小范围后继续。",
+              invalid_request: s.pendingHandoff?.recovery === "agy"
+                ? "重建上下文后请求仍被拒绝。请检查本轮输入和附件，或稍后再试。未自动重发。"
+                : "模型服务拒绝了请求。下次发送时将用原模型重建上下文，保留本地历史。请核对已完成的操作。",
               billing: "原服务报告计费异常，请先在原客户端核对。未切换账户或线路。",
               quota: "服务用量受限。请核对可用额度后再继续。",
               context: "上下文已满。请先压缩上下文，或从已完成的回复分支。",
@@ -617,7 +630,10 @@ class Live {
           else delete s.interruptedByRestart;
           s.reportedAt = Date.now();
         } else {
-          if (recovery !== "stopped") s.unread++;
+          if (recovery !== "stopped") {
+            s.unread++;
+            s.lastTurnFailed = true;
+          }
           if (!fromError && s.role === "home" && recovery === "disconnect" && !hadStored) {
             s.interruptedByRestart = true;
           } else {

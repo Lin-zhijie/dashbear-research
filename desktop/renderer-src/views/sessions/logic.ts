@@ -76,15 +76,17 @@ export function isWorkingSession(s: ChatSession) {
   if (s.archived || s.role === "worker") return false;
   // 若当前会话正挂着「待用户决策」，状态应是待决策而非进行中。
   if (s.pendingDecision) return false;
-  return s.status === "replying" || s.workerState === "running" || s.workerState === "asking_bot";
+  return s.status === "replying" || (s.status === "needs_you" && s.workerState === "asking_bot");
 }
-/** 非派工普通会话（课题主聊天与主人自建子会话）是否已工作完成且尚待主人查看；派工子 Agent、待决策与中断态严格排除。 */
-export function isCompletedNoticeSession(s: ChatSession) {
-  if (s.archived || s.role === "worker" || s.residentPage) return false;
-  if (isDispatchedWorker(s)) return false;
+/** 只有主聊天与自建会话的未读结果需要提示，失败不能显示成已完成。 */
+export function unreadOutcome(s: ChatSession) {
+  if (s.archived || s.role === "worker" || s.residentPage || isDispatchedWorker(s)) return;
   if (s.status !== "idle" || s.pendingCount || s.pendingDecision || s.workerState === "failed" || s.interruptedByRestart)
-    return false;
-  return Boolean(s.unread && s.unread > 0);
+    return;
+  if (s.unread > 0) return s.lastTurnFailed ? "failed" : "completed";
+}
+export function isCompletedNoticeSession(s: ChatSession) {
+  return unreadOutcome(s) === "completed";
 }
 export type SessionDisplayKind =
   | "archived"
@@ -118,7 +120,7 @@ export function sessionDisplayState(s: ChatSession): SessionDisplayState {
     };
   }
   const dispatched = isDispatchedWorker(s);
-  if (s.workerState === "asking_bot") {
+  if (s.status === "needs_you" && s.workerState === "asking_bot") {
     return {
       kind: "asking_bot",
       label: "请示中",
@@ -148,7 +150,7 @@ export function sessionDisplayState(s: ChatSession): SessionDisplayState {
       isActiveWorker: true,
     };
   }
-  if (s.status === "replying" || s.workerState === "running") {
+  if (s.status === "replying") {
     return {
       kind: "running",
       label: dispatched ? "动工中" : "工作中",
@@ -158,14 +160,14 @@ export function sessionDisplayState(s: ChatSession): SessionDisplayState {
       isActiveWorker: true,
     };
   }
-  if (s.workerState === "failed") {
+  if (s.workerState === "failed" || unreadOutcome(s) === "failed") {
     return {
       kind: "failed",
       label: s.interruptedByRestart ? "已中断" : "出错",
       dotState: "failed",
       cls: "is-failed",
       needsUserAttention: false,
-      isActiveWorker: true,
+      isActiveWorker: dispatched,
     };
   }
   if (s.role === "home" && s.status === "idle" && s.interruptedByRestart) {

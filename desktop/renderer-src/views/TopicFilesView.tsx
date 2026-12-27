@@ -44,7 +44,6 @@ interface EmbeddedFilesOptions {
   editors: FileEditors;
   treeOpen: boolean;
   onToggleTree: () => void;
-  onOpenFullPage: (path: string) => void;
   anchor?: { seq: number; value: string };
   revealSeq?: number;
 }
@@ -99,9 +98,10 @@ export function TopicFilesView({ side, embedded, topic, visible, refreshToken, p
   navigate.current = onNavigate;
   const open = useCallback((target: string, pinned = false) => {
     if (side?.path && (root.current?.clientWidth ?? 0) < 660) side.tree = false;
+    if (embedded?.treeOpen && (root.current?.clientWidth ?? 0) < 580) embedded.onToggleTree();
     group.open(target, pinned);
     navigate.current(target);
-  }, [group, side]);
+  }, [group, side, embedded]);
 
   useLayoutEffect(() => {
     if (!visible || !path) return;
@@ -266,10 +266,10 @@ export function TopicFilesView({ side, embedded, topic, visible, refreshToken, p
           <button type="button" title="刷新文件" aria-label="刷新文件" onClick={() => setRevision(n => n + 1)}>↻</button>
           <button type="button" title="打开课题目录" aria-label="打开课题目录" onClick={() => reveal(".")}><FolderIcon /></button>
         </div>
-        {!side && !embedded && <button className="db-open-heading" type="button" aria-expanded={showOpen} onClick={() => setShowOpen(value => !value)}>
+        {!side && <button className="db-open-heading" type="button" aria-expanded={showOpen} onClick={() => setShowOpen(value => !value)}>
           {showOpen ? "⌄" : "›"}　打开的编辑器
         </button>}
-        {!side && !embedded && showOpen && <div ref={openList} className="db-open-editors">{tabButtons(true)}</div>}
+        {!side && showOpen && <div ref={openList} className="db-open-editors">{tabButtons(true)}</div>}
         <TopicFileTree group={group} visible={visible} active={path} revealSeq={embedded?.revealSeq} topicId={topicId} token={refreshToken + revision}
           title={topic.title || basename(topic.workspaceRoot.replaceAll("\\", "/"))} open={open} />
       </aside>
@@ -313,7 +313,7 @@ export function TopicFilesView({ side, embedded, topic, visible, refreshToken, p
       {!tab ? <div className="db-editor-blank">
         <FileIcon size={42} /><strong>从{side || treeRight ? "右" : "左"}侧选择文件</strong>
         <span>单击临时打开，双击保留标签</span>
-      </div> : <EditorPane readOnly={!!side} onOpenFullPage={embedded?.onOpenFullPage} workspaceRoot={topic.workspaceRoot} key={path} {...{ group, tab, topicId, visible, follow, reveal, onToast }} token={refreshToken + revision} />}
+      </div> : <EditorPane readOnly={!!side} workspaceRoot={topic.workspaceRoot} key={path} {...{ group, tab, topicId, visible, follow, reveal, onToast }} token={refreshToken + revision} />}
     </section>
     {treeRight && explorerNode}
     {closeTarget && <div className="db-modal-backdrop">
@@ -334,8 +334,8 @@ export function TopicFilesView({ side, embedded, topic, visible, refreshToken, p
   </div>;
 }
 
-function EditorPane({ readOnly, onOpenFullPage, workspaceRoot, tab, group, topicId, visible, token, follow, reveal, onToast }: {
-  readOnly: boolean; onOpenFullPage?: (path: string) => void; workspaceRoot: string; tab: EditorTab; group: FileEditors; topicId: string; visible: boolean; token: number;
+function EditorPane({ readOnly, workspaceRoot, tab, group, topicId, visible, token, follow, reveal, onToast }: {
+  readOnly: boolean; workspaceRoot: string; tab: EditorTab; group: FileEditors; topicId: string; visible: boolean; token: number;
   onToast: Props["onToast"]; follow: React.MouseEventHandler; reveal: (path: string) => void;
 }) {
   const { doc, path, mode } = tab;
@@ -356,7 +356,6 @@ function EditorPane({ readOnly, onOpenFullPage, workspaceRoot, tab, group, topic
     <div className="db-reader-path">
       <span title={path}>{path.split("/").join("  ›  ")}</span>
       {markdown && editable && <DocumentModes mode={mode} change={value => { tab.mode = value; group.changed(); }} />}
-      {onOpenFullPage && <button type="button" className="db-btn db-btn-ghost sm" onClick={() => onOpenFullPage(path)}>↗ 文件页</button>}
       <button type="button" className="db-btn db-btn-ghost sm" onClick={()=>void copyObjectLink({type:"file",topicId,path},onToast)}>复制链接</button>
       <button type="button" className="db-btn db-btn-ghost sm" onClick={() => reveal(path)}>在文件夹中显示</button>
       <button type="button" className="db-btn sm" disabled={tab.saving || tab.loading} onClick={reload}>重新加载</button>

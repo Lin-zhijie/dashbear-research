@@ -49,7 +49,13 @@ export function dispatchSessionPane(request: SessionPaneRequest) {
   listeners.forEach((fn) => fn(request));
 }
 
-export type PaneTab = "board" | "files" | "terminal" | `artifact:${string}`;
+// "board" is the persisted key of the overview, including pre-migration snapshots.
+export const builtInTabs = ["board", "tasks", "reports", "files", "git", "terminal"] as const;
+export type PaneTab = typeof builtInTabs[number] | `artifact:${string}`;
+
+function isPaneTab(value: unknown): value is PaneTab {
+  return typeof value === "string" && (builtInTabs.some(tab => tab === value) || value.startsWith("artifact:"));
+}
 
 export interface SessionPaneSnapshot {
   tab: PaneTab;
@@ -97,10 +103,7 @@ function sanitizeSnapshot(raw: unknown): SessionPaneSnapshot {
   const base = defaultSnapshot();
   if (!raw || typeof raw !== "object") return base;
   const s = raw as Partial<SessionPaneSnapshot>;
-  const tab: PaneTab =
-    s.tab === "board" || s.tab === "files" || s.tab === "terminal" || (typeof s.tab === "string" && s.tab.startsWith("artifact:"))
-      ? s.tab
-      : "board";
+  const tab = isPaneTab(s.tab) ? s.tab : "board";
   const artifacts = Array.isArray(s.artifacts)
     ? s.artifacts.map(sanitizeArtifact).filter((x): x is ArtifactTabItem => x !== null).slice(-12)
     : [];
@@ -108,13 +111,7 @@ function sanitizeSnapshot(raw: unknown): SessionPaneSnapshot {
     tab.startsWith("artifact:") && !artifacts.some((a) => `artifact:${a.id}` === tab)
       ? "board"
       : tab;
-  const rawBottom =
-    s.bottomTab === "board" ||
-    s.bottomTab === "files" ||
-    s.bottomTab === "terminal" ||
-    (typeof s.bottomTab === "string" && s.bottomTab.startsWith("artifact:"))
-      ? (s.bottomTab as PaneTab)
-      : null;
+  const rawBottom = isPaneTab(s.bottomTab) ? s.bottomTab : null;
   const resolvedBottom: PaneTab | null =
     rawBottom &&
     rawBottom !== resolvedTab &&

@@ -21,6 +21,7 @@
 }
 
 .srp {
+  container: session-pane / inline-size;
   display: flex;
   flex-direction: column;
   flex: none;
@@ -334,7 +335,7 @@
 
 .srp-metrics {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 7px;
 }
 .srp-metric {
@@ -1553,4 +1554,55 @@
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+
+/* Preserve both the reading position and the conversation while zoomed. */
+.bc:has(> .srp.is-maximized) > :is(.bc-main, .srp-resize) { display: none; }
+.srp.is-maximized { width: 100% !important; min-width: 0; max-width: none; }
+.srp-head .srp-tab { padding: 0 8px; font-size: 12px; }
+.srp-head .srp-tab.is-active { background: var(--bg); }
+.srp-head .srp-tabs { scrollbar-width: thin; overscroll-behavior-inline: contain; }
+.srp-board > * { flex: none; }
+.srp-recent summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+.srp-recent .srp-section { margin-block: 10px; }
+.srp-topic-host { min-width: 0; }
+.srp-board .srp-topic-host,
+.srp-board .srp-topic-host > .db-topic-slot,
+.srp-board [data-testid="view-overview"] { overflow: visible; flex: none; }
+.srp-board [data-testid="view-overview"] { padding: 0; background: transparent; }
+.srp-board .db-page-header { flex-wrap: wrap; gap: 8px; overflow-wrap: anywhere; }
+.srp-board .db-page-header > div { min-width: 0; }
+.srp-topic-host .db-section-head { flex-wrap: wrap; overflow-wrap: anywhere; }
+.srp-topic-host .db-seg { max-width: 100%; flex-wrap: wrap; }
+.srp-topic-host .db-toolbar-group { min-width: 0; max-width: 100%; }
+
+@container session-pane (width < 740px) {
+  .srp-topic-host .db-toolbar { padding: 6px 10px; gap: 6px; }
+  .srp-topic-host .db-toolbar-group { gap: 5px; }
+  .srp-topic-host .db-split-right .db-page-scroll { padding: 12px; overflow-wrap: anywhere; }
+  .srp-topic-host :is([data-testid="view-git"] > .db-split, [data-testid="run-patches-pane"]) {
+    flex-direction: column;
+  }
+  .srp-topic-host :is([data-testid="view-git"] > .db-split, [data-testid="run-patches-pane"]) > .db-split-left {
+    flex: 0 1 34%; width: 100% !important; max-width: none; min-height: 0;
+    border-right: none; border-bottom: 1px solid var(--db-border-subtle);
+  }
+}
+@container session-pane (width < 490px) {
+  .srp-head { gap: 2px; padding-inline: 6px 44px; }
+  .srp-head .srp-tab { padding-inline: 4px; gap: 2px; }
+  .srp-head .srp-tab-badge { display: none; }
+  .srp-board { padding-inline: 8px; gap: 10px; }
+  .srp-board-hero { padding: 9px; }
+  .srp-board-sub { display: none; }
+  .srp-board .srp-metric { padding-inline: 5px !important; }
+  .srp-board .srp-metric-head { gap: 3px; }
+  .srp-topic-host .db-toolbar input { flex: 1; min-width: 90px; }
+}
+
+@container session-pane (width < 380px) {
+  .srp-head .srp-tab { padding-inline: 2px; }
+  .srp-head .srp-tabs { gap: 0; }
+  .srp-head .db-split-toggle-btn { width: 24px; padding-inline: 0; }
+  .srp-topic-host .db-toolbar { max-height: 35%; overflow-y: auto; }
 }

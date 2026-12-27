@@ -15,6 +15,7 @@ import {
 } from "../desktop/renderer-src/views/sessions/logic.js";
 import {
   applySessionActivity,
+  createTopicActivitySync,
   pruneTopicActivity,
   summarizeTopicActivity,
   topicTabTooltip,
@@ -76,6 +77,142 @@ function renderNav(rows: ChatSession[], current?: string) {
 }
 
 describe("会话与课题标签：工作中 vs 工作完成双态提示", () => {
+  it("离开课题后会话结束，反复切回、乱序快照和延迟已读前的列表都不能复活角标", async () => {
+    let map: TopicActivityMap = {};
+    const publish = vi.fn((next: TopicActivityMap) => { map = next; });
+    const sync = createTopicActivitySync(publish);
+    const running = { ...baseHome, status: "replying" as const };
+    const complete = { ...baseHome, unread: 1, seq: 2 };
+    const idle = { ...baseHome, seq: 3 };
+    const read = vi.fn(async () => [running]);
+    const pending = sync.refresh(read);
+    sync.update([running]);
+    sync.update([complete]);
+    sync.update([idle]);
+    await pending;
+    for (let i = 0; i < 50; i++) {
+      sync.update([running, complete, idle]);
+    }
+    expect(map).toEqual({});
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(publish).toHaveBeenCalledTimes(3);
+    sync.update([{ ...running, seq: 4 }]);
+    expect(summarizeTopicActivity(map, baseHome.topicId).workingCount).toBe(1);
+    sync.update([{ ...running, seq: 5, archived: true }, { ...running, seq: 4 }]);
+    expect(map).toEqual({});
+  });
+
+  it("全量空快照清除漏收的终态，保留请求中开始的工作，过期或失败的快照无副作用", async () => {
+    let map: TopicActivityMap = {};
+    const sync = createTopicActivitySync((next) => { map = next; });
+    const old = makeSession("old", { status: "replying" });
+    const next = makeSession("new", { topicId: "top_b", status: "replying", residentPage: "plugin:x" });
+    await sync.refresh(async () => [old]);
+    const stale = sync.refresh(async () => [{ ...old, seq: 10 }]);
+    const empty = sync.refresh(async () => []);
+    sync.update([next]);
+    await Promise.all([empty, stale]);
+    expect(map.top_a).toBeUndefined();
+    expect(summarizeTopicActivity(map, "top_b").workingResidentPages).toEqual(["plugin:x"]);
+    await expect(sync.refresh(async () => { throw Error("offline"); })).rejects.toThrow("offline");
+    expect(summarizeTopicActivity(map, "top_b").workingCount).toBe(1);
+    const deleted = sync.refresh(async () => [{ ...next, seq: 5 }]);
+    sync.prune("top_b");
+    await deleted;
+    expect(map).toEqual({});
+    for (const workerState of ["running", "asking_bot"] as const) {
+      const idle = makeSession("w", { workerState, status: "idle", reportToParent: true });
+      expect(isWorkingSession(idle)).toBe(false);
+      expect(sessionDisplayState(idle).kind).toBe("idle");
+    }
+  });
+
+  it("聊天宿主退出时撤销工作中和待审批，保留已完成，不接受退出前尚未返回的查询", async () => {
+    let map: TopicActivityMap = {};
+    const sync = createTopicActivitySync((next) => { map = next; });
+    const working = makeSession("active", { status: "replying" });
+    sync.update([working, { ...baseHome, unread: 1 }, makeSession("ask", { status: "needs_you", pendingCount: 1 })]);
+    const late = sync.refresh(async () => [{ ...working, seq: 2 }]);
+    expect(sync.offline()).toBe(true);
+    expect(sync.offline()).toBe(false);
+    await late;
+    expect(summarizeTopicActivity(map, baseHome.topicId)).toMatchObject({
+      workingCount: 0, completedCount: 1, pendingCount: 0,
+    });
+  });
+
+  it("Antigravity 把 400 拆成正文后正常结束时，保留工具结果，失败只提示一次并允许手动继续", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "chat-agy-400-"));
+    const error = "⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument.";
+    let map: TopicActivityMap = {};
+    const sync = createTopicActivitySync((next) => { map = next; });
+    const send = vi.fn();
+    const h = new Host(dir, (frame: any) => {
+      if (frame.type === "updated") sync.update([frame.session]);
+    }, (_s: any, _dir: string, emit: (e: any) => void) => ({
+      async send(text: string) {
+        send(text);
+        if (send.mock.calls.length > 1) {
+          emit({ type: "text", delta: "报错示例如下\n" + error });
+          return;
+        }
+        emit({ type: "tool", id: "read", name: "读取", status: "completed" });
+        emit({ type: "text", delta: "\n" + error.slice(0, 10) });
+        emit({ type: "text", delta: error.slice(10) + "\n" });
+      },
+      async close() {},
+    }));
+    try {
+      const topicId = "top_agy";
+      const { bot } = await h.call("listBotSessions", topicId, dir);
+      const scope = { topicId, sessionId: bot.homeChatId };
+      const home = h.j.session(scope);
+      home.provider = "agy";
+      h.j.update(home);
+      await h.call("sendMessage", { ...scope, text: "核对", clientOperationId: randomUUID() }, dir);
+      await vi.waitFor(() => expect(home.status).toBe("idle"));
+      expect(send).toHaveBeenCalledTimes(1);
+      const snapshot = await h.call("getSnapshot", scope, dir);
+      expect(snapshot.messages.filter((m: any) => m.type === "error")).toMatchObject([
+        { text: error, turnDurationMs: expect.any(Number) },
+      ]);
+      expect(snapshot.messages.some((m: any) => m.type === "assistant")).toBe(false);
+      expect(snapshot.messages.some((m: any) => m.tool?.status === "completed")).toBe(true);
+      expect(snapshot.messages.at(-1)).toMatchObject({ type: "notice", recovery: "invalid_request" });
+      expect(snapshot.session.interruptedByRestart).toBeUndefined();
+      expect(sessionDisplayState(snapshot.session).kind).toBe("failed");
+      expect(summarizeTopicActivity(map, topicId)).toMatchObject({
+        workingCount: 0, completedCount: 0, failedSessionId: scope.sessionId,
+      });
+      await h.call("markRead", { ...scope, seq: home.seq }, dir);
+      expect(map).toEqual({});
+      await h.call("sendMessage", {
+        ...scope, text: "", resume: { recovery: "invalid_request" }, clientOperationId: randomUUID(),
+      }, dir);
+      await vi.waitFor(() => expect(home.status).toBe("idle"));
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(summarizeTopicActivity(map, topicId).completedCount).toBe(1);
+      expect(home.lastTurnFailed).toBeUndefined();
+      // 同样的错误发生在派工时，仅向父会话回报失败，不制造第二份未读或可恢复的重启记录。
+      const report = vi.spyOn(h, "notifyParentCompletion").mockResolvedValue(undefined);
+      const child = h.j.create(topicId, dir, "派工", {
+        provider: "agy", parentSessionId: scope.sessionId, reportToParent: true,
+      });
+      send.mockClear();
+      await h.call("sendMessage", {
+        topicId, sessionId: child.sessionId, text: "执行子任务", clientOperationId: randomUUID(),
+      }, dir);
+      await vi.waitFor(() => expect(report).toHaveBeenCalledTimes(1));
+      expect(report).toHaveBeenCalledWith(child, { ok: false, error });
+      expect(child).toMatchObject({ status: "idle", workerState: "failed", unread: 0 });
+      expect(child.interruptedByRestart).toBeUndefined();
+      expect(summarizeTopicActivity(map, topicId).workingCount).toBe(0);
+    } finally {
+      await h.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("状态投影准确区分工作中与工作完成，并严格排除所有派工子 Agent 的完成提示", () => {
     const homeWorking = makeSession("home-a", { role: "home", status: "replying" });
     expect(isWorkingSession(homeWorking)).toBe(true);

@@ -2,6 +2,8 @@ import { expect, it, vi } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
+  builtInTabs,
+  _resetSessionPaneCacheForTests,
   dispatchSessionPane,
   getSessionPaneSnapshot,
   patchSessionPaneSnapshot,
@@ -172,4 +174,22 @@ it("sessionsForRun 准确识别各字段关联的子会话，过滤归档项并�
   ];
   const matched = sessionsForRun(sessions, "run_1");
   expect(matched.map((s) => s.sessionId)).toEqual(["s_live", "s_wait", "s_idle", "s_home"]);
+});
+
+it("五个课题页面与终端均可恢复为右栏上下分栏，保留旧看板键", () => {
+  const store = new Map<string, string>();
+  const localStorage = { getItem: (key: string) => store.get(key), setItem: (key: string, value: string) => store.set(key, value) };
+  vi.stubGlobal("window", { localStorage });
+  try {
+    expect(builtInTabs).toEqual(["board", "tasks", "reports", "files", "git", "terminal"]);
+    for (const [index, tab] of builtInTabs.entries()) {
+      const bottomTab = builtInTabs[(index + 1) % builtInTabs.length]!;
+      patchSessionPaneSnapshot("test", "chat", { tab, bottomTab });
+      _resetSessionPaneCacheForTests();
+      expect(getSessionPaneSnapshot("test", "chat")).toMatchObject({ tab, bottomTab });
+    }
+  } finally {
+    _resetSessionPaneCacheForTests();
+    vi.unstubAllGlobals();
+  }
 });

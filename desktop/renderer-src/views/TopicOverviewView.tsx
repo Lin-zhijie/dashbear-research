@@ -1,25 +1,14 @@
 import { canCloseEditors } from "./file-editors.js";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { friendlyTopicDocError, useTopicDoc } from "../topic-doc.js";
-import type { PluginDescriptor, TopicModuleId, TopicRecord, TopicReportItem } from "../types.js";
+import type { TopicModuleId, TopicRecord, TopicReportItem } from "../types.js";
 import { TopicDocEditor } from "./TopicDocEditor.js";
-
-interface PluginOverviewMetric {
-  label: string;
-  value: unknown;
-}
-
-interface PluginOverviewCard {
-  title: string;
-  metrics: PluginOverviewMetric[];
-}
 
 interface Props {
   topic: TopicRecord;
-  plugins: PluginDescriptor[];
   refreshToken: number;
   visible: boolean;
-  onNavigateModule: (module: TopicModuleId, options?: { tasksQueue?: string; reportKey?: string }) => void;
+  onNavigateModule: (module: TopicModuleId, options?: { reportKey?: string }) => void;
   onAskBot: (prompt: string) => void;
   onTopicDeleted: (topicId: string) => void;
   onToast: (message: string, isError?: boolean) => void;
@@ -27,7 +16,6 @@ interface Props {
 
 export const TopicOverviewView: React.FC<Props> = ({
   topic,
-  plugins,
   refreshToken,
   visible,
   onNavigateModule,
@@ -35,12 +23,10 @@ export const TopicOverviewView: React.FC<Props> = ({
   onTopicDeleted,
   onToast,
 }) => {
-  const [counts, setCounts] = useState<Record<string, number>>({});
   const [recentCommits, setRecentCommits] = useState<any[]>([]);
   const [recentReports, setRecentReports] = useState<TopicReportItem[]>([]);
   const [handoff, setHandoff] = useState<any>(undefined);
   const [handoffOpen, setHandoffOpen] = useState(false);
-  const [overviewCards, setOverviewCards] = useState<Record<string, PluginOverviewCard | null>>({});
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteReason, setDeleteReason] = useState("");
   const [deleting, setDeleting] = useState(false);
@@ -76,18 +62,9 @@ export const TopicOverviewView: React.FC<Props> = ({
     if (await agents.save()) onToast("已保存课题 AGENTS.md（内核受管区块已自动同步）");
   };
 
-  /** 通用概览扩展点：只有声明了 manifest.overview.action 的插件才出现概览卡。 */
-  const overviewPlugins = useMemo(
-    () => plugins.filter(p => p.enabled && Boolean(p.manifest.overview?.action)),
-    [plugins],
-  );
-
   useEffect(() => {
     if (!visible) return;
     let alive = true;
-    // 三块独立展示，慢 Git 历史不挡住队列计数和交接。
-    void window.dashbear.listRuns({ topicId: topic.id, view: "counts", includeArchived: true })
-      .then(res => { if (alive) setCounts(res?.queueCounts ?? {}); }).catch(() => undefined);
     void window.dashbear.listCommits({ topicId: topic.id, limit: 6 })
       .then(res => {
         if (alive) setRecentCommits(Array.isArray(res?.items) ? res.items : Array.isArray(res?.commits) ? res.commits : []);
@@ -101,45 +78,6 @@ export const TopicOverviewView: React.FC<Props> = ({
       alive = false;
     };
   }, [topic.id, refreshToken, visible]);
-
-  // 插件概览卡：通用调用 manifest.overview.action，指标形状由插件自己决定。
-  useEffect(() => {
-    if (!visible) return;
-    let alive = true;
-    const loadOverview = async () => {
-      const entries = await Promise.all(
-        overviewPlugins.map(async p => {
-          const action = p.manifest.overview?.action;
-          if (!action) return [p.manifest.id, null] as const;
-          try {
-            const res = await window.dashbear.pluginInvoke({
-              pluginId: p.manifest.id,
-              topicId: topic.id,
-              action,
-            });
-            const title =
-              typeof res?.title === "string"
-                ? res.title
-                : (p.manifest.overview?.title ?? p.manifest.displayName);
-            const rawMetrics = Array.isArray(res?.metrics) ? res.metrics : [];
-            const metrics: PluginOverviewMetric[] = rawMetrics.map((metric: any) => ({
-              label: String(metric?.label ?? ""),
-              value: metric?.value ?? 0,
-            }));
-            return [p.manifest.id, { title, metrics }] as const;
-          } catch {
-            return [p.manifest.id, null] as const;
-          }
-        }),
-      );
-      if (!alive) return;
-      setOverviewCards(Object.fromEntries(entries));
-    };
-    void loadOverview();
-    return () => {
-      alive = false;
-    };
-  }, [topic.id, refreshToken, overviewPlugins, visible]);
 
   const handleDeleteTopic = async () => {
     if (!canCloseEditors(topic.id)) return;
@@ -166,7 +104,6 @@ export const TopicOverviewView: React.FC<Props> = ({
     <div className="db-page-scroll" data-testid="view-overview">
       <div className="db-page-header">
         <div>
-          <h1 data-testid="overview-topic-title">{topic.title}</h1>
           <p className="db-page-subtitle">{topic.goal || "未填写课题目标"}</p>
           <div style={{ marginTop: 6, fontSize: 12, fontFamily: "var(--db-font-mono)", color: "var(--db-ink-muted)" }}>
             {topic.workspaceRoot}
@@ -184,53 +121,6 @@ export const TopicOverviewView: React.FC<Props> = ({
           </details>
         </div>
       </div>
-
-      <nav className="db-overview-links" aria-label="课题任务与研究工具">
-        {([["active", "活跃"], ["unlanded", "未落地"], ["suspended", "挂起"], ["archived", "已归档"]] as const)
-          .filter(([key]) => counts[key] > 0).map(([key, label]) => (
-            <button key={key} className="db-btn sm" onClick={() => onNavigateModule("tasks", { tasksQueue: key })}>
-              {label}任务 {counts[key]}
-            </button>
-          ))}
-        {overviewPlugins.map(p => {
-          const card = overviewCards[p.manifest.id];
-          const metrics = card?.metrics.filter(m => m.value && m.value !== "0") ?? [];
-          return (
-            <div key={p.manifest.id} data-plugin-overview={p.manifest.id}>
-              <button className="db-btn db-btn-ghost sm" data-testid={"overview-open-plugin-" + p.manifest.id}
-                onClick={() => onNavigateModule(`plugin:${p.manifest.id}`)}>
-                {card?.title ?? p.manifest.overview?.title ?? p.manifest.displayName}
-                {metrics.map(m => <span key={m.label}>{m.label} {String(m.value)}</span>)}
-              </button>
-                  {p.manifest.standalone ? (
-                    <button
-                      type="button"
-                      className="db-btn db-btn-ghost sm"
-                      aria-label={p.manifest.displayName + " · 独立窗口打开"} title="独立窗口打开"
-                      data-testid={"overview-open-standalone-" + p.manifest.id}
-                      onClick={async () => {
-                        try {
-                          const res = await window.dashbear.openPluginStandalone({
-                            pluginId: p.manifest.id,
-                            workspaceRoot: topic.workspaceRoot,
-                          });
-                          onToast(
-                            res.started
-                              ? `已启动并打开 ${p.manifest.standaloneName} 独立主页（${res.uiUrl}）`
-                              : `已打开 ${p.manifest.standaloneName} 独立主页（${res.uiUrl}）`,
-                          );
-                        } catch (error) {
-                          onToast(error instanceof Error ? error.message : String(error), true);
-                        }
-                      }}
-                    >
-                      ↗
-                    </button>
-                  ) : null}
-            </div>
-          );
-        })}
-      </nav>
 
       <div className="db-overview-brief">
         <section className="db-section-card">

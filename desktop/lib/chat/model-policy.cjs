@@ -1,4 +1,4 @@
-// 模型调用偏好、自由调度策略、角色默认与限流兜底引擎（不含任何明文密钥，自定义供应商通过 profileId 关联）。
+// 模型调用偏好、自由调度策略、角色默认（不含任何明文密钥，自定义供应商通过 profileId 关联）。
 const { createHash } = require("node:crypto");
 const fsSync = require("node:fs");
 const fs = require("node:fs/promises");
@@ -151,6 +151,7 @@ function sanitizePolicy(raw) {
       }
     }
   }
+  // 兼容保存旧版偏好。运行时不再消费备选线路，也不自动替换用户选择。
   const fallbackMode = input.fallback?.mode === "auto" ? "auto" : "prompt";
   const fallbackOrder = Array.isArray(input.fallback?.order)
     ? input.fallback.order.map(sanitizeRoute).filter(Boolean).slice(0, 16)
@@ -319,29 +320,6 @@ function resolveSelection(policy, { explicit, roleId, tier, topicBot } = {}) {
     ...(base.model ? { model: base.model } : {}),
     ...(base.profileId ? { profileId: base.profileId } : {}),
     ...(base.effort ? { effort: base.effort } : {}),
-  };
-}
-
-function sameRoute(a, b) {
-  return (
-    a?.provider === b?.provider &&
-    (a?.profileId || "") === (b?.profileId || "") &&
-    (a?.model || "") === (b?.model || "")
-  );
-}
-
-/** 给出当前线路限流/不可用时的下一个顺位候选，以及是否允许自动静默切换。 */
-function nextFallbackRoute(policy, current) {
-  const p = sanitizePolicy(policy);
-  const list = p.fallback.order;
-  if (!list.length) return null;
-  const idx = list.findIndex((item) => sameRoute(item, current));
-  const candidates = idx >= 0 ? [...list.slice(idx + 1), ...list.slice(0, idx)] : list;
-  const target = candidates.find((item) => !sameRoute(item, current));
-  if (!target) return null;
-  return {
-    route: target,
-    auto: p.fallback.mode === "auto" || target.autoSwitch === true,
   };
 }
 
@@ -587,7 +565,6 @@ module.exports = {
   writePolicy,
   resolveSelection,
   resolveDispatchSelection,
-  nextFallbackRoute,
   rememberModelEffort,
   buildRoutingContext,
   policyBrief,

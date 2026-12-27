@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { clickedMarkdownHref, markdownHref, renderMarkdown } from "@dashbear/document-kit/markdown";
-import { formatLink, parseLink, type LinkTarget } from "../desktop/renderer-src/links.js";
+import { formatLink, parseLink, resolveReportTarget, type LinkTarget } from "../desktop/renderer-src/links.js";
 import type { PluginDescriptor } from "../desktop/renderer-src/types.js";
 
 const plugin: PluginDescriptor = {
@@ -21,6 +21,7 @@ describe("工作台链接", () => {
   it("按一次编码往返，来源、标题与发送权限不参与定位", () => {
     const targets: LinkTarget[] = [
       { type: "plugin", pluginId: "atlas", kind: "map", available: true, topicId: "next", key: "a(甲)/%2F#?", path: "maps/a b.svg", page: 4, anchor: "图层" },
+      { type: "report", topicId: "next", path: "reports/甲 (阶段一)#1.md" },
       { type: "run", topicId: "next", runId: "run_123", path: "docs/原文 #1.md", anchor: "L12" },
       { type: "session", topicId: "next", sessionId: "chat-1", messageId: "message-1" },
       { type: "file", topicId: "next", path: "maps/a# ?%.svg", anchor: "段落" },
@@ -31,6 +32,29 @@ describe("工作台链接", () => {
       expect(parse(href)).toEqual(target);
       expect(renderMarkdown("[目标](" + href + ")")).toContain(href.replaceAll("&", "&amp;"));
     }
+  });
+
+  it("重大报告与套件入口转到阅读页，保留文件、附件和行号的原意", async () => {
+    const list = vi.fn(async () => ({ items: [
+      { key: "reports/甲", primaryPath: "reports/甲/README.md" },
+      { key: "reports/b.pdf", primaryPath: "reports/b.pdf" },
+    ] }));
+    const resolve = (href: string, docPath?: string) => {
+      const address = parse(href);
+      if (address.type === "web") throw Error();
+      return resolveReportTarget(address, { ...request, href, ...(docPath ? { docPath } : {}) }, list);
+    };
+    for (const href of ["reports/甲/README.md", "dashbear://report/reports/甲", "reports/b.pdf"]) {
+      expect(await resolve(href)).toMatchObject({ type: "report", path: href.endsWith("pdf") ? href : "reports/甲" });
+    }
+    expect((await resolve("reports/甲/data.csv")).type).toBe("file");
+    await expect(resolve("dashbear://report/reports/lost")).rejects.toThrow("未在该课题");
+    list.mockClear();
+    for (const href of ["reports/b.pdf#L4", "dashbear://file/reports/b.pdf", "other/README.md"]) {
+      expect((await resolve(href)).type).toBe("file");
+    }
+    expect((await resolve("reports/b.pdf", "README.md")).type).toBe("file");
+    expect(list).not.toHaveBeenCalled();
   });
 
   it("新插件无须注册专家，冲突、停用、旧版本和卸载按当前目录处理", () => {
@@ -57,6 +81,8 @@ describe("工作台链接", () => {
   it.each([
     "javascript:alert(1)", "data:text/html,x", "mailto:person", "//evil.test/", "https://", "https:///host", "http://user:password@host",
     "http://bad host/", "https://evil.test\\share", "https://example.com/\u0000", "../secret", "file:///D:/work2/x", "%2e%2e/a",
+    "dashbear://report/notes/a.md", "dashbear://report/reports/../a", "dashbear://report/reports/a?extra=x",
+    "dashbear://report/reports/a/assets/b", "dashbear://report/reports/a#L2",
     "dashbear://file/a/%2e%2e/secret", "dashbear://file/C%3A%5Csecret", "dashbear://file/%2Ftmp", "dashbear://file/%00a", "dashbear://file/%zz",
     "dashbear://plugin/atlas/map/key?page=0", "dashbear://plugin/atlas/map/key?page=1&page=2", "dashbear://plugin/atlas/map/key/extra",
     "dashbear://run/r?path=..%5Cbad", "dashbear://run/r?path=C%3Asecret", "dashbear://session/x?topic=one&topic=two",

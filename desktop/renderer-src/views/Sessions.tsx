@@ -1,3 +1,4 @@
+import { TopicPane, isTopicPage } from "./sessions/TopicPane.js";
 import { isImeKey } from "../ime.js";
 import { ReadingAnnotations, CommentIcon } from "../annotations/Annotations.js";
 import { parseAnnotations, type Note } from "../annotations/model.js";
@@ -1032,7 +1033,10 @@ export default function Sessions({
   const [legacy, setLegacy] = useState(false);
   const [openHomeRequest, requestHome] = useState(0);
   React.useImperativeHandle(openHomeRef, () => () => requestHome(n => n + 1), []);
-  React.useLayoutEffect(() => { if (chatJump) setLegacy(false); }, [chatJump]);
+  const pane = React.useContext(TopicPane);
+  React.useLayoutEffect(() => {
+    if (chatJump || isTopicPage(pane.module)) setLegacy(false);
+  }, [chatJump, pane.module, pane.request?.seq]);
   const active = moduleActive && legacy;
   function activate() { setLegacy(true); openModule(); }
   const storageKey = "dashbear.sessionPages." + topic.id;

@@ -52,6 +52,7 @@ const createOutputSchema = z.object({
 const key = z.string().min(1);
 const linkInput = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("catalog") }),
+  z.strictObject({ type: z.literal("report"), path: key.describe("课题根 reports/ 下的重大报告文件或套件目录，打开右栏报告阅读页") }),
   z.strictObject({ type: z.literal("file"), path: key, anchor: key.optional() }),
   z.strictObject({ type: z.literal("run"), runId: key, path: key.optional(), anchor: key.optional() }),
   z.strictObject({ type: z.literal("session"), sessionId: key, messageId: key.optional() }),
@@ -64,10 +65,10 @@ const linkInput = z.discriminatedUnion("type", [
 
 function topicLink(topicId: string, input: z.infer<typeof linkInput>, manifests: readonly PluginManifest[]) {
   const plugins = linkCatalog(manifests);
-  if (input.type === "catalog") return { linkCatalog: { types: ["web", "file", "run", "session", "plugin"], plugins } };
+  if (input.type === "catalog") return { linkCatalog: { types: ["web", "file", "report", "run", "session", "plugin"], plugins } };
   const label = input.type === "plugin"
     ? plugins.find(p => p.pluginId === input.pluginId && p.kind === input.kind)?.label
-    : { file: "课题文件", web: "网页", run: "任务", session: "会话" }[input.type];
+    : { report: "重大报告", file: "课题文件", web: "网页", run: "任务", session: "会话" }[input.type];
   if (!label) throw new ResearchError("VALIDATION_ERROR", "未装配该插件链接类型，请先查询 link.type=catalog。");
   try {
     const href = formatLink(input.type === "plugin" ? { ...input, topicId, available: true } : { ...input, topicId });

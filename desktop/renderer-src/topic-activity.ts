@@ -9,7 +9,7 @@
  */
 
 import type { ChatSession } from "./chat-types.js";
-import { isCompletedNoticeSession, isDispatchedWorker, isWorkingSession } from "./views/sessions/logic.js";
+import { isDispatchedWorker, isWorkingSession, unreadOutcome } from "./views/sessions/logic.js";
 
 export interface SessionActivityEntry {
   topicId: string;
@@ -19,6 +19,7 @@ export interface SessionActivityEntry {
   residentPage?: string;
   working: boolean;
   completed: boolean;
+  failed: boolean;
   interrupted: boolean;
   pendingCount: number;
   decision?: {
@@ -43,6 +44,8 @@ export interface TopicActivitySummary {
   completedCount: number;
   /** 已工作完成待查看的普通会话列表（按最近活动时间倒序） */
   completedSessions: { sessionId: string; title: string }[];
+  /** 主聊天有未读的失败回执。 */
+  failedSessionId?: string;
   /** 需要研究者亲自确认/回答的请求总数（排除 asking_bot 与常驻页） */
   pendingCount: number;
   /** 优先跳转的待答会话 ID */
@@ -78,6 +81,7 @@ function sameEntry(a: SessionActivityEntry, b: SessionActivityEntry): boolean {
     a.residentPage === b.residentPage &&
     a.working === b.working &&
     a.completed === b.completed &&
+    a.failed === b.failed &&
     a.interrupted === b.interrupted &&
     a.pendingCount === b.pendingCount &&
     a.decision?.decisionId === b.decision?.decisionId &&
@@ -114,7 +118,9 @@ export function applySessionActivity(
         : undefined;
     // 若最后一条是待决策，该会话归为「待决策」而不是「进行中」或「已完成」。
     const working = !decision && isWorkingSession(row);
-    const completed = !decision && isCompletedNoticeSession(row);
+    const outcome = unreadOutcome(row);
+    const completed = outcome === "completed";
+    const failed = outcome === "failed" && row.role === "home";
     const interrupted =
       !row.archived &&
       row.status === "idle" &&
@@ -126,7 +132,7 @@ export function applySessionActivity(
         ? 0
         : row.pendingCount || 0;
 
-    if (!working && !completed && !interrupted && !decision && pendingCount === 0) {
+    if (!working && !completed && !failed && !interrupted && !decision && pendingCount === 0) {
       if (!existing) continue;
       if (root === prev) root = { ...prev };
       const nextBucket = { ...root[topicId] };
@@ -144,6 +150,7 @@ export function applySessionActivity(
       ...(row.residentPage ? { residentPage: row.residentPage } : {}),
       working,
       completed,
+      failed,
       interrupted,
       pendingCount,
       ...(decision ? { decision } : {}),
@@ -157,6 +164,74 @@ export function applySessionActivity(
     root[topicId] = { ...(root[topicId] || {}), [row.sessionId]: nextEntry };
   }
   return root;
+}
+
+/** 空闲会话从展示索引淘汰后，只保留最近的序号，挡住迟到的列表和推送。 */
+export function createTopicActivitySync(publish: (map: TopicActivityMap) => void) {
+  let current: TopicActivityMap = {};
+  const latest = new Map<string, number>();
+  let pending: { touched: Set<string>; deleted: Set<string> } | undefined;
+
+  function commit(next: TopicActivityMap) {
+    if (next === current) return;
+    current = next;
+    publish(next);
+  }
+  function accept(row: ChatSession) {
+    if (!row?.topicId || row.topicId.startsWith("__topic_creator__:")) return false;
+    const id = row.sessionId;
+    if (row.seq <= (latest.get(id) ?? -1)) return false;
+    latest.delete(id);
+    latest.set(id, row.seq);
+    if (latest.size > 4096) latest.delete(latest.keys().next().value!);
+    pending?.touched.add(id);
+    return true;
+  }
+  function update(rows: readonly ChatSession[]) {
+    commit(applySessionActivity(current, rows.filter(accept)));
+  }
+  function retain(matches: (entry: SessionActivityEntry) => boolean) {
+    let next = current;
+    for (const [topicId, bucket] of Object.entries(current)) {
+      const entries = Object.entries(bucket);
+      const keep = entries.filter(([, entry]) => matches(entry));
+      if (keep.length === entries.length) continue;
+      if (next === current) next = { ...current };
+      if (keep.length) next[topicId] = Object.fromEntries(keep);
+      else delete next[topicId];
+    }
+    return next;
+  }
+  async function refresh(read: () => Promise<ChatSession[]>) {
+    const request = { touched: new Set<string>(), deleted: new Set<string>() };
+    pending = request;
+    try {
+      const rows = await read();
+      if (pending !== request || !Array.isArray(rows)) return;
+      // 全量快照只含活跃条目，空数组同样权威。请求期间到达的增量独立保留。
+      const present = new Set(rows.map((row) => row.sessionId));
+      const next = retain(({ sessionId }) => present.has(sessionId) || request.touched.has(sessionId));
+      commit(applySessionActivity(next, rows.filter((row) => !request.deleted.has(row.topicId) && accept(row))));
+    } finally {
+      if (pending === request) pending = undefined;
+    }
+  }
+  function prune(topicId: string) {
+    pending?.deleted.add(topicId);
+    commit(pruneTopicActivity(current, topicId));
+  }
+  function cancel() {
+    pending = undefined;
+  }
+  function offline() {
+    cancel();
+    // 进程退出后运行与审批均失效。只在确有此类会话时重新读取中断记录，避免重启循环。
+    const next = retain((entry) => !entry.working && !entry.pendingCount);
+    if (next === current) return false;
+    commit(next);
+    return true;
+  }
+  return { update, refresh, prune, cancel, offline };
 }
 
 /** 课题删除时清理其残留活动状态。 */
@@ -176,6 +251,7 @@ export function summarizeTopicActivity(map: TopicActivityMap, topicId: string): 
 
   const workingList: SessionActivityEntry[] = [];
   const homeCompletedList: SessionActivityEntry[] = [];
+  let failedSessionId: string | undefined;
   const pendingList: SessionActivityEntry[] = [];
   const decisionList: SessionActivityEntry[] = [];
   const residentPages = new Set<string>();
@@ -189,10 +265,11 @@ export function summarizeTopicActivity(map: TopicActivityMap, topicId: string): 
     }
     // 课题页签「已完成」只认主干 Bot 向用户回报的那一轮，且与进行中、待决策、待答严格互斥。
     if (e.role === "home" && e.completed) homeCompletedList.push(e);
+    if (e.failed) failedSessionId = e.sessionId;
     if (e.pendingCount > 0) pendingList.push(e);
   }
 
-  if (!workingList.length && !homeCompletedList.length && !pendingList.length && !decisionList.length) {
+  if (!workingList.length && !homeCompletedList.length && !failedSessionId && !pendingList.length && !decisionList.length) {
     return EMPTY_SUMMARY;
   }
 
@@ -217,6 +294,7 @@ export function summarizeTopicActivity(map: TopicActivityMap, topicId: string): 
       dispatched: e.dispatched,
     })),
     completedCount: effectiveCompleted.length,
+    failedSessionId,
     completedSessions: effectiveCompleted.map((e) => ({
       sessionId: e.sessionId,
       title: e.title,
@@ -255,6 +333,7 @@ export function topicTabTooltip(topicTitle: string, summary: TopicActivitySummar
   if (summary.completedCount > 0) {
     parts.push("已完成汇报，点击查看");
   }
+  if (summary.failedSessionId) parts.push("主聊天出错，点击查看");
   if (summary.pendingCount > 0) {
     parts.push(`${summary.pendingCount} 项待答`);
   }

@@ -43,7 +43,7 @@ DashBear 让科研与工程工作能够跨会话、跨工具被**复核、接续
 
 ### C. 专业插件与可点击链接
 - **专业插件**：本 `bootstrap` 的 `plugins` 字段列出已启用插件。执行文献、绘图、新闻等专业任务前，先调 `<plugin>_get_guidance(category="bootstrap")`。
-- **可点击链接**：交付或引用成果时优先给 Markdown 链接而非纯路径——普通文件直接用相对路径（如 `[说明](src/a.ts#L42)`，点击在会话右侧文件栏原地打开并可编辑）；专业插件产物（论文/精读/简报/图示/新闻任务）先用 `research_get_topic(topicId, link={type:"catalog"})` 查类型，再用 `link={type:"plugin", ...}` 生成 `dashbear://plugin/...` 链接（右侧预览并可携带当前会话跳转插件台）。活跃 Run 进展已在用户右侧任务看板实时呈现，正文无需反复刷常规 Run 链接。
+- **可点击链接**：交付或引用成果时优先给 Markdown 链接而非纯路径——交付或引用重大报告时，优先用报告标题作 Markdown 链接，指向会话右栏的「报告」阅读页。调用 `research_get_topic(topicId, link={type:"report", path:"reports/实际报告.md"})` 取返回的 `link.href`（`dashbear://report/...`），套件传目录。需要编辑时另给 `type:"file"` 源文件链接，附件和行号按文件处理。普通文件直接用相对路径（如 `[说明](src/a.ts#L42)`，点击在会话右侧文件栏原地打开并可编辑）；专业插件产物（论文/精读/简报/图示/新闻任务）先用 `research_get_topic(topicId, link={type:"catalog"})` 查类型，再用 `link={type:"plugin", ...}` 生成 `dashbear://plugin/...` 链接（右侧预览并可携带当前会话跳转插件台）。活跃 Run 进展已在用户右栏概览实时呈现，正文无需反复刷常规 Run 链接。
 
 ## 4. 按缺口选读经验，不重复做功
 

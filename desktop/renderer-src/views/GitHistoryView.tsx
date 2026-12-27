@@ -6,6 +6,7 @@ interface Props {
   topic: TopicRecord;
   navRequest?: { seq: number; sub?: GitSubRoute } | null;
   onNavChange?: (sub: GitSubRoute, mode: "push" | "replace") => void;
+  visible?: boolean;
   refreshToken: number;
   onToast: (message: string, isError?: boolean) => void;
 }
@@ -27,7 +28,7 @@ function formatCommitDate(iso?: string): string {
   });
 }
 
-export const GitHistoryView: React.FC<Props> = ({ topic, navRequest, onNavChange, refreshToken, onToast }) => {
+export const GitHistoryView: React.FC<Props> = ({ topic, visible = true, navRequest, onNavChange, refreshToken, onToast }) => {
   const [searchInput, setSearchInput] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [limit, setLimit] = useState(30);
@@ -122,12 +123,15 @@ export const GitHistoryView: React.FC<Props> = ({ topic, navRequest, onNavChange
   };
 
   useEffect(() => {
+    if (!visible) return;
     void loadCommits(false);
-  }, [topic.id, debouncedSearch, limit, refreshToken]);
+    return () => { ++reqSeqRef.current; };
+  }, [topic.id, debouncedSearch, limit, refreshToken, visible]);
 
   const visibleCommits = commits;
 
   useEffect(() => {
+    if (!visible) return;
     if (!selectedHash) {
       setCommitDetail(null);
       setDetailError(null);
@@ -160,7 +164,7 @@ export const GitHistoryView: React.FC<Props> = ({ topic, navRequest, onNavChange
         if (alive) setDetailLoading(false);
       });
     return () => { alive = false; };
-  }, [topic.id, selectedHash]);
+  }, [topic.id, selectedHash, visible]);
 
   const selectedSummary = useMemo(
     () => commits.find(c => commitShaOf(c) === selectedHash) ?? null,

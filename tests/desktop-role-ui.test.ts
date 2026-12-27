@@ -88,13 +88,24 @@ it("手册默认只读展示，禁止编辑态，保留 Markdown 结构且不解
   expect(rich).toContain("&lt;script&gt;");
   const editor = renderToStaticMarkup(React.createElement(SoulEditor, {
     ...props, role: custom, topicId: "t1", scope: "topic", reload: vi.fn(),
-    file: { path: "roles/fourth/SOUL.md", exists: true, text: "课题偏好", version: "abc" },
+    file: { path: "roles/fourth/SOUL.md", exists: true, text: "## 科研纪律\n- **戒除过度乐观**：先证伪再定稿", version: "abc" },
   }));
   expect(editor).toContain("偏好冲突时以这份为准");
   expect(editor).toContain("正常会话增量注入");
   expect(editor).toContain("roles/fourth/SOUL.md");
-  expect(editor).toContain("课题偏好");
+  expect(editor).toContain("<h2>科研纪律</h2>");
+  expect(editor).toContain("<strong>戒除过度乐观</strong>");
+  expect(editor).toContain('data-soul-mode="preview"');
+  expect(editor).not.toContain("<textarea");
   expect(editor).not.toContain("用户覆写");
+
+  // 空白 SOUL.md 默认直接进入编辑态，方便立即输入
+  const emptyEditor = renderToStaticMarkup(React.createElement(SoulEditor, {
+    ...props, role: custom, topicId: "t1", scope: "global", reload: vi.fn(),
+    file: { path: "roles/fourth/SOUL.md", exists: false, text: "", version: "empty" },
+  }));
+  expect(emptyEditor).toContain('data-soul-mode="edit"');
+  expect(emptyEditor).toContain("<textarea");
 });
 
 it("绘图手册完整渲染列表、强调、代码和末段，不激活外链或外部图片", () => {
@@ -106,7 +117,7 @@ it("绘图手册完整渲染列表、强调、代码和末段，不激活外链�
   const html = renderToStaticMarkup(React.createElement(RoleText, { text }));
   expect(html).toMatch(/<ul>\s*<li><strong>画流程<\/strong>/);
   expect(html).toContain("<code>diagrams/items/&lt;key&gt;/</code>");
-  expect(html).toContain("<pre><code>");
+  expect(html).toContain('<pre data-lang="sh"><code>');
   expect(html).toContain("最后一行");
   expect(html).not.toMatch(/<img|<a |\*\*|id="md-h-/);
 });

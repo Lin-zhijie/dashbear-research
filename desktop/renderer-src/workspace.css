@@ -352,6 +352,12 @@
   background: color-mix(in srgb, var(--db-done) 20%, transparent);
 }
 .db-tab-done svg { flex: none; }
+.db-tab-done.is-failed {
+  color: var(--red);
+  background: var(--red-soft);
+  border-color: color-mix(in srgb, var(--red) 32%, transparent);
+}
+.db-tab-done.is-failed:hover { border-color: var(--red); }
 
 /* 只随窗口可用宽度改变页签尺寸，激活、待答和左右侧栏都不挤动其他页签。 */
 .db-tab-suffix, .db-tab-suffix b { display: none; }

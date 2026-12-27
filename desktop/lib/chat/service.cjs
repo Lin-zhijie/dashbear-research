@@ -41,6 +41,7 @@ function limits(provider, raw) {
   return { windows, blocked, observedAt: Date.now() };
 }
 function reason(error, provider) {
+  if (provider === "agy" && error?.code === 400) return "invalid_request";
   // ACP 的认证码只在 ACP 端解释。输出上限与上下文已满需要不同的处理动作。
   if (["agy", "mcode", "opencode", "dsh"].includes(provider) && error?.code === -32000) return "auth";
   if (error?.acpStop === "cancelled") return "stopped";

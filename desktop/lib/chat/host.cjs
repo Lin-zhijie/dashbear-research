@@ -7,6 +7,7 @@ const MODEL_FRESH_MS = 10 * 60_000;
 const MODEL_STALE_MS = 24 * 60 * 60_000;
 const PROVIDERS_TTL_MS = 5 * 60_000;
 const { Journal, emptyDraft } = require("./journal.cjs");
+const { rejectedAgyThread } = require("./agy-recovery.cjs");
 const { Live, clean } = require("./live.cjs");
 const { homeBinding } = require("./codex-recovery.cjs");
 const { memory } = require("./home-memory.cjs");
@@ -1233,26 +1234,6 @@ class Host {
       delivery: receipt?.steer ? "steered" : "interrupted",
     };
   }
-  async autoFallbackOnQuota(s) {
-    if (this.closed || !s || s.archived || s.status !== "idle") return;
-    const candidate = modelPolicy.nextFallbackRoute(this.policy, s);
-    if (!candidate?.auto) return;
-    try {
-      await this.call(
-        "setOption",
-        {
-          topicId: s.topicId,
-          sessionId: s.sessionId,
-          ...candidate.route,
-          confirmRoute: true,
-          handoff: true,
-        },
-        s.cwd,
-      );
-    } catch (err) {
-      if (!this.closed) console.error("自动回退切换失败", clean(err?.message));
-    }
-  }
   onTurnSettled(s, live) {
     topicCreator.finalizePromotedCreator(this, s, live);
   }
@@ -1724,22 +1705,6 @@ class Host {
       case "restoreSession":
         s.archived = false;
         break;
-      case "switchToFallback": {
-        const candidate = modelPolicy.nextFallbackRoute(this.policy, s);
-        if (!candidate) throw Error("未配置可用的下一顺位模型线路");
-        return this.control(
-          "setOption",
-          {
-            topicId: s.topicId,
-            sessionId: s.sessionId,
-            ...candidate.route,
-            confirmRoute: true,
-            handoff: true,
-          },
-          s,
-          bot,
-        );
-      }
       case "setOption": {
         // 清除仅撤销本会话的显式覆盖，不探测目录或重选模型。待投递原件仍按原选择处理。
         const clearing = Object.hasOwn(d, "clearWorkMode");
@@ -2056,6 +2021,8 @@ class Host {
         if (action === "/new") result.sessionId = this.create(bot, {}, roles).sessionId;
         if (action === "/clear") {
           delete s.seed;
+          delete s.pendingHandoff;
+          delete s.previousRoute;
           delete s.codexBinding;
           delete s.needsMemory;
           delete s.goal;
@@ -2096,7 +2063,19 @@ class Host {
     const localSources = notes?.flatMap((n) => (n.kind === "image" && !n.messageId ? [n.source] : [])) || [];
     const files = j.attachments(s, [...ids, ...marked.map((f) => f.id)], [...marked, ...localSources]);
     const command = !delegation && /^\s*\//.test(text);
+    // 仅由新的普通消息触发。旧回执、队列和后台回报不重放失败轮次。
+    const repair = !command && !receipt && !queued && !fromReportQueue && !d.internalDispatch &&
+      !d.replacingTurn && rejectedAgyThread(j, s);
+    if (repair && live) {
+      await live.close();
+      live = null;
+    }
     const connection = live && command ? live.connection : await identity.connection(this, s, live);
+    if (repair) {
+      // 仅在本次连接上遮蔽旧标识，等客户端确认新会话后才更新持久状态。
+      connection.nativeId = undefined;
+      connection.repairFrom = repair;
+    }
     if (connection !== live?.connection) {
       live = new Live(this, s, connection);
       this.live.set(s.sessionId, live);
@@ -2110,10 +2089,11 @@ class Host {
       const [, memSeed, localProfiles] = await Promise.all([
         live.adapter.prepare?.(home),
         home && s.needsMemory ? memory(this, s) : Promise.resolve(undefined),
-        !command && s.pendingHandoff ? profiles(this.dir).catch(() => []) : Promise.resolve(null),
+        !command && s.pendingHandoff && !repair ? profiles(this.dir).catch(() => []) : Promise.resolve([]),
       ]);
       if (memSeed !== undefined) seed = memSeed;
-      if (!command && s.pendingHandoff && localProfiles) {
+      if (repair && connection.repairFrom) throw Error("未确认新的 Antigravity 会话，消息未投递。");
+      if (!command && s.pendingHandoff) {
         const handoffText = buildHandoffContext(j, s, s.pendingHandoff, localProfiles);
         if (handoffText) {
           seed = handoffText + (seed || "");

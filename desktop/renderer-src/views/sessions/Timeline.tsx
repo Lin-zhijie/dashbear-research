@@ -843,7 +843,11 @@ export function Timeline({
                 ? "上下文接近上限"
                 : m.recovery === "output"
                   ? "单轮输出已达上限"
-                  : "连接已中断";
+                  : m.recovery === "invalid_request"
+                    ? m.repairFailed
+                      ? "重建后仍被拒绝，请检查输入和附件或稍后再试"
+                      : "请求被拒，下次发送将用原模型重建上下文"
+                    : "连接已中断";
       return (
         <div key={m.id} data-history={m.id}>
           {m.type === "notice" && m.decision ? (
@@ -900,19 +904,8 @@ export function Timeline({
               <span className="bc-ended-pill">
                 <span>
                   {recoveryLabel}
-                  {isLatestItem && s.session.status === "idle" ? " · 点击右下角 ▶ 继续" : ""}
+                  {isLatestItem && !m.repairFailed && s.session.status === "idle" ? " · 点击右下角 ▶ 继续" : ""}
                 </span>
-                {isLatestItem && (m.recovery === "quota" || m.recovery === "disconnect" || m.recovery === "auth") && (
-                  <button
-                    type="button"
-                    className="bc-ended-action"
-                    onClick={() => {
-                      void chat.switchToFallback(scope).catch(fail);
-                    }}
-                  >
-                    切换备选模型
-                  </button>
-                )}
                 {isLatestItem && m.recovery === "quota" && canCheckLimit && (
                   <button type="button" className="bc-ended-action" onClick={() => insert({ service: true })}>
                     查看限额

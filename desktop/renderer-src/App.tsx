@@ -76,9 +76,8 @@ import {
 } from "./topic-tabs.js";
 import { createTopicRefresh, watchAllTopics } from "./topic-refresh.js";
 import {
-  applySessionActivity,
+  createTopicActivitySync,
   listInterruptedSessions,
-  pruneTopicActivity,
   summarizeTopicActivity,
   topicTabTooltip,
   type TopicActivityMap,
@@ -92,7 +91,7 @@ import { ResearchToolsNav } from "./views/ResearchToolsNav.js";
 import { AiTopicCreatorModal } from "./views/AiTopicCreatorModal.js";
 import type { TopicCreatedFrame } from "./chat-types.js";
 import { canCloseEditors, forgetEditors } from "./views/file-editors.js";
-import { TopicFilesView } from "./views/TopicFilesView.js";
+import { DockedPage, isChatSurface, isTopicPage, TopicPane, type PaneHosts } from "./views/sessions/TopicPane.js";
 import { TopicReportsView } from "./views/TopicReportsView.js";
 import { TopicOverviewView } from "./views/TopicOverviewView.js";
 import { AgentUsageWidget } from "./views/AgentUsageWidget.js";
@@ -157,6 +156,8 @@ function defaultSession(topicId: string): TopicWorkspaceSession {
 }
 
 interface TopicSlotProps {
+  hosts: PaneHosts;
+  onOpenLocation: TopicSlotProps["onNavigateTopicLocation"];
   visit?: PageVisit;
   openSession: (sessionId: string, messageId?:string) => void;
   openHome: () => void;
@@ -212,7 +213,7 @@ interface TopicSlotProps {
 
 const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
   visit, openSession, openHome, dismissOrigin, located,
-  sessionStageRef,
+  hosts, onOpenLocation, sessionStageRef,
   topic,
   session,
   visible,
@@ -234,7 +235,6 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
   onShortcut,
 }) => {
   const [mountedModules, setMountedModules] = useState<Set<TopicModuleId>>(() => new Set([session.activeModule]));
-  const [tasksQueueHint, setTasksQueueHint] = useState<string | undefined>(undefined);
 
   useEffect(() => {
     setMountedModules(prev => {
@@ -263,32 +263,25 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
   const handleOpenRun = useCallback(
     (runId: string) => {
       onUpdateSession({ activeModule: "tasks", focusRunId: runId });
-      onNavigateTopicLocation("tasks", {
+      onOpenLocation("tasks", {
         tasks: { runId, docPath: "README.md", detailTab: "files" },
       });
     },
-    [onUpdateSession, onNavigateTopicLocation],
+    [onUpdateSession, onOpenLocation],
   );
 
   const openTopicFile = useCallback((filePath: string) => {
-    onUpdateSession({ activeModule: "files", filePath });
-    onNavigateTopicLocation("files", { filePath });
-  }, [onUpdateSession, onNavigateTopicLocation]);
+    onOpenLocation("files", { filePath });
+  }, [onOpenLocation]);
 
   const handleNavigateModule = useCallback(
-    (mod: TopicModuleId, opts?: { tasksQueue?: string; reportKey?: string }) => {
-      if (opts?.tasksQueue) setTasksQueueHint(opts.tasksQueue);
-      onUpdateSession({ activeModule: mod });
-      onNavigateTopicLocation(
+    (mod: TopicModuleId, opts?: { reportKey?: string }) => {
+      onOpenLocation(
         mod,
-        mod === "tasks" && opts?.tasksQueue
-          ? { tasks: { queue: opts.tasksQueue } }
-          : mod === "reports" && opts?.reportKey
-            ? { reportKey: opts.reportKey }
-            : undefined,
+        mod === "reports" && opts?.reportKey ? { reportKey: opts.reportKey } : undefined,
       );
     },
-    [onUpdateSession, onNavigateTopicLocation],
+    [onOpenLocation],
   );
 
   const handleAskBot = useCallback(
@@ -322,7 +315,7 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
   useLayoutEffect(() => {
     if (visible) moduleTokens.current.set(active, session.refreshToken);
   }, [active, visible, session.refreshToken]);
-  const tokenFor = (id: TopicModuleId) => visible && active === id
+  const tokenFor = (id: TopicModuleId) => visible && (active === id || (isTopicPage(id) && id !== "files" && hosts[id]))
     ? session.refreshToken : moduleTokens.current.get(id) ?? session.refreshToken;
   const topicLoc =
     navApply && navApply.location.kind === "topic" && navApply.location.topicId === topic.id
@@ -352,86 +345,61 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
       data-topic-slot={topic.id}
       data-topic-visible={visible ? "true" : "false"}
     >
-      {mountedModules.has("overview") && (
-        <div className={`db-topic-slot ${active === "overview" ? "" : "is-hidden"}`}>
-          <TopicOverviewView
-            topic={topic}
-            plugins={plugins}
-            visible={visible && active === "overview"}
-            refreshToken={tokenFor("overview")}
-            onNavigateModule={handleNavigateModule}
-            onAskBot={handleAskBot}
-            onTopicDeleted={onTopicDeleted}
-            onToast={onToast}
-          />
-        </div>
-      )}
+      <DockedPage host={visible ? hosts.overview : null}>
+        <TopicOverviewView
+          topic={topic}
+          visible={visible && !!hosts.overview}
+          refreshToken={tokenFor("overview")}
+          onNavigateModule={handleNavigateModule}
+          onAskBot={handleAskBot}
+          onTopicDeleted={onTopicDeleted}
+          onToast={onToast}
+        />
+      </DockedPage>
 
-      {mountedModules.has("tasks") && (
-        <div className={`db-topic-slot ${active === "tasks" ? "" : "is-hidden"}`}>
-          <TasksView
-            topic={topic}
-            visible={visible && active === "tasks"}
-            initialQueue={tasksQueueHint}
-            onAskBot={handleAskBot}
-            focusRunId={session.focusRunId}
-            navRequest={tasksNavRequest}
-            onNavChange={(sub, mode) => onNavigateTopicLocation("tasks", { tasks: sub }, mode)}
-            refreshToken={tokenFor("tasks")}
-            onFocusConsumed={() => onUpdateSession({ focusRunId: null })}
-            onToast={onToast}
-          />
-        </div>
-      )}
+      <DockedPage host={visible ? hosts.tasks : null}>
+        <TasksView
+          topic={topic}
+          visible={visible && !!hosts.tasks}
+          onAskBot={handleAskBot}
+          focusRunId={session.focusRunId}
+          navRequest={tasksNavRequest}
+          onNavChange={(sub, mode) => onNavigateTopicLocation("tasks", { tasks: sub }, mode)}
+          refreshToken={tokenFor("tasks")}
+          onFocusConsumed={() => onUpdateSession({ focusRunId: null })}
+          onToast={onToast}
+        />
+      </DockedPage>
 
-      {mountedModules.has("reports") && (
-        <div className={`db-topic-slot ${active === "reports" ? "" : "is-hidden"}`}>
-          <TopicReportsView
-            topic={topic}
-            visible={visible && active === "reports"}
-            refreshToken={tokenFor("reports")}
-            navRequest={reportsNavRequest}
-            onNavChange={(reportKey, mode) =>
-              onNavigateTopicLocation("reports", { reportKey }, mode)
-            }
-            onOpenFile={openTopicFile}
-            onOpenRun={handleOpenRun}
-            onAskBot={handleAskBot}
-            onToast={onToast}
-          />
-        </div>
-      )}
+      <DockedPage host={visible ? hosts.reports : null}>
+        <TopicReportsView
+          topic={topic}
+          visible={visible && !!hosts.reports}
+          refreshToken={tokenFor("reports")}
+          navRequest={reportsNavRequest}
+          onNavChange={(reportKey, mode) =>
+            onNavigateTopicLocation("reports", { reportKey }, mode)
+          }
+          onOpenFile={openTopicFile}
+          onOpenRun={handleOpenRun}
+          onAskBot={handleAskBot}
+          onToast={onToast}
+        />
+      </DockedPage>
 
-      {visible && active === "sessions" && (
+      {visible && isChatSurface(active) && (
         <div className="db-topic-slot" data-session-topic={topic.id} ref={sessionStageRef} />
       )}
-      {mountedModules.has("files") && (
-        <div className={`db-topic-slot ${active === "files" ? "" : "is-hidden"}`}>
-          <TopicFilesView
-            topic={topic}
-            visible={visible && active === "files"}
-            refreshToken={tokenFor("files")}
-            path={session.filePath ?? ""}
-            onNavigate={(filePath, mode = "push") => {
-              onUpdateSession({ filePath });
-              onNavigateTopicLocation("files", { filePath }, mode);
-            }}
-            onToast={onToast}
-          />
-        </div>
-      )}
-
-      {mountedModules.has("git") && (
-        <div className={`db-topic-slot ${active === "git" ? "" : "is-hidden"}`}>
-          <GitHistoryView
-            topic={topic}
-            navRequest={gitNavRequest}
-            onNavChange={(sub, mode) => onNavigateTopicLocation("git", { git: sub }, mode)}
-            refreshToken={tokenFor("git")}
-            onToast={onToast}
-          />
-        </div>
-      )}
+      <DockedPage host={visible ? hosts.git : null}>
+        <GitHistoryView
+          visible={visible && !!hosts.git}
+          topic={topic}
+          navRequest={gitNavRequest}
+          onNavChange={(sub, mode) => onNavigateTopicLocation("git", { git: sub }, mode)}
+          refreshToken={tokenFor("git")}
+          onToast={onToast}
+        />
+      </DockedPage>
 
       {plugins
         .filter(p => p.enabled && mountedModules.has(`plugin:${p.manifest.id}`))
@@ -629,6 +597,15 @@ export const App: React.FC = () => {
     } catch {}
   }, [sessions]);
   const [guidanceSidebar, setGuidanceSidebar] = useState<HTMLDivElement | null>(null);
+  const [mountedPane, setMountedPane] = useState<{ topicId: string | null; hosts: PaneHosts }>({ topicId: null, hosts: {} });
+  const hosts = mountedPane.topicId === activeTopicId ? mountedPane.hosts : {};
+  const mountPage = useCallback((page: keyof PaneHosts, node: HTMLDivElement | null) => {
+    setMountedPane(previous => {
+      const current = previous.topicId === activeTopicId ? previous.hosts : {};
+      if (!node && !current[page]) return previous;
+      return { topicId: activeTopicId, hosts: { ...current, [page]: node } };
+    });
+  }, [activeTopicId]);
   const [sessionStage, setSessionStage] = useState<HTMLDivElement | null>(null);
   const [isResizingSide, setIsResizingSide] = useState(false);
   const sideDragging = useRef(false);
@@ -915,8 +892,9 @@ export const App: React.FC = () => {
     setOpenTabIds(prev => (prev.includes(loc.topicId) ? prev : [...prev, loc.topicId]));
   }, [touchPluginFrame]);
 
+  const activePage = activeTopicId ? sessions[activeTopicId]?.activeModule : undefined;
   const {visit, pending:currentVisit, start:restoreVisit, dismiss:dismissOrigin, located} = useResourceNavigation({
-    topicId:globalView ? null : activeTopicId, module:activeTopicId ? sessions[activeTopicId]?.activeModule : undefined,
+    topicId:globalView ? null : activeTopicId, module:isChatSurface(activePage) ? "sessions" : activePage,
     topics,plugins:managerState?.pluginGeneration ? plugins : [],toast:showToast,
     remember:loc=>commitHistory(loc,"replace"),
     navigate:(loc,mode)=>{commitHistory(loc,mode);applyLocation(loc);},
@@ -1270,9 +1248,7 @@ export const App: React.FC = () => {
   // 保留跨课题的轻状态活动索引（工作中 / 工作完成 / 待答 / 重启中断），仅在投影变化时刷新主壳，不持有正文与草稿。
   const [topicActivity, setTopicActivity] = useState<TopicActivityMap>({});
   const [resumingInterrupted, setResumingInterrupted] = useState(false);
-  const syncPending = useCallback((rows: import("./chat-types.js").ChatSession[]) => {
-    setTopicActivity((old) => applySessionActivity(old, rows));
-  }, []);
+  const [activitySync] = useState(() => createTopicActivitySync(setTopicActivity));
   const interruptedSessions = useMemo(() => listInterruptedSessions(topicActivity), [topicActivity]);
   const interruptedTooltip = useMemo(() => {
     if (!interruptedSessions.length) return "";
@@ -1291,28 +1267,25 @@ export const App: React.FC = () => {
     try {
       const res = await window.dashbear.chat.resumeInterruptedWorkers({});
       if (res?.count) showToast(`已恢复 ${res.count} 个中断会话`);
-      const rows = await window.dashbear.chat.listTopicActivity?.();
-      if (Array.isArray(rows) && rows.length) syncPending(rows);
+      await activitySync.refresh(() => window.dashbear.chat.listTopicActivity());
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
     } finally {
       setResumingInterrupted(false);
     }
-  }, [interruptedSessions.length, resumingInterrupted, showToast, syncPending]);
+  }, [interruptedSessions.length, resumingInterrupted, showToast, activitySync]);
   useEffect(() => {
-    let alive = true;
-    const dispose = window.dashbear.chat.onSessionChanged((row) => syncPending([row]));
-    void window.dashbear.chat
-      .listTopicActivity?.()
-      .then((rows) => {
-        if (alive && Array.isArray(rows) && rows.length) syncPending(rows);
-      })
-      .catch(() => {});
+    const chat = window.dashbear.chat;
+    const refresh = () => void activitySync.refresh(() => chat.listTopicActivity()).catch(() => {});
+    const dispose = chat.onSessionChanged((row) => activitySync.update([row]), () => {
+      if (activitySync.offline()) refresh();
+    });
+    refresh();
     return () => {
-      alive = false;
+      activitySync.cancel();
       dispose();
     };
-  }, [syncPending]);
+  }, [activitySync]);
   useEffect(() => {
     if (chatJump && (chatJump.topicId !== activeTopicId || globalView || activeSession?.activeModule !== "sessions"))
       routeChat(undefined);
@@ -1358,6 +1331,14 @@ export const App: React.FC = () => {
     selectTopic(topicId, "sessions");
     routeChat({ topicId, sessionId: target.sessionId });
   }
+  const openPage = (topicId: string, module: TopicModuleId, sub?: Parameters<typeof buildTopicLocation>[2]) => {
+    const loc = buildTopicLocation(topicId, module, sub);
+    commitHistory(loc, "push");
+    applyLocation(loc);
+  };
+  const paneLocation = navApply?.location.kind === "topic" && navApply.location.topicId === activeTopicId
+    && navApply.location.module === activeSession?.activeModule ? navApply.location : undefined;
+
   const handleSelectModule = (moduleId: TopicModuleId) => {
     if (!activeTopicId) return;
     dismissOrigin();
@@ -1365,6 +1346,7 @@ export const App: React.FC = () => {
     if (moduleId.startsWith("plugin:")) {
       touchPluginFrame(activeTopicId, moduleId.slice("plugin:".length));
     }
+    if (isTopicPage(moduleId)) return openPage(activeTopicId, moduleId);
     updateTopicSession(activeTopicId, { activeModule: moduleId });
     commitHistory(buildTopicLocation(activeTopicId, moduleId), "push");
   };
@@ -1457,7 +1439,7 @@ export const App: React.FC = () => {
 
   const handleTopicDeleted = (deletedId: string) => {
     forgetEditors(deletedId);
-    setTopicActivity(prev => pruneTopicActivity(prev, deletedId));
+    activitySync.prune(deletedId);
     setTopicLibrary(prev => ({ ...prev, categories: moveTopic(prev.categories, deletedId, UNCATEGORIZED) }));
     setOpenTabIds(prev => prev.filter(id => id !== deletedId));
     setPinnedTopicIds(prev => prev.filter(id => id !== deletedId));
@@ -1754,6 +1736,7 @@ export const App: React.FC = () => {
               const decisions = activity.decisionCount;
               const working = activity.workingCount;
               const completed = activity.completedCount;
+              const failedSessionId = activity.failedSessionId;
               const tabTip = topicTabTooltip(t.title, activity);
               return (
                 <div
@@ -1843,6 +1826,21 @@ export const App: React.FC = () => {
                         <path d="M3.2 8.4l3.1 3.1 6.5-6.8" />
                       </svg>
                       <span>{completed > 1 ? completed : "完成"}</span>
+                    </button>
+                  )}
+                  {failedSessionId && (
+                    <button
+                      type="button"
+                      className="db-tab-done is-failed"
+                      title={`${t.title} · 主聊天出错，点击查看`}
+                      aria-label={`${t.title} · 主聊天出错`}
+                      onClick={e => {
+                        e.stopPropagation();
+                        selectTopic(t.id, "sessions");
+                        routeChat({ topicId: t.id, sessionId: failedSessionId });
+                      }}
+                    >
+                      <b aria-hidden="true">!</b><span>出错</span>
                     </button>
                   )}
                   {decisions > 0 && (
@@ -2073,21 +2071,38 @@ export const App: React.FC = () => {
                     <div className="db-sidebar-sep" aria-hidden="true" />
 
                     <React.Suspense fallback={pendingBot}>
+                      <TopicPane.Provider value={{
+                        mount: mountPage,
+                        module: globalView ? undefined : activeSession?.activeModule,
+                        request: paneLocation && isTopicPage(paneLocation.module)
+                          ? { page: paneLocation.module, seq: navApply!.seq, path: paneLocation.filePath } : undefined,
+                        select: (module, filePath) => {
+                          dismissOrigin();
+                          const sub = filePath === undefined ? undefined : { filePath };
+                          updateTopicSession(activeTopic.id, { activeModule: module, ...sub });
+                          commitHistory(buildTopicLocation(activeTopic.id, module, sub), "push");
+                        },
+                        navigateFile: (filePath, mode) => {
+                          updateTopicSession(activeTopic.id, { filePath, activeModule: "files" });
+                          recordTopicLocation(activeTopic.id, "files", { filePath }, mode);
+                        },
+                        queue: queue => openPage(activeTopic.id, "tasks", { tasks: { queue, runId: null } }),
+                      }}>
                       <Sessions
                         openHomeRef={openHomeRef}
                         key={activeTopic.id}
                         topic={activeTopic}
-                        active={!globalView && activeSession?.activeModule === "sessions"}
+                        active={!globalView && isChatSurface(activeSession?.activeModule)}
                         stage={sessionStage}
                         sidebarCollapsed={sidebarCollapsed}
                         chatJump={chatJump?.topicId === activeTopic.id ? chatJump : undefined}
-                        syncPending={syncPending}
+                        syncPending={activitySync.update}
                         source={readingSource}
                         openRun={(runId, docPath) => {
                           dismissOrigin();
                           if (runId) {
                             updateTopicSession(activeTopic.id, { activeModule: "tasks", focusRunId: runId });
-                            commitHistory(buildTopicLocation(activeTopic.id, "tasks", { tasks: { runId, docPath: docPath || "README.md", detailTab: "files" } }), "push");
+                            openPage(activeTopic.id, "tasks", { tasks: { runId, docPath: docPath || "README.md", detailTab: "files" } });
                           } else {
                             handleSelectModule("tasks");
                           }
@@ -2095,8 +2110,7 @@ export const App: React.FC = () => {
                         openFile={(filePath) => {
                           dismissOrigin();
                           setGlobalView(null);
-                          updateTopicSession(activeTopic.id, { activeModule: "files", filePath });
-                          commitHistory(buildTopicLocation(activeTopic.id, "files", { filePath }), "push");
+                          openPage(activeTopic.id, "files", { filePath });
                         }}
                         openPlugin={(item, sessionId) => {
                           setGlobalView(null);
@@ -2122,8 +2136,7 @@ export const App: React.FC = () => {
                           const filePath = note.path;
                           dismissOrigin();
                           setGlobalView(null);
-                          updateTopicSession(activeTopic.id, { activeModule: "files", filePath });
-                          commitHistory(buildTopicLocation(activeTopic.id,"files",{filePath}),"push");
+                          openPage(activeTopic.id, "files", { filePath });
                           cancelReveal.current?.();
                           cancelReveal.current = revealReference(activeTopic.id, note,
                             () => showToast("已尝试打开来源，未找到完全匹配的原文。", true));
@@ -2133,6 +2146,7 @@ export const App: React.FC = () => {
                         configure={agent => { setAgentTarget(agent); openGlobalView("agents"); }}
                         notify={showToast}
                       />
+                      </TopicPane.Provider>
                     </React.Suspense>
                   </nav>
                 </div>
@@ -2203,6 +2217,8 @@ export const App: React.FC = () => {
               return (
                 <TopicWorkspaceSlot
                   key={tid}
+                  hosts={hosts}
+                  onOpenLocation={(module, sub) => openPage(tid, module, sub)}
                   sessionStageRef={setSessionStage}
                   visit={visit?.topicId===tid ? visit : undefined}
                   dismissOrigin={dismissOrigin}

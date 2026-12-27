@@ -208,11 +208,11 @@ it("四层模型策略正确解析角色路由与 tier=fast，且异步派工自
   expect(wakeupMsg).toBeDefined();
   expect(wakeupMsg!.text).toContain("代码盘点子任务");
 
-  // 测试一键回退至下一顺位
-  await host.call("switchToFallback", scope, dir);
-  const afterFallback = await host.call("getSnapshot", scope, dir);
-  expect(afterFallback.session.profileId).toBe(arkProfile);
-  expect(afterFallback.session.model).toBe("deepseek-v4-1-flash");
+  // 已保存的旧版备选项不能再覆盖研究者的当前线路。
+  const before = (await host.call("getSnapshot", scope, dir)).session;
+  await expect(host.call("switchToFallback", scope, dir)).rejects.toThrow("未知操作");
+  const after = (await host.call("getSnapshot", scope, dir)).session;
+  expect([after.provider, after.model, after.profileId]).toEqual([before.provider, before.model, before.profileId]);
 });
 
 it("缓存模型目录直读与按需刷新、自由调度策略仅增量注入派工席位、主 Bot 点名选模型与容错回退", async () => {
@@ -425,7 +425,7 @@ it("子会话继承父会话权限、支持策略覆盖、支持运行中热改�
   }
 });
 
-it("派工子会话完工自动回报不记自身未读、代审期间标 asking_bot 并在父会话未放行时升级为 needs_you、出错点看即消且用户接管后恢复未读", async () => {
+it("派工子会话完工和追问都回报父会话，不重复记未读；代审未放行时转交用户，出错点看即消", async () => {
   const lifeDir = mkdtempSync(join(tmpdir(), "chat-worker-lifecycle-"));
   let releaseParent: (() => void) | null = null;
 
@@ -482,16 +482,20 @@ it("派工子会话完工自动回报不记自身未读、代审期间标 asking
     expect(okSnap.session.workerState).toBe("settled");
     expect(okSnap.session.reportedAt).toBeGreaterThan(0);
 
-    // 2. 用户主动在派工子会话里发消息接管后，后续回复恢复正常未读
+    // 2. 用户在原派工中追问仍保留回报归属。确认本轮已送达，不能只看未读为零。
     await h.call(
       "sendMessage",
       { ...okScope, text: "我亲自追问一句", clientOperationId: randomUUID() },
       lifeDir,
     );
     await waitIdleOn(h, bot.topicId, okWorker.sessionId, lifeDir);
-    const takenOverSnap = await h.call("getSnapshot", okScope, lifeDir);
-    expect(takenOverSnap.session.unread).toBe(1);
-    expect(takenOverSnap.session.workerState).toBeUndefined();
+    await waitUntil(() => {
+      const child = h.j.session(okScope);
+      return !!child.turnId && child.lastReportedTurnId === child.turnId;
+    });
+    const followUp = await h.call("getSnapshot", okScope, lifeDir);
+    expect(followUp.session).toMatchObject({ unread: 0, workerState: "settled" });
+    expect((await h.call("listTopicActivity")).some((row: any) => row.sessionId === okScope.sessionId)).toBe(false);
 
     // 3. 派工出错中断：unread 仍为 0，workerState 为 failed；用户点开 selectSession 后自动归为 settled
     const failWorker = await h.dispatchWorker(parent, {

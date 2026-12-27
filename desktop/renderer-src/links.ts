@@ -44,3 +44,21 @@ export function parseLink(request: LinkRequest, plugins: readonly PluginDescript
   }
   return { type: "file", ...file };
 }
+
+// Older chat replies may point at an entry file. Keep explicit file URIs,
+// line links and attachments in the editor.
+export async function resolveReportTarget(
+  target: Exclude<LinkTarget, { type: "web" }>, request: LinkRequest,
+  list: (topicId: string) => Promise<{ items: { key: string; primaryPath: string | null }[] }>,
+) {
+  if (target.type !== "report" && !(target.type === "file" && target.path.startsWith("reports/") &&
+    !target.anchor && !request.docPath && !/^dashbear:/i.test(request.href.trim()))) return target;
+  const index = await list(target.topicId).catch(error => {
+    if (target.type === "report") throw error;
+    return undefined;
+  });
+  const report = index?.items.find(item => item.key === target.path || item.primaryPath === target.path);
+  if (report) return { type: "report" as const, topicId: target.topicId, path: report.key };
+  if (target.type === "report") throw Error("未在该课题的重大报告中找到此入口，请核对报告路径。");
+  return target;
+}

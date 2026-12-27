@@ -1,7 +1,7 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 // 先接收帧再读水位。快照覆盖的旧帧去重，切页时调用返回的清理函数。
-const chat = Object.fromEntries("listRoles saveRole readSouls saveSoul previewRole openOutput setSessionRuns refreshSessionRuns prepareRun listProviders listModelCatalog getModelPolicy saveModelPolicy switchToFallback openTopicCreator updateTopicCreatorContext discardTopicCreator listTopicActivity listBotSessions openResident pageChat searchSessions configureBot createSession selectSession renameSession archiveSession restoreSession resumeInterruptedWorkers getSnapshot readHistory listTurnOutline listChildTasks readChildHistory findMessages getBranchOffer branchSession markRead getReceipt dismissDelivery saveDraft queueMessage steerMessage sendMessage stopTurn respond getOptions stopAgent serviceStatus setOption getContextUsage uploadAttachment readAttachment removeAttachment"
+const chat = Object.fromEntries("listRoles saveRole readSouls saveSoul previewRole openOutput setSessionRuns refreshSessionRuns prepareRun listProviders listModelCatalog getModelPolicy saveModelPolicy openTopicCreator updateTopicCreatorContext discardTopicCreator listTopicActivity listBotSessions openResident pageChat searchSessions configureBot createSession selectSession renameSession archiveSession restoreSession resumeInterruptedWorkers getSnapshot readHistory listTurnOutline listChildTasks readChildHistory findMessages getBranchOffer branchSession markRead getReceipt dismissDelivery saveDraft queueMessage steerMessage sendMessage stopTurn respond getOptions stopAgent serviceStatus setOption getContextUsage uploadAttachment readAttachment removeAttachment"
   .split(" ").map(op => [op, input => ipcRenderer.invoke("chat:request", op, input)]));
 chat.subscribe = (scope, receive, onError) => {
   let active = true, queue = [], seq = -1, currentTopicId = scope.topicId;
@@ -54,10 +54,15 @@ chat.onPageActivity = callback => {
   ipcRenderer.on("chat:frame", listener);
   return () => ipcRenderer.removeListener("chat:frame", listener);
 };
-chat.onSessionChanged = callback => {
+chat.onSessionChanged = (callback, onOffline) => {
   const listener = (_, frame) => { if (frame.type === "updated") callback(frame.session); };
+  const offline = () => onOffline();
   ipcRenderer.on("chat:frame", listener);
-  return () => ipcRenderer.removeListener("chat:frame", listener);
+  if (onOffline) ipcRenderer.on("chat:offline", offline);
+  return () => {
+    ipcRenderer.removeListener("chat:frame", listener);
+    if (onOffline) ipcRenderer.removeListener("chat:offline", offline);
+  };
 };
 chat.onTopicCreated = callback => {
   const listener = (_, frame) => { if (frame.type === "topicCreated") callback(frame); };

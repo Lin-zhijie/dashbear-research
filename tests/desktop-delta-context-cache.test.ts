@@ -52,6 +52,8 @@ it("启停外部插件不重连课题 Bot、不改系统前缀，仅下一轮追
   const { bot } = await host.call("listBotSessions", topicId, root, "测试课题");
   await send(bot.homeChatId, "第一轮");
   const prefixBefore = instructions(connections[0].session);
+  expect(prefixBefore).toContain('link={type:"report"');
+  expect(prefixBefore).toContain("dashbear://report/");
   expect(connections).toHaveLength(1);
   expect(sentInputs[0].some((b) => b.text.includes("【可委派角色目录"))).toBe(true);
 
@@ -80,7 +82,9 @@ it("启停外部插件不重连课题 Bot、不改系统前缀，仅下一轮追
   // 压缩后重置 delta 状态，下一轮自动补发最新快照
   resetDeltaState(connections[0].adapter);
   await send(bot.homeChatId, "压缩后");
-  expect(sentInputs[3].some((b) => b.text.includes("【可委派角色目录"))).toBe(true);
+  expect(sentInputs[3]!.some((b) => b.text.includes("【可委派角色目录"))).toBe(true);
+  await send(bot.homeChatId, "压缩后的下一轮");
+  expect(sentInputs[4]).toEqual([{ type: "text", text: "压缩后的下一轮" }]);
 });
 
 it("通用子会话增删或切换关联 Run 不重连、不改系统前缀，仅增量发送最新工作区清单", async () => {

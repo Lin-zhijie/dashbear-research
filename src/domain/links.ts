@@ -2,6 +2,7 @@ import type { PluginManifest } from "@dashbear/plugin-sdk";
 
 export type LinkTarget = { topicId: string } & (
   | { type: "web"; url: string }
+  | { type: "report"; path: string }
   | { type: "file"; path: string; anchor?: string | undefined }
   | { type: "run"; runId: string; path?: string | undefined; anchor?: string | undefined }
   | { type: "session"; sessionId: string; messageId?: string | undefined }
@@ -34,6 +35,13 @@ export function linkPath(raw: string) {
   return path;
 }
 
+// The report index verifies that this is an entry or a bundle's primary file.
+function reportPath(raw: string) {
+  const path = linkPath(raw);
+  if (!/^reports\/[^/]+(?:\/[^/]+)?$/.test(path)) throw Error("重大报告链接需指向 reports/ 下的报告或套件入口。");
+  return path;
+}
+
 function decode(raw: string) {
   try { return decodeURIComponent(raw); }
   catch { throw Error("链接编码无效。"); }
@@ -49,7 +57,7 @@ export function parseAddress(href: string, currentTopic: string, catalog: LinkCa
     }
     return { type: "web", topicId: currentTopic, url: href };
   }
-  const match = /^dashbear:\/\/(file|run|session|plugin)\/([^?#]+)(?:\?([^#]*))?(?:#(.*))?$/.exec(href);
+  const match = /^dashbear:\/\/(file|report|run|session|plugin)\/([^?#]+)(?:\?([^#]*))?(?:#(.*))?$/.exec(href);
   if (!match) throw Error("无法识别此链接。");
   const [, type, raw, query = "", hash] = match;
   const params = new Map<string, string>();
@@ -62,6 +70,7 @@ export function parseAddress(href: string, currentTopic: string, catalog: LinkCa
   const topicId = id(params.get("topic") ?? currentTopic);
   params.delete("topic");
   const anchor = hash ? { anchor: value(decode(hash)) } : {};
+  if (type === "report" && !params.size && !hash) return { type, topicId, path: reportPath(decode(raw!)) };
   if (type === "file" && !params.size) return { type, topicId, path: linkPath(decode(raw!)), ...anchor };
   if (type === "session" && !hash) {
     const message = params.get("message");
@@ -100,6 +109,7 @@ export function formatLink(target: LinkTarget): string {
   let object: string;
   const query = ["topic=" + encode(id(target.topicId))];
   switch (target.type) {
+    case "report": object = "report/" + encode(reportPath(target.path)); break;
     case "file": object = "file/" + encode(linkPath(target.path)); break;
     case "run": object = "run/" + id(target.runId); break;
     case "session":

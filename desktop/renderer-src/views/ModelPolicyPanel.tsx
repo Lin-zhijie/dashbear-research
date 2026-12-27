@@ -10,7 +10,6 @@ import type {
   RunningSendMode,
 } from "../chat-types.js";
 import {
-  ArrowUpIcon,
   ChevronRightIcon,
   CloseIcon,
   CpuIcon,
@@ -448,8 +447,6 @@ export function ModelPolicyPanel() {
   const [strategyDraft, setStrategyDraft] = useState("");
   const [notesOpen, setNotesOpen] = useState(false);
   const [rolesOpen, setRolesOpen] = useState(false);
-  const [fallbackOpen, setFallbackOpen] = useState(false);
-  const [draftRoute, setDraftRoute] = useState<ModelRoute>({ provider: "codex", effort: "high" });
   const strategyRef = useRef<HTMLTextAreaElement>(null);
 
   const normalizePolicy = useCallback((pol: Partial<ModelPolicy> | null | undefined): ModelPolicy => ({
@@ -480,7 +477,6 @@ export function ModelPolicyPanel() {
     if (normalized.routing?.instructions) setNotesOpen(true);
     setCatalog(cat);
     if (Object.keys(normalized.rolePolicies || {}).length > 0) setRolesOpen(true);
-    if ((normalized.fallback?.order || []).length > 0) setFallbackOpen(true);
     setLoaded(true);
   }, [normalizePolicy]);
 
@@ -653,42 +649,6 @@ export function ModelPolicyPanel() {
     void commit({ ...policy, rolePolicies: nextRoles });
   }
 
-  function moveFallback(index: number, delta: -1 | 1) {
-    const list = [...policy.fallback.order];
-    const target = index + delta;
-    if (target < 0 || target >= list.length) return;
-    [list[index], list[target]] = [list[target]!, list[index]!];
-    void commit({ ...policy, fallback: { ...policy.fallback, order: list } }, "兜底顺序已更新");
-  }
-
-  function removeFallback(index: number) {
-    const list = policy.fallback.order.filter((_, i) => i !== index);
-    void commit({ ...policy, fallback: { ...policy.fallback, order: list } }, "已移除兜底线路");
-  }
-
-  function toggleFallbackAuto(index: number, checked: boolean) {
-    const list = policy.fallback.order.map((item, i) =>
-      i === index ? { ...item, ...(checked ? { autoSwitch: true } : { autoSwitch: undefined }) } : item,
-    );
-    void commit({ ...policy, fallback: { ...policy.fallback, order: list } });
-  }
-
-  function addFallback() {
-    const route: ModelRoute = {
-      provider: draftRoute.provider,
-      ...(draftRoute.profileId ? { profileId: draftRoute.profileId } : {}),
-      ...(draftRoute.model?.trim() ? { model: draftRoute.model.trim() } : {}),
-      ...(draftRoute.effort ? { effort: draftRoute.effort } : {}),
-    };
-    const nextOrder = [...policy.fallback.order, route];
-    void commit({ ...policy, fallback: { ...policy.fallback, order: nextOrder } }, "已加入兜底线路");
-  }
-
-  const profileName = useMemo(
-    () => (id?: string) => (id ? `内置供应商 · ${catalog?.profiles.find((p) => p.id === id)?.name || "自配线路"}` : "官方直连"),
-    [catalog],
-  );
-
   const rawProfileName = useMemo(
     () => (id?: string) => (id ? catalog?.profiles.find((p) => p.id === id)?.name || "内置供应商" : ""),
     [catalog],
@@ -701,7 +661,6 @@ export function ModelPolicyPanel() {
   const routingEnabled = policy.routing?.enabled !== false;
   const strategyDirty = strategyDraft.replace(/\r\n?/g, "\n").trim() !== (policy.routing?.instructions || "");
   const roleCount = Object.keys(policy.rolePolicies || {}).length;
-  const fallbackCount = (policy.fallback?.order || []).length;
 
   return (
     <section className="mp-root" aria-label="调度与偏好">
@@ -1215,149 +1174,6 @@ export function ModelPolicyPanel() {
         </div>
       </div>
 
-      {/* 4. 额度不足 / 限流时的兜底备选（可折叠，定位清晰） */}
-      <div className="mp-card">
-        <button
-          type="button"
-          className="mp-fold-trigger mp-fold-top"
-          aria-expanded={fallbackOpen}
-          onClick={() => setFallbackOpen((v) => !v)}
-        >
-          <ChevronRightIcon size={13} className={fallbackOpen ? "is-open" : ""} />
-          <strong>额度不足 / 限流时的兜底备选（可选）</strong>
-          <span className="mp-count-tag">{fallbackCount > 0 ? `${fallbackCount} 条备选` : "未配置"}</span>
-          <small>仅在当前线路命中 429 限流、余额不足或中断时触发，不影响日常自由调度</small>
-        </button>
-
-        {fallbackOpen && (
-          <div className="mp-fold-body">
-            <div className="mp-fallback-head">
-              <span className="wb-muted">触发兜底时的处理方式：</span>
-              <div className="mp-mode-seg" role="group" aria-label="限流兜底方式">
-                <button
-                  type="button"
-                  className={policy.fallback.mode === "prompt" ? "is-active" : ""}
-                  onClick={() => void commit({ ...policy, fallback: { ...policy.fallback, mode: "prompt" } })}
-                >
-                  提示一键交接（推荐）
-                </button>
-                <button
-                  type="button"
-                  className={policy.fallback.mode === "auto" ? "is-active" : ""}
-                  onClick={() => void commit({ ...policy, fallback: { ...policy.fallback, mode: "auto" } })}
-                >
-                  静默切换续跑
-                </button>
-              </div>
-            </div>
-
-            {policy.fallback.order.length === 0 ? (
-              <div className="mp-empty">尚未添加兜底线路。需要时可在下方直接从已缓存模型中选择添加。</div>
-            ) : (
-              <div className="mp-fallback-list">
-                {policy.fallback.order.map((item, idx) => (
-                  <div
-                    key={`${item.provider}-${item.profileId || ""}-${item.model || ""}-${idx}`}
-                    className="mp-fallback-row"
-                  >
-                    <span className="mp-rank">#{idx + 1}</span>
-                    <ToolIcon kind={item.provider} />
-                    <div className="mp-fallback-info">
-                      <strong>
-                        {providers[item.provider]} · {item.model || "默认模型"}
-                        <span className={`mp-origin-badge ${item.profileId ? "is-custom" : "is-official"}`} style={{ marginLeft: 6 }}>
-                          {item.profileId ? "内置供应商" : "官方"}
-                        </span>
-                      </strong>
-                      <small>
-                        {profileName(item.profileId)}
-                        {item.effort ? ` · ${EFFORT_LABELS[item.effort] || item.effort}` : ""}
-                      </small>
-                    </div>
-                    <label className="mp-auto-check" title="勾选后命中此顺位将自动交接续跑">
-                      <input
-                        type="checkbox"
-                        checked={policy.fallback.mode === "auto" || item.autoSwitch === true}
-                        disabled={policy.fallback.mode === "auto"}
-                        onChange={(e) => toggleFallbackAuto(idx, e.target.checked)}
-                      />
-                      <span>自动切</span>
-                    </label>
-                    <div className="mp-row-actions">
-                      <button
-                        type="button"
-                        className="mp-icon-btn"
-                        disabled={idx === 0}
-                        title="上移"
-                        onClick={() => moveFallback(idx, -1)}
-                      >
-                        <ArrowUpIcon size={12} />
-                      </button>
-                      <button
-                        type="button"
-                        className="mp-icon-btn"
-                        disabled={idx === policy.fallback.order.length - 1}
-                        title="下移"
-                        onClick={() => moveFallback(idx, 1)}
-                      >
-                        <ArrowUpIcon size={12} className="mp-flip-y" />
-                      </button>
-                      <button
-                        type="button"
-                        className="mp-icon-btn is-danger"
-                        title="移除"
-                        onClick={() => removeFallback(idx)}
-                      >
-                        <CloseIcon size={12} />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            <div className="mp-add-fallback">
-              <SourceSelect
-                provider={draftRoute.provider}
-                profileId={draftRoute.profileId}
-                customSources={customSources}
-                className="db-select mp-agent-sel"
-                ariaLabel="新增兜底助手或内置供应商"
-                onChange={(picked) => {
-                  if (!picked) return;
-                  ensureProviderModels(picked.provider);
-                  const pool = modelsByProvider[picked.provider] || [];
-                  const first = picked.profileId
-                    ? pool.find((m) => m.profileId === picked.profileId)
-                    : undefined;
-                  setDraftRoute({
-                    provider: picked.provider,
-                    ...(picked.profileId ? { profileId: picked.profileId } : {}),
-                    ...(first?.id ? { model: first.id } : {}),
-                    effort: draftRoute.effort,
-                  });
-                }}
-              />
-              <ModelSelect
-                provider={draftRoute.provider}
-                profileId={draftRoute.profileId}
-                scopedProfileId={draftRoute.profileId}
-                scopedProfileName={rawProfileName(draftRoute.profileId)}
-                model={draftRoute.model}
-                effort={draftRoute.effort}
-                models={modelsByProvider[draftRoute.provider] || []}
-                ariaLabel="新增兜底"
-                probing={!!probing[draftRoute.provider]}
-                onEnsureModels={() => ensureProviderModels(draftRoute.provider)}
-                onChange={(next) => setDraftRoute((prev) => ({ provider: prev.provider, ...next }))}
-              />
-              <button type="button" className="db-btn primary" onClick={addFallback}>
-                添加备选
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
     </section>
   );
 }

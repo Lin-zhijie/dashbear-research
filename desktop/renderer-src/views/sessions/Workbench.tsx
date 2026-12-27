@@ -11,6 +11,7 @@ import { SessionMenu } from "../SessionMenu.js";
 import { ChatWorkspace } from "../page-chat/MessageContent.js";
 import { stillOpen, useSidebar } from "../page-chat/sidebar.js";
 import { SessionCaption } from "./SessionCaption.js";
+import { usePaneMaximization } from "./TopicPane.js";
 import { SessionRightPane } from "./SessionRightPane.js";
 import type { ArtifactTabItem } from "./session-pane-bus.js";
 import "./chat.css";
@@ -96,6 +97,8 @@ export default function Workbench({
   const [returned, deliver] = useState<{ sessionId: string; text: string }>();
   const [contextTrigger, setContextTrigger] = useState(0);
   const [menu, show] = useState<HTMLButtonElement>();
+  const reading = useReading();
+  const [maximized, setMaximized] = usePaneMaximization(reading.composerFocusSeq);
   const [paneOpen, setPaneOpen] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem("dashbear.sessionPane.open");
@@ -106,21 +109,22 @@ export default function Workbench({
   });
   const [boardCounts, setBoardCounts] = useState({ attention: 0, active: 0 });
   const togglePane = useCallback((next: boolean, persist = true) => {
+    if (!next) setMaximized(false);
     setPaneOpen(next);
     if (persist) {
       try { localStorage.setItem("dashbear.sessionPane.open", String(next)); } catch {}
     }
-  }, []);
+  }, [setMaximized]);
   useEffect(() => {
     const onResize = () => {
       try {
         if (localStorage.getItem("dashbear.sessionPane.open") !== null) return;
       } catch {}
-      setPaneOpen(window.innerWidth >= 1200);
+      if (!maximized) setPaneOpen(window.innerWidth >= 1200);
     };
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
-  }, []);
+  }, [maximized]);
   const dismiss = useCallback(() => show(undefined), []);
   const version = useRef(0);
   const visible = active && !legacy;
@@ -128,7 +132,7 @@ export default function Workbench({
   useEffect(() => {
     if (!bot && (visible || slot)) void loadConversation().catch(() => {});
   }, [bot, visible, !!slot]);
-  const reading = useReading();
+  useLayoutEffect(() => { setMaximized(false); }, [openHomeRequest, target, id, setMaximized]);
   const fail = (e: unknown) => {
     const text = e === "" ? "" : e instanceof Error ? e.message : String(e);
     if (!text) {
@@ -165,6 +169,8 @@ export default function Workbench({
       .listBotSessions(topicId)
       .then(({ bot, sessions: all }) => {
         if (!live) return;
+        // 页签只接收宿主的查询结果。首帧缓存可能仍停在上次离开课题时的运行态。
+        syncPending(all);
         const map: Record<string, { name: string; icon?: string }> = {
           [bot.homeChatId]: { name: bot.title || "课题 Bot" },
         };
@@ -198,12 +204,7 @@ export default function Workbench({
       live = false;
       dispose();
     };
-  }, [topicId, retry]);
-
-  // 仅为首次列表补齐待答数。后续增量由 App 的跨课题订阅按单行维护。
-  useEffect(() => {
-    if (bot) syncPending(items);
-  }, [bot?.homeChatId, syncPending]);
+  }, [topicId, retry, syncPending]);
 
   // 同步最新课题会话列表缓存，切回任意已访问课题时首帧零白屏秒开。
   useEffect(() => {
@@ -243,6 +244,7 @@ export default function Workbench({
   const homeSession = rows.find((s) => s.sessionId === bot?.homeChatId);
 
   async function select(sessionId: string, at?: string, pending?: Target, fromLink = false) {
+    setMaximized(false);
     const known = items.find((x) => x.sessionId === sessionId);
     const archived = known?.archived;
     if (fromLink && archived) {
@@ -288,6 +290,7 @@ export default function Workbench({
 
   // 从导航打开主聊天与点击待答是两条独立路径，不能用最近选中项替代主指针。
   function home() {
+    setMaximized(false);
     if (bot) void select(bot.homeChatId, undefined, { sessionId: bot.homeChatId });
     else wantsHome.current = true;
     activate();
@@ -539,19 +542,20 @@ export default function Workbench({
                 </TaskContext.Provider>
               )}
             </div>
-            {!slot && selected && (
+            {!slot && (selected || error || bot) && (
               <>
                 <SessionRightPane
                   topic={topic}
-                  session={selected}
+                  session={selected ?? { sessionId: bot?.homeChatId ?? "topic" }}
+                  maximized={maximized}
+                  onMaximize={setMaximized}
                   sessions={rows}
                   open={paneOpen}
-                  onToggleOpen={(next) => togglePane(next, true)}
+                  onToggleOpen={togglePane}
                   refreshToken={refreshToken}
                   onSelectSession={(sessionId, anchorId) => void navigate(sessionId, anchorId)}
                   onOpenRunPage={(runId, docPath) => openRun(runId, docPath)}
-                  onOpenFilePage={(filePath) => openFile?.(filePath)}
-                  onOpenPluginPage={(item) => openPlugin?.(item, selected.sessionId)}
+                  onOpenPluginPage={(item) => openPlugin?.(item, selected?.sessionId)}
                   onNotify={notify}
                   onBoardCount={setBoardCounts}
                 />
