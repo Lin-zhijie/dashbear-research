@@ -8,16 +8,12 @@ import {
   CloseIcon,
   ExternalLinkIcon,
   FolderIcon,
-  GitBranchIcon,
   GridIcon,
   ModuleIcon,
   BotIcon,
-  ListChecksIcon,
   MoonIcon,
-  OverviewIcon,
   PinIcon,
   RefreshIcon,
-  ReportIcon,
   SearchIcon,
   SettingsIcon,
   SidebarToggleIcon,
@@ -793,8 +789,7 @@ export const App: React.FC = () => {
       };
       if (view === "guidance") {
         const merged: GuidanceSubRoute = {
-          scopeTab: "core",
-          coreId: "__philosophy__",
+          scopeTab: "bots",
           ...cached?.guidance,
           ...subOverride?.guidance,
         };
@@ -902,6 +897,12 @@ export const App: React.FC = () => {
   const navigateHistory = useCallback(
     (direction: HistoryDirection, source: HistoryTriggerSource) => {
       if (!navDeduplicatorRef.current.shouldTrigger(source, direction)) return;
+      // 原生对话框挡得住点击，鼠标侧键和桌面历史快捷键仍可能卸载未保存的草稿。
+      const editor = document.querySelector("dialog.db-profile[open]");
+      if (editor) {
+        if (direction === "back") editor.dispatchEvent(new Event("cancel", { cancelable: true }));
+        return;
+      }
       const { state: nextState, target } = stepHistory(historyRef.current, direction, isLocationValid);
       if (!target) return;
       historyRef.current = nextState;
@@ -1629,6 +1630,14 @@ export const App: React.FC = () => {
 
   const globalTitle = globalView ? globalViewTitles[globalView] : null;
   const inGuidance = globalView === "guidance";
+  const leaveGuidance = () => activeTopic ? activateTopicTab(activeTopic.id) : openAllTopicsPage();
+  const guidanceButton = (
+    <button type="button" className="db-icon-btn" data-testid="guidance-open"
+      title="AI 指导中心" aria-label="AI 指导中心" aria-pressed={inGuidance}
+      onClick={() => inGuidance ? leaveGuidance() : openGlobalView("guidance")}>
+      <BookOpenIcon size={16} />
+    </button>
+  );
   // 没有课题或指导目录时只留全局入口，不改用户在课题页选择的宽度与折叠状态。
   const hasSidebar = !!activeTopic || inGuidance;
   const topicSearch = (
@@ -1970,6 +1979,7 @@ export const App: React.FC = () => {
           </button>)}
           {(!hasSidebar || sidebarCollapsed) && (
             <div className="db-topbar-utils">
+              {guidanceButton}
               <AgentUsageWidget />
               <button
                 type="button"
@@ -2012,30 +2022,6 @@ export const App: React.FC = () => {
               <div className="db-sidebar-scroll" hidden={inGuidance}>
                 <div data-testid="sidebar-workspace-nav">
                   <nav className="db-topic-nav" aria-label="课题导航">
-                    <div className="db-workspace-grid" role="group" aria-label="课题工作区">
-                      {[
-                        { id: "overview" as TopicModuleId, label: "概览", icon: <OverviewIcon size={18} /> },
-                        { id: "tasks" as TopicModuleId, label: "任务", icon: <ListChecksIcon size={18} /> },
-                        { id: "reports" as TopicModuleId, label: "报告", icon: <ReportIcon size={18} /> },
-                        { id: "files" as TopicModuleId, label: "文件", icon: <FolderIcon size={18} /> },
-                        { id: "git" as TopicModuleId, label: "Git", icon: <GitBranchIcon size={18} /> },
-                      ].map(item => (
-                        <button
-                          key={item.id}
-                          type="button"
-                          className={`db-nav-item ${!globalView && activeSession?.activeModule === item.id ? "is-active" : ""}`}
-                          data-nav-module={item.id}
-                          aria-current={!globalView && activeSession?.activeModule === item.id ? "page" : undefined}
-                          onClick={() => handleSelectModule(item.id)}
-                        >
-                          <span className="db-nav-item-left">
-                            <span className="db-nav-icon">{item.icon}</span>
-                            <span className="db-nav-item-label">{item.label}</span>
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-
                     {enabledPlugins.length > 0 && (
                       <ResearchToolsNav
                         shortcutsEnabled={!inGuidance && !sidebarCollapsed && !switcherOpen && !settingsOpen}
@@ -2068,7 +2054,7 @@ export const App: React.FC = () => {
                       </ResearchToolsNav>
                     )}
 
-                    <div className="db-sidebar-sep" aria-hidden="true" />
+                    {enabledPlugins.length > 0 && <div className="db-sidebar-sep" aria-hidden="true" />}
 
                     <React.Suspense fallback={pendingBot}>
                       <TopicPane.Provider value={{
@@ -2159,7 +2145,7 @@ export const App: React.FC = () => {
                 <button type="button" className="db-nav-item db-guidance-return" data-testid="guidance-return"
                   aria-label={activeTopic ? `返回 ${activeTopic.title}` : "返回全部课题"}
                   title={activeTopic ? `返回 ${activeTopic.title}` : "返回全部课题"}
-                  onClick={() => activeTopic ? activateTopicTab(activeTopic.id) : openAllTopicsPage()}>
+                  onClick={leaveGuidance}>
                   <ArrowLeftIcon />
                   <span className="db-nav-item-label">返回 {activeTopic?.title ?? "全部课题"}</span>
                 </button>
@@ -2182,6 +2168,7 @@ export const App: React.FC = () => {
                 <span className="db-sidebar-settings-label">设置与管理</span>
               </button>
               <div className="db-sidebar-footer-actions">
+                {hasSidebar && !sidebarCollapsed && guidanceButton}
                 <AgentUsageWidget />
                 <button
                   type="button"
@@ -2277,6 +2264,8 @@ export const App: React.FC = () => {
             {globalView === "guidance" && (
               <GuidanceView
                 sidebar={sidebarCollapsed ? null : guidanceSidebar}
+                topics={topics}
+                initialTopicId={activeTopic?.id ?? ""}
                 initialRoute={lastSubRef.current.get("global:guidance")?.guidance}
                 navRequest={
                   navApply && navApply.location.kind === "global" && navApply.location.view === "guidance"
@@ -2311,7 +2300,6 @@ export const App: React.FC = () => {
           if (next === "agents") setAgentTarget("");
           setSettingsSection(next);
         }}
-        onOpenGuidance={() => openGlobalView("guidance")}
         onOpenFeedback={() => setShowFeedback(true)}
         onClose={() => setSettingsOpen(false)}
         onPluginsUpdated={next => {

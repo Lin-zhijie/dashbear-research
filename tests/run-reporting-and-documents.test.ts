@@ -320,12 +320,16 @@ describe("管理台 Run 文档安全读取模块（desktop/lib/run-documents.cjs
     await fs.writeFile(path.join(root, ".hidden"), "hello");
     await fs.writeFile(path.join(root, deep, "数据 #1.csv"), "a,b\n1,2");
     await fs.writeFile(path.join(root, "raw.bin"), Buffer.from([0, 1, 2]));
+    await fs.writeFile(path.join(root, "report.docx"), Buffer.from([0x50, 0x4b, 0x03, 0x04]));
+    await fs.writeFile(path.join(root, "legacy.doc"), Buffer.from([0xd0, 0xcf, 0x11, 0xe0]));
     await fs.writeFile(path.join(root, "big.txt"), "x".repeat(600000));
     const names = (await listTopicFiles(root, ".")).map(e => e.name);
-    expect(names.sort()).toEqual([".git", ".hidden", "big.txt", "raw.bin", "runs"]);
+    expect(names.sort()).toEqual([".git", ".hidden", "big.txt", "legacy.doc", "raw.bin", "report.docx", "runs"]);
     expect((await listTopicFiles(root, deep))[0]?.name).toBe("数据 #1.csv");
     expect(await readTopicFile(root, deep + "/数据 #1.csv")).toMatchObject({ kind: "code", content: "a,b\n1,2" });
     expect(await readTopicFile(root, "raw.bin")).toMatchObject({ kind: "binary" });
+    expect(await readTopicFile(root, "report.docx")).toMatchObject({ kind: "docx", relativePath: "report.docx" });
+    expect(await readTopicFile(root, "legacy.doc")).toMatchObject({ kind: "binary", reason: expect.stringContaining(".doc") });
     expect(await readTopicFile(root, "big.txt")).toMatchObject({ truncated: true });
     await expect(listTopicFiles(root, "..")).rejects.toThrow(/边界/);
     await expect(readTopicFile(root, path.join(root, ".hidden"))).rejects.toThrow(/相对路径/);

@@ -17,6 +17,10 @@ export interface EditorTab {
   scrollLeft?: number;
   previewTop?: number;
   pdfPage?: number;
+  pdfScrollTop?: number;
+  pdfZoom?: number;
+  docxScrollTop?: number;
+  docxZoom?: number;
 }
 
 export const dirty = (tab: EditorTab) => !!tab.doc?.hash && tab.doc.content !== tab.text;
@@ -32,6 +36,10 @@ type PersistedTab = {
   pinned: boolean;
   mode: Mode;
   pdfPage?: number;
+  pdfScrollTop?: number;
+  pdfZoom?: number;
+  docxScrollTop?: number;
+  docxZoom?: number;
   scrollTop?: number;
   scrollLeft?: number;
   previewTop?: number;
@@ -82,6 +90,10 @@ function serializeGroup(group: FileEditors): PersistedEditorGroup {
       pinned: Boolean(t.pinned),
       mode: t.mode === "edit" || t.mode === "split" ? t.mode : "preview",
       ...(typeof t.pdfPage === "number" && t.pdfPage > 0 ? { pdfPage: t.pdfPage } : {}),
+      ...(typeof t.pdfScrollTop === "number" && t.pdfScrollTop > 0 ? { pdfScrollTop: Math.round(t.pdfScrollTop) } : {}),
+      ...(typeof t.pdfZoom === "number" && t.pdfZoom > 0 && t.pdfZoom !== 1 ? { pdfZoom: Math.round(t.pdfZoom * 100) / 100 } : {}),
+      ...(typeof t.docxScrollTop === "number" && t.docxScrollTop > 0 ? { docxScrollTop: Math.round(t.docxScrollTop) } : {}),
+      ...(typeof t.docxZoom === "number" && t.docxZoom > 0 ? { docxZoom: Math.round(t.docxZoom * 100) / 100 } : {}),
       ...(typeof t.scrollTop === "number" && t.scrollTop > 0 ? { scrollTop: Math.round(t.scrollTop) } : {}),
       ...(typeof t.scrollLeft === "number" && t.scrollLeft > 0 ? { scrollLeft: Math.round(t.scrollLeft) } : {}),
       ...(typeof t.previewTop === "number" && t.previewTop > 0 ? { previewTop: Math.round(t.previewTop) } : {}),
@@ -115,6 +127,10 @@ function hydrateGroup(group: FileEditors, key: string) {
         mode: t.mode === "edit" || t.mode === "split" ? t.mode : (/\.(md|markdown)$/i.test(t.path) ? "preview" : "edit"),
         text: "",
         ...(typeof t.pdfPage === "number" && t.pdfPage > 0 ? { pdfPage: t.pdfPage } : {}),
+        ...(typeof t.pdfScrollTop === "number" && t.pdfScrollTop > 0 ? { pdfScrollTop: t.pdfScrollTop } : {}),
+        ...(typeof t.pdfZoom === "number" && t.pdfZoom > 0 ? { pdfZoom: t.pdfZoom } : {}),
+        ...(typeof t.docxScrollTop === "number" && t.docxScrollTop > 0 ? { docxScrollTop: t.docxScrollTop } : {}),
+        ...(typeof t.docxZoom === "number" && t.docxZoom > 0 ? { docxZoom: t.docxZoom } : {}),
         ...(typeof t.scrollTop === "number" && t.scrollTop > 0 ? { scrollTop: t.scrollTop } : {}),
         ...(typeof t.scrollLeft === "number" && t.scrollLeft > 0 ? { scrollLeft: t.scrollLeft } : {}),
         ...(typeof t.previewTop === "number" && t.previewTop > 0 ? { previewTop: t.previewTop } : {}),

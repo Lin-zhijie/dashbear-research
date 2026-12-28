@@ -147,12 +147,6 @@
   cursor: pointer;
   white-space: normal;
 }
-.db-role-general {
-  overflow-y: auto;
-  margin: 16px auto;
-  width: min(760px, 95%);
-  padding: 8px;
-}
 .db-role-compare {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));

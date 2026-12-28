@@ -3024,3 +3024,30 @@
   .db-l1-tabs { gap: 6px; }
   .db-l1-tabs small { display: block; }
 }
+
+.db-g-hero-title-row { flex-wrap: wrap; flex-basis: auto; gap: 12px 20px; }
+.db-center-modes {
+  display: inline-flex;
+  gap: 3px;
+  border-radius: 10px;
+  background: var(--pill-hover);
+  padding: 3px;
+}
+.db-center-modes button {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  white-space: nowrap;
+  font: 500 13px var(--font-sans);
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  padding: 6px 11px;
+  cursor: pointer;
+}
+.db-center-modes button:hover, .db-center-modes button[aria-pressed=true] { color: var(--fg); }
+.db-center-modes button[aria-pressed=true] { background: var(--card); box-shadow: 0 1px 4px rgb(0 0 0 / 10%); }
+.db-center-modes button svg { color: currentColor; }
+.db-standards-caption { padding: 0 24px 9px; color: var(--muted); font-size: 12px; line-height: 1.55; }
+.db-standards-caption strong { margin-right: 10px; color: var(--fg); }

@@ -1,6 +1,151 @@
 import { isImeKey } from "../ime.js";
-import React, { useLayoutEffect, useRef, useState } from "react";
-import { sourceOf, type Note } from "./model.js";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { extractClipboardImages, sourceOf, type Note, type NoteImage } from "./model.js";
+
+export function NoteImageStrip({
+  images,
+  onRemove,
+}: {
+  images?: NoteImage[];
+  onRemove?: (id: string) => void;
+}) {
+  const [urls, setUrls] = useState<Array<{ id: string; name: string; url: string }>>([]);
+  const [previewIdx, setPreviewIdx] = useState<number | null>(null);
+  useEffect(() => {
+    if (!images?.length) {
+      setUrls([]);
+      setPreviewIdx(null);
+      return;
+    }
+    const created = images.map((img) => ({
+      id: img.id,
+      name: img.name || "截图.png",
+      url: URL.createObjectURL(new Blob([Uint8Array.from(img.bytes)], { type: img.mime || "image/png" })),
+    }));
+    setUrls(created);
+    setPreviewIdx((prev) => (prev !== null && prev >= created.length ? created.length - 1 : prev));
+    return () => {
+      for (const item of created) URL.revokeObjectURL(item.url);
+    };
+  }, [images]);
+
+  useEffect(() => {
+    if (previewIdx === null) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setPreviewIdx(null);
+      } else if (e.key === "ArrowLeft" && urls.length > 1) {
+        e.preventDefault();
+        setPreviewIdx((idx) => (idx === null ? null : (idx - 1 + urls.length) % urls.length));
+      } else if (e.key === "ArrowRight" && urls.length > 1) {
+        e.preventDefault();
+        setPreviewIdx((idx) => (idx === null ? null : (idx + 1) % urls.length));
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [previewIdx, urls.length]);
+
+  if (!urls.length) return null;
+  const active = previewIdx !== null ? urls[previewIdx] : undefined;
+  return (
+    <>
+      <div className={onRemove ? "ld-ed-images" : "ld-note-images"} data-testid="annotation-images">
+        {urls.map((item, idx) => (
+          <div className="ld-ed-thumb" key={item.id} title={`${item.name}（点击查看大图）`}>
+            <button
+              type="button"
+              className="ld-ed-thumb-open"
+              aria-label={`查看大图 ${item.name}`}
+              onClick={() => setPreviewIdx(idx)}
+            >
+              <img src={item.url} alt={item.name} />
+            </button>
+            {onRemove && (
+              <button
+                type="button"
+                className="ld-ed-thumb-rm"
+                aria-label={`移除图片 ${item.name}`}
+                title="移除图片"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onRemove(item.id);
+                }}
+              >
+                ×
+              </button>
+            )}
+          </div>
+        ))}
+      </div>
+      {active &&
+        createPortal(
+          <div
+            className="ld-img-lightbox"
+            data-annotation-menu=""
+            data-no-annotation=""
+            role="dialog"
+            aria-modal="true"
+            aria-label={active.name}
+            onClick={() => setPreviewIdx(null)}
+          >
+            <div className="ld-img-lightbox-bar" onClick={(e) => e.stopPropagation()}>
+              <span title={active.name}>
+                {active.name}
+                {urls.length > 1 ? ` · ${(previewIdx ?? 0) + 1} / ${urls.length}` : ""}
+              </span>
+              <button
+                type="button"
+                className="ld-img-lightbox-close"
+                aria-label="关闭预览"
+                title="关闭 (Esc)"
+                onClick={() => setPreviewIdx(null)}
+              >
+                ×
+              </button>
+            </div>
+            <div className="ld-img-lightbox-stage">
+              {urls.length > 1 && (
+                <button
+                  type="button"
+                  className="ld-img-lightbox-nav is-prev"
+                  aria-label="上一张"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setPreviewIdx((idx) => (idx === null ? 0 : (idx - 1 + urls.length) % urls.length));
+                  }}
+                >
+                  ‹
+                </button>
+              )}
+              <img
+                src={active.url}
+                alt={active.name}
+                onClick={(e) => e.stopPropagation()}
+              />
+              {urls.length > 1 && (
+                <button
+                  type="button"
+                  className="ld-img-lightbox-nav is-next"
+                  aria-label="下一张"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setPreviewIdx((idx) => (idx === null ? 0 : (idx + 1) % urls.length));
+                  }}
+                >
+                  ›
+                </button>
+              )}
+            </div>
+          </div>,
+          document.body,
+        )}
+    </>
+  );
+}
 
 export interface Anchor {
   x: number; top: number; right: number; bottom: number; range?: Range | undefined;
@@ -23,7 +168,10 @@ export function AnnotationBox({ note, anchor, number, existing, change, save, ca
 }) {
   const box = useRef<HTMLFormElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
+  const noteRef = useRef(note);
+  noteRef.current = note;
   const [details, setDetails] = useState(false);
+  const [pasteError, setPasteError] = useState("");
   const [origin] = useState(() => {
     if (anchor) return anchor;
     const width = typeof window !== "undefined" ? window.innerWidth : 1024;
@@ -70,12 +218,58 @@ export function AnnotationBox({ note, anchor, number, existing, change, save, ca
   const source = sourceOf(note);
   const preview = compactQuote(note.quote);
 
+  async function addPastedImages(files: File[]) {
+    if (!files.length) return;
+    setPasteError("");
+    const added: NoteImage[] = [];
+    for (const file of files) {
+      if (!file.size) {
+        setPasteError("粘贴的图片为空，无法添加");
+        return;
+      }
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      added.push({
+        id: crypto.randomUUID(),
+        name: file.name || "截图.png",
+        mime: file.type || "image/png",
+        bytes,
+      });
+    }
+    const latest = noteRef.current;
+    change({ ...latest, images: [...(latest.images ?? []), ...added] });
+  }
+
+  function handlePaste(e: React.ClipboardEvent) {
+    const pastedImages = extractClipboardImages(e.clipboardData);
+    if (!pastedImages.length) return;
+    e.preventDefault();
+    const mixedText = e.clipboardData?.getData("text/plain");
+    if (mixedText && e.target === input.current && input.current) {
+      const el = input.current;
+      const start = el.selectionStart ?? noteRef.current.comment.length;
+      const end = el.selectionEnd ?? start;
+      const nextComment =
+        noteRef.current.comment.slice(0, start) + mixedText + noteRef.current.comment.slice(end);
+      const nextNote = { ...noteRef.current, comment: nextComment };
+      noteRef.current = nextNote;
+      change(nextNote);
+    }
+    void addPastedImages(pastedImages);
+  }
+
+  function removeImage(id: string) {
+    setPasteError("");
+    const remaining = (noteRef.current.images ?? []).filter((img) => img.id !== id);
+    change({ ...noteRef.current, images: remaining.length ? remaining : undefined });
+  }
+
   return (
     <form
       ref={box}
       data-annotation-menu=""
       data-no-annotation=""
       className="ld-editor"
+      onPaste={handlePaste}
       onSubmit={(e) => {
         e.preventDefault();
         save();
@@ -143,7 +337,7 @@ export function AnnotationBox({ note, anchor, number, existing, change, save, ca
         <textarea
           ref={input}
           rows={1}
-          placeholder="写下批注或追问（可留空）…"
+          placeholder="写下批注或追问，支持 Ctrl+V 粘贴图片…"
           aria-label="批注内容"
           value={note.comment}
           onKeyDown={(e) => {
@@ -159,10 +353,12 @@ export function AnnotationBox({ note, anchor, number, existing, change, save, ca
           }}
           onChange={(e) => change({ ...note, comment: e.target.value })}
         />
+        <NoteImageStrip images={note.images} onRemove={removeImage} />
+        {pasteError && <div className="ld-ed-error" role="alert">{pasteError}</div>}
       </div>
       <div className="ld-ed-foot">
         <span className="ld-ed-hint">
-          <kbd>Enter</kbd> {existing ? "保存" : "加入"} · <kbd>Shift+Enter</kbd> 换行
+          <kbd>Enter</kbd> {existing ? "保存" : "加入"} · <kbd>Ctrl+V</kbd> 贴图
         </span>
         <div className="ld-ed-actions">
           <button type="button" className="ld-ed-cancel" onClick={cancel}>

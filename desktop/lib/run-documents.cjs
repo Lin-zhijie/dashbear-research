@@ -393,6 +393,13 @@ async function previewFile(resolved, discoveredReports) {
     };
   }
 
+  if (extension === ".docx") {
+    return {
+      exists: true, directoryMissing: false, kind: "docx", relativePath: resolved.relativePath, discoveredReports,
+      title: path.basename(resolved.relativePath), size: resolved.size, updatedAt: resolved.updatedAt,
+    };
+  }
+
   if (IMAGE_MIME_TYPES.has(extension)) {
     if (resolved.size > MAX_IMAGE_BYTES) {
       // Stream large images through the workspace protocol, without duplicating bytes in IPC.
@@ -485,7 +492,15 @@ async function readTopicFile(root, relativePath, options = {}) {
     const text = await readTextWithLimit(file.absolutePath, MAX_TEXT_BYTES);
     return { kind: "code", relativePath, ...text };
   }
-  if (ext === ".pdf" || IMAGE_MIME_TYPES.has(ext)) return previewFile(file, []);
+  if (ext === ".pdf" || ext === ".docx" || IMAGE_MIME_TYPES.has(ext)) return previewFile(file, []);
+  if (ext === ".doc") {
+    return {
+      kind: "binary",
+      relativePath: file.relativePath,
+      size: file.size,
+      reason: "旧版 .doc 格式暂不支持工作台内直接预览，请点击「打开」或右上角「外部打开」使用 Word / WPS 查看，或另存为 .docx 后预览。",
+    };
+  }
   const limit = options.full && file.size <= MAX_EDIT_BYTES ? MAX_EDIT_BYTES : MAX_TEXT_BYTES;
   const text = await readTextWithLimit(file.absolutePath, limit, true);
   const kind = ext === ".md" || ext === ".markdown" ? "markdown" : "code";

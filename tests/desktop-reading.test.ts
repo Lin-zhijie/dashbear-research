@@ -10,6 +10,8 @@ import { AnnotationBox } from "../desktop/renderer-src/annotations/ReadingContro
 import {
   acceptSelection,
   composeMessage,
+  extractClipboardImages,
+  noteImageDisplayName,
   parseAnnotations,
   type Note,
 } from "../desktop/renderer-src/annotations/model.js";
@@ -62,7 +64,8 @@ describe("课题阅读批注", () => {
       await expect(send({ sessionId: child.sessionId })).rejects.toThrow("主聊天");
       await expect(send({ text: " /new" })).rejects.toThrow("普通消息");
       for (const action of ["queueMessage", "steerMessage"]) {
-        await expect(host.call(action, submit, dir)).rejects.toThrow("普通消息");
+        await expect(host.call(action, { ...submit, sessionId: child.sessionId }, dir)).rejects.toThrow("主聊天");
+        await expect(host.call(action, { ...submit, confirmedReading: "无效" }, dir)).rejects.toThrow("核对");
       }
       await expect(send({ confirmedReading: "无效" })).rejects.toThrow("核对");
       await host.call("saveDraft", { ...scope, text: submit.text, attachmentIds: [] }, dir);
@@ -197,5 +200,135 @@ describe("课题阅读批注", () => {
     );
     expect(css).not.toContain("#087eff");
     expect(css).not.toContain("border-radius: 23px");
+  });
+
+  it("阅读批注支持附带粘贴图片，正确生成附图说明并兼容折叠解析", () => {
+    const img = {
+      id: "img-1",
+      name: "image.png",
+      mime: "image/png",
+      bytes: new Uint8Array([137, 80, 78, 71]),
+    };
+    expect(noteImageDisplayName(0, 0, img)).toBe("批注1-截图1.png");
+    const withCommentAndImg = composeMessage("请结合截图修改", [{ ...note, images: [img] }]);
+    expect(withCommentAndImg).toContain("我的批注：解释图表\n附图：批注1-截图1.png");
+    const parsed1 = parseAnnotations(withCommentAndImg);
+    expect(parsed1?.notes).toHaveLength(1);
+    expect(parsed1?.notes[0]?.comment).toBe("解释图表\n附图：批注1-截图1.png");
+    expect(parsed1?.body).toBe("请结合截图修改");
+
+    const imageOnly = composeMessage("", [{ ...note, comment: "", images: [img] }]);
+    expect(imageOnly).toContain("我的批注：附图：批注1-截图1.png");
+    const parsed2 = parseAnnotations(imageOnly);
+    expect(parsed2?.notes[0]?.comment).toBe("附图：批注1-截图1.png");
+
+    const fakeImg = new File([new Uint8Array([1, 2])], "clip.png", { type: "image/png" });
+    const fakeTxt = new File(["abc"], "note.txt", { type: "text/plain" });
+    const fromItems = extractClipboardImages({
+      items: [
+        { kind: "file", type: "image/png", getAsFile: () => fakeImg },
+        { kind: "string", type: "text/plain", getAsFile: () => null },
+      ],
+      files: [],
+    } as unknown as DataTransfer);
+    expect(fromItems).toEqual([fakeImg]);
+
+    const fromFiles = extractClipboardImages({
+      items: [],
+      files: [fakeTxt, fakeImg],
+    } as unknown as DataTransfer);
+    expect(fromFiles).toEqual([fakeImg]);
+  });
+
+  it("带批注附图发送后清空原文字草稿，且运行中支持携带阅读批注打断或排队发送", async () => {
+    const { Host } = createRequire(import.meta.url)("../desktop/lib/chat/host.cjs");
+    const dir = mkdtempSync(join(tmpdir(), "dashbear-reading-draft-"));
+    const received: string[] = [];
+    let releaseFirst: (() => void) | undefined;
+    const host = new Host(
+      dir,
+      () => {},
+      () => ({
+        canSteer: () => false,
+        async prepare() {},
+        send(text: string) {
+          received.push(text);
+          if (received.length === 1) {
+            return new Promise<void>((resolve) => {
+              releaseFirst = resolve;
+            });
+          }
+          return Promise.resolve();
+        },
+        async interruptTurn() {
+          releaseFirst?.();
+          return true;
+        },
+        async cancel() {},
+        async close() {},
+      }),
+    );
+    try {
+      const { bot } = await host.call("listBotSessions", "t", dir);
+      const scope = { topicId: "t", sessionId: bot.homeChatId };
+      // 1. 先保存纯正文草稿，再携带额外上传的批注附图发出 -> 服务端草稿必须被彻底清空
+      await host.call("saveDraft", { ...scope, text: "请参考批注修改", attachmentIds: [] }, dir);
+      const img = await host.call(
+        "uploadAttachment",
+        { ...scope, name: "批注1-截图1.png", mime: "image/png", bytes: new Uint8Array([1, 2, 3]) },
+        dir,
+      );
+      const reading = composeMessage("", [note]);
+      const first = await host.call(
+        "sendMessage",
+        {
+          ...scope,
+          text: "请参考批注修改",
+          attachmentIds: [img.id],
+          confirmedReading: reading,
+          clientOperationId: randomUUID(),
+        },
+        dir,
+      );
+      const snap1 = await host.call("getSnapshot", scope, dir);
+      expect(snap1.draft.text).toBe("");
+      expect(snap1.draft.attachmentIds).toEqual([]);
+
+      // 2. 第一轮仍在运行时，直接携带阅读批注排队 + 打断发送均应成功，不再报「批注只能随普通消息发送」
+      await host.call(
+        "queueMessage",
+        {
+          ...scope,
+          action: "add",
+          turnId: first.turnId,
+          version: 0,
+          text: "排队补充",
+          confirmedReading: reading,
+          clientOperationId: randomUUID(),
+        },
+        dir,
+      );
+      const snap2 = await host.call("getSnapshot", scope, dir);
+      expect(snap2.draft.outbox?.items).toHaveLength(1);
+
+      await host.call(
+        "steerMessage",
+        {
+          ...scope,
+          turnId: first.turnId,
+          version: snap2.draft.outbox.version,
+          text: "立即打断补充",
+          confirmedReading: reading,
+          fallbackInterrupt: true,
+          clientOperationId: randomUUID(),
+        },
+        dir,
+      );
+      expect(received.at(-1)).toContain("立即打断补充");
+      expect(received.at(-1)).toContain(reading);
+    } finally {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

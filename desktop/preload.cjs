@@ -138,6 +138,7 @@ contextBridge.exposeInMainWorld("dashbear", {
   getAgentUsage: options => ipcRenderer.invoke("manager:get-agent-usage", options),
   saveTopicFile: request => ipcRenderer.invoke("manager:save-topic-file", request),
   readTopicFile: request => ipcRenderer.invoke("manager:read-topic-file", request),
+  readTopicDocx: request => ipcRenderer.invoke("manager:read-topic-docx", request),
   openTopicFile: request => ipcRenderer.invoke("manager:open-topic-file", request),
   revealTopicFile: request => ipcRenderer.invoke("manager:reveal-topic-file", request),
   listRunFiles: request => ipcRenderer.invoke("manager:list-run-files", request),

@@ -3,10 +3,8 @@ import React, { useEffect, useMemo, useState } from "react";
 import {
   ActivityIcon,
   BlocksIcon,
-  BookOpenIcon,
   CloseIcon,
   CpuIcon,
-  ExternalLinkIcon,
   PlugIcon,
   SearchIcon,
   SettingsIcon,
@@ -32,11 +30,10 @@ const AgentManager = React.lazy(() =>
 export type SettingsSectionId = Exclude<GlobalViewId, "guidance">;
 
 interface NavItem {
-  id: GlobalViewId;
+  id: SettingsSectionId;
   label: string;
   keywords: string;
   icon: React.ComponentType<{ size?: number }>;
-  external?: boolean;
 }
 
 interface NavGroup {
@@ -65,7 +62,7 @@ const SETTINGS_NAV_GROUPS: NavGroup[] = [
       {
         id: "agents",
         label: "AI 工具与调度",
-        keywords: "codex claude antigravity agy 模型 供应商 路由 调度 派工 soul 助手指令 agents",
+        keywords: "codex claude antigravity agy 模型 供应商 路由 调度 派工 agents",
         icon: WrenchIcon,
       },
       {
@@ -73,13 +70,6 @@ const SETTINGS_NAV_GROUPS: NavGroup[] = [
         label: "AI 客户端接入",
         keywords: "mcp 客户端 接入 连接 探测 codex claude code",
         icon: PlugIcon,
-      },
-      {
-        id: "guidance",
-        label: "AI 指导中心",
-        keywords: "指导 角色 经验 手册 预览 guidance soul prompt",
-        icon: BookOpenIcon,
-        external: true,
       },
     ],
   },
@@ -134,7 +124,6 @@ interface SettingsModalProps {
   onThemeChange: (t: ThemeMode) => void;
   onAccentChange: (a: AccentMode) => void;
   onSelectSection: (section: SettingsSectionId) => void;
-  onOpenGuidance: () => void;
   onOpenFeedback: () => void;
   onClose: () => void;
   onPluginsUpdated: (plugins: PluginDescriptor[]) => void;
@@ -155,7 +144,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onThemeChange,
   onAccentChange,
   onSelectSection,
-  onOpenGuidance,
   onOpenFeedback,
   onClose,
   onPluginsUpdated,
@@ -226,7 +214,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="db-settings-group-label">{group.label}</div>
                   {group.items.map((item) => {
                     const Icon = item.icon;
-                    const active = !item.external && section === item.id;
+                    const active = section === item.id;
                     return (
                       <button
                         key={item.id}
@@ -234,23 +222,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         className={`db-settings-nav-item ${active ? "is-active" : ""}`}
                         data-nav-global={item.id}
                         aria-current={active ? "page" : undefined}
-                        onClick={() => {
-                          if (item.id === "guidance") {
-                            onOpenGuidance();
-                          } else {
-                            onSelectSection(item.id);
-                          }
-                        }}
+                        onClick={() => onSelectSection(item.id)}
                       >
                         <span className="db-settings-nav-icon">
                           <Icon size={15} />
                         </span>
                         <span className="db-settings-nav-text">{item.label}</span>
-                        {item.external && (
-                          <span className="db-settings-nav-ext" aria-hidden="true">
-                            <ExternalLinkIcon size={12} />
-                          </span>
-                        )}
                       </button>
                     );
                   })}

@@ -146,13 +146,14 @@ function roleTexts(id, source, bootstrapTool) {
 function soulInfo(souls) {
   if (!souls) return null;
   const parts = [];
-  for (const [name, file] of [["全局", souls.global], ["课题", souls.topic]]) {
+  for (const [name, file] of [["所有 Bot", souls.shared], ["全局", souls.global], ["课题", souls.topic]]) {
     const text = typeof file?.text === "string" ? file.text : "";
     if (text.trim()) parts.push(`【${name} SOUL.md】\n${text}`);
   }
-  const body = parts.length
-    ? (parts.length > 1 ? "冲突时以课题 SOUL.md 为准。\n\n" : "") + parts.join("\n\n")
-    : "";
+  const priority = parts.length < 2 ? "" : souls.shared?.text?.trim()
+    ? "偏好冲突时优先采用本角色的课题偏好，其次是本角色的全局偏好，最后是所有 Bot 的共同偏好。\n\n"
+    : "冲突时以课题 SOUL.md 为准。\n\n";
+  const body = priority + parts.join("\n\n");
   const key = body ? createHash("sha256").update(body).digest("hex").slice(0, 16) : "empty";
   return { key, body, empty: !body };
 }
@@ -258,7 +259,7 @@ function previewDetails(s) {
       .soulBlock(
         soul && !soul.empty
           ? soul.body
-          : "冲突时以课题 SOUL.md 为准。\n\n【全局 SOUL.md】\n〈全局偏好〉\n\n【课题 SOUL.md】\n〈课题偏好〉",
+          : "【所有 Bot SOUL.md】\n〈共同偏好〉\n\n【全局 SOUL.md】\n〈角色全局偏好〉\n\n【课题 SOUL.md】\n〈课题偏好〉",
         false,
       )
       .trimEnd(),

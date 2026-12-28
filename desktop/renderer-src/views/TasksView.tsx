@@ -1,5 +1,5 @@
 import { isImeKey } from "../ime.js";
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { clickedMarkdownHref } from "@dashbear/document-kit/markdown";
 import { requestLink } from "../links.js";
 import { copyObjectLink, revealAnchor } from "../document-link.js";
@@ -20,6 +20,8 @@ import type { TasksSubRoute } from "../navigation-history.js";
 import type { RunFileItem, RunTreeNode, TopicRecord } from "../types.js";
 
 import { topicImageUrl, useTopicImages } from "./TopicMarkdown.js";
+
+const TopicDocxViewer = lazy(() => import("./TopicDocxViewer.js"));
 
 interface Props {
   visible: boolean;
@@ -1235,6 +1237,9 @@ export const TasksView: React.FC<Props> = ({
                       {docObj?.kind === "pdf" && (
                         <button className="db-btn sm" type="button" onClick={openExternalFile}>外部打开 PDF</button>
                       )}
+                      {docObj?.kind === "docx" && (
+                        <button className="db-btn sm" type="button" onClick={openExternalFile}>外部打开 Word</button>
+                      )}
                       <button type="button" className="db-btn db-btn-ghost sm"
                         onClick={()=>void copyObjectLink({type:"run",topicId:topic.id,runId:detail.run.id,path:docPath},onToast)}>复制链接</button>
                       {docPath !== "README.md" && (
@@ -1247,6 +1252,10 @@ export const TasksView: React.FC<Props> = ({
                     : docObj?.kind === "pdf" ? (
                       <PdfReader path={markdownPath} active={visible} key={docKey} className="db-run-pdf" title={docPath}
                         src={"dashbear-run-pdf://document/?" + new URLSearchParams({ run: detail.run.id, path: docObj.relativePath })} />
+                    ) : docObj?.kind === "docx" ? (
+                      <Suspense fallback={<div className="db-empty">正在载入 Word 文档…</div>}>
+                        <TopicDocxViewer runId={detail.run.id} path={docObj.relativePath} title={docPath} token={revision} onOpenExternal={openExternalFile} />
+                      </Suspense>
                     ) : (
                       <div data-document-path={markdownPath} className="db-reader-page">
                         <div key={docKey} ref={readerRef}

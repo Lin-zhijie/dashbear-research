@@ -1,4 +1,4 @@
-// 两层 SOUL.md 都以磁盘为准，版本只用于保存前核对，不在聊天库另存副本。
+// 三层 SOUL.md 都以磁盘为准，版本只用于保存前核对，不在聊天库另存副本。
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { createHash } = require("node:crypto");
@@ -10,13 +10,18 @@ function locations(globalDir, topicRoot, roleId) {
   if (typeof roleId !== "string" || !/^[a-z0-9][a-z0-9-]{0,47}$/.test(roleId))
     throw Error("SOUL.md 角色标识无效");
   const id = /^(con|prn|aux|nul|com\d|lpt\d)$/.test(roleId) ? "_" + roleId : roleId;
-  function at(root, ...parts) {
+  function at(root, parts) {
     if (typeof root !== "string" || !path.isAbsolute(root)) throw Error("SOUL.md 根目录无效");
     const dirs = [root];
-    for (const part of [...parts, "roles", id]) dirs.push(path.join(dirs.at(-1), part));
+    for (const part of parts) dirs.push(path.join(dirs.at(-1), part));
     return { dirs, file: path.join(dirs.at(-1), "SOUL.md") };
   }
-  return { global: at(globalDir), topic: topicRoot === undefined ? undefined : at(topicRoot, ".dashbear") };
+  return {
+    // 固定在角色目录上一层，任何插件 ID 都不能占用这份偏好。
+    shared: at(globalDir, ["roles"]),
+    global: at(globalDir, ["roles", id]),
+    topic: topicRoot === undefined ? undefined : at(topicRoot, [".dashbear", "roles", id]),
+  };
 }
 
 function checkText(text) {
@@ -64,21 +69,29 @@ async function read({ dirs, file }) {
   return { path: file, exists: true, text, version: hash.update("\0").update(bytes).digest("hex") };
 }
 
-async function readSouls(globalDir, topicRoot, roleId) {
+async function readSouls(globalDir, topicRoot, roleId, sharedOnly = false) {
   const files = locations(globalDir, topicRoot, roleId);
-  const [global, topic] = await Promise.all([read(files.global), files.topic && read(files.topic)]);
-  return topic ? { global, topic } : { global };
+  if (sharedOnly) return { shared: await read(files.shared) };
+  // 损坏的共享文件不应阻断所有角色的对话。编辑页显示读取错误，不能据此覆盖原件。
+  const [shared, global, topic] = await Promise.all([
+    read(files.shared).then(file => ({ shared: file }), error => ({ sharedError: String(error.message) })),
+    read(files.global), files.topic && read(files.topic),
+  ]);
+  return { ...shared, global, ...(topic ? { topic } : {}) };
 }
 
 async function saveSoul(globalDir, topicRoot, roleId, { scope, text, expectedVersion }) {
-  if (scope !== "global" && scope !== "topic") throw Error("SOUL.md 保存范围无效");
+  if (scope === "shared" && (roleId !== "core" || topicRoot !== undefined))
+    throw Error("所有 Bot 的共同定制只能从全局范围保存");
+  if (!["shared", "global", "topic"].includes(scope)) throw Error("SOUL.md 保存范围无效");
   const target = locations(globalDir, topicRoot, roleId)[scope];
   if (!target) throw Error("请先选择课题");
   checkText(text);
   function verify(current) {
     if (current.version !== expectedVersion) throw Error("SOUL.md 已更新，请刷新后再保存");
   }
-  const before = await readSouls(globalDir, topicRoot, roleId);
+  const snapshot = () => readSouls(globalDir, topicRoot, roleId, scope === "shared");
+  const before = await snapshot();
   verify(before[scope]);
   if (before[scope].text === text) return before;
 
@@ -97,7 +110,7 @@ async function saveSoul(globalDir, topicRoot, roleId, { scope, text, expectedVer
     await fs.unlink(temp).catch(() => {});
     throw error;
   }
-  return readSouls(globalDir, topicRoot, roleId);
+  return snapshot();
 }
 
 module.exports = { readSouls, saveSoul };

@@ -1,9 +1,47 @@
 import annotationFormat from "../../lib/annotation-format.json" with { type: "json" };
 import type { DocumentSelection } from "@dashbear/document-kit";
 
+export interface NoteImage {
+  id: string;
+  name: string;
+  mime: string;
+  bytes: Uint8Array;
+}
+
 export type Note = Omit<DocumentSelection,"x"|"y"> & {
-  id: string; comment: string; source: string; included: boolean;
+  id: string; comment: string; source: string; included: boolean; images?: NoteImage[];
 };
+
+const IMAGE_EXT_BY_MIME: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/webp": "webp",
+  "image/gif": "gif",
+  "image/bmp": "bmp",
+  "image/svg+xml": "svg",
+};
+
+export function noteImageDisplayName(noteIndex: number, imageIndex: number, image: Pick<NoteImage, "name" | "mime">): string {
+  const extFromName = /\.[a-z0-9]{1,8}$/i.exec(image.name || "")?.[0]?.slice(1).toLowerCase();
+  const ext = extFromName || IMAGE_EXT_BY_MIME[image.mime] || "png";
+  return `批注${noteIndex + 1}-截图${imageIndex + 1}.${ext}`;
+}
+
+export function extractClipboardImages(data: DataTransfer | null | undefined): File[] {
+  if (!data) return [];
+  const fromItems: File[] = [];
+  if (data.items) {
+    for (const item of Array.from(data.items)) {
+      if (item.kind === "file" && item.type.startsWith("image/")) {
+        const file = item.getAsFile();
+        if (file) fromItems.push(file);
+      }
+    }
+  }
+  if (fromItems.length) return fromItems;
+  return Array.from(data.files ?? []).filter((f) => f.type.startsWith("image/"));
+}
+
 export function sourceOf(note: Note) {
   const page = note.page ? "第 " + note.page + (note.endPage ? "–" + note.endPage : "") + " 页" : "";
   return [note.path || note.source, page, note.heading, note.line ? "第 " + note.line + " 行" : ""].filter(Boolean).join(" · ");
@@ -15,12 +53,25 @@ export function composeMessage(text: string, notes: Note[]) {
   if (!notes.length) return text;
   return [
     intro,
-    ...notes.map((note,i) => [
-      "## 批注 " + (i + 1),
-      "来源：" + sourceOf(note),
-      "> " + note.quote.replace(/\r?\n/g, "\n> "),
-      note.comment.trim() ? "我的批注：" + note.comment.trim() : "",
-    ].filter(Boolean).join("\n\n")),
+    ...notes.map((note,i) => {
+      const comment = note.comment.trim();
+      const imageNames = note.images?.length
+        ? note.images.map((img, j) => noteImageDisplayName(i, j, img))
+        : [];
+      const commentLine = comment && imageNames.length
+        ? `我的批注：${comment}\n附图：${imageNames.join("、")}`
+        : comment
+          ? `我的批注：${comment}`
+          : imageNames.length
+            ? `我的批注：附图：${imageNames.join("、")}`
+            : "";
+      return [
+        "## 批注 " + (i + 1),
+        "来源：" + sourceOf(note),
+        "> " + note.quote.replace(/\r?\n/g, "\n> "),
+        commentLine,
+      ].filter(Boolean).join("\n\n");
+    }),
     text.trim() ? "## 补充要求\n\n" + text.trim() : "",
   ].filter(Boolean).join("\n\n");
 }

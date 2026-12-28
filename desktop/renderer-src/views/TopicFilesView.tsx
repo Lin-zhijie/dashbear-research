@@ -1,6 +1,6 @@
 import { isImeKey } from "../ime.js";
 import React, { lazy, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { ChevronDownIcon, CloseIcon, FileIcon, FolderIcon } from "../icons.js";
+import { ChevronDownIcon, CloseIcon, ExternalLinkIcon, FileIcon, FolderIcon } from "../icons.js";
 import { topicImageUrl, TopicMarkdown } from "./TopicMarkdown.js";
 import { resolveDocumentPath, DocumentModes, ImageReader, PdfReader, TextReader, useSplitScroll } from "@dashbear/document-kit";
 import type { TopicFilePreview, TopicRecord } from "../types.js";
@@ -14,6 +14,7 @@ import { usePageEvents } from "./PageWorkspace.js";
 import { readOnVisit } from "../task-requests.js";
 
 const CodeEditor = lazy(() => import("./CodeEditor.js"));
+const TopicDocxViewer = lazy(() => import("./TopicDocxViewer.js"));
 
 class EditorChunkBoundary extends React.Component<
   { children: React.ReactNode },
@@ -341,16 +342,76 @@ function EditorPane({ readOnly, workspaceRoot, tab, group, topicId, visible, tok
   const { doc, path, mode } = tab;
   const previewText = useDeferredValue(tab.text);
   const [failedImage, setFailedImage] = useState<TopicFilePreview>();
+  const [opening, setOpening] = useState(false);
   const markdown = doc?.kind === "markdown";
   const editable = !readOnly && !!doc?.hash;
   const preview = useRef<HTMLDivElement>(null);
+  const restoringPreviewRef = useRef(false);
   const setEditor = useSplitScroll(mode, preview);
   useLayoutEffect(() => {
-    if (preview.current) preview.current.scrollTop = tab.previewTop ?? 0;
-  }, [tab, mode, doc?.kind]);
+    const reader = preview.current;
+    if (!reader || !visible || !doc) return;
+    const target = tab.previewTop ?? 0;
+    if (target <= 0) {
+      restoringPreviewRef.current = false;
+      reader.scrollTop = 0;
+      return;
+    }
+    restoringPreviewRef.current = true;
+    reader.scrollTop = target;
+    let settled = reader.scrollTop >= target - 1;
+    let observer: ResizeObserver | null = null;
+    let raf = 0;
+    const finish = () => {
+      restoringPreviewRef.current = false;
+      observer?.disconnect();
+      observer = null;
+    };
+    if (settled) {
+      raf = window.requestAnimationFrame(() => {
+        if (restoringPreviewRef.current) reader.scrollTop = target;
+        restoringPreviewRef.current = false;
+      });
+    } else {
+      const retry = () => {
+        if (!restoringPreviewRef.current) return;
+        reader.scrollTop = target;
+        if (reader.scrollTop >= target - 1) finish();
+      };
+      observer = new ResizeObserver(retry);
+      observer.observe(reader);
+      if (reader.firstElementChild) observer.observe(reader.firstElementChild);
+      raf = window.requestAnimationFrame(retry);
+    }
+    const stop = () => finish();
+    reader.addEventListener("wheel", stop, { passive: true });
+    reader.addEventListener("pointerdown", stop, { passive: true });
+    return () => {
+      if (raf) window.cancelAnimationFrame(raf);
+      finish();
+      reader.removeEventListener("wheel", stop);
+      reader.removeEventListener("pointerdown", stop);
+    };
+  }, [tab, mode, doc?.kind, doc?.hash, visible]);
+  const handlePreviewScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    if (restoringPreviewRef.current || e.currentTarget.clientHeight === 0) return;
+    tab.previewTop = e.currentTarget.scrollTop;
+    group.persist(false);
+  };
   const reload = () => {
     if (dirty(tab) && !window.confirm("重新加载将丢弃当前草稿，确定读取磁盘版本吗？")) return;
     void group.read(topicId, tab, { reload: true });
+  };
+  const openExternal = async () => {
+    if (opening) return;
+    setOpening(true);
+    try {
+      await window.dashbear.openTopicFile({ topicId, relativePath: path, action: "default" });
+    } catch (error) {
+      onToast(formatOpenFileError(error), true);
+    } finally {
+      setOpening(false);
+    }
   };
   return <div data-document-path={path} className="db-files-pane" data-testid={readOnly ? "session-file-preview" : "topic-file-preview"}>
     <div className="db-reader-path">
@@ -358,6 +419,10 @@ function EditorPane({ readOnly, workspaceRoot, tab, group, topicId, visible, tok
       {markdown && editable && <DocumentModes mode={mode} change={value => { tab.mode = value; group.changed(); }} />}
       <button type="button" className="db-btn db-btn-ghost sm" onClick={()=>void copyObjectLink({type:"file",topicId,path},onToast)}>复制链接</button>
       <button type="button" className="db-btn db-btn-ghost sm" onClick={() => reveal(path)}>在文件夹中显示</button>
+      <button type="button" className="db-btn db-btn-ghost sm" data-file-open-external
+        title="使用系统默认软件打开" disabled={opening} onClick={() => void openExternal()}>
+        <ExternalLinkIcon size={13} />外部打开
+      </button>
       <button type="button" className="db-btn sm" disabled={tab.saving || tab.loading} onClick={reload}>重新加载</button>
       {editable && (mode !== "preview" || dirty(tab)) && <button type="button" data-file-save className="db-btn db-btn-primary sm" title="保存 (Ctrl+S)"
         disabled={tab.loading || tab.saving || !dirty(tab)} onClick={() => void group.save(topicId, tab)}>
@@ -369,9 +434,29 @@ function EditorPane({ readOnly, workspaceRoot, tab, group, topicId, visible, tok
       {doc.canExpand && <button type="button" className="db-btn sm" onClick={() => void group.read(topicId, tab, { full: true })}>{readOnly ? "完整加载" : "完整加载并编辑"}</button>}
     </div>}
     {!doc ? <div className="db-editor-blank">{!tab.error && "正在读取文件…"}</div>
-      : doc.kind === "pdf" ? <PdfReader path={path} initialPage={tab.pdfPage ?? 1} onPageChange={page => { tab.pdfPage = page; group.persist(false); }} active={visible} title={basename(path)} className="db-run-pdf"
+      : doc.kind === "pdf" ? <PdfReader path={path} initialPage={tab.pdfPage ?? 1} initialScrollTop={tab.pdfScrollTop} initialZoom={tab.pdfZoom}
+        onPageChange={page => { tab.pdfPage = page; group.persist(false); }}
+        onScrollChange={scrollTop => { tab.pdfScrollTop = scrollTop; group.persist(false); }}
+        onZoomChange={zoom => { tab.pdfZoom = zoom; group.persist(false); }}
+        active={visible} title={basename(path)} className="db-run-pdf"
         src={"dashbear-run-pdf://document/?" + new URLSearchParams({ topic: topicId, path, v: String(token) })} />
-      : doc.kind === "image" && failedImage !== doc ? <div className="db-reader-main">
+      : doc.kind === "docx" ? <EditorChunkBoundary>
+          <Suspense fallback={<div className="db-editor-blank">正在载入 Word 文档…</div>}>
+            <TopicDocxViewer
+              topicId={topicId}
+              path={path}
+              title={basename(path)}
+              token={token}
+              visible={visible}
+              initialScrollTop={tab.docxScrollTop}
+              initialZoom={tab.docxZoom}
+              onScrollChange={scrollTop => { tab.docxScrollTop = scrollTop; group.persist(false); }}
+              onZoomChange={zoom => { tab.docxZoom = zoom; group.persist(false); }}
+              onOpenExternal={() => void openExternal()}
+            />
+          </Suspense>
+        </EditorChunkBoundary>
+      : doc.kind === "image" && failedImage !== doc ? <div className="db-reader-main" ref={preview} onScroll={handlePreviewScroll}>
           <ImageReader className="db-files-image" src={doc.dataUrl || topicImageUrl(topicId, path)} alt={basename(path)} onError={() => setFailedImage(doc)} />
         </div>
       : doc.kind === "binary" || doc.kind === "image" ? <ExternalFile topicId={topicId} path={path} reason={doc.reason}
@@ -380,14 +465,14 @@ function EditorPane({ readOnly, workspaceRoot, tab, group, topicId, visible, tok
           {editable && (!markdown || mode !== "preview") &&
             <EditorChunkBoundary>
               <Suspense fallback={<div className="db-editor-blank">正在加载编辑器…</div>}>
-                <CodeEditor tab={tab} markdown={markdown} revision={doc.hash} onChange={text => group.edit(tab, text)} onScroller={setEditor} />
+                <CodeEditor tab={tab} markdown={markdown} revision={doc.hash} visible={visible} onChange={text => group.edit(tab, text)} onScroller={setEditor} onScrollChange={() => group.persist(false)} />
               </Suspense>
             </EditorChunkBoundary>}
           {markdown && (mode !== "edit" || !editable) &&
-            <div className="db-reader-main" ref={preview} onScroll={e => { tab.previewTop = e.currentTarget.scrollTop; group.persist(false); }}>
+            <div className="db-reader-main" ref={preview} onScroll={handlePreviewScroll}>
               <TopicMarkdown workspaceRoot={workspaceRoot} key={token} path={path} topicId={topicId} text={previewText} visible={visible} follow={follow} />
             </div>}
-          {!markdown && !editable && <div className="db-reader-main" ref={preview} onScroll={e => { tab.previewTop = e.currentTarget.scrollTop; group.persist(false); }}><TextReader text={tab.text} /></div>}
+          {!markdown && !editable && <div className="db-reader-main" ref={preview} onScroll={handlePreviewScroll}><TextReader text={tab.text} /></div>}
         </div>}
     <footer className="db-file-status">
       {doc && <>{dirty(tab) ? "未保存" : readOnly || tab.forced || doc.truncated ? "只读" : ""}
@@ -396,6 +481,12 @@ function EditorPane({ readOnly, workspaceRoot, tab, group, topicId, visible, tok
         <span>{basename(path).split(".").pop()?.toUpperCase()}</span></>}
     </footer>
   </div>;
+}
+
+function formatOpenFileError(error: unknown): string {
+  return /No handler registered|is not a function/.test(String(error))
+    ? "请从系统托盘退出管理台，再重新打开 DashBear 以启用此功能。"
+    : String(error).replace(/^(?:Error:\s*|Error invoking remote method '[^']+':\s*)+/, "");
 }
 
 function ExternalFile({ topicId, path, reason, readText }: {
@@ -413,9 +504,7 @@ function ExternalFile({ topicId, path, reason, readText }: {
     try {
       await window.dashbear.openTopicFile({ topicId, relativePath: path, action });
     } catch (e) {
-      setError(/No handler registered|is not a function/.test(String(e))
-        ? "请从系统托盘退出管理台，再重新打开 DashBear 以启用此功能。"
-        : String(e).replace(/^(?:Error:\s*|Error invoking remote method '[^']+':\s*)+/, ""));
+      setError(formatOpenFileError(e));
     } finally { setBusy(false); }
   }
   return <div className="db-editor-blank db-file-warning" data-testid="external-file">

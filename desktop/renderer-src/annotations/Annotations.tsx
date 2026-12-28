@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { watchDocumentSelection, type DocumentSelection } from "@dashbear/document-kit";
-import { AnnotationBox, type Anchor } from "./ReadingControls.js";
+import { AnnotationBox, NoteImageStrip, type Anchor } from "./ReadingControls.js";
 import { acceptSelection, parseAnnotations, sourceOf, type Note } from "./model.js";
 import { useShelf } from "./store.js";
 import { isImeKey } from "../ime.js";
@@ -298,6 +298,7 @@ export function Batch({ state }: { state: State }) {
                   </div>
                   <blockquote title={note.quote}>{note.quote}</blockquote>
                   {note.comment && <p>{note.comment}</p>}
+                  <NoteImageStrip images={note.images} />
                 </div>
               ))}
             </div>
@@ -322,7 +323,7 @@ export function ReviewReading({
   cancel: () => void;
 }) {
   const notes = typeof content === "string"
-    ? parseAnnotations(content)?.notes
+    ? parseAnnotations(content)?.notes.map((n) => ({ ...n, images: undefined }))
     : content.map(note => ({ ...note, source: sourceOf(note) }));
   return (
     <dialog
@@ -345,6 +346,7 @@ export function ReviewReading({
             <small>{n.source}</small>
             <blockquote>{n.quote}</blockquote>
             {n.comment && <p>{n.comment}</p>}
+            <NoteImageStrip images={n.images} />
           </div>
         ))}
         {text && (

@@ -1,4 +1,4 @@
-// node scripts/page-chat-smoke.cjs [--evidence 课题内目录] [--plugin 已构建的绘图台、文献台或新闻台目录]
+// node scripts/page-chat-smoke.cjs [--guidance-only] [--evidence 课题内目录] [--plugin 已构建的绘图台、文献台或新闻台目录]
 // 使用临时构建和隐藏窗口，管理台只提供两份虚构文档。真实 preload、聊天 IPC、worker 和 SQLite；
 // 与 desktop-smoke 共用模型夹具，不启动内核、托盘、付费客户端或读取已登记课题。
 const fs = require("node:fs/promises");
@@ -24,6 +24,7 @@ async function launch() {
       DASHBEAR_KERNEL_CONFIG: path.join(tmp, "test.json") };
     for (const name of ["SystemRoot", "WINDIR", "DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "PATH"])
       if (process.env[name]) env[name] = process.env[name];
+    if (process.argv.includes("--guidance-only")) env.DASHBEAR_GUIDANCE_ONLY = "1";
     const evidence = process.argv.indexOf("--evidence");
     const plugin = process.argv.indexOf("--plugin");
     if (plugin !== -1) env.DASHBEAR_SMOKE_PLUGIN = path.resolve(root, process.argv[plugin + 1]);
@@ -71,6 +72,9 @@ async function fixture(ipcMain, plugins, counts) {
   await fs.writeFile(process.env.DASHBEAR_KERNEL_CONFIG, "{}");
   for (const [op, data] of Object.entries({
     "get-state": { kernel: { state: "running", logs: [] }, agentStatus: { agents: [] }, configPath: "", pluginGeneration: 1 },
+    "list-topic-reports": null,
+    "list-guidance": { philosophy: "测试主干规范", categories: [], entryIndex: [] },
+    "manage-guidance-instructions": { items: [] }, "manage-l4-rules": { rules: [] },
     "list-topics": { items: [topic] }, "list-plugins": plugins, "list-commits": { items: [] },
     "get-topic-readme": file, "get-topic-handoff": {}, "get-topic-agents": { userContent: "" },
     "list-topic-files": [{ name: file.relativePath, directory: false, link: false }], "read-topic-file": file,
@@ -106,7 +110,13 @@ async function exercise(step, topicId, pluginId) {
   const click = async selector => (await wait(selector)).click();
   const sessions = async () => (await window.dashbear.chat.listBotSessions(topicId)).sessions;
   const check = (ok, reason) => { if (!ok) throw Error(step + " " + reason); };
-  const nav = page => click('[data-nav-module="' + page + '"]:enabled');
+  const nav = async page => {
+    if (page.startsWith("plugin:")) return click('[data-nav-module="' + page + '"]:enabled');
+    if (!find("[data-testid=session-pane-toggle]")) await click("[data-nav-module=sessions]:enabled");
+    const toggle = await wait("[data-testid=session-pane-toggle]");
+    if (toggle.getAttribute("aria-expanded") !== "true") toggle.click();
+    await click('[data-testid="srp-tab-' + (page === "overview" ? "board" : page) + '"]');
+  };
   const open = async label => {
     await wait('[data-testid=right-sidebar-toggle]');
     if (!find(".db-right")) await click("[data-testid=right-sidebar-toggle]");
@@ -154,7 +164,7 @@ async function exercise(step, topicId, pluginId) {
     const rows = await sessions();
     check(rows.length === 2 && rows.some(s => s.residentPage === "tasks"), "未复用任务助手");
     await wait('.bc-nav-head button[aria-label="新建子会话"]');
-    check(find(".db-topic-nav")?.firstElementChild?.matches('[data-nav-module="overview"]'), "课题导航应从概览开始");
+    check(!find(".db-topic-nav [data-nav-module=overview]"), "左栏不应保留概览入口");
     check(!find('.bc-row[data-role=subchat]'), "常驻会话泄漏到侧栏");
     const work = await wait(".pc-log .ct-work > button[aria-expanded=false]",
       el => el.title.includes("7 次调用") && el.title.includes("2 次失败"));
@@ -361,7 +371,7 @@ async function exercise(step, topicId, pluginId) {
     return true;
   }
   if (step==="pin") {
-    const ready = await wait("[data-nav-module=files]:enabled, [data-open-topic]");
+    const ready = await wait("[data-nav-module=sessions]:enabled, [data-open-topic]");
     if (ready.hasAttribute("data-open-topic")) ready.click();
     await nav("files");
     await wait('[aria-label="取消固定"]');
@@ -422,10 +432,89 @@ async function exercise(step, topicId, pluginId) {
     check(find(system).querySelectorAll("[data-part]").length === 1, "正文应只显示当前段 " + id);
     return part;
   };
+  if (step === "guidance") {
+    const start = await wait("[data-nav-module=sessions]:enabled, [data-open-topic]");
+    if (start.hasAttribute("data-open-topic")) start.click();
+    const left = await wait('[data-testid="sidebar-workspace-nav"]');
+    check(!left.querySelector(".db-workspace-grid"), "左栏残留重复的工作区入口");
+    for (const id of ["overview", "tasks", "reports", "files", "git"]) {
+      check(!left.querySelector('[data-nav-module="' + id + '"]'), "左栏重复入口 " + id);
+    }
+    const pane = await wait("[data-testid=session-pane-toggle]");
+    const wasOpen = pane.getAttribute("aria-expanded") === "true";
+    if (!wasOpen) pane.click();
+    for (const id of ["board", "tasks", "reports", "files", "git"]) {
+      await wait('[data-testid="srp-tab-' + id + '"]');
+    }
+    if (!wasOpen) pane.click();
+    const book = await wait(".db-sidebar-footer [data-testid=guidance-open]");
+    check(document.querySelectorAll("[data-testid=guidance-open]").length === 1, "入口重复");
+    check(book.getBoundingClientRect().right <= find("[data-testid=agent-usage-toggle]").getBoundingClientRect().left, "书本位置异常");
+    const t = performance.now();
+    book.click();
+    await wait("[data-role-page=shared]:enabled");
+    const elapsedMs = Math.round(performance.now() - t);
+    await click("[data-role-page=common]");
+    await wait("dialog .db-role-prose");
+    check(!find("dialog textarea"), "共同引导必须只读");
+    const close = () => click('dialog.db-profile [aria-label="关闭"]');
+    await close();
+    await click("[data-role-page=shared]:enabled");
+    const area = await wait("dialog textarea");
+    const marker = "先核对证据再作答";
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(area, marker);
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+    await click("dialog footer .db-btn-primary:enabled");
+    await wait("[data-role-page=shared]", el => el.innerText.includes(marker));
+    for (const id of ["core", "general"]) {
+      await click("[data-testid=guidance-root-" + id + "]");
+      await wait("[data-role-page=topic]:enabled");
+      check(!document.querySelector("[data-role-page=shared]"), "角色页不应重复提供共同偏好编辑入口");
+      await wait("[data-role-page=global]:enabled");
+      await click("[data-role-page=system]");
+      await wait("[data-part=common]");
+      check(!find("dialog").innerText.includes(marker), "偏好混入系统前缀");
+      await close();
+      await click(".db-guide-foot button");
+      await wait(".db-merged-soul", el => el.innerText.includes(marker));
+      await close();
+    }
+    await click("[data-testid=guidance-standards]");
+    await wait("[data-testid=guidance-tab-overview]");
+    check(!find("[data-testid=guidance-root-general]"), "工作规范中不应展示通用助手");
+    await click("[data-testid=guidance-tab-usage]");
+    await wait("[data-testid=guidance-usage-view]");
+    await click("[data-testid=guidance-bots]");
+    await wait("[data-role-page=global]:enabled");
+    await click("[data-testid=guidance-root-core]");
+    await click("[data-role-page=bot]");
+    const name = await wait(".db-profile-form input");
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(name, "课题核查助手");
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+    await click(".db-profile-form button");
+    await wait(".db-guide-saved");
+    await click("[data-testid=guidance-return]");
+    await wait("[data-nav-module=sessions]", el => el.innerText.includes("课题核查助手"));
+    await click("[data-testid=guidance-open]");
+    await click("[data-testid=guidance-root-shared]");
+    await wait("[data-role-page=shared]", el => el.innerText.includes(marker));
+    await click('[data-testid="toggle-sidebar-btn"]');
+    const compact = await wait(".db-topbar-utils [data-testid=guidance-open]");
+    check(document.querySelectorAll("[data-testid=guidance-open]").length === 1, "侧栏折叠后入口重复");
+    compact.click();
+    await wait(".db-topbar-utils [data-testid=guidance-open]", el => el.getAttribute("aria-pressed") === "false");
+    await click('[data-testid="toggle-sidebar-btn"]');
+    await click(".db-sidebar-footer [data-testid=guidance-open]");
+    await click("[data-testid=guidance-root-core]");
+    await wait("[data-role-page=global]:enabled");
+    return { elapsedMs, shared: true, readOnly: true, standards: true, collapsed: true };
+  }
   if (step === "settings" || step.startsWith("settings-")) {
     check(!find('[aria-label="查看本轮上下文"]'), "页面不应保留投递查询");
-    await click('button[aria-label="页面助手设置"]');
-    const home = await wait('[data-profile-page=home]', el => el.querySelector("[data-role-page=system]"));
+    check(!find('button[aria-label="页面助手设置"]'), "不应保留第二个入口");
+    await click('[data-testid="guidance-open"]');
+    await click('[data-testid="guidance-root-' + (step.slice(9) || "general") + '"]');
+    const home = await wait('.db-bot-profile', el => el.querySelector("[data-role-page=topic]:enabled"));
     const rows = [...home.querySelectorAll("[data-role-page]")].map(b => b.dataset.rolePage);
     check(home.querySelector("[data-role-page=system]").innerText.includes("助手指令"), "缺少助手指令");
     check(rows.join() === "system,global,topic", "角色设置入口异常 " + rows.join());
@@ -433,30 +522,35 @@ async function exercise(step, topicId, pluginId) {
   }
   if (step === "system" || step.startsWith("system-")) {
     const id = step.slice(7), chat = window.dashbear.chat;
+    if (!id) {
+      await click("[data-role-page=system]");
+      const manual = await showPart("manual");
+      check(manual.innerText.includes("系统托管") && !manual.querySelector("textarea"), "通用助手手册应只读");
+      return { general: true };
+    }
     const resident = (await sessions()).find(s => s.residentPage === (id ? "plugin:" + id : "tasks"));
     const title = { diagram: "绘图台", literature: "文献台", news: "新闻台" }[id] || "任务页";
     const marker = "偏好测试仅用千瓦时";
-    await click("[data-role-page=topic]");
+    await click("[data-role-page=topic]:enabled");
     const soul = await wait('textarea[aria-label="SOUL.md"]:enabled');
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(soul, marker);
     soul.dispatchEvent(new Event("input", { bubbles: true }));
     await click(".db-profile footer .db-btn-primary:enabled");
-    await wait("[data-role-page=topic]", el => el.innerText.includes("已设置"));
+    await wait("[data-role-page=topic]", el => el.innerText.includes(marker));
 
     const view = { topicId, roleId: id || "general", provider: "codex", detailed: true, systemOnly: true };
     const [page, execution] = await Promise.all([
       chat.previewRole({ ...view, sessionId: resident.sessionId }), chat.previewRole(view),
     ]);
     check(!chat.listTurnContexts && !chat.listGuidance, "逐轮副本查询仍可用");
-    check(page.text.includes(title + "的常驻 Bot") && !execution.text.includes("常驻 Bot")
+    check(page.sections.find(s => s.id === "delegation")?.text.includes(title) && !execution.sections.find(s => s.id === "delegation")?.text.includes("常驻值班负责人")
       && !execution.sections.some(s => s.id === "page") && execution.text.includes("独立执行者"),
       "常驻职责与独立会话不匹配");
     for (const result of [page, execution]) {
       check(result.text.startsWith("## 共同引导") && result.text === result.sections.map(s => s.text).join("\n\n"),
         "系统原文未按来源组合");
       check(!result.text.includes(marker) && !result.sections.some(s => /soul/i.test(s.id)), "系统指令混入偏好");
-      check(!result.text.includes("--help") && !result.text.includes("schema ") && !result.tools,
-        "静态指令中仍保留命令清单");
+      check(!result.tools, "系统预览不应另附工具清单");
     }
     const start = performance.now();
     await click("[data-role-page=system]");
@@ -472,31 +566,14 @@ async function exercise(step, topicId, pluginId) {
       check(find(identity).value === value, "会话身份异常 " + value);
       await showPart("delegation");
       await wait(system + " [data-part=delegation]", el => el.innerText.includes(
-        value === "resident" ? title + "的常驻 Bot" : "独立执行者"));
+        value === "resident" ? "常驻值班负责人" : "独立执行者"));
     };
     await verify("resident", page);
     const elapsedMs = Math.round(performance.now() - start);
-    for (const [part, label] of [["manual", "编辑角色手册"], ["page", "编辑页面职责"]]) {
-      await showPart(part);
-      await click(system + " [data-part] .db-role-line button:last-child");
-      const editor = await wait(system + ' textarea[aria-label="' + label + '"]:enabled');
-      const original = page.sections.find(s => s.id === part).text.replace(/\r\n?/g, "\n");
-      check(editor.value === original, label + "与注入内容不一致");
-      for (const value of [original + "改", original]) {
-        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(editor, value);
-        editor.dispatchEvent(new Event("input", { bubbles: true }));
-        await wait(system + " footer .db-btn-primary", button => button.disabled === (value === original));
-      }
+    for (const part of ["manual", "page"]) {
+      const body = await showPart(part);
+      check(body.innerText.includes("系统托管") && !body.querySelector("textarea"), part + " 必须只读");
     }
-    // 编辑并保存隔离会话的页面职责，确认保存后停留在原条目，目录与下一轮指令同步。
-    const field = await wait(system + ' textarea[aria-label="编辑页面职责"]:enabled');
-    const updated = field.value + "\n\n测试用职责修订。";
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(field, updated);
-    field.dispatchEvent(new Event("input", { bubbles: true }));
-    await click(system + " footer .db-btn-primary:enabled");
-    await wait(system + " [data-part=page] .db-role-prose", el => el.innerText.includes("测试用职责修订。"));
-    const saved = await chat.previewRole({ ...view, sessionId: resident.sessionId });
-    check(saved.sections.find(s => s.id === "page")?.text === updated, "保存后正文没有同步");
     await switchTo("execution");
     await verify("execution", execution);
     await switchTo("resident");
@@ -506,13 +583,13 @@ async function exercise(step, topicId, pluginId) {
     return { elapsedMs, roleChars: page.text.length, workerChars: execution.text.length };
   }
   if (step.startsWith("entry-")) {
-    const entry = await showPart("bootstrap");
+    const entry = await showPart("delegation");
     check(entry.innerText.includes(step.slice(6) + "_get_guidance"), "缺少专业指导入口");
     return true;
   }
   if (step === "instructions-narrow") {
     const dialog = await wait(system, () => innerWidth <= 960);
-    const part = await showPart("page");
+    const part = await showPart("manual");
     const box = dialog.getBoundingClientRect();
     check(box.left >= -1 && box.right <= innerWidth + 1 && box.top >= -1 && box.bottom <= innerHeight + 1
       && dialog.scrollWidth <= dialog.clientWidth + 1 && part.scrollWidth <= part.clientWidth + 1,
@@ -526,9 +603,8 @@ async function exercise(step, topicId, pluginId) {
     return true;
   }
   if (step === "close-settings") {
-    await click('[aria-label="返回角色设置"]');
-    await wait("[data-profile-page=home]");
-    await click('[aria-label="关闭角色设置"]');
+    await click('dialog.db-profile [aria-label="关闭"]');
+    await click('[data-testid="guidance-return"]');
     return;
   }
   if (step === "files") {
@@ -552,7 +628,7 @@ async function exercise(step, topicId, pluginId) {
     return;
   }
   if (step === "reload") {
-    const ready = await wait("[data-nav-module=tasks]:enabled, [data-open-topic]");
+    const ready = await wait("[data-nav-module=sessions]:enabled, [data-open-topic]");
     if (ready.hasAttribute("data-open-topic")) ready.click();
     await nav("tasks");
     await wait('[data-testid="run-file-reader"]');
@@ -682,6 +758,10 @@ async function desktop() {
   };
   try {
     await win.loadFile(path.join(user, "../ui/index.html"));
+    if (process.env.DASHBEAR_GUIDANCE_ONLY) {
+      console.log(JSON.stringify(await run("guidance")));
+      return;
+    }
     await run("before-tree");
     if (counts.tree) throw Error("对话可见时提前扫描目录");
     const tasks = await run("tasks");

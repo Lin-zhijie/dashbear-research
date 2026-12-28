@@ -114,9 +114,9 @@ export interface ChatArtifact {
   subdirs?: string[];
   status: string;
 }
-export type SoulScope = "global" | "topic";
+export type SoulScope = "shared" | "global" | "topic";
 export type SoulFile = { path: string; text: string; version: string; exists: boolean };
-export type RoleSouls = { global: SoulFile; topic?: SoulFile };
+export type RoleSouls = { merged?: string; shared?: SoulFile; sharedError?: string; global?: SoulFile; topic?: SoulFile };
 type RoleScope = { roleId: string; topicId?: string };
 type PreviewRequest = RoleScope & { provider: "codex" | "claude" | "other"; residentPage?: string };
 export interface InstructionPreview {
@@ -228,7 +228,7 @@ export interface ChatRequest {
   questions?: { id: string; text: string; options: string[]; multiple?: boolean }[];
   state: "pending" | "answered" | "expired";
 }
-export type Delivery = "stored" | "dispatching" | "unknown" | "completed" | "dismissed";
+export type Delivery = "stored" | "dispatching" | "unknown" | "completed" | "dismissed" | "superseded";
 /** 来源标识在本课题、本会话内解析。图片坐标以左上角为原点，范围 0 到 1。 */
 export type NoteTarget =
   | { kind: "text"; messageId: string; start: number; text: string }
@@ -341,6 +341,7 @@ export interface ChatMessage {
   notes?: ChatNote[];
   steer?: boolean;
   delivery?: Delivery;
+  mergedIntoNext?: boolean;
   clientOperationId?: string;
   id: string;
   type: "user" | "assistant" | "thinking" | "tool" | "request" | "error" | "notice" | "agent" | "media";
@@ -404,6 +405,7 @@ export type QueueInput = ChatScope & {
   text?: string;
   quote?: Quote;
   attachmentIds?: string[];
+  confirmedReading?: string;
 };
 export interface ChatDraft {
   notes?: ChatNote[];
@@ -491,7 +493,7 @@ export interface TopicCreatedFrame {
 export interface ChatBridge {
   pageChat(input: import("./page-chat-types.js").PageAction): Promise<import("./page-chat-types.js").PageState>;
   listRoles(input: { topicId?: string }): Promise<ChatRole[]>;
-  readSouls(input: RoleScope): Promise<RoleSouls>;
+  readSouls(input: RoleScope & { sharedOnly?: boolean }): Promise<RoleSouls>;
   saveSoul(input: RoleScope & { scope: SoulScope; expectedVersion: string; text: string }): Promise<RoleSouls>;
   previewRole(input: PreviewRequest & { detailed: true; sessionId?: string; systemOnly?: boolean }): Promise<InstructionPreview>;
   previewRole(input: PreviewRequest): Promise<string>;
@@ -526,6 +528,7 @@ export interface ChatBridge {
   discardTopicCreator(input: ChatScope): Promise<{ ok: boolean }>;
   onTopicCreated(callback: (frame: TopicCreatedFrame) => void): () => void;
   listTopicActivity(): Promise<ChatSession[]>;
+  listBotSessions(input: { topicId: string; existingOnly: true }): Promise<{ bot: ChatBot | null; sessions: ChatSession[] }>;
   listBotSessions(topicId: string): Promise<{ bot: ChatBot; sessions: ChatSession[] }>;
   openResident(input: { topicId: string; pageId: string }): Promise<ChatSession>;
   searchSessions(input: { topicId: string; query: string }): Promise<string[]>;

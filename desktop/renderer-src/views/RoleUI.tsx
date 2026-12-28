@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { ChatRole } from "../chat-types.js";
-import { BotIcon, ChevronRightIcon } from "../icons.js";
+import { BotIcon, ChevronRightIcon, UsersIcon } from "../icons.js";
 import "./roles.css";
 
 // 请求键只包含影响读结果的参数。切换范围时立即隐藏旧结果，忽略迟到的读取和写入回执。
@@ -63,12 +63,14 @@ export function RoleList({
   choose,
   configuring = false,
   directory = false,
+  mode,
 }: {
   roles: ChatRole[];
   selected: string;
   choose: (id: string) => void;
   configuring?: boolean;
   directory?: boolean;
+  mode?: "bots" | "standards";
 }) {
   const list = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -78,6 +80,7 @@ export function RoleList({
 
   function option(role: ChatRole) {
     const current = role.id === selected;
+    const standards = mode === "standards";
     const source = role.available ? role.source : role.reason || "暂不可用";
     return (
       <button
@@ -92,8 +95,8 @@ export function RoleList({
       >
         <RoleIcon icon={role.icon} size={configuring ? 32 : 36} />
         <span>
-          <strong>{role.name}</strong>
-          <small>{source}</small>
+          <strong>{standards ? role.source : role.name}</strong>
+          <small>{standards ? (isPluginRole(role) ? "插件规范" : "通用规范") : source}</small>
         </span>
         {directory && current && <ChevronRightIcon />}
       </button>
@@ -111,11 +114,16 @@ export function RoleList({
 
   return (
     <div ref={list} className={directory ? "db-role-directory" : "db-role-list"}
-      role="group" aria-label={configuring ? "指导角色" : "选择身份"}>
+      role="group" aria-label={mode === "standards" ? "工作规范来源" : configuring ? "指导角色" : "选择身份"}>
+      {mode === "bots" && <button type="button" data-testid="guidance-root-shared"
+        aria-pressed={selected === "@all"} onClick={() => choose("@all")}>
+        <UsersIcon size={22} /><span><strong>所有 Bot</strong><small>共同引导与偏好</small></span>
+        {directory && selected === "@all" && <ChevronRightIcon />}
+      </button>}
       {directory ? (
         <>
-          {group("内置角色", roles.filter(role => !isPluginRole(role)))}
-          {group("插件专家", roles.filter(isPluginRole))}
+          {group(mode === "standards" ? "平台" : "内置角色", roles.filter(role => !isPluginRole(role)))}
+          {group(mode === "standards" ? "插件" : "插件专家", roles.filter(isPluginRole))}
         </>
       ) : roles.map(option)}
     </div>

@@ -667,17 +667,28 @@ export function Timeline({
     };
     return [...page.messages, synthetic];
   }, [page.messages, showOptimistic, optimistic]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!showOptimistic) return;
     const el = pane.current;
-    if (el) {
-      pin(true);
-      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-    }
+    if (!el) return;
+    suppressUnpinUntil.current = Date.now() + 600;
+    pin(true);
+    el.scrollTop = el.scrollHeight;
+    lastScrollTopRef.current = el.scrollTop;
+    const raf = requestAnimationFrame(() => {
+      if (follow.current && pane.current === el) {
+        el.scrollTop = el.scrollHeight;
+        lastScrollTopRef.current = el.scrollTop;
+      }
+    });
+    return () => cancelAnimationFrame(raf);
   }, [showOptimistic, optimistic?.clientOperationId]);
   // 保持历史行的回调稳定，流式更新时只刷新发生变化的消息。
   const reader = useRef(load);
   const suppressUnpinUntil = useRef(0);
+  const userScrollUpUntil = useRef(0);
+  const userPointerScrollUntil = useRef(0);
+  const lastScrollTopRef = useRef(0);
   const topSentinelRef = useRef<HTMLDivElement>(null);
   const bottomSentinelRef = useRef<HTMLDivElement>(null);
   const underfillRef = useRef({ sessionId: "", pages: 0 });
@@ -1033,6 +1044,19 @@ export function Timeline({
             发送未确认
           </small>
         )}
+        {m.delivery === "superseded" && !turnHasFollowup && (
+          <small
+            className="bc-delivery-muted"
+            role="status"
+            title={
+              m.mergedIntoNext
+                ? "上一条尚未回复，已自动合并正文与附图随下一条一并发出"
+                : "已由紧接着的新消息接续处理"
+            }
+          >
+            {m.mergedIntoNext ? "已并入下条发送" : "已由下条接续"}
+          </small>
+        )}
         {m.delivery === "dismissed" && <small className="bc-delivery-muted">已取消发送</small>}
       </MessageActions>
     );
@@ -1092,6 +1116,25 @@ export function Timeline({
         <div
           className="bc-scroller"
           ref={pane}
+          onWheel={(e) => {
+            if (e.deltaY < 0) userScrollUpUntil.current = Date.now() + 500;
+          }}
+          onPointerDown={(e) => {
+            // 仅在点击滚动条区域或触摸滑动时视为用户手动控制滚动位置
+            const el = e.currentTarget;
+            const onScrollbar = e.clientX >= el.getBoundingClientRect().right - 20;
+            if (onScrollbar || e.pointerType === "touch") {
+              userPointerScrollUntil.current = Date.now() + 1200;
+            }
+          }}
+          onTouchMove={() => {
+            userPointerScrollUntil.current = Date.now() + 600;
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowUp" || e.key === "PageUp" || e.key === "Home") {
+              userScrollUpUntil.current = Date.now() + 500;
+            }
+          }}
           onClickCapture={event => {
             const trigger = (event.target as Element).closest(
               ".ct-work summary, .ct-work > button, .bc-request-record > summary, .ct-receipt > summary",
@@ -1125,8 +1168,26 @@ export function Timeline({
           }}
           onScroll={(e) => {
             const el = e.currentTarget;
+            const now = Date.now();
             const nearBottom = !page.later && el.scrollHeight - el.scrollTop - el.clientHeight < 48;
-            if (!nearBottom && Date.now() < suppressUnpinUntil.current) return;
+            if (!nearBottom) {
+              if (now < suppressUnpinUntil.current) {
+                lastScrollTopRef.current = el.scrollTop;
+                return;
+              }
+              // 已处于吸底跟随态时，内容撑高/图片加载/思考条出现也会触发 scroll 但用户并未上滚：
+              // 只有检测到用户主动向上滚动或拖动滚动条才解除吸底，否则立刻贴回底部。
+              const scrolledUp = el.scrollTop < lastScrollTopRef.current - 1;
+              const userIntent =
+                now < userPointerScrollUntil.current ||
+                (now < userScrollUpUntil.current && scrolledUp);
+              if (follow.current && !userIntent && !page.later) {
+                el.scrollTop = el.scrollHeight;
+                lastScrollTopRef.current = el.scrollTop;
+                return;
+              }
+            }
+            lastScrollTopRef.current = el.scrollTop;
             pin(nearBottom);
             if (!busy) {
               if (page.earlier && loadError !== "before" && !nearBottom && el.scrollTop < 480) {

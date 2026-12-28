@@ -57,12 +57,21 @@ it("新增插件在指导中心与新建会话中共用图标和名称，旧版�
 
 const systemRole = { ...custom, residentPage: "plugin:fourth", defaultPageInstructions: "默认接待", pageInstructions: "修改后接待" };
 const systemProps = { role: systemRole, saved: vi.fn(), busy: false, lock: vi.fn(), dirty: vi.fn(), done: vi.fn(), leave: () => true };
-it("角色设置只提供单一系统入口，两层偏好独立保留", () => {
+it("共同偏好仅在所有 Bot 页面编辑，各角色只提供跨课题和当前课题偏好", () => {
+  const center = renderToStaticMarkup(React.createElement(RoleList, {
+    roles: [custom], selected: "@all", choose: vi.fn(), configuring: true, directory: true, mode: "bots",
+  }));
+  expect(center).toMatch(/aria-pressed="true"[^>]*>.*所有 Bot.*插件专家.*第四位专家/s);
+  const all = renderToStaticMarkup(React.createElement(RoleRoot, { role: custom, shared: true }));
+  expect(all).toMatch(/只读.*共同引导.*data-role-page="shared".*共同偏好/s);
+  expect(all).not.toMatch(/data-role-page="global"|data-role-page="topic"|<textarea/);
   for (const role of [custom, systemRole, { ...custom, id: "core" }]) {
-    const html = renderToStaticMarkup(React.createElement(RoleRoot, { role, saved: vi.fn() }));
+    const html = renderToStaticMarkup(React.createElement(RoleRoot, { role }));
     expect([...html.matchAll(/data-role-page="(\w+)"/g)].map(m => m[1])).toEqual(["system", "global", "topic"]);
-    expect(html).toMatch(/助手指令.*全局灵魂.*课题灵魂/);
-    expect(html).not.toMatch(/实际投递记录|指令预览|共同引导|角色手册|用户覆写|<textarea|已提交/);
+    expect(html).not.toContain("所有 Bot");
+    expect(html).toMatch(/助手指令.*角色手册.*我的定制.*所有课题.*当前课题/s);
+    expect(html).not.toMatch(/用户覆写|<textarea|已提交/);
+    expect(html).toContain("请先选择课题");
   }
 });
 
@@ -198,10 +207,10 @@ it("新旧会话均能还原任务，移除当前项只回退到可用任务，�
   expect(sessionRuns({ runId: "old" }).currentRunId).toBe("old");
   expect(sessionRuns({ linkedRunId: "old" }).currentRunId).toBe("old");
   expect(sessionRuns({ runIds: [], runId: "old" }).runs).toEqual([]);
-  expect(sessionRuns(workspace)).toEqual({ runs: linkedRuns, currentRunId: other.id });
+  expect(sessionRuns(workspace)).toEqual({ runs: linkedRuns, currentRunId: other.id, artifacts: [], currentArtifactKey: undefined });
   expect(chooseRuns([archived, unavailable, active], other.id).currentRunId).toBe(active.id);
   expect(chooseRuns([archived, unavailable], archived.id).currentRunId).toBeUndefined();
-  expect(workspaceLabel(workspace)).toContain("当前任务 · " + other.title);
+  expect(workspaceLabel(workspace)).toContain("通用任务 · " + other.title);
   expect(workspaceLabel(workspace)).toContain(active.title);
   expect(workspaceLabel(workspace)).not.toContain(archived.title);
   expect(workspaceLabel(workspace)).toContain("papers/");

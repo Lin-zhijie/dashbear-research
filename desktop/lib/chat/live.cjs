@@ -28,10 +28,11 @@ class Live {
       (request) => this.ask(request),
     );
   }
-  start(text, files, delegated = false, sentMemory = false, sentHandoff = false) {
+  start(text, files, delegated = false, sentMemory = false, sentHandoff = false, carryover = null) {
     this.redirecting = false;
     this.sentMemory = sentMemory;
     this.sentHandoff = sentHandoff;
+    this.carryover = Array.isArray(carryover) && carryover.length ? carryover : null;
     this.items.clear();
     this.startedAt = Date.now();
     this.turnDurationMs = undefined;
@@ -154,6 +155,7 @@ class Live {
         s.deliveredSystemVersion = this.connection.guidance.systemVersion;
       }
       const turnDurationMs = this.turnDurationMs ?? Math.max(0, Date.now() - this.startedAt);
+      this.carryover = null;
       if (this.lastAnswer)
         this.j.message(s, { settled: true, checkpoint: s.checkpoint, turnDurationMs }, this.lastAnswer);
       this.j.delivery(s, "dispatching", "completed", "deliveryOp", turnDurationMs);
@@ -545,13 +547,14 @@ class Live {
       this.j.message(s, { type: "notice", text: clean(e.text) });
     }
   }
-  async interruptForSteer() {
+  async interruptForSteer(opts = {}) {
     if (this.closed) return false;
     this.redirecting = true;
     clearTimeout(this.timer);
     this.flush();
     this.expire();
     const s = this.s;
+    const extraPatch = opts.mergedIntoNext ? { mergedIntoNext: true } : undefined;
     this.j.transaction(() => {
       for (const m of this.items.values()) {
         if (m.agent?.status === "running")
@@ -560,11 +563,14 @@ class Live {
           this.j.message(s, { tool: { ...m.tool, status: "cancelled" } }, m);
       }
       this.j.expire(s);
-      this.j.interrupt(s);
+      // 主动发新消息打断上一轮，绝不标成 unknown（发送未确认），改标 superseded。
+      this.j.interrupt(s, "superseded", extraPatch);
       delete s.approvalEscalated;
     });
     this.host.releaseUnsettledApprovals?.(s);
+    let attemptedCancel = false;
     if (typeof this.adapter.interruptTurn === "function") {
+      attemptedCancel = true;
       try {
         const reused = await this.adapter.interruptTurn();
         if (reused && !this.closed) {
@@ -576,7 +582,14 @@ class Live {
         }
       } catch {}
     }
-    await this.close("stopped", { silent: true, keepOutbox: true });
+    // 已尝试过取消则不再重复 cancel() 白等；且后台异步释放旧进程，不阻塞新连接立即启动。
+    const closing = this.close("stopped", {
+      silent: true,
+      keepOutbox: true,
+      skipCancel: attemptedCancel,
+      detached: true,
+    });
+    void closing;
     return false;
   }
   close(recovery = "disconnect", opts = {}) {
@@ -584,10 +597,15 @@ class Live {
     this.closed = true;
     const silent = Boolean(opts?.silent);
     const keepOutbox = Boolean(opts?.keepOutbox);
+    const skipCancel = Boolean(opts?.skipCancel);
+    const detached = Boolean(opts?.detached);
     clearTimeout(this.timer);
     this.flush();
     this.expire();
     const s = this.s;
+    if (detached && this.host.live.get(s.sessionId) === this) {
+      this.host.live.delete(s.sessionId);
+    }
     if (s.status !== "idle") {
       if (!keepOutbox) require("./outbox.cjs").hold(s, "本轮中断，确认后继续");
       this.j.expire(s);
@@ -649,13 +667,14 @@ class Live {
     this.host.releaseUnsettledApprovals?.(s);
     if (!silent) this.host.onTurnSettled?.(s, this);
     this.closing = (async () => {
-      if (this.adapter.active)
+      if (!skipCancel && this.adapter.active)
         await timeout(
           Promise.resolve().then(() => this.adapter.cancel()),
           1500,
         ).catch(() => {});
       await this.adapter.close();
     })().finally(() => {
+      this.host.closingLives?.delete(this.closing);
       if (this.host.live.get(s.sessionId) === this) this.host.live.delete(s.sessionId);
       if (this.notifyPluginChangedError) {
         const errText = this.notifyPluginChangedError;
@@ -663,6 +682,7 @@ class Live {
         void this.host.notifyParentCompletion?.(s, { ok: false, error: errText });
       }
     });
+    this.host.closingLives?.add(this.closing);
     return this.closing;
   }
 }

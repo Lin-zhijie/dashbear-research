@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { CloseIcon, SettingsIcon, SidebarToggleIcon, TerminalIcon } from "../../icons.js";
+import { CloseIcon, SidebarToggleIcon, TerminalIcon } from "../../icons.js";
 import type { ChatSession, ChatBot, ChatSelection } from "../../chat-types.js";
 import type { TopicRecord } from "../../types.js";
 import { status, displaySession, sortedSessions, mergeSessions, upsert, scopeOf, globalSession } from "./logic.js";
@@ -15,7 +15,6 @@ import { usePaneMaximization } from "./TopicPane.js";
 import { SessionRightPane } from "./SessionRightPane.js";
 import type { ArtifactTabItem } from "./session-pane-bus.js";
 import "./chat.css";
-import { SessionRoleSettings } from "../guidance/RoleRoot.js";
 import { RoleIcon } from "../RoleUI.js";
 import { RoleActions, workspaceLabel, type NewChat } from "./RoleActions.js";
 import { CreateChild, WorkspaceDialog } from "./RoleSessions.js";
@@ -91,7 +90,6 @@ export default function Workbench({
   const [pendingJump, jump] = useState<Target>();
   const [error, setError] = useState("");
   const [retry, reload] = useState(0);
-  const [settings, manage] = useState(false);
   const [creating, begin] = useState<NewChat>();
   const [workspace, manageFiles] = useState("");
   const [returned, deliver] = useState<{ sessionId: string; text: string }>();
@@ -165,6 +163,13 @@ export default function Workbench({
       if (s.archived) forgetHistory(s);
       setItems((old) => upsert(old, s));
     });
+    const onConfigured = (event: Event) => {
+      const next = (event as CustomEvent<ChatBot>).detail;
+      if (next.topicId !== topicId) return;
+      setBot(next);
+      setDispatchers(old => ({ ...old, [next.homeChatId]: { name: next.title || "课题 Bot" } }));
+    };
+    window.addEventListener("dashbear:bot-configured", onConfigured);
     void chat
       .listBotSessions(topicId)
       .then(({ bot, sessions: all }) => {
@@ -202,6 +207,7 @@ export default function Workbench({
       });
     return () => {
       live = false;
+      window.removeEventListener("dashbear:bot-configured", onConfigured);
       dispose();
     };
   }, [topicId, retry, syncPending]);
@@ -219,7 +225,6 @@ export default function Workbench({
   useLayoutEffect(() => {
     if (!visible) {
       dismiss();
-      manage(false);
       begin(undefined);
       manageFiles("");
       deliver(undefined);
@@ -401,34 +406,12 @@ export default function Workbench({
                 saved={(next) => setItems((old) => upsert(old, next))}
               />
             )}
-            {settings && bot && selected && (
-              <SessionRoleSettings
-                key={selected.sessionId}
-                sessionId={selected.sessionId}
-                topic={topic}
-                roleId={selected.role === "home" ? "core" : selected.roleId || "general"}
-                provider={selected.provider}
-                config={selected.role === "home" ? { bot, update: setBot } : undefined}
-                close={() => manage(false)}
-              />
-            )}
             <div className="bc-main">
               {slot ? selected && <SessionCaption slot={slot} session={selected}
-                previous={rows.find(s => s.sessionId === slot.pinned)} settings={() => manage(true)} />
+                previous={rows.find(s => s.sessionId === slot.pinned)} />
               : <div className={`bc-head ${!paneOpen ? "has-pane-pin" : ""}`}>
                 {selected && <RoleIcon icon={selected.roleIcon} name={selected.roleName} size={26} />}
                 <strong title={title}>{title || topic.title}</strong>
-                {selected && selected.role !== "worker" && (
-                  <button
-                    className="bc-settings"
-                    title={selected.role === "home" ? "管理课题 Bot" : "角色设置"}
-                    aria-label={selected.role === "home" ? "管理课题 Bot" : "角色设置"}
-                    disabled={!bot}
-                    onClick={() => manage(true)}
-                  >
-                    <SettingsIcon size={15} />
-                  </button>
-                )}
                 {selected && selected.status !== "idle" && (
                   <span className="bc-state">
                     <span className="bc-dot" data-state={selected.status} />

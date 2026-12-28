@@ -96,6 +96,7 @@ class Host {
     this.lookupRun = lookupRun;
     this.factory = factory;
     this.live = new Map();
+    this.closingLives = new Set();
     this.fetching = new Map();
     this.catalogs = new Map();
     this.modelCatalogs = new Map();
@@ -1440,6 +1441,9 @@ class Host {
     }
     if (!isCreator && cwd && typeof topicTitle === "string") this.topicTitles.set(topicId, topicTitle.slice(0, 256));
     if (op === "listBotSessions") {
+      // 指导中心只查已有身份，不为预览创建主聊天。
+      if (d?.existingOnly === true && !j.db.prepare("SELECT 1 FROM bots WHERE topic=?").get(topicId))
+        return { bot: null, sessions: [] };
       await this.roles.ready;
       return j.list(topicId,cwd);
     }
@@ -1546,8 +1550,7 @@ class Host {
       if (
         typeof d.text !== "string" ||
         d.text.length > 1000000 ||
-        !Array.isArray(d.attachmentIds) ||
-        d.attachmentIds.length > 24
+        !Array.isArray(d.attachmentIds)
       )
         throw Error("无效草稿");
       for (const fileId of d.attachmentIds) j.file(s, fileId);
@@ -1622,10 +1625,22 @@ class Host {
         }
         return outbox.enqueueReport(this, s, d);
       case "queueMessage":
-        if (d.notes?.length || d.confirmedReading !== undefined) throw Error("批注只能随普通消息发送");
+        if (d.notes?.length) throw Error("批注只能随普通消息发送");
+        if (d.confirmedReading !== undefined) {
+          if (s.role !== "home" || !bot || s.sessionId !== bot.homeChatId)
+            throw Error("课题阅读批注只能交给本课题 Bot 的主聊天");
+          if (typeof d.confirmedReading !== "string" || !d.confirmedReading.startsWith(readingIntro + "\n\n## 批注 1\n"))
+            throw Error("请核对课题批注并随普通消息发送");
+        }
         return outbox.change(this, s, d, quote);
       case "steerMessage": {
-        if (d.notes?.length || d.confirmedReading !== undefined) throw Error("批注只能随普通消息发送");
+        if (d.notes?.length) throw Error("批注只能随普通消息发送");
+        if (d.confirmedReading !== undefined) {
+          if (s.role !== "home" || !bot || s.sessionId !== bot.homeChatId)
+            throw Error("课题阅读批注只能交给本课题 Bot 的主聊天");
+          if (typeof d.confirmedReading !== "string" || !d.confirmedReading.startsWith(readingIntro + "\n\n## 批注 1\n"))
+            throw Error("请核对课题批注并随普通消息发送");
+        }
         const steerResult = await outbox.steer(this, s, d, quote, bot);
         if (!d.internalDispatch && s.pendingDecision) {
           j.transaction(() => {
@@ -1917,8 +1932,7 @@ class Host {
         if (
           typeof d.text !== "string" ||
           d.text.length > 1000000 ||
-          !Array.isArray(d.attachmentIds) ||
-          d.attachmentIds.length > 24
+          !Array.isArray(d.attachmentIds)
         )
           throw Error("无效草稿");
         for (const id of d.attachmentIds) j.file(s, id);
@@ -1967,7 +1981,7 @@ class Host {
     const notes = checkedNotes(j, s, d.notes, ids);
     const reading = d.confirmedReading;
     if (reading !== undefined) {
-      if (s.role !== "home" || !bot || s.sessionId !== bot.homeChatId || queued)
+      if (s.role !== "home" || !bot || s.sessionId !== bot.homeChatId)
         throw Error("课题阅读批注只能交给本课题 Bot 的主聊天");
       if (typeof reading !== "string" || !reading.startsWith(readingIntro + "\n\n## 批注 1\n") ||
           typeof text !== "string" || text.trimStart().startsWith("/"))
@@ -2060,8 +2074,13 @@ class Host {
     const marked = notes?.filter((n) => n.kind === "image").map((n) => n.marked) || [];
     if (!Array.isArray(ids) || marked.some((f) => ids.includes(f.id)))
       throw Error("附件列表无效或重复包含标记图");
+    const carryover = Array.isArray(d.carryover) && d.carryover.length ? d.carryover : null;
+    const carryoverAttachmentIds = carryover
+      ? carryover.flatMap((item) => (Array.isArray(item?.attachmentIds) ? item.attachmentIds : []))
+      : [];
     const localSources = notes?.flatMap((n) => (n.kind === "image" && !n.messageId ? [n.source] : [])) || [];
-    const files = j.attachments(s, [...ids, ...marked.map((f) => f.id)], [...marked, ...localSources]);
+    const sendAttachmentIds = [...new Set([...carryoverAttachmentIds, ...ids, ...marked.map((f) => f.id)])];
+    const files = j.attachments(s, sendAttachmentIds, [...marked, ...localSources]);
     const command = !delegation && /^\s*\//.test(text);
     // 仅由新的普通消息触发。旧回执、队列和后台回报不重放失败轮次。
     const repair = !command && !receipt && !queued && !fromReportQueue && !d.internalDispatch &&
@@ -2170,6 +2189,12 @@ class Host {
         clientOperationId: d.clientOperationId,
       }).id;
       if (j.operation(s, d.clientOperationId, hash, result)) throw Error("该操作已保存，请核对原消息");
+      const draftIds = Array.isArray(s.draft.attachmentIds) ? s.draft.attachmentIds : [];
+      const draftIdsMatched =
+        JSON.stringify(ids) === JSON.stringify(draftIds) ||
+        (Boolean(reading) &&
+          ids.length >= draftIds.length &&
+          draftIds.every((id, idx) => ids[idx] === id));
       if (
         !isResume &&
         !queued &&
@@ -2178,7 +2203,7 @@ class Host {
         (text === s.draft.text || (s.proposalId && !s.draft.quote && s.assignment === s.draft.text &&
           this.pages.turn(s.sessionId, s.turnId)?.kind === "dispatch")) &&
         JSON.stringify(notes) === JSON.stringify(s.draft.notes) &&
-        JSON.stringify(ids) === JSON.stringify(s.draft.attachmentIds)
+        draftIdsMatched
       )
         s.draft = emptyDraft();
       j.update(s);
@@ -2189,12 +2214,32 @@ class Host {
         : s.role === "subchat"
           ? { 子会话: s.title }
           : { 课题: this.topicTitles.get(s.topicId), 助手: bot?.title || "课题 Bot" };
+      const promptBody = carryover
+        ? [
+            ...carryover
+              .map((prev) => {
+                const parts = [];
+                if (prev.quote?.text) {
+                  parts.push("引用会话消息：\n> " + prev.quote.text.replaceAll("\n", "\n> "));
+                }
+                if (prev.reading) parts.push(prev.reading);
+                if (prev.text?.trim()) parts.push(prev.text.trim());
+                return parts.join("\n\n");
+              })
+              .filter(Boolean),
+            composeMessage({ seed: "", notes, citation, reading, delegation, text }),
+          ]
+            .filter(Boolean)
+            .join("\n\n")
+        : composeMessage({ seed: "", notes, citation, reading, delegation, text });
+      const finalPrompt = (seed ? seed + "\n\n" : "") + promptBody;
       return live.start(
-        composeMessage({seed,notes,citation,reading,delegation,text}),
+        carryover ? finalPrompt : composeMessage({ seed, notes, citation, reading, delegation, text }),
         files,
         !!delegation,
         !!(home && s.needsMemory),
         sentHandoff,
+        carryover,
       );
     } catch (error) {
       await live.close();
@@ -2205,7 +2250,10 @@ class Host {
     this.closed = true;
     clearTimeout(this.warmTimer);
     await this.pages.close();
-    await Promise.allSettled([...this.live.values(), ...this.probes].map((x) => x.close()));
+    await Promise.allSettled([
+      ...[...this.live.values(), ...this.probes].map((x) => x.close()),
+      ...this.closingLives,
+    ]);
     await Promise.allSettled(this.locks.values());
     this.j.db.close();
   }

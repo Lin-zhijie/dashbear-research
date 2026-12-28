@@ -126,7 +126,13 @@ it("侧栏快照与编辑器标签/展开目录/阅读模式可跨重启完整�
   const tab = eds.open("reports/2026-12-24-demo.md", true);
   tab.mode = "split";
   tab.previewTop = 240;
+  tab.scrollTop = 180;
+  tab.scrollLeft = 24;
   tab.pdfPage = 5;
+  tab.pdfScrollTop = 1420;
+  tab.pdfZoom = 1.35;
+  tab.docxScrollTop = 640;
+  tab.docxZoom = 1.15;
   eds.width = 280;
   eds.treeOpen = false;
   eds.treeFilter = "rdma";
@@ -157,7 +163,13 @@ it("侧栏快照与编辑器标签/展开目录/阅读模式可跨重启完整�
     pinned: true,
     mode: "split",
     previewTop: 240,
+    scrollTop: 180,
+    scrollLeft: 24,
     pdfPage: 5,
+    pdfScrollTop: 1420,
+    pdfZoom: 1.35,
+    docxScrollTop: 640,
+    docxZoom: 1.15,
   });
 
   forgetEditors("t1");

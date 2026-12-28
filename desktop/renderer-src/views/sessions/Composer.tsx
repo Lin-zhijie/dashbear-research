@@ -1,7 +1,7 @@
 import { isImeKey } from "../../ime.js";
 import { NoteEditor, noteLabel, type NoteEdit } from "./Notes.js";
 import { Batch, useReading } from "../../annotations/Annotations.js";
-import { composeMessage } from "../../annotations/model.js";
+import { composeMessage, extractClipboardImages, noteImageDisplayName } from "../../annotations/model.js";
 import type { ChatNote } from "../../chat-types.js";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDownIcon, FolderIcon } from "../../icons.js";
@@ -339,19 +339,8 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
   }, [index, menu]);
   async function attach(incoming: File[]) {
     if (failed || busy || !incoming.length) return;
-    const existingCount = files.length + (notes?.filter((n) => n.kind === "image").length || 0);
-    if (existingCount + incoming.length > 24) {
-      return fail(
-        `单次最多 24 个附件（当前已有 ${existingCount} 个，本次选择了 ${incoming.length} 个）`,
-      );
-    }
     const emptyFile = incoming.find((f) => !f.size);
     if (emptyFile) return fail(`「${emptyFile.name}」是空文件，无法作为附件`);
-    const oversized = incoming.find((f) => f.size > 16 * 1024 * 1024);
-    if (oversized) {
-      const mb = (oversized.size / (1024 * 1024)).toFixed(1);
-      return fail(`「${oversized.name}」（${mb} MiB）超过单个附件 16 MiB 上限`);
-    }
     lock(true);
     display("");
     fail("");
@@ -493,23 +482,53 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
   async function dispatch(action: QueueAction | "steer", id?: string, to?: number, replacement?: string) {
     if (busy || offline || failed) return false;
     const fromDraft = !id && (action === "add" || action === "steer");
-    if (fromDraft && (notes?.length || included.length)) {
-      fail("批注只能随普通消息发送，未加入队列或插话");
+    if (fromDraft && notes?.length) {
+      fail("会话标图批注只能随普通消息发送，未加入队列或插话");
       return false;
     }
+    const withReading = fromDraft && included.length > 0 && !text.trimStart().startsWith("/");
+    if (withReading && reading.pending) return false;
+    const sendingReading = withReading ? reading.shelf.get().notes.filter((n) => n.included) : undefined;
+    if (withReading && !sendingReading?.length) return false;
+    const readingImageJobs = sendingReading
+      ? sendingReading.flatMap((note, noteIndex) =>
+          (note.images ?? []).map((img, imageIndex) => ({
+            name: noteImageDisplayName(noteIndex, imageIndex, img),
+            mime: img.mime || "image/png",
+            bytes: Uint8Array.from(img.bytes),
+          })),
+        )
+      : [];
+    const confirmedReading = sendingReading ? composeMessage("", sendingReading) : undefined;
     lock(true);
+    if (sendingReading) reading.shelf.start();
     const clientOperationId = crypto.randomUUID();
     const optimisticSteer = action === "steer" && fromDraft;
     const snapText = text;
     const snapFiles = files;
     const snapQuote = quote;
+    const uploadedReadingFiles: ChatAttachment[] = [];
+    let accepted = false;
     try {
+      if (readingImageJobs.length > 0) {
+        for (const item of readingImageJobs) {
+          const uploaded = await chat.uploadAttachment({
+            ...scope,
+            name: item.name,
+            mime: item.mime,
+            bytes: item.bytes,
+          });
+          uploadedReadingFiles.push(uploaded);
+        }
+      }
+      const sendFiles = uploadedReadingFiles.length ? [...snapFiles, ...uploadedReadingFiles] : snapFiles;
       if (optimisticSteer) {
         onOptimistic?.({
           clientOperationId,
           text: snapText,
-          attachments: snapFiles,
+          attachments: sendFiles,
           quote: snapQuote,
+          reading: confirmedReading,
         });
         clearInput();
       } else if (fromDraft) {
@@ -523,13 +542,19 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
         id,
         to,
         ...(fromDraft
-          ? { text: snapText, quote: snapQuote, attachmentIds: snapFiles.map((f) => f.id) }
+          ? {
+              text: snapText,
+              quote: snapQuote,
+              attachmentIds: sendFiles.map((f) => f.id),
+              ...(confirmedReading !== undefined ? { confirmedReading } : {}),
+            }
           : { text: replacement }),
       };
       const receipt =
         action === "steer"
           ? await chat.steerMessage({ ...data, fallbackInterrupt: true })
           : await chat.queueMessage({ ...data, action });
+      accepted = true;
       if (fromDraft && !optimisticSteer) clearInput();
       if (receipt.delivery === "unknown") fail("插话结果未知，请核对原轮，未重发");
       return true;
@@ -539,15 +564,24 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
         try {
           const receipt = await chat.getReceipt({ ...scope, clientOperationId });
           if (receipt) {
+            accepted = true;
             clearInput();
-          } else if (optimisticSteer && alive.current) {
-            onOptimistic?.(undefined);
-            latest.current = { ...latest.current, text: snapText, files: snapFiles, quote: snapQuote };
-            setText(snapText);
-            setFiles(snapFiles);
-            cite(snapQuote);
+          } else {
+            for (const extra of uploadedReadingFiles) {
+              void chat.removeAttachment({ ...scope, id: extra.id }).catch(() => {});
+            }
+            if (optimisticSteer && alive.current) {
+              onOptimistic?.(undefined);
+              latest.current = { ...latest.current, text: snapText, files: snapFiles, quote: snapQuote };
+              setText(snapText);
+              setFiles(snapFiles);
+              cite(snapQuote);
+            }
           }
         } catch {
+          for (const extra of uploadedReadingFiles) {
+            void chat.removeAttachment({ ...scope, id: extra.id }).catch(() => {});
+          }
           if (optimisticSteer) onOptimistic?.(undefined);
           fail("连接中断，请先重新读取并核对队列");
           return false;
@@ -556,6 +590,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
       fail(e);
       return false;
     } finally {
+      if (sendingReading) reading.shelf.finish(accepted ? sendingReading : []);
       lock(false);
     }
   }
@@ -637,6 +672,15 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
       }
       return;
     }
+    const readingImageJobs = sendingReading
+      ? sendingReading.flatMap((note, noteIndex) =>
+          (note.images ?? []).map((img, imageIndex) => ({
+            name: noteImageDisplayName(noteIndex, imageIndex, img),
+            mime: img.mime || "image/png",
+            bytes: Uint8Array.from(img.bytes),
+          })),
+        )
+      : [];
     lock(true);
     display("");
     const clientOperationId = isResume ? crypto.randomUUID() : failed || crypto.randomUUID();
@@ -647,6 +691,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
     const snapNotes = isResume ? undefined : notes;
     const confirmedReading = sendingReading ? composeMessage("", sendingReading) : undefined;
     const isLocalSlash = !isResume && /^\s*\//.test(value);
+    const uploadedReadingFiles: ChatAttachment[] = [];
     try {
       if (!isResume) {
         latest.current.clientOperationId = clientOperationId;
@@ -655,6 +700,18 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
       const receipt = !isResume && failed ? await chat.getReceipt({ ...scope, clientOperationId }) : null;
       if (receipt?.delivery === "unknown") throw Error("投递结果未知，请先核对服务记录，未重发");
       if (receipt?.delivery === "dismissed") throw Error("该消息已放弃，未重发");
+      if (!isResume && !receipt && readingImageJobs.length > 0) {
+        for (const item of readingImageJobs) {
+          const uploaded = await chat.uploadAttachment({
+            ...scope,
+            name: item.name,
+            mime: item.mime,
+            bytes: item.bytes,
+          });
+          uploadedReadingFiles.push(uploaded);
+        }
+      }
+      const sendFiles = uploadedReadingFiles.length ? [...snapFiles, ...uploadedReadingFiles] : snapFiles;
       // 乐观上屏：无感续跑仅切入思考态、不冒出假用户气泡；常规消息立即清空输入框并上屏气泡。
       if (isResume) {
         onOptimistic?.({
@@ -667,7 +724,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
         onOptimistic?.({
           clientOperationId,
           text: value,
-          attachments: snapFiles,
+          attachments: sendFiles,
           quote: snapQuote,
           notes: snapNotes,
           reading: confirmedReading,
@@ -694,7 +751,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
               text: isResume ? "" : value,
               ...(isResume ? { resume: resumeOpts } : {}),
               confirmedReading,
-              attachmentIds: snapFiles.map((f) => f.id),
+              attachmentIds: sendFiles.map((f) => f.id),
               clientOperationId,
               quote: snapQuote,
               notes: snapNotes,
@@ -730,6 +787,9 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
       else if (result.action === "/effort") open("effort");
     } catch (e) {
       onOptimistic?.(undefined);
+      for (const extra of uploadedReadingFiles) {
+        void chat.removeAttachment({ ...scope, id: extra.id }).catch(() => {});
+      }
       if (isResume) {
         fail(e);
       } else {
@@ -839,6 +899,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
           edit={editing}
           notes={notes || []}
           scope={scope}
+          onPasteImages={(pasted) => attach(pasted)}
           close={() => editNote(undefined)}
           save={(n) => changeNote(editing.index ?? notes?.length ?? 0, n)}
         />
@@ -1094,7 +1155,10 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
             else display("");
           }}
           onPaste={(e) => {
-            if (e.clipboardData.files.length) {
+            const pastedFiles = e.clipboardData.files.length
+              ? Array.from(e.clipboardData.files)
+              : extractClipboardImages(e.clipboardData);
+            if (pastedFiles.length) {
               e.preventDefault();
               if (failed) {
                 latest.current.clientOperationId = undefined;
@@ -1105,7 +1169,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
                 el = e.currentTarget;
               if (mixed && !busy)
                 update(text.slice(0, el.selectionStart) + mixed + text.slice(el.selectionEnd));
-              void attach(Array.from(e.clipboardData.files));
+              void attach(pastedFiles);
             }
           }}
           onKeyDown={(e) => {
@@ -1116,11 +1180,11 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
               return;
             }
             if (isImeKey(e) || e.shiftKey || failed || busy) return;
-            const hasContent = !!(text.trim() || files.length);
+            const hasContent = !!(text.trim() || files.length || included.length);
             if (e.key === "Enter" && !idle && !menu) {
               e.preventDefault();
-              if (!hasContent && (notes?.length || included.length)) {
-                fail("批注只能随普通消息发送，请等待当前轮结束后按 Enter 发送");
+              if (!hasContent && notes?.length) {
+                fail("会话标图批注只能随普通消息发送，请等待当前轮结束后按 Enter 发送");
                 return;
               }
               // Ctrl/Cmd + Enter：立即引导发出（输入有内容发输入，输入为空则直接引导队首！）

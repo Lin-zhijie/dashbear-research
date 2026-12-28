@@ -2,25 +2,20 @@ import React, { useState } from "react";
 import type { ChatRole, InstructionPreview } from "../../chat-types.js";
 import { CopyIcon, RefreshIcon } from "../../icons.js";
 import { useRead } from "../RoleUI.js";
-import { RoleText, type EditControls } from "./RoleDocuments.js";
+import { RoleText } from "./RoleDocuments.js";
 
 type Provider = "codex" | "claude" | "other";
 type Section = InstructionPreview["sections"][number];
-type Editor = EditControls & {
-  role: ChatRole;
-  saved: (next: ChatRole) => void;
-  leave: () => boolean;
-};
+type Editor = { role: ChatRole };
 type Props = Editor & {
   topicId: string;
   sessionId?: string | undefined;
   initial?: string | undefined;
   resident?: boolean | undefined;
-  notice?: string;
 };
 
-export function RoleSystem({ topicId, sessionId, initial, children, resident, notice, ...editor }: React.PropsWithChildren<Props>) {
-  const { role, busy, leave } = editor;
+export function RoleSystem({ topicId, sessionId, initial, children, resident, ...editor }: React.PropsWithChildren<Props>) {
+  const { role } = editor;
   const [provider, choose] = useState<Provider>(
     initial === "claude" ? "claude" : initial && initial !== "codex" ? "other" : "codex",
   );
@@ -36,7 +31,7 @@ export function RoleSystem({ topicId, sessionId, initial, children, resident, no
   const key = JSON.stringify([request, role.version, role.available]);
   const data = useRead(async () => {
     if (role.available) return window.dashbear.chat.previewRole(request);
-    // 未就绪的插件仍可维护随包文本，不声称它能启动会话。
+    // 未就绪的插件仍可查阅随包文本，不声称它能启动会话。
     const sections = [{ id: "manual", title: "角色手册", text: role.instructions }];
     if (role.pageInstructions) sections.push({ id: "page", title: "页面职责", text: role.pageInstructions });
     return { text: "", sections, warning: "专家尚未就绪，仅展示已安装的角色文档。" };
@@ -44,20 +39,19 @@ export function RoleSystem({ topicId, sessionId, initial, children, resident, no
   return <>
     {role.available && <div className="db-injection-scope">
       {children}
-      {role.residentPage && <select aria-label="会话身份" value={page ? "resident" : "execution"} disabled={busy}
-        onChange={e => { if (leave()) choosePage(e.target.value === "resident"); }}>
+      {role.residentPage && <select aria-label="会话身份" value={page ? "resident" : "execution"}
+        onChange={e => { choosePage(e.target.value === "resident"); }}>
         <option value="resident">{role.residentPage === "tasks" ? "任务页常驻 Bot" : "页面常驻 Bot"}</option>
         <option value="execution">独立执行者</option>
       </select>}
       {role.id === "core" && <span>课题 Bot</span>}
-      <select aria-label="客户端" value={provider} disabled={busy}
-        onChange={e => { if (leave()) choose(e.target.value as Provider); }}>
+      <select aria-label="客户端" value={provider}
+        onChange={e => { choose(e.target.value as Provider); }}>
         <option value="codex">Codex</option><option value="claude">Claude Code</option><option value="other">其他 ACP 客户端</option>
       </select>
-      <button className="db-profile-icon" disabled={busy} title="重新读取" aria-label="重新读取助手指令"
-        onClick={() => { if (leave()) data.reload(); }}><RefreshIcon /></button>
+      <button className="db-profile-icon" title="重新读取" aria-label="重新读取助手指令"
+        onClick={() => { data.reload(); }}><RefreshIcon /></button>
     </div>}
-    {notice && <small role="status">{notice}</small>}
     {data.pending}
     {data.value?.warning && <p role="alert">{data.value.warning}</p>}
     {data.value && <InstructionList key={key} data={data.value} selected={selected} select={select} {...editor} />}
@@ -70,7 +64,7 @@ export function InstructionList({ data, selected, select, ...editor }: Editor & 
   selected: string;
   select: (id: string) => void;
 }) {
-  const { role, busy, leave } = editor;
+  const { role } = editor;
   const [example, chooseExample] = useState("");
   const additions = data.additions || [];
   const examples = selected === "additions" && additions.length > 0;
@@ -79,20 +73,20 @@ export function InstructionList({ data, selected, select, ...editor }: Editor & 
   if (!part) return <p>当前没有可查看的助手指令。</p>;
   const active = examples ? "additions" : part.id;
   function open(id: string) {
-    if (active !== id && leave()) select(id);
+    if (active !== id) select(id);
   }
   const number = (i: number) => String(i + 1).padStart(2, "0");
   return <div className="db-injection-grid">
     <nav aria-label="助手指令目录">
       <small>{role.available ? "发送顺序" : "角色文档"}</small>
-      {data.sections.map((s, i) => <button type="button" key={s.id} data-source={s.id} disabled={busy}
+      {data.sections.map((s, i) => <button type="button" key={s.id} data-source={s.id}
         aria-current={active === s.id ? "location" : undefined} onClick={() => open(s.id)}>
         <span>{number(i)}</span>{s.title}
       </button>)}
-      {!!additions.length && <button data-instruction-additions="" type="button" disabled={busy}
+      {!!additions.length && <button data-instruction-additions="" type="button"
         aria-current={examples ? "location" : undefined} onClick={() => open("additions")}>按需附加示例</button>}
     </nav>
-    <select aria-label="选择指令" disabled={busy} value={active} onChange={e => open(e.target.value)}>
+    <select aria-label="选择指令" value={active} onChange={e => open(e.target.value)}>
       {data.sections.map((s,i) => <option key={s.id} value={s.id}>{number(i)}　{s.title}</option>)}
       {!!additions.length && <option value="additions">按需附加示例</option>}
     </select>
@@ -125,7 +119,7 @@ function InstructionSection({ part, note, role }: Editor & { part: Section; note
     </div>
     {(manual || page) && (
       <div className="db-role-line">
-        <div><small>{sourceLabel} · 随附系统文档 · {part.text.length.toLocaleString()} 字符（个人风格与课题偏好请前往「个人偏好 · SOUL.md」编辑）</small></div>
+        <div><small>{sourceLabel} · 随附系统文档 · {part.text.length.toLocaleString()} 字符（个人风格与课题偏好请在「我的定制」中编辑）</small></div>
       </div>
     )}
     {["manifest", "experts", "userRules"].includes(part.id) ? <pre>{part.text}</pre> :

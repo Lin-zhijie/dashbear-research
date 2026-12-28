@@ -142,6 +142,8 @@
 /* ===== Unified single-column sidebar (Plan A) ===== */
 .db-sidebar {
   --rail-width: 0px;
+  grid-row: 2;
+  grid-column: 1;
   position: relative;
   display: flex;
   min-height: 0;
@@ -265,7 +267,7 @@
   letter-spacing: 0.01em;
 }
 
-/* 五个固定页面共用一行。研究工具的列数独立于页面和会话。 */
+/* 左侧只保留研究工具和会话。 */
 .db-topic-nav {
   --nav-indent: 10px;
   --nav-hover: color-mix(in srgb, var(--db-ink) 5%, transparent);
@@ -281,6 +283,9 @@
   font-size: 12px;
   font-weight: 550;
 }
+
+.db-topic-nav > .db-nav-section:first-child > .db-nav-group-head,
+.db-topic-nav > .db-nav-group-head:first-child { margin-top: 0; }
 
 .db-tools-fold {
   display: flex;
@@ -304,26 +309,6 @@
   font-size: 12px;
 }
 
-.db-workspace-grid {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 2px;
-}
-
-.db-workspace-grid .db-nav-item {
-  justify-content: center;
-  height: 54px;
-  padding: 0;
-  font-size: 12px;
-  line-height: 16px;
-}
-
-.db-workspace-grid .db-nav-item-left {
-  flex-direction: column;
-  gap: 5px;
-}
-
-.db-workspace-grid .db-nav-icon { width: 18px; height: 18px; }
 .db-tools-grid:not([hidden]) {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -707,6 +692,8 @@
 
 /* ===== Main Content Canvas (Floating Pure White Card on Soft Gray Shell) ===== */
 .db-main {
+  grid-row: 2;
+  grid-column: 2;
   min-width: 0;
   min-height: 0;
   display: flex;
@@ -721,7 +708,13 @@
   padding-left: 8px;
 }
 
+/* 侧栏留在 DOM 中（折叠态宽为 0 并保留宽度过渡），主画布稳居第 2 列避免被挤入隐式第 3 行或重叠 */
+.db-sidebar ~ .db-main.is-full {
+  grid-column: 2;
+}
+
 .db-topbar {
+  grid-row: 1;
   grid-column: 1 / -1;
   container: topicbar / inline-size;
   min-width: 0;

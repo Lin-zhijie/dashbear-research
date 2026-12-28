@@ -177,13 +177,6 @@
   white-space: nowrap;
 }
 
-.db-settings-nav-ext {
-  color: var(--db-ink-muted);
-  display: inline-flex;
-  opacity: 0.7;
-  flex: none;
-}
-
 .db-settings-empty {
   padding: 24px 12px;
   text-align: center;

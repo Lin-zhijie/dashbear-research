@@ -244,7 +244,7 @@ export interface AgentUsageSnapshot {
   checkedAt: number;
 }
 export interface TopicFilePreview {
-  kind: "directory" | "markdown" | "code" | "image" | "pdf" | "binary";
+  kind: "directory" | "markdown" | "code" | "image" | "pdf" | "docx" | "binary";
   relativePath: string;
   content?: string;
   dataUrl?: string;
@@ -301,6 +301,7 @@ export interface DashBearBridge {
   getAgentUsage: (options?: { force?: boolean }) => Promise<AgentUsageSnapshot>;
   saveTopicFile: (request: TopicFileRequest & { expectedHash: string; content: string }) => Promise<{ hash: string; size: number }>;
   readTopicFile: (request: TopicFileRequest & { full?: boolean; forceText?: boolean }) => Promise<TopicFilePreview>;
+  readTopicDocx: (request: ({ topicId: string } | { runId: string }) & { relativePath: string }) => Promise<Uint8Array>;
   openTopicFile: (request: TopicFileRequest & { action: "default" | "choose" }) => Promise<void>;
   revealTopicFile: (request: TopicFileRequest) => Promise<void>;
   desk: (op: string, data?: Record<string,unknown>) => Promise<any>;

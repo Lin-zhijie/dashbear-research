@@ -178,6 +178,26 @@ function mockTerminal(topic, ipc) {
   return calls;
 }
 
+// 在测试窗口内经会话右栏打开内置页面，左侧仅保留研究工具与会话。
+async function selectWorkspaceTab(id) {
+  const visible = selector => [...document.querySelectorAll(selector)].find(el => el.getClientRects().length);
+  const pause = () => new Promise(resolve => setTimeout(resolve, 30));
+  if (!visible("[data-testid=session-pane-toggle]")) visible("[data-nav-module=sessions]")?.click();
+  let opened = false;
+  for (let n = 0; n < 100; n++) {
+    const toggle = visible("[data-testid=session-pane-toggle]");
+    if (!opened && toggle?.getAttribute("aria-expanded") === "false") {
+      opened = true;
+      toggle.click();
+    }
+    const tab = visible("[data-testid=srp-tab-" + id + "]");
+    if (tab) { tab.click(); return; }
+    await pause();
+  }
+  throw Error("未找到右栏标签 " + id);
+}
+const workspaceTabScript = id => "(" + selectWorkspaceTab.toString() + ")(" + JSON.stringify(id) + ")";
+
 async function checkReading(action) {
   const sleep = () => new Promise(r => setTimeout(r, 40));
   const wait = async selector => {
@@ -385,8 +405,7 @@ async function checkReading(action) {
       document.querySelector(".wb-history").scrollWidth <= document.querySelector(".wb-history").clientWidth;
   }
   if (action === "backToFiles") {
-    (await wait("[data-nav-module=files]")).click();
-    await wait("[data-nav-module=files].is-active");
+    await wait("[data-testid=srp-tab-files].is-active");
     return;
   }
   if (action === "limit") {
@@ -1099,7 +1118,7 @@ async function runDesktopSmoke({
     await sleep(600);
 
     const startsOnOverview = await mainWindow.webContents.executeJavaScript('Boolean(document.querySelector("[data-testid=view-overview]")) && !document.querySelector("[data-testid=view-tasks]")');
-    await mainWindow.webContents.executeJavaScript('document.querySelector("[data-nav-module=tasks]").click()');
+    await mainWindow.webContents.executeJavaScript(workspaceTabScript("tasks"));
     await sleep(600);
 
     await mainWindow.webContents.executeJavaScript(`(async () => {
@@ -1297,7 +1316,7 @@ async function runDesktopSmoke({
         throw new Error("文件页未显示 " + selector);
       };
       const start = performance.now();
-      document.querySelector('[data-nav-module=files]').click();
+      await ${workspaceTabScript("files")};
       const folder = await wait('[data-topic-file="课题资料"]');
       const firstMs = performance.now() - start;
       const includesHidden = !!document.querySelector('[data-topic-file=".git"]');
@@ -1409,7 +1428,7 @@ async function runDesktopSmoke({
     filesUi.codeSaved = (await fs.readFile(path.join(samples, "分析.ts"), "utf8")).includes("保存代码测试");
 
     // 2. 验证「课题概览」与课题交接弹窗（并截默认主图）
-    await mainWindow.webContents.executeJavaScript(`document.querySelector('[data-nav-module="overview"]')?.click()`);
+    await mainWindow.webContents.executeJavaScript(workspaceTabScript("board"));
     await sleep(500);
     await capture(mainWindow, smokeScreenshot);
     const handoffUi = await mainWindow.webContents.executeJavaScript(`(async () => {
@@ -1422,7 +1441,7 @@ async function runDesktopSmoke({
     })()`);
 
     // 3. 验证独立「Git」提交历史页（点击条目并加载变更文件与 Diff 详情）
-    await mainWindow.webContents.executeJavaScript(`document.querySelector('[data-nav-module="git"]')?.click()`);
+    await mainWindow.webContents.executeJavaScript(workspaceTabScript("git"));
     await sleep(700);
     const gitViewUi = await mainWindow.webContents.executeJavaScript(`(() => {
       const slotA = document.querySelector('[data-topic-slot="${topicA.topic.id}"]');
@@ -1544,7 +1563,7 @@ async function runDesktopSmoke({
         throw Error('会话切换后未找到 ' + selector);
       };
       for (let i=0;i<5;i++) {
-        document.querySelector('[data-nav-module="overview"]').click();
+        await ${workspaceTabScript("board")};
         await wait(60);
         const t = performance.now();
         (await find('[data-terminal-nav]')).click();
@@ -1557,7 +1576,7 @@ async function runDesktopSmoke({
     await capture(mainWindow, smokeScreenshot, "-sessions");
 
     // 4b. 验证概览页「课题文档」：AGENTS.md 用户区块可编辑，受管区块只读
-    await mainWindow.webContents.executeJavaScript(`document.querySelector('[data-nav-module="overview"]')?.click()`);
+    await mainWindow.webContents.executeJavaScript(workspaceTabScript("board"));
     await sleep(400);
     designAudit.commitsFirst = await mainWindow.webContents.executeJavaScript(`(() => {
       const commits = document.querySelector('[data-testid=recent-commits]');
@@ -1725,8 +1744,10 @@ async function runDesktopSmoke({
         return { label, error: document.body.innerText.slice(-300) };
       })()`);
       await capture(mainWindow, smokeScreenshot, "-plugin-document");
-      const runCheck = (action, target = mainWindow.webContents) =>
-        target.executeJavaScript("(" + checkReading.toString() + ")(" + JSON.stringify(action) + ")");
+      const runCheck = async (action, target = mainWindow.webContents) => {
+        if (action === "backToFiles") await target.executeJavaScript(workspaceTabScript("files"));
+        return target.executeJavaScript("(" + checkReading.toString() + ")(" + JSON.stringify(action) + ")");
+      };
       const calls = mockTerminal(topicA.topic.id, mainWindow.webContents.ipc);
       await runCheck("report", frame);
       await runCheck("save");
@@ -1770,11 +1791,10 @@ async function runDesktopSmoke({
         const side = document.querySelector('.db-sidebar');
         const history = document.querySelector('.wb-history');
         const nav = side.querySelector('.db-topic-nav');
-        const entries = [...nav.querySelectorAll(':scope > button[data-nav-module]')];
-        const topicNav = entries.map(b => b.dataset.navModule).join() === 'overview,tasks,files,git,sessions'
-          && !side.querySelector('.db-nav-context') && ![...side.querySelectorAll('.db-nav-group-label')].some(l => l.textContent === '课题')
-          && entries.slice(0, 4).map(b => b.textContent.trim()).join("") === "概览任务文件Git"
-          && entries[4].matches('.bc-home[data-return-bot][data-pending-annotations="6"]')
+        const topicNav = !nav.querySelector('.db-workspace-grid, .db-nav-context')
+          && [...nav.querySelectorAll('[data-nav-module]')].every(b =>
+            b.dataset.navModule === 'sessions' || b.dataset.navModule.startsWith('plugin:'))
+          && nav.querySelector('.bc-home[data-return-bot][data-pending-annotations="6"]')
           && nav.scrollWidth <= nav.clientWidth;
         const label = document.querySelector('.wb-page-row.is-selected .wb-chat');
         const button = document.querySelector('.wb-page-row.is-selected .wb-more');
@@ -1864,7 +1884,7 @@ async function runDesktopSmoke({
     await mainWindow.webContents.executeJavaScript(`(async () => {
       document.querySelector('[data-topic-tab="${topicA.topic.id}"] .db-tab-main')?.click();
       await new Promise(r => setTimeout(r, 350));
-      document.querySelector('[data-nav-module="overview"]')?.click();
+      await ${workspaceTabScript("board")};
       await new Promise(r => setTimeout(r, 300));
     })()`);
     const keepAliveCheck = await mainWindow.webContents.executeJavaScript(`(() => {
@@ -1928,7 +1948,9 @@ async function runDesktopSmoke({
     }
 
     // 7. 验证「AI 指导中心」L1 精确原文、定位与规范正文加载
-    await mainWindow.webContents.executeJavaScript(`document.querySelector('[data-nav-global="guidance"]')?.click()`);
+    await mainWindow.webContents.executeJavaScript(`document.querySelector('[data-testid="guidance-open"]')?.click()`);
+    await sleep(200);
+    await mainWindow.webContents.executeJavaScript(`document.querySelector('[data-testid="guidance-standards"]')?.click()`);
     await sleep(600);
     // 只拦截本测试窗口的一次检查，验证错误进入抽屉而非被渲染为零课题。
     mainWindow.webContents.ipc.handleOnce("manager:l1-inspect", () => { throw Error("L1 测试读取失败"); });
@@ -2130,11 +2152,11 @@ async function runDesktopSmoke({
     await mainWindow.webContents.executeJavaScript(`(async () => {
       document.querySelector('[data-topic-tab="${topicA.topic.id}"] .db-tab-main')?.click();
       await new Promise(r => setTimeout(r, 250));
-      document.querySelector('[data-nav-module="overview"]')?.click();
+      await ${workspaceTabScript("board")};
       await new Promise(r => setTimeout(r, 200));
-      document.querySelector('[data-nav-module="git"]')?.click();
+      await ${workspaceTabScript("git")};
       await new Promise(r => setTimeout(r, 200));
-      document.querySelector('[data-nav-module="tasks"]')?.click();
+      await ${workspaceTabScript("tasks")};
       await new Promise(r => setTimeout(r, 200));
       document.querySelector('[data-nav-global="plugins"]')?.click();
       await new Promise(r => setTimeout(r, 200));
@@ -2247,7 +2269,7 @@ async function runDesktopSmoke({
           }
           return null;
         };
-        document.querySelector('[data-nav-module=tasks]')?.click();
+        await ${workspaceTabScript("tasks")};
         (await wait('[data-task-detail-tab=files]'))?.click();
         if (!document.querySelector('[data-run-tree-file="docs/cross.md"]')) {
           const folder = await wait('[data-run-folder="docs"]');

@@ -201,8 +201,9 @@ async function gesture(step) {
     await wait('.bc-head [aria-label="新建子会话"]');
     await click('[title="展开侧栏"]');
     await wait(home + "[aria-current=true]");
-    await click('[aria-label="管理课题 Bot"]');
-    await wait(() => query('[data-role-page="topic"]')?.innerText.includes("未设置"));
+    await click('[data-testid="guidance-open"]');
+    await click('[data-testid="guidance-root-core"]');
+    await wait('[data-role-page="topic"]:enabled');
     return true;
   }
   if (step === "editSouls") {
@@ -210,14 +211,14 @@ async function gesture(step) {
       await click('[data-role-page="' + scope + '"]');
       await type('.db-profile textarea[aria-label="SOUL.md"]', text);
       await click(".db-profile footer .db-btn-primary:enabled");
-      await wait(() => query('[data-role-page="' + scope + '"]')?.innerText.includes("已设置"));
+      await wait(() => query('[data-role-page="' + scope + '"]')?.innerText.includes(text));
     }
     await click('[data-role-page="topic"]');
-    await wait(() => query('.db-profile textarea[aria-label="SOUL.md"]')?.value === "本课题以 GPU 小时为单位。");
+    await wait(() => query(".db-soul-preview")?.innerText.includes("本课题以 GPU 小时为单位。"));
     return true;
   }
   if (step === "checkSouls") {
-    await click('[aria-label="返回角色设置"]');
+    await click('dialog.db-profile [aria-label="关闭"]');
     await click('[data-role-page="system"]');
     await wait('[data-part="common"]');
     if (query('[data-source="topicSoul"], [data-source="globalSoul"]')) throw Error("系统目录混入灵魂");
@@ -228,18 +229,18 @@ async function gesture(step) {
   if (step === "checkHandbook") {
     await click('[data-source="manual"]');
     const manual = (await wait('[data-part="manual"] .db-role-prose')).innerText;
-    if (!manual.includes("唯一的课题 Bot") || manual.includes("本课题以 GPU 小时为单位。") ||
+    if (!manual.includes("课题 Bot") || manual.includes("本课题以 GPU 小时为单位。") ||
         manual.includes("先说结论，再说明证据。")) throw Error("请核对角色手册与偏好隔离");
     return true;
   }
   if (step === "open" || step === "openWithWorkspaces") {
-    if (step === "openWithWorkspaces") await click('[aria-label="返回角色设置"]');
+    if (step === "openWithWorkspaces") await click('dialog.db-profile [aria-label="关闭"]');
     await click('[data-role-page="bot"]');
     await type(".db-profile-form input", "课题助手");
     await click(".db-profile-form button");
+    await wait(() => !query("dialog.db-profile[open]"));
+    await click('[data-testid="guidance-return"]');
     await wait(() => query(home + " strong")?.innerText === "课题助手");
-    await wait('[data-role-page="bot"]');
-    await click('[aria-label="关闭角色设置"]');
     await click('[aria-label="新建子会话"]');
     await wait('[data-testid="create-child-session"]:enabled');
     await click('[data-testid="create-child-session"]');
@@ -247,17 +248,19 @@ async function gesture(step) {
     await wait(() => !query(home + "[aria-current=true]"));
     await wait(box);
     if (step === "openWithWorkspaces") {
-      await click('.bc-head [aria-label="角色设置"]');
-      await wait(() => query('[data-role-page="topic"]')?.innerText.includes("未设置"));
+      await click('[data-testid="guidance-open"]');
+      await click('[data-testid="guidance-root-general"]');
+      await wait('[data-role-page="topic"]:enabled');
       await click('[data-role-page="system"]');
       await click('[data-source="delegation"]');
       const content = (await wait('[data-part="delegation"]')).innerText;
-      await click('[data-source="manifest"]');
-      await wait('[data-part="manifest"]');
-      if (!query('[data-part="manifest"]')?.innerText.includes("sessionRoot")) throw Error("会话缺少工作区清单");
-      if (!content.includes("独立子会话") || content.includes("本课题以 GPU 小时为单位。") ||
+      await click('[data-instruction-additions]');
+      await click('[data-example="manifest"]');
+      await wait(() => query("[data-example-text]")?.innerText.includes("sessionRoot"));
+      if (!content.includes("独立执行者") || content.includes("本课题以 GPU 小时为单位。") ||
           content.includes("先说结论，再说明证据。")) throw Error("子会话串用了课题 Bot 的灵魂");
-      await click('[aria-label="关闭角色设置"]');
+      await click('dialog.db-profile [aria-label="关闭"]');
+      await click('[data-testid="guidance-return"]');
       const panel = '.db-role-dialog[aria-label="会话工作区"]';
       const save = async (expectTitle) => {
         await click('[data-testid="save-session-runs"]:enabled');
@@ -639,10 +642,10 @@ async function gesture(step) {
       throw Error("传统终端出现了主聊天的批注或草稿");
   }
   if (step === "measureSettings") {
-    const panel = await wait(".db-profile[open]");
+    const panel = await wait(() => query("dialog.db-profile[open]") || query(".db-bot-profile"));
     const b = panel.getBoundingClientRect();
     if (b.top < 0 || b.left < 0 || b.bottom > innerHeight || b.right > innerWidth ||
-        panel.scrollWidth > panel.clientWidth || panel.querySelector(".db-profile-body").scrollWidth > panel.clientWidth)
+        panel.scrollWidth > panel.clientWidth || panel.querySelector(".db-profile-body")?.scrollWidth > panel.clientWidth)
       throw Error("角色设置越界");
     return { x: Math.floor(b.x) - 10, y: Math.floor(b.y) - 10, width: Math.ceil(b.width) + 20, height: Math.ceil(b.height) + 20 };
   }

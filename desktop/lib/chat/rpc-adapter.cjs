@@ -1116,7 +1116,7 @@ class RpcAdapter {
         this.rpc.notify("session/cancel", { sessionId: this.id });
         const settled = await timeout(
           done.then(() => true),
-          1500,
+          1000,
         ).catch(() => false);
         return Boolean(settled) && !this.closed && !this.active;
       } catch {
@@ -1142,8 +1142,8 @@ class RpcAdapter {
     });
     this.abortCalls();
     try {
-      await timeout(this.rpc.call("turn/interrupt", { threadId: this.id, turnId: this.turn }), 1200);
-      await timeout(done, 1500);
+      await timeout(this.rpc.call("turn/interrupt", { threadId: this.id, turnId: this.turn }), 800);
+      await timeout(done, 1000);
     } catch {}
     return settled && !this.closed && !this.active;
   }

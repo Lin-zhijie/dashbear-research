@@ -1249,6 +1249,23 @@ function registerIpc() {
     ensureReportsDir(await topicRoot(topicId)));
   ipcMain.handle("manager:read-topic-file", async (_event, request) =>
     readTopicFile(await topicRoot(request.topicId), request.relativePath, request));
+  const MAX_DOCX_BYTES = 64 * 1024 * 1024;
+  ipcMain.handle("manager:read-topic-docx", async (event, request) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents ||
+        event.senderFrame !== mainWindow.webContents.mainFrame) throw Error("请从文件台操作。");
+    const input = plainObject(request, "Word 文档参数无效");
+    const relativePath = typeof input.relativePath === "string" ? input.relativePath : "";
+    const file = input.topicId
+      ? await resolveWorkspacePath(await topicRoot(input.topicId), relativePath)
+      : await resolveRunFilePath(await runDirectory({ runId: input.runId }), relativePath);
+    if (!file.isFile || path.extname(file.relativePath).toLowerCase() !== ".docx") {
+      throw Error("Word 文档不存在或格式不支持");
+    }
+    if (file.size > MAX_DOCX_BYTES) {
+      throw Error("Word 文档超过 64 MB，请点击右上角「外部打开」使用本地 Word 查看。");
+    }
+    return fs.readFile(file.absolutePath);
+  });
   ipcMain.handle("manager:save-topic-file", async (_event, request) =>
     saveTopicFile(await topicRoot(request.topicId), request));
   const { topicFileAction } = require("./lib/topic-file-actions.cjs");

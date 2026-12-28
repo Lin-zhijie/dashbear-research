@@ -1,5 +1,5 @@
 const { digest } = require("./roles.cjs");
-const { composeInstructions, previewDetails, systemPrefixVersion } = require("./bot-context.cjs");
+const { composeInstructions, previewDetails, systemPrefixVersion, soulInfo } = require("./bot-context.cjs");
 const { readSouls, saveSoul } = require("./soul.cjs");
 const assignment = require("./assignment.cjs");
 const { receiver } = require("./residents.cjs");
@@ -47,9 +47,12 @@ async function configure(host, op, d, cwd) {
   }
   const guidance = await selected(host, identity);
   if (op === "saveSoul") return saveSoul(host.dir, root, roleId, d);
-  if (op === "readSouls") return readSouls(host.dir, root, roleId);
+  if (op === "readSouls") {
+    const files = await readSouls(host.dir, root, roleId, d.sharedOnly === true);
+    return { ...files, merged: soulInfo(files).body };
+  }
   if (!["codex", "claude", "other"].includes(provider)) throw Error("请选择预览客户端");
-  // 系统注入页只读取系统段落。两层偏好单独管理，文件损坏也不影响查看手册。
+  // 系统注入页只读取系统段落。偏好单独管理，文件损坏也不影响查看手册。
   if (d.systemOnly !== true) guidance.souls = await readSouls(host.dir, root, roleId);
   if (receiver(identity) && typeof host.routingSnapshot === "function") {
     guidance.routing = await host.routingSnapshot();
@@ -144,6 +147,8 @@ function create(host, home, d, fields, roles, binding) {
 async function connection(host, s, live) {
   if (s.topicCreator) {
     if (live && !live.closed && !live.reconnect) {
+      const guidance = live.connection.guidance;
+      guidance.souls = await readSouls(host.dir, undefined, "core").catch(() => guidance.souls);
       return live.connection;
     }
     await live?.close();

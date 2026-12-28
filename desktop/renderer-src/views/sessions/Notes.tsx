@@ -1,4 +1,5 @@
 import { isImeKey } from "../../ime.js";
+import { extractClipboardImages } from "../../annotations/model.js";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChatNote, NoteTarget, ChatScope } from "../../chat-types.js";
 
@@ -162,12 +163,14 @@ export function NoteEditor({
   edit,
   notes,
   scope,
+  onPasteImages,
   close,
   save,
 }: {
   edit: NoteEdit;
   notes: ChatNote[];
   scope: ChatScope;
+  onPasteImages?: (files: File[]) => Promise<void> | void;
   close: () => void;
   save: (n: ChatNote) => void;
 }) {
@@ -182,6 +185,7 @@ export function NoteEditor({
     [comment, type] = useState(previous?.comment || "");
   const [image, loaded] = useState<HTMLImageElement>(),
     [error, report] = useState(""),
+    [pasteNotice, setPasteNotice] = useState(""),
     [busy, lock] = useState(false);
   const num =
     previous?.kind === "image"
@@ -357,9 +361,24 @@ export function NoteEditor({
         autoFocus
         disabled={busy}
         aria-label="批注意见"
-        placeholder="写下你的意见…"
+        placeholder="写下你的意见，支持 Ctrl+V 粘贴图片…"
         value={comment}
         maxLength={2000}
+        onPaste={(e) => {
+          if (!onPasteImages) return;
+          const pastedImages = extractClipboardImages(e.clipboardData);
+          if (!pastedImages.length) return;
+          e.preventDefault();
+          const mixed = e.clipboardData?.getData("text/plain");
+          if (mixed) {
+            const el = e.currentTarget;
+            const start = el.selectionStart ?? comment.length;
+            const end = el.selectionEnd ?? start;
+            type(comment.slice(0, start) + mixed + comment.slice(end));
+          }
+          setPasteNotice(`已添加 ${pastedImages.length} 张图片到本条消息附件`);
+          void onPasteImages(pastedImages);
+        }}
         onKeyDown={(e) => {
           if (isImeKey(e)) return;
           if (e.key === "Enter" && !e.shiftKey) {
@@ -369,6 +388,7 @@ export function NoteEditor({
         }}
         onChange={(e) => type(e.target.value)}
       />
+      {pasteNotice && <p>{pasteNotice}</p>}
       {error && <p role="alert">{error}</p>}
       <footer>
         <small>只加入本会话草稿</small>

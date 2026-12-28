@@ -47,6 +47,7 @@ import { isTopicPage, pageLabels, TopicPane, TopicPaneOutlet } from "./TopicPane
 import "./session-right-pane.css";
 
 const TopicFilesView = lazy(() => import("../TopicFilesView.js").then((m) => ({ default: m.TopicFilesView })));
+const TopicDocxViewer = lazy(() => import("../TopicDocxViewer.js"));
 
 export type { PaneTab };
 
@@ -1744,6 +1745,10 @@ function RunDrillDown({
                 title={docPath}
                 src={"dashbear-run-pdf://document/?" + new URLSearchParams({ run: runId, path: docObj.relativePath })}
               />
+            ) : docObj?.kind === "docx" ? (
+              <Suspense fallback={<div className="srp-empty-card">正在载入 Word 文档…</div>}>
+                <TopicDocxViewer runId={runId} path={docObj.relativePath} title={docPath} />
+              </Suspense>
             ) : docObj?.kind === "markdown" && markdownText ? (
               <MarkdownReader
                 workspaceRoot={topic.workspaceRoot}

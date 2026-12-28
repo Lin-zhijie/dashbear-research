@@ -107,9 +107,9 @@ class ClaudeAdapter {
           throw Error("Claude 仍有其他 MCP 工具可用，未发送消息。");
         const server = servers.find(row => row.name === "dashbear_role");
         if (server?.status === "connected" && this.roleTools.ready((server.tools || []).map(t => t.name))) break;
-        if (attempt >= 40 || server?.status !== "pending" || this.closed)
+        if (attempt >= 120 || server?.status !== "pending" || this.closed)
           throw Error("Claude 未能加载本次会话工具，请检查内核与插件的运行版本。");
-        await new Promise(resolve => setTimeout(resolve, 150));
+        await new Promise(resolve => setTimeout(resolve, 50));
       }
     }
   }
@@ -446,8 +446,8 @@ class ClaudeAdapter {
       };
     });
     try {
-      await timeout(Promise.resolve().then(() => this.query.interrupt()), 1500);
-      await timeout(done, 1500);
+      await timeout(Promise.resolve().then(() => this.query.interrupt()), 800);
+      await timeout(done, 1000);
     } catch {}
     return settled && !this.closed && !this.active;
   }

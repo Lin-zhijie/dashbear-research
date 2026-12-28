@@ -17,10 +17,10 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-it("只读不建目录，未选择课题时只提供全局层", async () => {
+it("只读不建目录，未选择课题时只提供共同与角色全局层", async () => {
   const solo = await readSouls(chat, undefined, "core");
   const both = await readSouls(chat, topic, "core");
-  expect(solo).toEqual({ global: both.global });
+  expect(solo).toEqual({ shared: both.shared, global: both.global });
   expect(both.global).toMatchObject({ path: join(chat, "roles/core/SOUL.md"), exists: false, text: "" });
   expect(both.topic).toMatchObject({ path: join(topic, ".dashbear/roles/core/SOUL.md"), exists: false, text: "" });
   await expect(saveSoul(chat, undefined, "core", { scope: "topic", text: "x" })).rejects.toThrow(/课题/);
@@ -131,4 +131,35 @@ it("拒绝将目录或硬链接作为 SOUL.md 读写", async () => {
   await expect(saveSoul(chat, topic, "general", { scope: "global", text: "x", expectedVersion: global.version }))
     .rejects.toThrow(/普通文件/);
   expect(await readFile(original, "utf8")).toBe("私有");
+});
+
+it("共同文件独立于角色 ID 和课题，保留旧文件并拒绝过期保存", async () => {
+  const { shared, global } = await readSouls(chat, undefined, "core");
+  expect(shared.path).toBe(join(chat, "roles/SOUL.md"));
+  const sharedChange = { scope: "shared", text: "所有助手", expectedVersion: shared.version };
+  await expect(saveSoul(chat, topic, "core", sharedChange)).rejects.toThrow(/全局范围/);
+  await expect(saveSoul(chat, undefined, "general", sharedChange)).rejects.toThrow(/全局范围/);
+  await saveSoul(chat, undefined, "core", sharedChange);
+  await expect(saveSoul(chat, undefined, "core", sharedChange)).rejects.toThrow(/已更新/);
+  expect((await readSouls(chat, topic, "core")).global).toEqual(global);
+  const plugin = await readSouls(chat, topic, "shared");
+  expect(plugin.shared.text).toBe("所有助手");
+  expect(plugin.global.text).toBe("");
+  await writeFile(shared.path, new Uint8Array([255]));
+  const damaged = await readSouls(chat, topic, "shared");
+  expect(damaged.sharedError).toContain("UTF-8");
+  expect(damaged.shared).toBeUndefined();
+  await expect(saveSoul(chat, undefined, "core", sharedChange)).rejects.toThrow(/UTF-8/);
+});
+
+it("查看与保存共同偏好不依赖课题 Bot 的角色文件", async () => {
+  const { global, shared } = await readSouls(chat, undefined, "core");
+  await mkdir(dirname(global.path), { recursive: true });
+  await writeFile(global.path, new Uint8Array([255]));
+  expect(await readSouls(chat, undefined, "core", true)).toEqual({ shared });
+  const result = await saveSoul(chat, undefined, "core", {
+    scope: "shared", text: "只读写自己的范围", expectedVersion: shared.version,
+  });
+  expect(result.shared.text).toBe("只读写自己的范围");
+  expect((await readSouls(chat, undefined, "general")).shared).toEqual(result.shared);
 });

@@ -18,6 +18,7 @@ export default defineConfig({
     },
   },
   build: {
+    target: "es2022",
     outDir: path.resolve(desktopDir, "renderer-dist"),
     emptyOutDir: true,
     sourcemap: false,

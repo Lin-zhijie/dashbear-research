@@ -49,12 +49,12 @@ export function SoulEditor({ file, role, scope, topicId, dirty, busy, lock, done
   }
   async function save() {
     if (busy || !modified) return;
-    if (!draft.trim() && file.text.trim() && !window.confirm("清空这份 SOUL.md？另一份会保留。")) return;
+    if (!draft.trim() && file.text.trim() && !window.confirm("清空这份 SOUL.md？其他范围的偏好会保留。")) return;
     lock(true);
     fail("");
     try {
       await window.dashbear.chat.saveSoul({
-        roleId: role.id, ...(local ? { topicId } : {}), scope,
+        roleId: scope === "shared" ? "core" : role.id, ...(local ? { topicId } : {}), scope,
         text: draft.trim() ? draft : "", expectedVersion: file.version,
       });
       done("SOUL.md 已保存，下一轮对话生效");
@@ -98,8 +98,10 @@ export function SoulEditor({ file, role, scope, topicId, dirty, busy, lock, done
   );
   return <>
     <div className="db-soul-head">
-      <p>{local
-        ? "仅用于本课题的" + role.name + "。两份 SOUL.md 同时生效，偏好冲突时以这份为准。"
+      <p>{scope === "shared"
+        ? "用于本机所有课题的全部 Bot，包括插件专家。适合写下共同的沟通习惯和协作偏好。"
+        : local
+        ? "仅用于本课题的" + role.name + "。偏好冲突时以这份为准。"
         : "用于所有课题的" + role.name + "。可写下你希望它如何判断、表达和与你协作。"}</p>
       <DocumentModes mode={mode} change={setMode} prefix="soul" />
     </div>

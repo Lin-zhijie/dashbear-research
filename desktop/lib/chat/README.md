@@ -13,7 +13,7 @@
 | [host.cjs](host.cjs) | 管理 Bot、子会话、模型目录、命令、发送和适配器路由。已确认的跨页阅读批注仅随主聊天的普通消息投递，单独存入用户消息并参与回执去重。 |
 | [bot-context.cjs](bot-context.cjs) | 按来源组合指令，供分段预览与实际发送共用。区分主聊天、子会话和只读核查员，按客户端传递角色、会话标签与显式委派请求。 |
 | [roles.cjs](roles.cjs) 与 [role-session.cjs](role-session.cjs) | 解析内置与插件身份、版本和本机覆写。将用户确认的派工绑定到单一子会话。 |
-| [soul.cjs](soul.cjs) | 按角色读写工作台和课题各自的 SOUL.md。读取不建文件，保存核对版本。 |
+| [soul.cjs](soul.cjs) | 依次合并所有 Bot、角色全局和角色课题三层 SOUL.md 偏好。读取不建文件，保存核对版本。 |
 | [message-format.cjs](message-format.cjs) | 组合消息、引用和附件说明。设置页用占位内容调用相同的格式化函数。 |
 | [assignment.cjs](assignment.cjs) | 管理私有目录、常驻目录与多个 Run 的关联。核对实际位置，引用原件，保留旧会话文件。 |
 | [role-tools.cjs](role-tools.cjs) | 各角色按需读取主干指导，主聊天和页面常驻助手可提交协作建议，专家另有本域工具。 |

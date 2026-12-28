@@ -92,12 +92,6 @@
   line-height: 20px;
 }
 .bc-head button { flex: none; }
-.bc-head .bc-settings {
-  padding: 6px;
-  opacity: 0.6;
-  transition: opacity 0.14s ease, background 0.14s ease;
-}
-.bc-head .bc-settings:hover { opacity: 1; }
 .bc-head .bc-more {
   width: 30px;
   height: 30px;

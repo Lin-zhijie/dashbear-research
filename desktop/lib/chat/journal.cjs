@@ -558,7 +558,7 @@ class Journal {
   }
   // 投递状态和可见用户行在同一事务改变。调用前先持久化不可重入边界，
   // 崩溃时宁可保留“不确定”，也不能把可能已执行的提示词自动发第二次。
-  delivery(s, from, to, key = "deliveryOp", turnDurationMs) {
+  delivery(s, from, to, key = "deliveryOp", turnDurationMs, extraPatch) {
     return this.transaction(() => {
       const id = s[key];
       const result = this.receipt(s, id);
@@ -581,18 +581,19 @@ class Journal {
       const { pageText, ...visible } = previous;
       this.message(s, {
         ...(pageText !== undefined ? { text: pageText } : {}),
+        ...(extraPatch || {}),
         delivery: to, ...(Number.isFinite(turnDurationMs) ? { turnDurationMs } : {}),
       }, visible);
       this.update(s);
       return result;
     });
   }
-  interrupt(s) {
+  interrupt(s, status = "unknown", extraPatch) {
     delete s.canSteer;
-    if (s.steerOp) this.delivery(s, "dispatching", "unknown", "steerOp");
+    if (s.steerOp) this.delivery(s, "dispatching", status, "steerOp", undefined, extraPatch);
     if (!s.deliveryOp) return false;
     if (this.receipt(s, s.deliveryOp)?.delivery === "stored") return true;
-    this.delivery(s, "dispatching", "unknown");
+    this.delivery(s, "dispatching", status, "deliveryOp", undefined, extraPatch);
     return false;
   }
   receipt(s, id) {
@@ -622,8 +623,8 @@ class Journal {
         .run(s.sessionId, id, hash, JSON.stringify(result));
   }
   upload(s, { name, mime, bytes }) {
-    if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > 16 * 1024 * 1024)
-      throw Error("附件必须在 1 字节至 16 MiB 之间");
+    if (!(bytes instanceof Uint8Array) || !bytes.length)
+      throw Error("附件内容不能为空");
     if (typeof name !== "string" || !name || name.length > 180 || /[\\/\0\r\n]/.test(name))
       throw Error("无效文件名");
     if (typeof mime !== "string" || mime.length > 120) throw Error("无效附件类型");
@@ -666,7 +667,6 @@ class Journal {
           !stat.isFile() ||
           stat.nlink !== 1 ||
           stat.size !== file.size ||
-          stat.size > 16 * 1024 * 1024 ||
           fs.realpathSync(target) !== path.join(fs.realpathSync(path.dirname(this.files)), "attachments", id)
         )
           throw Error();
@@ -696,12 +696,10 @@ class Journal {
     return file;
   }
   attachments(s, ids, marked = []) {
-    if (!Array.isArray(ids) || ids.length > 24) throw Error("单次最多 24 个附件");
-    let total = 0;
+    if (!Array.isArray(ids)) throw Error("附件列表无效");
     return ids.map((id) => {
       const file = this.file(s, id),
         target = path.join(this.files, id);
-      if ((total += file.size) > 64 * 1024 * 1024) throw Error("附件合计超过 64 MiB");
       const image = /^image\/(png|jpeg|gif|webp)$/.test(file.mime);
       const note = marked.find((f) => f.id === id);
       const data = note

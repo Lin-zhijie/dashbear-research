@@ -710,4 +710,86 @@ describe("丝滑引导切轮、无感续跑与文件附件卡片", () => {
     const map = applySessionActivity({}, [failedChild]);
     expect(listInterruptedSessions(map)).toHaveLength(0);
   });
+
+  it("未回复前被连续打断时，前序消息标为 superseded+mergedIntoNext 而非 unknown，且正文与附图链式并入新发送请求", async () => {
+    const root = await mkdtemp(join(tmpdir(), "dashbear-carryover-steer-"));
+    roots.push(root);
+    const dispatches: Array<{ prompt: string; fileNames: string[] }> = [];
+    const host = new Host(
+      join(root, "ui"),
+      () => {},
+      () => ({
+        canSteer: () => false,
+        async prepare() {},
+        send(prompt: string, files: any[]) {
+          dispatches.push({ prompt, fileNames: files.map((f) => f.name) });
+          return new Promise(() => {});
+        },
+        async interruptTurn() {
+          return true;
+        },
+        async cancel() {},
+        async close() {},
+      }),
+    );
+    hosts.push(host);
+
+    const topicId = "top_carryover";
+    const { bot } = await host.call("listBotSessions", topicId, root);
+    const scope = { topicId, sessionId: bot.homeChatId };
+    const img = await host.call(
+      "uploadAttachment",
+      { ...scope, name: "nav.png", mime: "image/png", bytes: new Uint8Array([137, 80, 78, 71]) },
+      root,
+    );
+
+    const first = await host.call(
+      "sendMessage",
+      { ...scope, text: "导航不对，尽快处理一下", attachmentIds: [img.id], clientOperationId: randomUUID() },
+      root,
+    );
+    const second = await host.call(
+      "steerMessage",
+      {
+        ...scope,
+        turnId: first.turnId,
+        version: 0,
+        text: "包括导出的pdf也要有导航",
+        fallbackInterrupt: true,
+        clientOperationId: randomUUID(),
+      },
+      root,
+    );
+    await host.call(
+      "steerMessage",
+      {
+        ...scope,
+        turnId: second.turnId,
+        version: 0,
+        text: "另外字体也统一一下",
+        fallbackInterrupt: true,
+        clientOperationId: randomUUID(),
+      },
+      root,
+    );
+
+    expect(dispatches).toHaveLength(3);
+    // 第 2 次打断：自动携带第 1 条正文与截图
+    expect(dispatches[1]!.prompt).toContain("导航不对，尽快处理一下");
+    expect(dispatches[1]!.prompt).toContain("包括导出的pdf也要有导航");
+    expect(dispatches[1]!.fileNames).toContain("nav.png");
+    // 第 3 次连续打断：链式保留第 1、2 条正文、截图与第 3 条补充
+    expect(dispatches[2]!.prompt).toContain("导航不对，尽快处理一下");
+    expect(dispatches[2]!.prompt).toContain("包括导出的pdf也要有导航");
+    expect(dispatches[2]!.prompt).toContain("另外字体也统一一下");
+    expect(dispatches[2]!.fileNames).toContain("nav.png");
+
+    // 历史消息里前两条是 superseded + mergedIntoNext，绝不是吓人的 unknown（发送未确认）
+    const snap = await host.call("getSnapshot", scope, root);
+    const users = snap.messages.filter((m: any) => m.type === "user");
+    expect(users).toHaveLength(3);
+    expect(users[0]).toMatchObject({ delivery: "superseded", mergedIntoNext: true });
+    expect(users[1]).toMatchObject({ delivery: "superseded", mergedIntoNext: true });
+    expect(users.some((m: any) => m.delivery === "unknown")).toBe(false);
+  });
 });

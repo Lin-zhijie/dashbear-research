@@ -9,26 +9,23 @@ dialog.db-profile[open] {
   display: flex;
   flex-direction: column;
   gap: 0;
-  width: min(510px, 94vw);
+  width: min(650px, 94vw);
   max-height: 88vh;
   padding: 0;
   overflow: hidden;
   transition: width .15s ease;
 }
-dialog.db-profile:not(:has(.db-profile-intro)) { width: min(650px, 94vw); }
 dialog.db-profile:has(.db-soul-workspace.is-split) { width: min(980px, 94vw); }
-.db-profile-bar, .db-profile-intro {
+.db-profile-bar {
   display: flex;
   align-items: center;
   gap: 10px;
-}
-.db-profile-bar {
   min-height: 48px;
   padding: 0 var(--profile-pad);
   border-bottom: 1px solid var(--line-2);
   color: var(--muted);
 }
-.db-profile-bar span, .db-profile-row small {
+.db-profile-bar span {
   white-space: nowrap;
   text-overflow: ellipsis;
   overflow: hidden;
@@ -49,13 +46,12 @@ dialog.db-profile:has(.db-soul-workspace.is-split) { width: min(980px, 94vw); }
   color: var(--muted);
   cursor: pointer;
 }
-.db-profile .db-profile-body, .db-profile.db-role-general, .db-profile-form {
+.db-profile .db-profile-body, .db-profile-form {
   display: flex;
   flex-flow: column;
   gap: 16px;
   min-width: 0;
 }
-.db-profile.db-role-general { max-width: 560px; }
 .db-profile .db-profile-body {
   flex: 1 1 auto;
   min-height: 0;
@@ -63,10 +59,7 @@ dialog.db-profile:has(.db-soul-workspace.is-split) { width: min(980px, 94vw); }
   padding: var(--profile-pad);
   scrollbar-width: thin;
 }
-.db-profile-body > *, .db-profile.db-role-general > * { flex: none; }
-.db-profile-intro, .db-profile-group { border-radius: 11px; background: var(--row-bg); }
-.db-profile-intro { padding: 12px 14px; gap: 12px; }
-.db-profile-intro strong { display: block; font-size: 15px; margin-bottom: 1px; }
+.db-profile-body > * { flex: none; }
 .db-profile small, .db-profile section > h3 {
   color: var(--muted);
   line-height: 1.5;
@@ -75,35 +68,8 @@ dialog.db-profile:has(.db-soul-workspace.is-split) { width: min(980px, 94vw); }
 .db-profile h3 { margin: 0; font-size: 14px; }
 .db-profile section > h3 { font-weight: 500; margin: 0 0 6px 11px; }
 .db-profile h3 span { font-size: 11px; margin-left: 5px; }
-.db-profile-group { overflow: hidden; }
-.db-profile button.db-profile-row {
-  display: grid;
-  align-items: center;
-  grid-template-columns: 17px auto minmax(0,1fr) 14px;
-  gap: 9px;
-  width: 100%;
-  text-align: left;
-  font: inherit;
-  background: transparent;
-  color: inherit;
-  min-height: 39px;
-  padding: 9px 12px;
-  cursor: pointer;
-  border: 0;
-  border-radius: 0;
-  position: relative;
-}
-.db-profile-row svg, .db-profile-bar svg { color: var(--muted); }
-.db-profile-row small { text-align: right; }
-.db-profile-row + .db-profile-row::before {
-  content: "";
-  position: absolute;
-  inset: 0 0 auto 38px;
-  height: 1px;
-  background: color-mix(in srgb, var(--fg) 8%, transparent);
-}
-.db-profile button:is(.db-profile-icon,.db-profile-row):hover { background: color-mix(in srgb, var(--fg) 6%, transparent); }
-.db-profile button.db-profile-row:focus-visible { outline-offset: -3px; }
+.db-profile-bar svg { color: var(--muted); }
+.db-profile button.db-profile-icon:hover { background: color-mix(in srgb, var(--fg) 6%, transparent); }
 .db-profile .db-role-line select { width: auto; flex: 1 1 170px; }
 .db-profile .db-role-prose {
   min-width: 0;
@@ -291,9 +257,75 @@ dialog.db-profile[data-profile-page="system"][open] {
 .db-profile footer button:first-child:not(:last-child) { margin-right: auto; }
 @media (max-width: 470px) {
   .db-profile { --profile-pad: 11px; }
-  .db-profile button.db-profile-row { gap: 6px; }
   .db-profile footer { gap: 5px; flex-wrap: wrap; }
 }
 @media (prefers-reduced-motion: reduce) {
   dialog.db-profile[open] { transition: none; }
+}
+
+/* 指导中心以同一份目录管理角色，正文只展开当前选择。 */
+.db-bot-scroll {
+  flex: 1;
+  overflow: auto;
+  min-height: 0;
+  padding: 22px clamp(16px, 4cqi, 54px) 42px;
+  border-top: 1px solid var(--line-2);
+}
+.db-bot-profile {
+  display: grid;
+  gap: 25px;
+  max-width: 820px;
+  margin: 0 auto;
+}
+.db-bot-heading, .db-guide-foot, .db-guide-action {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.db-bot-heading { flex-wrap: wrap; gap: 14px; }
+.db-bot-heading > div { flex: 1 1 160px; }
+.db-bot-heading h2 { font-size: 19px; margin: 0 0 2px; line-height: 1.35; }
+.db-bot-heading > select {
+  max-width: min(100%, 270px);
+  color: var(--fg);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px;
+  text-overflow: ellipsis;
+  font: inherit;
+}
+.db-bot-profile section > h3 { margin: 0 0 9px; font-size: 14px; color: var(--fg); font-weight: 620; }
+.db-bot-profile section > h3 span { color: var(--muted); font-size: 12px; font-weight: 400; }
+.db-bot-profile p { color: var(--muted); margin: 0 0 10px; }
+.db-bot-profile p.db-guide-saved { color: var(--fg); margin: 0; }
+.db-guide-stack { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.db-guide-row {
+  display: grid;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  grid-template-columns: 18px minmax(0,1fr) auto;
+  padding: 15px 18px;
+  background: transparent;
+  text-align: left;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+.db-guide-row + .db-guide-row { border-top: 1px solid var(--line-2); }
+.db-guide-row:hover:enabled { background: var(--row-bg); }
+.db-guide-row:focus-visible { outline-offset: -3px; }
+.db-guide-row:disabled { cursor: default; }
+.db-guide-row svg, .db-guide-action { color: var(--muted); }
+.db-guide-row strong { font-size: 14px; font-weight: 550; }
+.db-guide-row small { display: block; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.db-guide-action { gap: 5px; font-size: 12px; }
+.db-guide-foot { justify-content: space-between; margin-top: 10px; flex-wrap: wrap; }
+.db-merged-soul { white-space: pre-wrap; user-select: text; font: 13px/1.8 var(--font-sans); }
+@container guidance (max-width: 540px) {
+  .db-guide-row { grid-template-columns: minmax(0,1fr) auto; padding: 12px; gap: 8px; }
+  .db-guide-row > svg { display: none; }
+  .db-guide-row small { white-space: normal; }
 }

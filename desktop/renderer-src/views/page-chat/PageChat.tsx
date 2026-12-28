@@ -1,7 +1,6 @@
 import { domainProfile } from "./profile.js";
 import { isImeKey } from "../../ime.js";
 import React, { Suspense, useEffect, useReducer, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import type { ChatBot, ChatSelection, ChatSession } from "../../chat-types.js";
 import type { PageChatProps, PageMember } from "../../page-chat-types.js";
 import {
@@ -12,13 +11,11 @@ import {
   CloseIcon,
   FileTextIcon,
   HistoryIcon,
-  SettingsIcon,
   SparklesIcon,
   UsersIcon,
 } from "../../icons.js";
-import { RoleDialog, RoleIcon, useRead } from "../RoleUI.js";
+import { RoleIcon } from "../RoleUI.js";
 import { ToolIcon } from "../ToolIcon.js";
-import { SessionRoleSettings } from "../guidance/RoleRoot.js";
 import { PermissionPicker } from "../sessions/PermissionPicker.js";
 import { providers } from "../sessions/logic.js";
 import { effortLabel, reroutes } from "../sessions/modelChoices.js";
@@ -47,17 +44,6 @@ function displayModel(s: Pick<ChatSession, "provider" | "model" | "profileId">):
   return s.model;
 }
 
-// 只在用户打开设置后按用途定位。没有常驻会话时仍可检查配置，不新建会话。
-function PageSettings({ topicId, topicTitle, pageId, roleId, close }: PageChatProps & { close: () => void }) {
-  const sessions = useRead(() => window.dashbear.chat.listBotSessions(topicId), topicId);
-  if (!sessions.value) return <RoleDialog title="页面助手设置" close={close}>{sessions.pending}</RoleDialog>;
-  const resident = pageId !== "files";
-  const target = sessions.value.sessions.find(s => resident ? s.residentPage === pageId : s.role === "home");
-  return <SessionRoleSettings topic={{ id: topicId, title: topicTitle || topicId }}
-    roleId={roleId || (resident ? "general" : "core")} resident={resident}
-    sessionId={target?.sessionId} provider={target?.provider} close={close} />;
-}
-
 export function PageChat(props: PageChatProps) {
   if (!props.visible) return null;
   const scope = scopeKey(props);
@@ -72,7 +58,6 @@ function Discussion({ scope, ...props }: PageChatProps & { scope: string }) {
   const [memory] = useState(() => remember(scope));
   const [menu, open] = useState<"history" | "people" | undefined>();
   const consult = memory.consult;
-  const [settings, manage] = useState(false);
   const [picking, setPicking] = useState(false);
   const [configuring, setConfiguring] = useState(false);
   const [configError, setConfigError] = useState("");
@@ -339,23 +324,8 @@ function Discussion({ scope, ...props }: PageChatProps & { scope: string }) {
           <UsersIcon size={15} />
           {state.members.length > 1 && <span className="pc-icon-badge">{state.members.length}</span>}
         </button>
-        <button
-          type="button"
-          className="pc-icon-btn"
-          aria-label="页面助手设置"
-          title={name + " · 设置"}
-          onClick={() => manage(true)}
-        >
-          <SettingsIcon size={15} />
-        </button>
       </div>
     </header>
-
-    {settings && createPortal(receiver ? <SessionRoleSettings topic={{ id: props.topicId, title: props.topicTitle || props.topicId }}
-      sessionId={receiver.sessionId}
-      roleId={receiver.role === "home" ? "core" : receiver.roleId || (receiver.residentPage && props.roleId) || "general"}
-      provider={receiver.provider} resident={!!receiver.residentPage} close={() => manage(false)} />
-      : <PageSettings {...props} close={() => manage(false)} />, document.body)}
 
     {menu === "history" ? (
       <div className="pc-drawer">

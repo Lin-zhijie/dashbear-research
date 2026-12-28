@@ -40,8 +40,8 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-async function save(roleId: string, scope: "global" | "topic", text: string) {
-  const request = { roleId, topicId };
+async function save(roleId: string, scope: "shared" | "global" | "topic", text: string) {
+  const request = scope === "shared" ? { roleId } : { roleId, topicId };
   const { version } = (await host.call("readSouls", request, root))[scope];
   return host.call("saveSoul", { ...request, scope, text, expectedVersion: version }, root);
 }
@@ -369,6 +369,7 @@ it("插件专家和分支从课题根取偏好，主聊天、通用助手及其�
       expert: { name: "第四专家", description: "查证资料", instructions: "role.md", icon: "missing.png" },
     },
   }] });
+  await save("core", "shared", "所有角色共用");
   await save("core", "global", "主聊专用");
   await save("probe", "global", "专家通用");
   await save("probe", "topic", "甲课题专用");
@@ -390,7 +391,7 @@ it("插件专家和分支从课题根取偏好，主聊天、通用助手及其�
   const guide = instructions(connections[0]);
   expect(guide).toBe(result.text);
   expect(guide).toContain("工作区约定");
-  expect(sentTurns[0].blocks.join("\n")).toMatch(/专家通用[\s\S]*甲课题专用/);
+  expect(sentTurns[0].blocks.join("\n")).toMatch(/所有角色共用[\s\S]*专家通用[\s\S]*甲课题专用/);
   expect(sentTurns[0].blocks.join("\n")).not.toContain("主聊专用");
   const anchor = (await host.call("getSnapshot", s)).messages.at(-1);
   await save("probe", "topic", "分支最新偏好");
@@ -402,7 +403,7 @@ it("插件专家和分支从课题根取偏好，主聊天、通用助手及其�
   const other = join(dir, "second");
   await mkdir(other);
   await send(await host.call("createSession", { topicId: "other", roleId: "probe" }, other));
-  expect(sentTurns[2].blocks.join("\n")).toContain("专家通用");
+  expect(sentTurns[2].blocks.join("\n")).toMatch(/所有角色共用[\s\S]*专家通用/);
   expect(sentTurns[2].blocks.join("\n")).not.toMatch(/甲课题专用|分支最新偏好|主聊专用/);
   await host.syncRoles({ revision: 2, sources: [] });
   await expect(preview("probe")).rejects.toThrow(/停用/);
@@ -445,4 +446,39 @@ it("真实聊天子进程只使用主窗口经内核登记的目录，拒绝伪�
   } finally {
     await shutdown();
   }
+});
+
+it("在指导中心查看空课题和偏好不创建会话，合并预览与热连接投递一致", async () => {
+  const lookup = { topicId, existingOnly: true };
+  expect(await host.call("listBotSessions", lookup, root)).toEqual({ bot: null, sessions: [] });
+  const prefix = await preview("core");
+  await save("core", "shared", "共同偏好 A");
+  await save("core", "global", "主聊偏好");
+  await save("core", "topic", "本题偏好");
+  const files = await host.call("readSouls", core, root);
+  expect(files.merged).toMatch(/共同偏好 A[\s\S]*主聊偏好[\s\S]*本题偏好/);
+  expect(await preview("core")).toBe(prefix);
+  expect(connections).toHaveLength(0);
+  expect(host.j.db.prepare("SELECT COUNT(*) AS n FROM sessions").get().n).toBe(0);
+  const s = await home();
+  expect((await host.call("listBotSessions", lookup, root)).bot.homeChatId).toBe(s.sessionId);
+  await send(s);
+  expect(sentTurns.at(-1)!.blocks.join("")).toContain(files.merged);
+  await send(s);
+  expect(sentTurns.at(-1)!.blocks.join("")).not.toContain("共同偏好");
+  await save("core", "shared", "共同偏好 B");
+  await send(s);
+  expect(sentTurns.at(-1)!.blocks.join("")).toMatch(/已更新[\s\S]*共同偏好 B/);
+  expect(connections).toHaveLength(1);
+  const general = await host.call("createSession", { topicId, roleId: "general" }, root);
+  await send(general);
+  const text = sentTurns.at(-1)!.blocks.join("");
+  expect(text).toContain("共同偏好 B");
+  expect(text).not.toMatch(/主聊偏好|本题偏好/);
+  await save("core", "shared", "");
+  await send(general);
+  expect(sentTurns.at(-1)!.blocks.join("")).toContain("SOUL.md 已清空");
+  await send(s);
+  expect(sentTurns.at(-1)!.blocks.join("")).toContain("本题偏好");
+  expect(sentTurns.at(-1)!.blocks.join("")).not.toContain("共同偏好 B");
 });

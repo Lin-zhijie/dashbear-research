@@ -3,19 +3,26 @@ const { randomUUID, createHash } = require("node:crypto");
 const { emptyDraft } = require("./journal.cjs");
 const { timeout } = require("./transport.cjs");
 const digest = (v) => createHash("sha256").update(JSON.stringify(v)).digest("hex");
-function validate(text, ids) {
-  if (typeof text !== "string" || (!text.trim() && !ids.length) || text.length > 1000000)
+function validate(text, ids, reading) {
+  if (typeof text !== "string" || (!text.trim() && !ids.length && !reading) || text.length > 1000000)
     throw Error("请检查待发内容");
   if (/^\s*\//.test(text)) throw Error("命令请直接在输入框执行，不能排队或插话");
 }
 function clearMatching(s, item) {
   const draft = s.draft;
+  const draftIds = Array.isArray(draft.attachmentIds) ? draft.attachmentIds : [];
+  const itemIds = Array.isArray(item.attachmentIds) ? item.attachmentIds : [];
+  const idsMatched =
+    JSON.stringify(draftIds) === JSON.stringify(itemIds) ||
+    (Boolean(item.confirmedReading) &&
+      itemIds.length >= draftIds.length &&
+      draftIds.every((id, idx) => itemIds[idx] === id));
   if (
     !draft.clientOperationId &&
     !draft.notes?.length &&
     draft.text === item.text &&
     JSON.stringify(draft.quote) === JSON.stringify(item.quote) &&
-    JSON.stringify(draft.attachmentIds) === JSON.stringify(item.attachmentIds)
+    idsMatched
   )
     s.draft = emptyDraft();
 }
@@ -156,6 +163,7 @@ function change(host, s, d, quote) {
     d.text,
     d.attachmentIds,
     d.quote,
+    d.confirmedReading,
     d.version,
     d.turnId,
   ]);
@@ -176,7 +184,7 @@ function change(host, s, d, quote) {
         if (s.turnId !== d.turnId || s.status === "idle") throw Error("当前轮已结束，请重新确认发送");
         if (list.length >= 20) throw Error("最多 20 条待发消息");
         const attachmentIds = d.attachmentIds || [];
-        validate(d.text, attachmentIds);
+        validate(d.text, attachmentIds, d.confirmedReading);
         j.attachments(s, attachmentIds);
         const attachments = attachmentIds.map((fid) => j.file(s, fid, "claim"));
         id = randomUUID();
@@ -185,6 +193,7 @@ function change(host, s, d, quote) {
           attachmentIds,
           attachments,
           quote: quote(j, s, d.quote),
+          ...(d.confirmedReading !== undefined ? { confirmedReading: d.confirmedReading } : {}),
           clientOperationId: id,
         };
         list.push(next);
@@ -275,32 +284,80 @@ async function steer(host, s, d, quote, bot) {
   const j = host.j,
     live = host.live.get(s.sessionId);
   const queued = d.id ? s.outbox?.items.find((x) => x.clientOperationId === d.id) : undefined;
-  const hash = digest(["steer", d.turnId, d.id, d.text, d.quote, d.attachmentIds]);
+  const hash = digest(["steer", d.turnId, d.id, d.text, d.quote, d.attachmentIds, d.confirmedReading]);
   const prev = j.operation(s, d.clientOperationId, hash);
   if (prev) return prev;
   if (d.id && (!queued || d.version !== s.outbox.version)) throw Error("队列已变化");
-  const nativeSteerable = !d.forceInterrupt && Boolean(
+  const isNativeSteerable = () =>
+    !d.forceInterrupt &&
+    Boolean(
+      live?.active() &&
+        s.status === "replying" &&
+        s.turnId === d.turnId &&
+        s.canSteer &&
+        live.adapter.canSteer?.() &&
+        !s.steerOp,
+    );
+  // Codex 首轮 turn/start 刚发出尚未回包时微等片刻，避免刚发消息紧接着插话被误判为杀进程重连。
+  if (
+    !isNativeSteerable() &&
+    !d.forceInterrupt &&
     live?.active() &&
-      s.status === "replying" &&
-      s.turnId === d.turnId &&
-      s.canSteer &&
-      live.adapter.canSteer?.() &&
-      !s.steerOp,
-  );
+    live.adapter.codex &&
+    s.status === "replying" &&
+    s.turnId === d.turnId &&
+    !s.steerOp
+  ) {
+    const deadline = Date.now() + 600;
+    while (!isNativeSteerable() && Date.now() < deadline && live.active() && s.turnId === d.turnId) {
+      await new Promise((r) => setTimeout(r, 40));
+    }
+  }
+  const nativeSteerable = isNativeSteerable();
   if (!nativeSteerable) {
     // 若客户端不支持原生轮内插话（或调用方强制打断）且允许中断重发，则安全停轮后立即投递此条消息（保留其余队列）。
     if ((d.fallbackInterrupt || d.forceInterrupt) && s.status !== "idle" && s.turnId === d.turnId) {
       const item = queued || d;
       const ids = item.attachmentIds || [];
-      validate(item.text, ids);
+      validate(item.text, ids, item.confirmedReading);
       const citation = quote(j, s, item.quote);
+      // 若上一条消息在 AI 尚未产生任何回复或工具输出前就被紧接着打断补充，
+      // 自动携带上一条正文与附图一并交给模型，避免第一条及截图丢失。
+      let carryover = null;
+      const hadOutput = Boolean(live?.lastAnswer || live?.pending || live?.items?.size);
+      if (!d.internalDispatch && !hadOutput && s.deliveryOp) {
+        const prevReceipt = j.receipt(s, s.deliveryOp);
+        if (prevReceipt?.turnId === s.turnId && prevReceipt.messageId) {
+          const row = j.db
+            .prepare("SELECT data FROM messages WHERE session=? AND id=?")
+            .get(s.sessionId, prevReceipt.messageId);
+          if (row) {
+            const prevMsg = JSON.parse(row.data);
+            if (prevMsg.type === "user" && !prevMsg.synthetic) {
+              const prevAttachmentIds = Array.isArray(prevMsg.attachments)
+                ? prevMsg.attachments.map((f) => f?.id).filter((id) => typeof id === "string")
+                : [];
+              const prevEntry = {
+                text: typeof prevMsg.text === "string" ? prevMsg.text : "",
+                reading: typeof prevMsg.reading === "string" ? prevMsg.reading : undefined,
+                quote: prevMsg.quote,
+                attachmentIds: prevAttachmentIds,
+              };
+              const priorChain = Array.isArray(live?.carryover) ? live.carryover : [];
+              carryover = [...priorChain, prevEntry];
+            }
+          }
+        }
+      }
       const payload = {
         text: item.text,
         attachmentIds: ids,
         quote: citation,
+        ...(item.confirmedReading !== undefined ? { confirmedReading: item.confirmedReading } : {}),
         clientOperationId: d.clientOperationId,
         bypassOutbox: true,
         replacingTurn: true,
+        ...(carryover ? { carryover } : {}),
         ...(d.internalDispatch ? { internalDispatch: true } : {}),
       };
       if (queued) {
@@ -311,7 +368,7 @@ async function steer(host, s, d, quote, bot) {
         });
       }
       if (live && !live.closed) {
-        await live.interruptForSteer();
+        await live.interruptForSteer({ mergedIntoNext: Boolean(carryover) });
       }
       try {
         return await host.send(s, payload, bot, false);
@@ -330,12 +387,15 @@ async function steer(host, s, d, quote, bot) {
   const item = queued || d,
     ids = item.attachmentIds || [],
     citation = quote(j, s, item.quote);
-  validate(item.text, ids);
+  validate(item.text, ids, item.confirmedReading);
   const files = j.attachments(s, ids);
   for (const id of ids) j.file(s, id, "read");
+  const readingBlock = item.confirmedReading
+    ? item.confirmedReading + (item.text?.trim() ? "\n\n## 补充要求\n\n" + item.text.trim() : "")
+    : item.text;
   const body =
     (citation ? "引用会话消息：\n> " + citation.text.replaceAll("\n", "\n> ") + "\n\n" : "") +
-    item.text +
+    readingBlock +
     files
       .filter((f) => !f.image)
       .map((f) => "\n本机附件 " + JSON.stringify(f.name) + " " + f.path)
@@ -352,6 +412,7 @@ async function steer(host, s, d, quote, bot) {
     const row = j.message(s, {
       type: "user",
       text: item.text,
+      ...(item.confirmedReading !== undefined ? { reading: item.confirmedReading } : {}),
       attachments: ids.map((id) => j.file(s, id, "claim")),
       quote: citation,
       steer: true,
