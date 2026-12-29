@@ -20,6 +20,11 @@ function permissionsFor(provider) {
   return providerPermissions[provider] || ["default"];
 }
 
+function defaultPermissionFor(provider) {
+  const offered = permissionsFor(provider);
+  return offered.includes("fullAccess") ? "fullAccess" : (offered[0] || "default");
+}
+
 function threadPolicy(permission = "default") {
   if (!Object.hasOwn(policies, permission)) throw Error("未知的 Codex 权限模式");
   return policies[permission];
@@ -48,4 +53,4 @@ function turnPolicy(permission, reply) {
   return { ...approval, sandboxPolicy: { type: "readOnly", networkAccess: false } };
 }
 
-module.exports = { permissionsFor, threadPolicy, turnPolicy };
+module.exports = { permissionsFor, defaultPermissionFor, threadPolicy, turnPolicy };

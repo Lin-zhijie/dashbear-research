@@ -116,8 +116,8 @@ it("公屏展示真实工具回执，保留任务材料并隔离私有推理和�
   const view = renderToStaticMarkup(React.createElement(Messages, {
     topicId: props.topicId, busy: false, act: vi.fn(), reference: "fig.xml", state: {
       ...state, observers: [{ title: "私询对象" } as PageMember],
-      members: [{ sessionId: "s", title: "甲", provider: "codex", profileId: "常用" } as PageMember],
-      candidates: [{ sessionId: "b", title: "乙", provider: "claude", profileId: "科研" } as PageMember],
+      members: [{ sessionId: "s", title: "甲", provider: "codex", model: "gpt-6.3" } as PageMember],
+      candidates: [{ sessionId: "b", title: "乙", provider: "claude", model: "claude-opus" } as PageMember],
       messages: [
         { ...message, id: "q", type: "user", text: "说明依据" },
         { ...message, id: "q2", type: "user", text: "旧问题", inherited: true },
@@ -141,8 +141,8 @@ it("公屏展示真实工具回执，保留任务材料并隔离私有推理和�
   expect(view).not.toContain("本轮上下文");
   expect(view).toContain("调整连线");
   expect(view).toContain("来自 · 另一张图");
-  expect(view).toContain("Codex · 常用");
-  expect(view).toContain("Claude Code · 科研");
+  expect(view).toContain("Codex · gpt-6.3");
+  expect(view).toContain("Claude Code · claude-opus");
   expect(view).toContain("这张图的依据？");
   expect(view).toContain("fig.xml");
   expect(view).toContain("chart.xml");

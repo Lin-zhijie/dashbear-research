@@ -4,6 +4,7 @@ import { logKernelEvent } from "./audit/kernel-log.js";
 import { JsonlTraceSink } from "./audit/trace.js";
 import { compactJsonLines } from "./audit/jsonl-retention.js";
 import { ArchiveCleanup } from "./application/archive-cleanup.js";
+import { createKernelMaintenance } from "./application/kernel-maintenance.js";
 import { readRunSettings, defaultRunSettings } from "./application/run-settings.js";
 import { setGovernanceDefaults } from "./application/governance-config.js";
 import { ArchiveService } from "./application/archive-service.js";
@@ -108,34 +109,6 @@ async function main(): Promise<void> {
   const patchService = new PatchService(database);
   const topicHandoffService = new TopicHandoffService(database);
   const runProgressService = new RunProgressService(database, runGovernanceService.sync);
-  // 启动时先从各 active 课题工作区同步已签发 Run 到本机数据库（严格只读工作区，失败不阻止启动）。
-  for (const topic of activeTopics) {
-    try {
-      await runGovernanceService.sync.syncTopic(topic);
-    } catch (error) {
-      console.error(`Failed to sync runs from workspace at startup: ${topic.workspaceRoot}`, error);
-    }
-  }
-  // 启动时补一次过期挂起：只碰超期且未挂起的 Run，失败只记录，不阻止内核启动。
-  try {
-    const swept = await suspendService.sweep();
-    logKernelEvent("run.suspend_sweep", {
-      suspended: swept.suspended.length,
-      skipped: swept.skipped.length,
-    });
-  } catch (error) {
-    console.error("Failed to sweep stale runs at startup", error);
-  }
-  // 启动时补一次自动归档：归档活跃池里静止超过阈值的本机 Run，失败只记录，不阻止内核启动。
-  try {
-    const autoArchived = await autoArchiveService.sweep();
-    logKernelEvent("run.auto_archive_sweep", {
-      archived: autoArchived.archived.length,
-      skipped: autoArchived.skipped.length,
-    });
-  } catch (error) {
-    console.error("Failed to sweep auto-archive at startup", error);
-  }
   const running = await startKernelServer({
     config,
     topicService: topics,
@@ -164,36 +137,27 @@ async function main(): Promise<void> {
   console.error(`Database: ${config.databasePath}`);
   console.error(`Trace log: ${config.traceLogPath}`);
 
-  // Refresh local defaults separately from interactive Run reads. Never overlap sweeps.
+  // 先监听就绪通过 MCP 握手，再异步执行启动期同步/挂起/自动归档与后续定期清理，避免批量归档拖垮启动超时。
   const cleanup = new ArchiveCleanup(database, runGovernanceService, configPath);
-  let pending: Promise<void> | undefined;
-  let nextSweep = 0;
-  let lastRetention = 0;
-  const tick = () => {
-    if (pending) return;
-    pending = loadSettings().then(async settings => {
-      setGovernanceDefaults(settings);
-      if (!settings.cleanupEnabled) {
-        nextSweep = 0;
-        return;
-      }
-      if (Date.now() < nextSweep && lastRetention === settings.retentionDays) return;
-      lastRetention = settings.retentionDays;
-      nextSweep = Date.now() + 3_600_000;
-      await cleanup.sweep();
-    }).catch(error => {
-      logKernelEvent("run.archive_cleanup_failed", { reason: String(error) });
-    }).finally(() => { pending = undefined; });
-  };
-  const timer = setInterval(tick, 60_000);
-  timer.unref();
-  tick();
+  const maintenance = createKernelMaintenance({
+    loadSettings,
+    setGovernanceDefaults,
+    listActiveTopics: () => (database.connection.prepare("SELECT id FROM topics WHERE status = 'active'").all() as { id: string }[])
+      .map(row => topicRepository.findById(row.id)!)
+      .filter(Boolean),
+    syncTopic: topic => runGovernanceService.sync.syncTopic(topic),
+    suspendSweep: options => suspendService.sweep(options),
+    autoArchiveSweep: options => autoArchiveService.sweep(options),
+    cleanupSweep: (now, options) => cleanup.sweep(now, options),
+    logEvent: (event, fields) => logKernelEvent(event, fields),
+  });
+  maintenance.start();
 
   const shutdown = async (signal: string) => {
-    clearInterval(timer);
-    await pending;
+    maintenance.stop();
     console.error(`Received ${signal}; shutting down`);
     await running.close();
+    await maintenance.waitIdle();
     await l1.stop();
     database.close();
     process.exit(0);

@@ -827,7 +827,7 @@ export function Timeline({
       ((m.dispatchedSessionId && taskView.sessions.find((x) => x.sessionId === m.dispatchedSessionId)) ||
         proposals.get(m.id));
     const canCheckLimit =
-      !!s.session.serviceLimit || (s.session.provider === "codex" && !s.session.profileId);
+      !!s.session.serviceLimit || s.session.provider === "codex";
     if (m.type === "user" && m.synthetic === "resume") {
       return null;
     }

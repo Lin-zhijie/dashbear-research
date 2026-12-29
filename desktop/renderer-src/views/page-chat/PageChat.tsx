@@ -1,6 +1,6 @@
 import { domainProfile } from "./profile.js";
 import { isImeKey } from "../../ime.js";
-import React, { Suspense, useEffect, useReducer, useRef, useState } from "react";
+import React, { useEffect, useReducer, useRef, useState } from "react";
 import type { ChatBot, ChatSelection, ChatSession } from "../../chat-types.js";
 import type { PageChatProps, PageMember } from "../../page-chat-types.js";
 import {
@@ -27,15 +27,13 @@ import { draftKey, entryLabel, route, scopeKey, type Change } from "./state.js";
 import "../sessions/chat.css";
 import "./page-chat.css";
 
-const ModelPicker = React.lazy(() =>
-  import("../sessions/ModelPicker.js").then((m) => ({ default: m.ModelPicker })),
-);
+import { ModelPickerPopover, prefetchModelPicker } from "../sessions/ModelPicker.js";
 
-function modelLabelKey(s: Pick<ChatSession, "provider" | "model" | "profileId">) {
-  return `dashbear.modelLabel:${s.provider}:${s.profileId || ""}:${s.model || ""}`;
+function modelLabelKey(s: Pick<ChatSession, "provider" | "model">) {
+  return `dashbear.modelLabel:${s.provider}:${s.model || ""}`;
 }
 
-function displayModel(s: Pick<ChatSession, "provider" | "model" | "profileId">): string {
+function displayModel(s: Pick<ChatSession, "provider" | "model">): string {
   if (!s.model) return providers[s.provider] || "默认模型";
   try {
     const cached = typeof sessionStorage !== "undefined" ? sessionStorage.getItem(modelLabelKey(s)) : null;
@@ -96,22 +94,19 @@ function Discussion({ scope, ...props }: PageChatProps & { scope: string }) {
     };
   }, [props.visible, props.topicId, props.pageId]);
 
-  // 点击模型选择器外部或按 Esc 时关闭弹窗
+  const modelTriggerRef = useRef<HTMLButtonElement>(null);
+  const configChainRef = useRef<Promise<unknown>>(Promise.resolve());
+  const active = state?.members.find(m => m.sessionId === state.activeId);
+  const available = state && consult ? [...state.members, ...state.candidates].find(m => m.sessionId === consult.sessionId) : undefined;
+  const receiver = consult ? available ?? consult : active;
+  const unavailable = !!consult && !available;
+  const realSession: ChatSession | undefined = receiver ?? residentInfo.session;
+  const hasEffectiveSession = !!(realSession ?? residentInfo.bot);
+  const canOpenModel = !!state && hasEffectiveSession && !busy && !unavailable && !realSession?.archived &&
+    (!realSession || (realSession.status === "idle" && !realSession.queuedCount));
   useEffect(() => {
-    if (!picking) return;
-    const onDown = (e: PointerEvent) => {
-      if (e.target instanceof Node && !composeWrapRef.current?.contains(e.target)) setPicking(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (!isImeKey(e) && e.key === "Escape") setPicking(false);
-    };
-    document.addEventListener("pointerdown", onDown, true);
-    window.addEventListener("keydown", onKey, true);
-    return () => {
-      document.removeEventListener("pointerdown", onDown, true);
-      window.removeEventListener("keydown", onKey, true);
-    };
-  }, [picking]);
+    if (picking && !canOpenModel) setPicking(false);
+  }, [picking, canOpenModel]);
 
   const problem = configError || error || state?.needsReview;
   const warning = problem && <div className="pc-warning" role="alert">
@@ -130,21 +125,16 @@ function Discussion({ scope, ...props }: PageChatProps & { scope: string }) {
   }, [state, busy, related[0]?.discussionId]);
   if (!state) return warning || <div className="pc-loading" role="status">正在读取讨论…</div>;
 
-  const active = state.members.find(m => m.sessionId === state.activeId);
-  const available = consult && [...state.members, ...state.candidates].find(m => m.sessionId === consult.sessionId);
-  const receiver = consult ? available ?? consult : active;
   const name = receiver?.title || state.defaultName;
   const draft = draftKey(props, state, consult?.sessionId);
   const text = memory.drafts.get(draft) || "";
   const queued = receiver?.status === "replying";
-  const unavailable = !!consult && !available;
   const disabled = busy || unavailable || !text.trim() || !!receiver?.archived || receiver?.status === "needs_you";
   const candidates = state.candidates.filter(item => !state.members.some(m => m.sessionId === item.sessionId));
   const isSpecificObject = !!context.key && context.key !== "@page";
   const profile = domainProfile(props.description, props.scenarios);
 
   // 当前可配置模型与权限的目标会话：优先实际接话成员，否则本页常驻专家，尚未建会话前则以课题 Bot 默认值展示。
-  const realSession: ChatSession | undefined = receiver ?? residentInfo.session;
   const effectiveSession: ChatSession | undefined = realSession ?? (residentInfo.bot ? {
     topicId: props.topicId,
     sessionId: "",
@@ -153,7 +143,6 @@ function Discussion({ scope, ...props }: PageChatProps & { scope: string }) {
     provider: residentInfo.bot.provider,
     model: residentInfo.bot.model,
     effort: residentInfo.bot.effort,
-    profileId: residentInfo.bot.profileId,
     permission: residentInfo.bot.permission,
     workMode: residentInfo.bot.workMode,
     status: "idle",
@@ -165,8 +154,7 @@ function Discussion({ scope, ...props }: PageChatProps & { scope: string }) {
     generation: 0,
     residentPage: props.pageId,
   } : undefined);
-  const canConfigure = !!effectiveSession && !busy && !configuring && !unavailable && !realSession?.archived &&
-    (!realSession || (realSession.status === "idle" && !realSession.queuedCount));
+  const canConfigure = canOpenModel && !configuring;
   // 尚未建立常驻专家会话时，模型目录只读查询借用本课题已存在的主聊天范围，绝不提前创建专家会话。
   const pickerSession: ChatSession | undefined = effectiveSession
     ? (effectiveSession.sessionId
@@ -177,37 +165,49 @@ function Discussion({ scope, ...props }: PageChatProps & { scope: string }) {
     : undefined;
   const modelText = effectiveSession ? displayModel(effectiveSession) : "";
 
-  async function configureOption(next: Partial<ChatSelection>, _group?: string, modelLabel?: string) {
-    if (!effectiveSession || !window.dashbear?.chat) return;
-    setConfiguring(true);
+  async function configureOption(
+    next: Partial<ChatSelection>,
+    _group?: string,
+    modelLabel?: string,
+    opts?: { keepOpen?: boolean },
+  ): Promise<boolean> {
+    if (!effectiveSession || !window.dashbear?.chat) return false;
+    const keepOpen = Boolean(opts?.keepOpen);
+    if (!keepOpen) setConfiguring(true);
     setConfigError("");
-    setPicking(false);
-    try {
-      let targetId = realSession?.sessionId;
-      if (!targetId) {
-        const opened = await window.dashbear.chat.openResident({ topicId: props.topicId, pageId: props.pageId });
-        targetId = opened.sessionId;
-        setResidentInfo((prev) => ({ ...prev, session: opened }));
-      }
-      if (!targetId) throw Error("当前页面未找到可配置的常驻会话");
-      const updated = await window.dashbear.chat.setOption({
-        topicId: props.topicId,
-        sessionId: targetId,
-        ...next,
-        confirmRoute: true,
-        handoff: true,
+    const run = configChainRef.current
+      .catch(() => {})
+      .then(async () => {
+        let targetId = realSession?.sessionId || residentInfo.session?.sessionId;
+        if (!targetId) {
+          const opened = await window.dashbear.chat.openResident({ topicId: props.topicId, pageId: props.pageId });
+          targetId = opened.sessionId;
+          setResidentInfo((prev) => ({ ...prev, session: opened }));
+        }
+        if (!targetId) throw Error("当前页面未找到可配置的常驻会话");
+        const updated = await window.dashbear.chat.setOption({
+          topicId: props.topicId,
+          sessionId: targetId,
+          ...next,
+          handoff: true,
+        });
+        if (updated && updated.residentPage === props.pageId) {
+          setResidentInfo((prev) => ({ ...prev, session: updated }));
+        }
+        if (modelLabel) {
+          try { sessionStorage.setItem(modelLabelKey({ ...effectiveSession, ...next }), modelLabel); } catch {}
+        }
+        if (state?.discussionId) reload();
       });
-      if (updated && updated.residentPage === props.pageId) {
-        setResidentInfo((prev) => ({ ...prev, session: updated }));
-      }
-      if (modelLabel) {
-        try { sessionStorage.setItem(modelLabelKey({ ...effectiveSession, ...next }), modelLabel); } catch {}
-      }
-      if (state?.discussionId) reload();
+    configChainRef.current = run;
+    try {
+      await run;
+      return true;
     } catch (e) {
       setConfigError(e instanceof Error ? e.message : String(e));
+      return false;
     } finally {
-      setConfiguring(false);
+      if (!keepOpen) setConfiguring(false);
     }
   }
 
@@ -407,19 +407,16 @@ function Discussion({ scope, ...props }: PageChatProps & { scope: string }) {
 
     {!menu && (
       <div className="pc-compose-wrap" ref={composeWrapRef}>
-        {picking && pickerSession && (
-          <div className="bc-popup pc-model-popup" role="dialog" aria-label="选择模型和智能体" data-menu="model">
-            <Suspense fallback={<div className="pc-loading">正在读取模型目录…</div>}>
-              <ModelPicker
-                session={pickerSession}
-                workspaceRoot={props.workspaceRoot}
-                configure={configureOption}
-                close={() => setPicking(false)}
-                focusEffort={false}
-              />
-            </Suspense>
-          </div>
-        )}
+        <ModelPickerPopover
+          open={picking && !!pickerSession}
+          anchorRef={modelTriggerRef}
+          onClose={() => setPicking(false)}
+          session={pickerSession}
+          workspaceRoot={props.workspaceRoot}
+          configure={configureOption}
+          className="bc-popup pc-model-popup"
+          ariaLabel="选择模型和智能体"
+        />
         {(consult || isSpecificObject || selection) && (
           <div className="pc-context-strip">
             {consult && (
@@ -480,20 +477,20 @@ function Discussion({ scope, ...props }: PageChatProps & { scope: string }) {
               )}
               {effectiveSession && (
                 <button
+                  ref={modelTriggerRef}
                   type="button"
                   className={`pc-model-btn ${picking ? "is-open" : ""}`}
                   aria-label="选择模型"
                   aria-expanded={picking}
                   aria-haspopup="dialog"
-                  disabled={!canConfigure}
+                  disabled={!canOpenModel}
                   title={[
                     providers[effectiveSession.provider],
                     effectiveSession.model ? modelText : "默认模型",
                     effectiveSession.effort && effortLabel(effectiveSession.effort),
                   ].filter(Boolean).join(" · ")}
                   onMouseEnter={() => {
-                    if (!pickerSession?.sessionId) return;
-                    void import("../sessions/ModelPicker.js").then((m) => m.prefetchModelPicker(pickerSession, props.workspaceRoot)).catch(() => {});
+                    if (pickerSession?.sessionId) prefetchModelPicker(pickerSession, props.workspaceRoot);
                   }}
                   onClick={() => setPicking((v) => !v)}
                 >

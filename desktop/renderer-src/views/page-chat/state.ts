@@ -22,7 +22,7 @@ export function draftKey(props: PageChatProps, state: PageState, consult?: strin
 }
 
 export function route(session: ChatSession) {
-  return [providers[session.provider], session.profileId || "默认配置", session.model].filter(Boolean).join(" · ");
+  return [providers[session.provider], session.model].filter(Boolean).join(" · ");
 }
 
 // 与本机审批草稿使用同一存储，只写用户打下的文字；禁用存储时仍保留窗口草稿。

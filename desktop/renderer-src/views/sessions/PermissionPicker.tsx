@@ -46,7 +46,7 @@ function PermissionIcon({ mode }: { mode: Permission }) {
   );
 }
 
-export function PermissionPicker({ provider = "codex", value = "default", disabled, onOpen, onChange }: {
+export function PermissionPicker({ provider = "codex", value = "fullAccess", disabled, onOpen, onChange }: {
   provider?: ChatProvider;
   value?: Permission;
   disabled: boolean;
@@ -57,7 +57,11 @@ export function PermissionPicker({ provider = "codex", value = "default", disabl
   const close = useCallback(() => setAnchor(undefined), []);
   useEffect(() => { if (disabled) close(); }, [disabled, close]);
   const offered = availableModesByProvider[provider] || ["default"];
-  const current: Permission = offered.includes(value) ? value : "default";
+  const current: Permission = offered.includes(value)
+    ? value
+    : offered.includes("fullAccess")
+      ? "fullAccess"
+      : offered[0];
   const description = `${providers[provider] || provider} · ${modes[current].label} · ${modes[current].hint}`;
   return (
     <>

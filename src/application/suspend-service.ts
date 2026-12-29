@@ -23,6 +23,8 @@ export interface SuspendSweepOptions {
   /** 限定课题范围；省略时扫描全部课题（内核启动时使用）。 */
   topicIds?: readonly string[];
   now?: Date;
+  /** 收到停机信号时提前结束当前批次，不中断单个 Run 的落盘。 */
+  shouldStop?: () => boolean;
 }
 
 export interface SuspendedRunReport {
@@ -45,6 +47,7 @@ export class SuspendService {
   private readonly runs: RunRepository;
   private readonly patches: PatchService;
   private readonly governance: RunGovernanceService;
+  private readonly inFlight = new Set<string>();
 
   constructor(
     database: KernelDatabase,
@@ -68,6 +71,9 @@ export class SuspendService {
     const earliest = new Date(now.getTime() - GOVERNANCE_MIN_HOURS * 3_600_000).toISOString();
     const result: SuspendSweepResult = { suspended: [], skipped: [] };
     for (const candidate of this.runs.listSuspendable(earliest, nowIso, options.topicIds)) {
+      if (options.shouldStop?.()) break;
+      if (this.inFlight.has(candidate.id)) continue;
+      this.inFlight.add(candidate.id);
       try {
         const topic = this.topics.findById(candidate.topicId);
         if (topic === undefined || topic.status !== "active") {
@@ -88,6 +94,8 @@ export class SuspendService {
         const reason = error instanceof Error ? error.message : String(error);
         result.skipped.push({ runId: candidate.id, reason });
         logKernelEvent("run.suspend_failed", { runId: candidate.id, reason });
+      } finally {
+        this.inFlight.delete(candidate.id);
       }
     }
     return result;

@@ -6,17 +6,15 @@ export interface ChatScope {
 }
 export interface ChatSelection {
   provider: ChatProvider;
-  /** 显式传入 undefined 清除覆盖。选择客户端默认模型时同时清除供应商和推理强度。 */
+  /** 显式传入 undefined 清除覆盖。选择客户端默认模型时同时清除推理强度。 */
   model?: string | undefined;
   effort?: string | undefined;
-  profileId?: string | undefined;
   permission?: "default" | "autoReview" | "fullAccess" | "readOnly";
   workMode?: "plan" | "default" | "build";
 }
 export interface ModelRoute {
   provider: ChatProvider;
   model?: string;
-  profileId?: string;
   effort?: string;
   autoSwitch?: boolean;
 }
@@ -25,7 +23,6 @@ export interface PolicyRule {
   enabled: boolean;
   provider: ChatProvider;
   model?: string;
-  profileId?: string;
   effort?: string;
   tendency: string;
 }
@@ -46,7 +43,6 @@ export interface ModelPolicy {
   };
   agentDefaults: Partial<Record<ChatProvider, {
     model?: string;
-    profileId?: string;
     effort?: string;
     effortByModel?: Record<string, string>;
   }>>;
@@ -60,17 +56,10 @@ export interface CachedCatalogModel {
   id: string;
   label: string;
   group?: string;
-  profileId?: string;
   efforts?: string[];
 }
 export interface ModelCatalogSnapshot {
   byProvider: Partial<Record<ChatProvider, CachedCatalogModel[]>>;
-  profiles: {
-    id: string;
-    name: string;
-    urls: Partial<Record<ChatProvider, string>>;
-    models: string[];
-  }[];
   error?: string;
 }
 export interface ChatBot extends ChatSelection {
@@ -315,7 +304,6 @@ export interface ChatMessage {
   dispatchedSessionId?: string;
   dispatchedRoute?: {
     provider: ChatProvider;
-    profileId?: string;
     model?: string;
     effort?: string;
     label: string;
@@ -439,7 +427,6 @@ export interface ChatModel {
   id: string;
   label: string;
   efforts: string[];
-  profileId?: string;
   group?: string;
 }
 export interface ChatCommand {
@@ -638,7 +625,6 @@ export interface ChatBridge {
   setOption(
     input: ChatScope &
       Partial<ChatSelection> & {
-        confirmRoute?: boolean;
         handoff?: boolean;
         approvePending?: boolean;
         clearWorkMode?: NonNullable<ChatSelection["workMode"]>;

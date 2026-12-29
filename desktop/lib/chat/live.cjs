@@ -113,7 +113,7 @@ class Live {
       // 重建后若先执行了压缩等命令，下一次普通发送仍应核对连接并补齐摘录。
       if (this.sentMemory) delete s.needsMemory;
       else if (s.needsMemory) this.reconnect = true;
-      // 跨 Agent / 自定义供应商交接首轮完成后，释放旧线路回退句柄，后续纯走新线路原生历史。
+      // 跨 Agent 交接首轮完成后，释放旧线路回退句柄，后续纯走新线路原生历史。
       if (this.sentHandoff) {
         delete s.pendingHandoff;
         delete s.previousRoute;
@@ -318,7 +318,7 @@ class Live {
     if (this.closed) return;
     const s = this.s;
     if (e.type === "disconnect") return this.fail(e.error);
-    if (e.type === "limit" && e.limit && !s.profileId) {
+    if (e.type === "limit" && e.limit) {
       this.blocked = e.limit.blocked;
       s.serviceLimit = e.limit;
       this.j.update(s);

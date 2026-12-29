@@ -25,7 +25,7 @@ import {
 import { BotIcon, ChevronDownIcon, CloseIcon, FileTextIcon, FolderIcon, WrenchIcon } from "../icons.js";
 import { renderMarkdown } from "../markdown.js";
 import { ToolIcon } from "./ToolIcon.js";
-import { ModelPicker, prefetchModelPicker } from "./sessions/ModelPicker.js";
+import { ModelPickerPopover, prefetchModelPicker } from "./sessions/ModelPicker.js";
 import { PermissionPicker } from "./sessions/PermissionPicker.js";
 import { effortLabel } from "./sessions/modelChoices.js";
 import { providers } from "./sessions/logic.js";
@@ -342,17 +342,14 @@ export const AiTopicCreatorModal: React.FC<AiTopicCreatorModalProps> = ({
     }
   }, [open, minimized, transitioning]);
 
-  // 点击弹窗外部关闭模型下拉
-  useEffect(() => {
-    if (!modelMenuOpen) return;
-    const onPointerDown = (e: PointerEvent) => {
-      if (!footerRef.current?.contains(e.target as Node)) setModelMenuOpen(false);
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, [modelMenuOpen]);
+  const modelTriggerRef = useRef<HTMLButtonElement>(null);
+  const configChainRef = useRef<Promise<unknown>>(Promise.resolve());
 
-  // Esc 快捷键：关闭模型弹窗、或最小化/关闭建课题弹窗
+  useEffect(() => {
+    if (modelMenuOpen && (!liveSession || isBusy || isLocked)) setModelMenuOpen(false);
+  }, [modelMenuOpen, liveSession, isBusy, isLocked]);
+
+  // Esc 快捷键：最小化或关闭建课题弹窗（模型浮层打开时由 ModelPickerPopover 捕获处理）
   useEffect(() => {
     if (!open || minimized) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -480,26 +477,31 @@ export const AiTopicCreatorModal: React.FC<AiTopicCreatorModalProps> = ({
     selection: Partial<ChatSelection>,
     _group?: string,
     label?: string,
-    opts?: { keepOpen?: boolean },
-  ) {
+  ): Promise<boolean> {
     const current = liveSession;
-    if (!current || isLocked) return;
-    if (!opts?.keepOpen) setModelMenuOpen(false);
-    try {
-      const updated = await chat.setOption({
-        topicId: current.topicId,
-        sessionId: current.sessionId,
-        ...selection,
-        confirmRoute: true,
-        handoff: true,
+    if (!current || isLocked) return false;
+    const run = configChainRef.current
+      .catch(() => {})
+      .then(async () => {
+        const updated = await chat.setOption({
+          topicId: current.topicId,
+          sessionId: current.sessionId,
+          ...selection,
+          handoff: true,
+        });
+        setSession(updated);
+        setSnapshot((prev) => (prev ? { ...prev, session: updated } : prev));
+        if (label) setModelLabelOverride(label);
+        else if (selection.model) setModelLabelOverride(selection.model);
+        else if ("model" in selection && !selection.model) setModelLabelOverride("");
       });
-      setSession(updated);
-      setSnapshot((prev) => (prev ? { ...prev, session: updated } : prev));
-      if (label) setModelLabelOverride(label);
-      else if (selection.model) setModelLabelOverride(selection.model);
-      else if ("model" in selection && !selection.model) setModelLabelOverride("");
+    configChainRef.current = run;
+    try {
+      await run;
+      return true;
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), true);
+      return false;
     }
   }
 
@@ -1060,22 +1062,17 @@ export const AiTopicCreatorModal: React.FC<AiTopicCreatorModalProps> = ({
 
         {/* Composer Footer */}
         <div className="ai-tc-footer" ref={footerRef}>
-          {modelMenuOpen && liveSession && (
-            <div
-              className="ai-tc-model-popover bc"
-              data-testid="ai-topic-creator-model-picker"
-              role="dialog"
-              aria-label="选择模型和推理强度"
-            >
-              <ModelPicker
-                session={liveSession}
-                workspaceRoot={folderPath || undefined}
-                configure={handleConfigureModel}
-                close={() => setModelMenuOpen(false)}
-                focusEffort={false}
-              />
-            </div>
-          )}
+          <ModelPickerPopover
+            open={modelMenuOpen && !!liveSession}
+            anchorRef={modelTriggerRef}
+            onClose={() => setModelMenuOpen(false)}
+            session={liveSession ?? undefined}
+            workspaceRoot={folderPath || undefined}
+            configure={handleConfigureModel}
+            className="ai-tc-model-popover bc"
+            testId="ai-topic-creator-model-picker"
+            ariaLabel="选择模型和推理强度"
+          />
 
           <div className="ai-tc-composer">
             <input
@@ -1155,9 +1152,12 @@ export const AiTopicCreatorModal: React.FC<AiTopicCreatorModalProps> = ({
                 </button>
 
                 <button
+                  ref={modelTriggerRef}
                   type="button"
                   className="ai-tc-model-btn"
                   data-testid="ai-topic-creator-model-trigger"
+                  aria-expanded={modelMenuOpen}
+                  aria-haspopup="dialog"
                   disabled={!liveSession || isBusy || isLocked}
                   onMouseEnter={() => {
                     if (liveSession) prefetchModelPicker(liveSession, folderPath || undefined);

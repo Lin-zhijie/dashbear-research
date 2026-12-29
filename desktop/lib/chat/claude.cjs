@@ -208,7 +208,10 @@ class ClaudeAdapter {
     if (!this.query) await this.init();
     const targetMode = claudePermissionMode(this.session);
     if (this.session.workMode || targetMode !== "default") {
-      const applied = await timeout(this.query.setPermissionMode(targetMode), 8000).catch(() => null);
+      const applied =
+        typeof this.query.setPermissionMode === "function"
+          ? await timeout(this.query.setPermissionMode(targetMode), 8000).catch(() => null)
+          : null;
       if (this.session.workMode && applied?.mode !== this.session.workMode)
         throw Error("Claude 未确认工作模式，未投递");
     }
@@ -269,7 +272,7 @@ class ClaudeAdapter {
       this.waitingForReport = false;
       for (const run of this.taskRuns.values()) if (run.finished) run.reported = true;
     }
-    if (f.type === "rate_limit_event" && !this.session.profileId)
+    if (f.type === "rate_limit_event")
       return this.emit({
         type: "limit",
         limit: require("./service.cjs").limits("claude", f.rate_limit_info),

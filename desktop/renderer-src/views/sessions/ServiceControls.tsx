@@ -19,7 +19,7 @@ export function ServiceControls({
 }: {
   session: ChatSession;
   options?: ChatOptions;
-  configure: (selection: Partial<ChatSelection>) => Promise<void>;
+  configure: (selection: Partial<ChatSelection>) => Promise<void | boolean>;
   changeable: boolean;
   canClear: boolean;
   clearMode: () => Promise<void>;
@@ -31,7 +31,7 @@ export function ServiceControls({
   const [pending, wait] = useState(false);
   const limit = s.serviceLimit;
   const goal = s.goal;
-  const canRead = s.provider === "codex" && !s.profileId;
+  const canRead = s.provider === "codex";
   const modes = options?.workModes || [];
   async function request(pause = false) {
     if (pending) return;

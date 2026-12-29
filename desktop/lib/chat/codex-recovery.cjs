@@ -8,7 +8,7 @@ const mismatch = () => Error("课题 Bot 的原线程、工作目录或账号不
 // 只有主聊天投递前的准备步骤可以恢复。连接探测、旁问、分支和子会话不持有此对象。
 function homeBinding(host, live, s, bot) {
   if (s.provider !== "codex" || s.role !== "home" || bot.homeChatId !== s.sessionId) return;
-  const { nativeId, generation, sessionId, topicId, profileId } = s;
+  const { nativeId, generation, sessionId, topicId } = s;
   return {
     previous: s.codexBinding,
     pending: s.needsMemory,
@@ -22,7 +22,6 @@ function homeBinding(host, live, s, bot) {
         s.status !== "idle" ||
         s.archived ||
         s.provider !== "codex" ||
-        s.profileId !== profileId ||
         host.j.bot(topicId).homeChatId !== sessionId
       )
         throw mismatch();
@@ -44,7 +43,6 @@ function routeKey(s, spec, config = {}) {
   const model = args.indexOf("--model");
   const provider = config.model_provider;
   return hash([
-    s.profileId || "",
     path.resolve(env.CODEX_HOME || path.join(os.homedir(), ".codex")),
     env.OPENAI_BASE_URL || "",
     config.openai_base_url,

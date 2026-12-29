@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const require = createRequire(import.meta.url);
 const { resumeArgs, hasComposer } = require("../desktop/lib/session-resume.cjs");
-const { sessionRoute } = require("../desktop/lib/workbench-providers.cjs");
 const { groupActivity } = require("../desktop/lib/workbench-activity.cjs");
 const { decode, paneMessages, chatMessages, resumeCandidate, transcript, historyPage } = require("../desktop/lib/workbench-transcript.cjs");
 const { createHost, screenInfo } = require("../desktop/lib/herdr.cjs");
@@ -312,32 +311,6 @@ describe("native CLI handoff", () => {
     expect(hasComposer("claude", "❯ No, exit\nYes, I trust this folder")).toBe(false);
     expect(hasComposer("codex", "› Ask Codex to do anything\n \n  model · path\n  ← for agents · ? for shortcuts")).toBe(true);
     expect(hasComposer("codex", "› earlier\nThis conversation is open in another app")).toBe(false);
-  });
-
-  it("isolates model settings, validates protocol and model and never passes a helper to the shell", async () => {
-    const profiles = [{ id, agent:"codex", name:"test", models:["m1","m2"],
-      urls:{ codex:"https://example.org", claude:"https://example.org/anthropic" } }];
-    const base = path.join(root,"config.toml");
-    await fs.writeFile(base, 'model="old"\n');
-    const args = await sessionRoute(root,"codex",profiles,id,"m2");
-    expect(args).toEqual(["--profile",expect.stringMatching(/^dashbear-[a-f0-9]+$/),"--model","m2"]);
-    expect(await fs.readFile(path.join(root,args[1]+".config.toml"),"utf8")).toContain('model = "m2"');
-    expect(await fs.readFile(base,"utf8")).toBe('model="old"\n');
-    vi.stubEnv("OPENAI_BASE_URL",undefined);
-    expect(await sessionRoute(root,"codex",profiles,"official","")).toEqual(["-c","model_provider=openai"]);
-    await expect(sessionRoute(root,"codex",profiles,id,"bad")).rejects.toThrow();
-    await expect(sessionRoute(root,"codex",profiles,"official","x;echo")).rejects.toThrow();
-    await expect(sessionRoute(root,"codex",[{...profiles[0],urls:{}}],id,"m2")).rejects.toThrow();
-    for (const key of Object.keys(process.env)) if (/^(ANTHROPIC_|CLAUDE_CODE_)/.test(key)) vi.stubEnv(key,undefined);
-    const settings = path.join(root,"settings.json");
-    await fs.writeFile(settings,'{"apiKeyHelper":"previous"}');
-    const cc = await sessionRoute(root,"claude",profiles,id,"m1");
-    expect(cc[0]).toBe("--settings");
-    expect(JSON.parse(await fs.readFile(cc[1],"utf8")).env.ANTHROPIC_BASE_URL).toBe(profiles[0]!.urls.claude);
-    expect(cc.join()).not.toMatch(/EncodedCommand|previous/);
-    expect(await fs.readFile(settings,"utf8")).toBe('{"apiKeyHelper":"previous"}');
-    vi.stubEnv("ANTHROPIC_AUTH_TOKEN","other");
-    await expect(sessionRoute(root,"claude",profiles,id,"m1")).rejects.toThrow();
   });
 
   it("separates failed Codex turns by cwd and tail without exposing a guessed transcript", async () => {

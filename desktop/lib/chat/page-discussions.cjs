@@ -175,11 +175,11 @@ class Discussions {
   }
   describe(s) {
     const { sessionId,topicId,title,role,roleId,roleName,roleIcon,residentPage,archived,
-      provider,model,profileId,effort,permission,workMode,status,workerState,pendingCount,queuedCount,
+      provider,model,effort,permission,workMode,status,workerState,pendingCount,queuedCount,
       seq,updatedAt,generation,runIds,currentRunId,artifactRefs } = this.host.j.public(s);
     // 不把其他会话的最近消息、私有材料、委派原文或原生会话标识带入找人列表。
     return { sessionId,topicId,title,role,roleId,roleName,roleIcon,residentPage,archived,
-      provider,model,profileId,effort,permission,workMode,status,workerState,pendingCount,queuedCount,
+      provider,model,effort,permission,workMode,status,workerState,pendingCount,queuedCount,
       seq,updatedAt,generation,runIds,currentRunId,artifactRefs,preview:"",unread:0 };
   }
   // 两个窗口分别翻页，避免一轮密集活动挤走正文和审批。游标只能指向同一讨论。
@@ -419,12 +419,12 @@ class Discussions {
       const created = await host.call("createSession",{
         topicId,roleId,assignment:task,requestId:proposal,parentSessionId:parent.sessionId,
         title:task.replace(/\s+/g," ").slice(0,36),runId,inputs,
-        provider:parent.provider,profileId:parent.profileId,model:parent.model,effort:parent.effort,permission:parent.permission,
+        provider:parent.provider,model:parent.model,effort:parent.effort,permission:parent.permission,
       });
       to = select(created.sessionId);
       if (to.residentPage || to.role!=="subchat" || to.proposalId!==proposal ||
           to.roleId!==roleId || to.assignment!==task || to.provider!==parent.provider ||
-          to.profileId!==parent.profileId || to.model!==parent.model || to.permission!==(parent.permission||"default") ||
+          to.model!==parent.model || to.permission!==(parent.permission||require("./codex-permissions.cjs").defaultPermissionFor(parent.provider)) ||
           this.db.prepare("SELECT 1 FROM messages WHERE session=? LIMIT 1").get(to.sessionId))
         throw Error("请核对独立执行会话");
       if (!r.members.includes(to.sessionId)) r.members.push(to.sessionId);

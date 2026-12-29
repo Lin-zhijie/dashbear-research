@@ -62,7 +62,7 @@ const SETTINGS_NAV_GROUPS: NavGroup[] = [
       {
         id: "agents",
         label: "AI 工具与调度",
-        keywords: "codex claude antigravity agy 模型 供应商 路由 调度 派工 agents",
+        keywords: "codex claude antigravity agy 模型 路由 调度 派工 agents",
         icon: WrenchIcon,
       },
       {

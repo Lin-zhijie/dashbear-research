@@ -1,7 +1,7 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import type { ChatArtifact, ChatBot, ChatSelection, ChatSession, ChatRun } from "../../chat-types.js";
 import { RoleDialog, RoleList, useRead } from "../RoleUI.js";
-import { ModelPicker } from "./ModelPicker.js";
+import { ModelPickerPopover } from "./ModelPicker.js";
 import { providers, scopeOf } from "./logic.js";
 import { RunPicker } from "./RunPicker.js";
 import { confirmedFiles, sessionRuns, type NewChat, type RunChoice } from "./RoleActions.js";
@@ -65,30 +65,6 @@ function WorkspaceNote({ residentDir }: { residentDir?: string | undefined }) {
   );
 }
 
-function ModelPreview({
-  session,
-  choose,
-  close,
-}: {
-  session: ChatSession;
-  choose: (selection: Partial<ChatSelection>) => void;
-  close: () => void;
-}) {
-  return (
-    <div className="bc-popup" data-menu="model">
-      <ModelPicker
-        session={session}
-        focusEffort={false}
-        close={close}
-        configure={async (selection) => {
-          choose(selection);
-          close();
-        }}
-      />
-    </div>
-  );
-}
-
 export function CreateChild({
   bot,
   home,
@@ -111,11 +87,11 @@ export function CreateChild({
   const [selection, configure] = useState<ChatSelection>(() => ({
     provider: bot.provider,
     model: bot.model,
-    profileId: bot.profileId,
     effort: bot.effort,
     ...input.selection,
   }));
   const [picker, show] = useState(false);
+  const modelTriggerRef = useRef<HTMLButtonElement>(null);
   const selectionRuns = useRunChoice(topicId, input);
   const [checked, check] = useState<string[]>([]);
   const [requestId] = useState(() => input.requestId || crypto.randomUUID());
@@ -169,17 +145,28 @@ export function CreateChild({
             <small>确认后立即在后台启动子会话，完成后自动回报主聊天。</small>
           </label>
         )}
-        <button className="db-btn" aria-expanded={picker} onClick={() => show(!picker)}>
+        <button
+          type="button"
+          ref={modelTriggerRef}
+          className="db-btn"
+          aria-expanded={picker}
+          aria-haspopup="dialog"
+          onClick={() => show((v) => !v)}
+        >
           {providers[selection.provider]} · {selection.model || "默认模型"} {selection.effort} ·
           选择助手和模型
         </button>
-        {picker && (
-          <ModelPreview
-            session={{ ...home, ...selection }}
-            close={() => show(false)}
-            choose={(next) => configure({ ...selection, ...next })}
-          />
-        )}
+        <ModelPickerPopover
+          open={picker}
+          anchorRef={modelTriggerRef}
+          onClose={() => show(false)}
+          session={{ ...home, ...selection }}
+          className="bc-popup"
+          ariaLabel="选择模型和智能体"
+          configure={(next) => {
+            configure((prev) => ({ ...prev, ...next }));
+          }}
+        />
         <WorkspaceNote residentDir={role?.workspaceDir} />
         <RunPicker
           topicId={topicId}

@@ -132,6 +132,8 @@ export class ArchiveService {
   private readonly progress: RunProgressRepository;
   private readonly governanceRecords: RunGovernanceRepository;
   private readonly readmes: ReadmeService;
+  /** 同一 Run 的真实归档按 runId 串行化，避免后台自动归档与手动归档/并发清扫撞车。 */
+  private static readonly activeArchives = new Map<string, Promise<void>>();
 
   constructor(
     private readonly database: KernelDatabase,
@@ -146,6 +148,27 @@ export class ArchiveService {
   }
 
   async archive(
+    caller: CallerIdentity,
+    command: ArchiveRunCommand,
+    trace: TopicTrace,
+  ) {
+    if (command.dryRun) {
+      return this.archiveOnce(caller, command, trace);
+    }
+    const key = command.runId;
+    const queues = ArchiveService.activeArchives;
+    const previous = queues.get(key) ?? Promise.resolve();
+    const result = previous.then(() => this.archiveOnce(caller, command, trace));
+    const tail = result.then(() => undefined, () => undefined);
+    queues.set(key, tail);
+    try {
+      return await result;
+    } finally {
+      if (queues.get(key) === tail) queues.delete(key);
+    }
+  }
+
+  private async archiveOnce(
     caller: CallerIdentity,
     command: ArchiveRunCommand,
     trace: TopicTrace,

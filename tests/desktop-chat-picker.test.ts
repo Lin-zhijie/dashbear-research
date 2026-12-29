@@ -1,20 +1,21 @@
 // 使用真实宿主与隔离的 SQLite，以固定模型目录和消息回执代替 CLI。
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { ChatProvider, ChatScope } from "../desktop/renderer-src/chat-types.js";
+import type { ChatProvider, ChatScope, ChatSession } from "../desktop/renderer-src/chat-types.js";
+import { isOutsidePopover, ModelPickerPopover } from "../desktop/renderer-src/views/sessions/ModelPicker.js";
 import { modelChoices, reroutes } from "../desktop/renderer-src/views/sessions/modelChoices.js";
 
 const { Host } = createRequire(import.meta.url)("../desktop/lib/chat/host.cjs");
-const codex = randomUUID(),
-  claude = randomUUID();
-const defaults = { model: undefined, profileId: undefined, effort: undefined };
+const defaults = { model: undefined, effort: undefined };
 const model = (id: string) => ({ id, label: id, efforts: ["high"] });
 const catalog = (provider: ChatProvider) => ({
-  models: [model(provider)],
+  models: [model(provider), model("shared")],
   commands: [{ name: provider }],
   workModes: ["plan"],
 });
@@ -25,16 +26,6 @@ const call = (op: string, input = {}) => host.call(op, { ...scope, ...input }, d
 
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "chat-picker-"));
-  writeFileSync(
-    join(dir, "providers.json"),
-    JSON.stringify({
-      active: {},
-      items: [
-        { id: codex, name: "甲", models: ["shared"], urls: { codex: "https://a.invalid" } },
-        { id: claude, name: "乙", models: ["shared"], urls: { claude: "https://b.invalid" } },
-      ],
-    }),
-  );
   host = new Host(dir, publish, (s: any, _: string, emit: Function) => ({
     catalog: catalog("codex"),
     discover: () => discover(s),
@@ -52,8 +43,8 @@ afterEach(async () => {
   vi.clearAllMocks();
 });
 
-it("跨助手预览只使用目标目录，不带入原生身份、供应商、权限、工作模式或草稿", async () => {
-  await call("setOption", { model: "shared", profileId: codex, confirmRoute: true });
+it("跨助手预览只使用目标目录，不带入原生身份、权限、工作模式或草稿", async () => {
+  await call("setOption", { model: "shared" });
   await call("setOption", { permission: "readOnly", workMode: "plan" });
   await call("sendMessage", { text: "原消息", clientOperationId: randomUUID() });
   await call("saveDraft", { text: "草稿", attachmentIds: [] });
@@ -62,23 +53,23 @@ it("跨助手预览只使用目标目录，不带入原生身份、供应商、�
   const live = host.live.get(scope.sessionId);
   publish.mockClear();
   discover.mockClear();
-  const result = await call("getOptions", { provider: "claude", model: "shared", profileId: codex });
+  const result = await call("getOptions", { provider: "claude", model: "shared" });
   expect(discover).toHaveBeenCalledExactlyOnceWith({
     topicId: "test",
     cwd: dir,
     discovery: true,
     provider: "claude",
-    permission: "default",
+    permission: "fullAccess",
     workMode: undefined,
     ...defaults,
   });
   expect(result).toMatchObject({
     provider: "claude",
     ...defaults,
-    permission: "default",
+    permission: "fullAccess",
     permissions: ["default", "autoReview", "fullAccess"],
     workMode: undefined,
-    models: [model("claude"), { id: "shared", profileId: claude, group: "乙" }],
+    models: [model("claude"), model("shared")],
   });
   expect(result.commands.map((c: any) => c.name)).toContain("/claude");
   expect(JSON.stringify(result)).not.toMatch(/original|草稿|invalid|codex/);
@@ -87,7 +78,6 @@ it("跨助手预览只使用目标目录，不带入原生身份、供应商、�
   expect(await call("getSnapshot")).toEqual(before);
   expect(await call("getOptions")).toMatchObject({
     provider: "codex",
-    profileId: codex,
     model: "shared",
     permission: "readOnly",
     workMode: "plan",
@@ -105,15 +95,15 @@ it("同目录合并请求，乱序回复和重新探测失败不会串用旧目�
   const preview = (provider: ChatProvider, refresh = false) => call("getOptions", { provider, refresh });
   const a = preview("agy"),
     again = preview("agy");
-  expect((await preview("dsh")).models).toEqual([model("dsh")]);
+  expect((await preview("dsh")).models).toEqual([model("dsh"), model("shared")]);
   release();
   for (const result of await Promise.all([a, again, preview("agy")]))
-    expect(result.models).toEqual([model("agy")]);
+    expect(result.models).toEqual([model("agy"), model("shared")]);
   expect(discover).toHaveBeenCalledTimes(2);
   discover.mockRejectedValueOnce(Error("拒绝访问 token=secret"));
   expect(await preview("agy", true)).toMatchObject({ error: "拒绝访问 token=***", models: [] });
-  expect((await preview("dsh")).models).toEqual([model("dsh")]);
-  expect((await preview("agy")).models).toEqual([model("agy")]);
+  expect((await preview("dsh")).models).toEqual([model("dsh"), model("shared")]);
+  expect((await preview("agy")).models).toEqual([model("agy"), model("shared")]);
   expect(discover).toHaveBeenCalledTimes(4);
 });
 
@@ -132,29 +122,20 @@ it("一次选择助手、模型和强度，同线路恢复默认保留工作模�
   expect((await call("getSnapshot")).session).toMatchObject({ provider: "codex", workMode: "plan" });
   expect(await call("setOption", choice)).toMatchObject({
     ...choice,
-    permission: "default",
+    permission: "fullAccess",
     workMode: undefined,
   });
   await call("setOption", { workMode: "plan" });
   const reset = { provider: "claude", ...defaults };
   expect(await call("setOption", reset)).toMatchObject({ ...reset, workMode: "plan" });
-  const custom = { provider: "codex", model: "shared", profileId: codex };
-  await expect(call("setOption", custom)).rejects.toThrow("确认供应商");
-  await expect(call("setOption", { ...custom, profileId: claude, confirmRoute: true })).rejects.toThrow(
-    "目标模型",
-  );
-  expect(await call("setOption", { ...custom, confirmRoute: true })).toMatchObject({
-    ...custom,
-    workMode: undefined,
-  });
   expect(await call("setOption", { provider: "codex", ...defaults })).toMatchObject(defaults);
 });
 
-it("Codex 与多客户端权限可切换保存，非法值与不支持的权限被拒绝", async () => {
+it("Codex 与多客户端权限默认最高权限，可切换保存，非法值与不支持的权限被拒绝", async () => {
   const permissions = ["default", "autoReview", "fullAccess", "readOnly"];
   expect(await call("getOptions")).toMatchObject({
     provider: "codex",
-    permission: "default",
+    permission: "fullAccess",
     permissions,
   });
   expect((await call("getOptions", { provider: "claude" })).permissions).toEqual([
@@ -174,27 +155,21 @@ it("Codex 与多客户端权限可切换保存，非法值与不支持的权限�
   });
 });
 
-it("仅更改权限不探测模型目录，新供应商和其他助手不继承完全访问", async () => {
-  await call("setOption", { model: "shared", profileId: codex, confirmRoute: true });
+it("仅更改权限不探测模型目录，切到其他助手默认采用该助手最高权限", async () => {
+  await call("setOption", { model: "shared" });
   discover.mockClear();
-  expect(await call("setOption", { permission: "fullAccess" })).toMatchObject({
+  expect(await call("setOption", { permission: "autoReview" })).toMatchObject({
     model: "shared",
-    profileId: codex,
-    permission: "fullAccess",
+    permission: "autoReview",
   });
   expect(discover).not.toHaveBeenCalled();
-  expect(await call("setOption", defaults)).toMatchObject({ permission: "default" });
-  await call("setOption", { permission: "readOnly" });
-  expect(await call("setOption", { model: "shared", profileId: codex, confirmRoute: true }))
-    .toMatchObject({ permission: "readOnly" });
-  await call("setOption", { permission: "fullAccess" });
   expect(await call("setOption", { provider: "claude" })).toMatchObject({
     provider: "claude",
-    permission: "default",
+    permission: "fullAccess",
   });
   expect(await call("getOptions")).toMatchObject({
     provider: "claude",
-    permission: "default",
+    permission: "fullAccess",
     permissions: ["default", "autoReview", "fullAccess"],
   });
 });
@@ -202,8 +177,8 @@ it("仅更改权限不探测模型目录，新供应商和其他助手不继承�
 it("已有原生历史时改走独立子会话，显式默认值覆盖 Bot 预设", async () => {
   await call("sendMessage", { text: "原消息", clientOperationId: randomUUID() });
   const before = await call("getSnapshot");
-  const choice = { provider: "claude", model: "shared", profileId: claude };
-  await expect(call("setOption", { ...choice, confirmRoute: true })).rejects.toThrow("原生历史");
+  const choice = { provider: "claude", model: "shared" };
+  await expect(call("setOption", choice)).rejects.toThrow("原生历史");
   const child = await call("createSession", choice);
   expect(child).toMatchObject({ ...choice, role: "subchat" });
   expect(child.nativeId).toBeUndefined();
@@ -212,18 +187,17 @@ it("已有原生历史时改走独立子会话，显式默认值覆盖 Bot 预�
   expect(await call("getSnapshot")).toEqual(before);
 });
 
-it("跨助手搜索保留相同模型名的不同服务，并区分预览、选中和换线", async () => {
+it("跨助手搜索保留相同模型名的不同助手，并区分预览、选中和换线", async () => {
   const a = await call("getOptions");
   const b = await call("getOptions", { provider: "claude" });
-  const current = { provider: "codex" as const, model: "shared", profileId: codex };
+  const current = { provider: "codex" as const, model: "shared" };
   const find = (query: string) => modelChoices(["codex", "claude"], { codex: a, claude: b }, current, query);
   const rows = find(" shared ");
   expect(rows.map(x => x.current)).toEqual([true, false]);
   expect(new Set(rows.map(x => x.key)).size).toBe(2);
-  expect(find("CLAUDE 乙 sha")).toEqual([rows[1]]);
+  expect(find("CLAUDE sha")).toEqual([rows[1]]);
   expect(reroutes(current, { ...current, model: "new" })).toBe(false);
-  expect(reroutes(current, { ...current, profileId: claude })).toBe(true);
-  expect(reroutes(current, { provider: "codex", ...defaults })).toBe(true);
+  expect(reroutes(current, { provider: "codex", ...defaults })).toBe(false);
   expect(reroutes(current, { effort: "low" })).toBe(false);
   expect(reroutes(current, { provider: "claude" })).toBe(true);
 });
@@ -262,4 +236,83 @@ it("modelsOnly 跨会话复用同线路模型缓存且 setOption 不重复探测
 
   await call("getOptions", { provider: "codex", modelsOnly: true, refresh: true });
   expect(discover).toHaveBeenCalledTimes(2);
+});
+
+it("统一模型浮层组件：外部点击判定精确排除浮层与触发按钮，并渲染统一弹窗结构", () => {
+  const insidePopup = {} as EventTarget;
+  const insideAnchor = {} as EventTarget;
+  const composerBar = {} as EventTarget;
+  const popup = { contains: (n: unknown) => n === insidePopup };
+  const anchor = { contains: (n: unknown) => n === insideAnchor };
+
+  expect(isOutsidePopover(insidePopup, popup, anchor)).toBe(false);
+  expect(isOutsidePopover(insideAnchor, popup, anchor)).toBe(false);
+  expect(isOutsidePopover(composerBar, popup, anchor)).toBe(true);
+  expect(isOutsidePopover(null, popup, anchor)).toBe(false);
+
+  const sampleSession: ChatSession = {
+    topicId: "t1",
+    sessionId: "s1",
+    role: "home",
+    title: "课题 Bot",
+    provider: "agy",
+    model: "gemini-4-neon",
+    effort: "high",
+    permission: "fullAccess",
+    status: "idle",
+    archived: false,
+    updatedAt: 0,
+    unread: 0,
+    seq: 0,
+    preview: "",
+    generation: 0,
+  };
+
+  expect(
+    renderToStaticMarkup(
+      React.createElement(ModelPickerPopover, {
+        open: false,
+        onClose: vi.fn(),
+        session: sampleSession,
+        configure: vi.fn(),
+      }),
+    ),
+  ).toBe("");
+
+  const html = renderToStaticMarkup(
+    React.createElement(ModelPickerPopover, {
+      open: true,
+      onClose: vi.fn(),
+      session: sampleSession,
+      configure: vi.fn(),
+      id: "chat-picker",
+      testId: "unified-picker",
+    }),
+  );
+  expect(html).toContain('role="dialog"');
+  expect(html).toContain('data-menu="model"');
+  expect(html).toContain('id="chat-picker"');
+  expect(html).toContain('data-testid="unified-picker"');
+});
+
+it("所有模型切换入口均统一使用 ModelPickerPopover，选模型或档位不自动关闭弹窗", () => {
+  const root = resolve("desktop/renderer-src/views");
+  const callSites = [
+    join(root, "sessions/Composer.tsx"),
+    join(root, "page-chat/PageChat.tsx"),
+    join(root, "AiTopicCreatorModal.tsx"),
+    join(root, "sessions/RoleSessions.tsx"),
+  ];
+  for (const file of callSites) {
+    const src = readFileSync(file, "utf8");
+    expect(src, file).toContain("<ModelPickerPopover");
+    expect(src, file).not.toContain("<ModelPicker ");
+    expect(src, file).not.toContain("<ModelPicker\n");
+    expect(src, file).not.toContain("<ModelPicker\r\n");
+  }
+  const pickerSrc = readFileSync(join(root, "sessions/ModelPicker.tsx"), "utf8");
+  expect(pickerSrc).toContain('window.addEventListener("pointerdown", onPointerDown, true)');
+  expect(pickerSrc).toContain('window.addEventListener("keydown", onKeyDown, true)');
+  expect(pickerSrc).toContain('window.addEventListener("blur", onBlur)');
+  expect(pickerSrc).not.toContain("if (isCurrent) return close()");
 });

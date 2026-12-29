@@ -71,7 +71,7 @@ function reason(error, provider) {
 }
 // 用户主动刷新只读当前服务。新连接不加载线程也不发起轮次；暂停必须在仍绑定的原连接执行。
 async function service(host, s, d, live) {
-  if (s.provider !== "codex" || s.profileId) throw Error("当前线路不支持原生状态查询");
+  if (s.provider !== "codex") throw Error("当前线路不支持原生状态查询");
   if (d.action === "pauseGoal") {
     const goal = s.goal;
     if (

@@ -26,11 +26,10 @@ export function useAutoModelDiscovery(
     };
   }, []);
 
-  const hasOfficialCached = useCallback(
+  const hasCached = useCallback(
     (p: ChatProvider, snap: ModelCatalogSnapshot | null) => {
-      const fromBackend = (snap?.byProvider?.[p] || []).some((m) => m && !m.profileId);
-      if (fromBackend) return true;
-      return (recentModels(p)?.models || []).some((m) => m && !m.profileId);
+      if ((snap?.byProvider?.[p] || []).length > 0) return true;
+      return (recentModels(p)?.models || []).length > 0;
     },
     [],
   );
@@ -72,22 +71,22 @@ export function useAutoModelDiscovery(
         for (const item of tools || []) {
           if (!item?.available) continue;
           const p = item.provider;
-          if (!hasOfficialCached(p, catalog) && !autoTried.current.has(p)) {
+          if (!hasCached(p, catalog) && !autoTried.current.has(p)) {
             autoTried.current.add(p);
             void probeProvider(p, { silent: true });
           }
         }
       })
       .catch(() => {});
-  }, [catalog, hasOfficialCached, probeProvider]);
+  }, [catalog, hasCached, probeProvider]);
 
   const ensureProviderModels = useCallback(
     (p: ChatProvider) => {
-      if (hasOfficialCached(p, catalog) || autoTried.current.has(p) || inFlight.current.has(p)) return;
+      if (hasCached(p, catalog) || autoTried.current.has(p) || inFlight.current.has(p)) return;
       autoTried.current.add(p);
       void probeProvider(p, { silent: true });
     },
-    [catalog, hasOfficialCached, probeProvider],
+    [catalog, hasCached, probeProvider],
   );
 
   const refreshProviderModels = useCallback(

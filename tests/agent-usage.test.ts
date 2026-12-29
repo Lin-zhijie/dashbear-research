@@ -149,3 +149,75 @@ describe("agent-usage parsers", () => {
     expect(parsed.windows[1].usedPercent).toBe(22);
   });
 });
+
+describe("agent-usage status & overall dot aggregation", () => {
+  it("evaluates multi-group pools independently so Antigravity does not show 已耗尽 when Gemini still has quota", async () => {
+    const { evaluateUsageItem, computeOverallUsageDot } = await import(
+      "../desktop/renderer-src/views/AgentUsageWidget.js"
+    );
+
+    const codexOk = {
+      provider: "codex" as const,
+      name: "Codex",
+      installed: true,
+      status: "ok" as const,
+      windows: [{ id: "primary", name: "每周", usedPercent: 6, remainingPercent: 94 }],
+    };
+    const agyPartial = {
+      provider: "agy" as const,
+      name: "Antigravity",
+      installed: true,
+      status: "ok" as const,
+      windows: [
+        { id: "g1", group: "Gemini Models", name: "每周", usedPercent: 1, remainingPercent: 99 },
+        { id: "g2", group: "Gemini Models", name: "5 小时", usedPercent: 4, remainingPercent: 96 },
+        { id: "c1", group: "Claude and GPT models", name: "每周", usedPercent: 100, remainingPercent: 0 },
+      ],
+    };
+    const mcodeLow = {
+      provider: "mcode" as const,
+      name: "MiniMax Code",
+      installed: true,
+      status: "ok" as const,
+      windows: [
+        { id: "h5", name: "5 小时", usedPercent: 0, remainingPercent: 100 },
+        { id: "w7", name: "每周", usedPercent: 91, remainingPercent: 9 },
+      ],
+    };
+    const claudeUnavailable = {
+      provider: "claude" as const,
+      name: "Claude Code",
+      installed: true,
+      status: "unavailable" as const,
+      windows: [],
+    };
+
+    expect(evaluateUsageItem(codexOk)).toEqual({ health: "ok", text: "正常", bestUsed: 6 });
+    expect(evaluateUsageItem(agyPartial)).toEqual({ health: "warn", text: "部分耗尽", bestUsed: 4 });
+    expect(evaluateUsageItem(mcodeLow)).toEqual({ health: "danger", text: "告急", bestUsed: 91 });
+    expect(evaluateUsageItem(claudeUnavailable)).toEqual({ health: "muted", text: "未获取", bestUsed: null });
+
+    // 主力 Codex 与 Gemini 仍有充足额度时，底栏测量按钮保持绿色，不误报红点
+    expect(computeOverallUsageDot([codexOk, claudeUnavailable, agyPartial, mcodeLow])).toBe("ok");
+
+    // 仅当所有独立模型池都耗尽时，Antigravity 才标为「已耗尽」
+    const agyAllEmpty = {
+      ...agyPartial,
+      windows: [
+        { id: "g1", group: "Gemini Models", name: "每周", usedPercent: 100, remainingPercent: 0 },
+        { id: "c1", group: "Claude and GPT models", name: "每周", usedPercent: 100, remainingPercent: 0 },
+      ],
+    };
+    expect(evaluateUsageItem(agyAllEmpty)).toEqual({ health: "danger", text: "已耗尽", bestUsed: 100 });
+
+    // 当所有在线有窗口配额的账号都偏高（≥70%）时显示黄点
+    const codexWarn = {
+      ...codexOk,
+      windows: [{ id: "primary", name: "每周", usedPercent: 78, remainingPercent: 22 }],
+    };
+    expect(computeOverallUsageDot([codexWarn, agyAllEmpty, mcodeLow])).toBe("warn");
+
+    // 仅当所有在线有窗口配额的账号都告急/耗尽（≥90%）时才亮红点
+    expect(computeOverallUsageDot([agyAllEmpty, mcodeLow])).toBe("danger");
+  });
+});

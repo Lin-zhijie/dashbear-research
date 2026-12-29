@@ -14,7 +14,7 @@ import type {
   ChatSnapshot,
 } from "../../chat-types.js";
 import { ToolIcon } from "../ToolIcon.js";
-import { ModelPicker, prefetchModelPicker } from "./ModelPicker.js";
+import { ModelPickerPopover, prefetchModelPicker } from "./ModelPicker.js";
 import { PermissionPicker } from "./PermissionPicker.js";
 import { effortLabel, reroutes } from "./modelChoices.js";
 import { builtin, deliveryError, matches, providers, scopeOf, usageInfo } from "./logic.js";
@@ -134,7 +134,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
     ticket = useRef(0);
   const usage = usageInfo(snapshot.usage);
   const models = options?.models || [],
-    chosen = models.find((m) => m.id === s.model && m.profileId === s.profileId);
+    chosen = models.find((m) => m.id === s.model);
   const commands = matches(text, options?.commands || builtin);
   // 回到后台聊天时只恢复标签，不为展示标题启动 CLI；可选项始终取宿主当前目录。
   const modelLabelKey = (selection: ChatSelection) => JSON.stringify([
@@ -142,7 +142,6 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
     s.topicId,
     s.sessionId,
     selection.provider,
-    selection.profileId,
     selection.model,
   ]);
   const labelKey = modelLabelKey(s);
@@ -204,26 +203,41 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
       lock(false);
     }
   }
+  const configChainRef = useRef<Promise<unknown>>(Promise.resolve());
+  const popupRef = useRef<HTMLDivElement>(null);
+  const modeTriggerRef = useRef<HTMLButtonElement>(null);
+  const ringTriggerRef = useRef<HTMLButtonElement>(null);
   async function configure(
     next: Partial<ChatSelection> & { approvePending?: boolean },
     _group?: string,
     modelLabel?: string,
     opts?: { keepOpen?: boolean },
-  ) {
+  ): Promise<boolean> {
     const reroute = reroutes(s, next);
-    lock(true);
-    if (!opts?.keepOpen) close();
+    const keepOpen = Boolean(opts?.keepOpen);
+    if (!keepOpen) {
+      lock(true);
+      close();
+    }
+    const run = configChainRef.current
+      .catch(() => {})
+      .then(async () => {
+        await chat.setOption({ ...scope, ...next, handoff: true });
+        if (reroute) {
+          ticket.current++;
+          setOptions(undefined);
+        }
+        if (modelLabel) sessionStorage.setItem(modelLabelKey({ ...s, ...next }), modelLabel);
+      });
+    configChainRef.current = run;
     try {
-      await chat.setOption({ ...scope, ...next, confirmRoute: true, handoff: true });
-      if (reroute) {
-        ticket.current++;
-        setOptions(undefined);
-      }
-      if (modelLabel) sessionStorage.setItem(modelLabelKey({ ...s, ...next }), modelLabel);
+      await run;
+      return true;
     } catch (e) {
       fail(e);
+      return false;
     } finally {
-      lock(false);
+      if (!keepOpen) lock(false);
     }
   }
   // 输入时合并写入，切走和发送前立即提交。宿主返回的旧草稿不得覆盖正在输入的内容。
@@ -290,17 +304,35 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
   }, []);
   useEffect(() => {
     alive.current = true;
-    const outside = (e: PointerEvent) => {
-      if (!root.current?.contains(e.target as Node) || e.target === input.current) display("");
-    };
-    document.addEventListener("pointerdown", outside);
     return () => {
       alive.current = false;
       ticket.current++;
-      document.removeEventListener("pointerdown", outside);
       if (timer.current !== undefined) void save().catch(fail);
     };
   }, []);
+  // 模型浮层的外部点击与 Esc 由统一组件 ModelPickerPopover 接管；此处只负责其余浮层（@ / 上下文）。
+  useEffect(() => {
+    if (!menu || picking) return;
+    const outside = (e: PointerEvent) => {
+      const target = e.target;
+      if (!(target instanceof Node)) return;
+      if (popupRef.current?.contains(target)) return;
+      if (
+        menu === "context" &&
+        (modeTriggerRef.current?.contains(target) || ringTriggerRef.current?.contains(target))
+      ) {
+        return;
+      }
+      display("");
+    };
+    const onBlur = () => display("");
+    window.addEventListener("pointerdown", outside, true);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("pointerdown", outside, true);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [menu, picking]);
   useEffect(() => {
     if (!insertion) return;
     if (insertion.service) return open("context");
@@ -693,6 +725,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
     const isLocalSlash = !isResume && /^\s*\//.test(value);
     const uploadedReadingFiles: ChatAttachment[] = [];
     try {
+      await configChainRef.current.catch(() => {});
       if (!isResume) {
         latest.current.clientOperationId = clientOperationId;
         latest.current.text = value;
@@ -885,13 +918,10 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
       className="bc-compose"
       ref={root}
       onKeyDown={(e) => {
-        if (!menu || e.key !== "Escape" || isImeKey(e)) return;
+        if (!menu || picking || e.key !== "Escape" || isImeKey(e)) return;
         e.preventDefault();
         e.stopPropagation();
-        if (picking) {
-          display("");
-          trigger.current?.focus();
-        } else close();
+        close();
       }}
     >
       {editing && (
@@ -969,13 +999,25 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
           </button>
         </div>
       )}
-      {menu && (
+      <ModelPickerPopover
+        open={picking}
+        anchorRef={trigger}
+        onClose={() => display("")}
+        session={s}
+        workspaceRoot={workspaceRoot}
+        configure={configure}
+        focusEffort={menu === "effort"}
+        className="bc-popup"
+        id="chat-picker"
+        ariaLabel="选择模型和智能体"
+      />
+      {menu && !picking && (
         <div
+          ref={popupRef}
           className="bc-popup"
           id="chat-picker"
-          role={picking ? "dialog" : menu === "slash" ? "listbox" : undefined}
-          aria-label={picking ? "选择模型和智能体" : undefined}
-          data-menu={picking ? "model" : menu}
+          role={menu === "slash" ? "listbox" : undefined}
+          data-menu={menu}
         >
           {menu === "mention" && (
             <Mentions
@@ -986,15 +1028,6 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
                 update(text.slice(0, -1) + value + " ");
                 close();
               }}
-            />
-          )}
-          {picking && (
-            <ModelPicker
-              session={s}
-              workspaceRoot={workspaceRoot}
-              configure={configure}
-              close={close}
-              focusEffort={menu === "effort"}
             />
           )}
           {menu === "slash" && (
@@ -1301,6 +1334,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
           </button>
           {s.workMode && (
             <button
+              ref={modeTriggerRef}
               className="bc-mode-pill"
               title="查看或切换当前工作模式"
               onClick={() => open(menu === "context" ? "" : "context")}
@@ -1311,6 +1345,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
           <span className="bc-tools-spacer" />
           {(usage.ratio != null || s.serviceLimit?.blocked) && (
             <button
+              ref={ringTriggerRef}
               className="bc-ring"
               aria-label={"上下文占用 " + exactUsage}
               title={exactUsage + "（点击查看上下文与服务状态）"}

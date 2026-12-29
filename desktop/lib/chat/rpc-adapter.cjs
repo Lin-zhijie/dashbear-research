@@ -854,7 +854,7 @@ class RpcAdapter {
       }
       return;
     }
-    if (method === "account/rateLimits/updated" && !this.session.profileId)
+    if (method === "account/rateLimits/updated")
       return this.emit({ type: "limit", limit: limits("codex", p.rateLimits) });
     if (this.id && p.threadId === this.id && ["thread/goal/updated", "thread/goal/cleared"].includes(method))
       return this.emit({ type: "goal", goal: method === "thread/goal/cleared" ? null : p.goal });

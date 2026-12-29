@@ -28,7 +28,7 @@ export function modelChoices(
           .toLowerCase();
         if (!terms.every((term) => target.includes(term))) return;
       }
-      const key = JSON.stringify([provider, model?.profileId, model?.id]);
+      const key = JSON.stringify([provider, model?.id]);
       if (seen.has(key)) return;
       seen.add(key);
       rows.push({
@@ -37,8 +37,7 @@ export function modelChoices(
         key,
         current:
           provider === current.provider &&
-          model?.id === current.model &&
-          model?.profileId === current.profileId,
+          model?.id === current.model,
       });
     };
     add();
@@ -65,8 +64,5 @@ export function effortLabel(value?: string) {
   return value ? (efforts[value] ?? value) : "默认";
 }
 export function reroutes(session: ChatSelection, next: Partial<ChatSelection>) {
-  return (
-    (next.provider !== undefined && next.provider !== session.provider) ||
-    (Object.hasOwn(next, "model") && next.profileId !== session.profileId)
-  );
+  return next.provider !== undefined && next.provider !== session.provider;
 }

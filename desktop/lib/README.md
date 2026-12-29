@@ -7,7 +7,6 @@
 | [herdr.cjs](herdr.cjs) | 每课题使用命名 Herdr 服务，启动、核对和控制窗格。 |
 | [workbench-transcript.cjs](workbench-transcript.cjs) | 按原生 ID 读取近期消息。Codex 缺少 ID 时交叉核对输入索引、会话元数据和可见回答，无法确定则只转译窗格。 |
 | [workbench-tools.cjs](workbench-tools.cjs) | 本机命令发现、版本选择和 WinGet 管理。 |
-| [workbench-providers.cjs](workbench-providers.cjs) | 供应商候选、Windows 加密、桌面端检测、共享配置确认与恢复。 |
 | [config.cjs](config.cjs) | 本机配置读取、公开摘要、管理台 `user-ui` caller 安全补齐。 |
 | [kernel-process.cjs](kernel-process.cjs) | 连接独立后台内核、真实状态监测、串行启动停止重启与停止意图管理。 |
 | [kernel-runtime.cjs](kernel-runtime.cjs) | 每配置运行目录、持久状态、进程存活与有界认证 MCP 握手的公共约定。 |

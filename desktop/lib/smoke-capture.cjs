@@ -1497,13 +1497,12 @@ async function runDesktopSmoke({
       if (document.querySelector('.wb-page aside, .wb-page header') || !document.querySelector('.db-sidebar .wb-add')) throw Error("会话没有合并到主侧栏");
       document.querySelector('.wb-page [aria-label="AI 工具管理"],.wb-page .wb-get-runtime').click();
       (await wait('.wb-dialog[open] .wb-tabs button:last-child')).click();
-      await wait('.wb-dialog .wb-config-head');
-      const ok=document.querySelector('.wb-dialog').textContent.includes('添加供应商')
-        && document.querySelector('.wb-dialog .wb-tabs button').textContent==='Agent 配置'
+      await wait('.wb-dialog .mp-root');
+      const ok=document.querySelector('.wb-dialog .wb-tabs button').textContent==='Agent 配置'
         && !document.querySelector('.wb-dialog .wb-model,.wb-dialog .wb-pick');
       return {firstMs,ok};
     })()`);
-    await capture(mainWindow, smokeScreenshot, "-providers");
+    await capture(mainWindow, smokeScreenshot, "-policy");
     await mainWindow.webContents.executeJavaScript(`document.querySelector('.wb-dialog h2 + button').click()`);
     await mainWindow.webContents.executeJavaScript(`(async()=>{
       document.querySelector('[data-nav-global="agents"]').click();
@@ -1521,13 +1520,7 @@ async function runDesktopSmoke({
       for(const b of document.querySelectorAll('.wb-manager .wb-update-button')){
         if(b.disabled ? b.textContent !== "已是最新版本" : !(b.textContent.startsWith("更新至 ") || (b.textContent === "重新检查" && b.title)))throw Error("版本状态和更新按钮不匹配");
       }
-      const picks=document.querySelectorAll('.wb-manager .wb-pick');
-      if(picks.length!==2) throw Error('未找到两个 CLI 的模型下拉框');
-      picks[0].click();
-      await new Promise(r=>setTimeout(r,60));
-      const menu=document.querySelector('.wb-picker:popover-open');
-      if(!menu?.textContent.includes('官方登录')||!menu.querySelector('input'))throw Error('模型搜索或官方登录入口缺失');
-      menu.hidePopover();
+      if(document.querySelector('.wb-manager .wb-pick')) throw Error('Agent 配置页不应再显示模型下拉框');
       await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
     })()`);
     await capture(mainWindow, smokeScreenshot, "-agent-manager");

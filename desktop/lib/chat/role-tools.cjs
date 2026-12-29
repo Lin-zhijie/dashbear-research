@@ -52,10 +52,6 @@ const proposal = {
         enum: ["codex", "claude", "agy", "mcode", "dsh", "opencode"],
         description: "可选：按调度策略显式指定执行助手（如 codex / claude / agy / mcode / opencode / dsh）",
       },
-      profileId: {
-        type: "string",
-        description: "可选：自定义供应商 ID 或供应商名称（须为本机已配置的供应商，如火山方舟）",
-      },
       model: {
         type: "string",
         description: "可选：按调度策略显式指定模型 ID（留空使用对应助手/角色默认模型）",
@@ -453,7 +449,6 @@ async function dispatch(s, binding, params, signal) {
       inputs,
       tier,
       provider,
-      profileId,
       model,
       effort,
       idempotencyKey,
@@ -473,7 +468,6 @@ async function dispatch(s, binding, params, signal) {
           artifactRefs.some((item) => typeof item !== "string" || !item.trim() || item.length > 1024 || /[\0\r\n]/.test(item)))) ||
       (tier !== undefined && !["flagship", "balanced", "fast"].includes(tier)) ||
       (provider !== undefined && !["codex", "claude", "agy", "mcode", "dsh", "opencode"].includes(provider)) ||
-      !validOptStr(profileId, 160) ||
       !validOptStr(model, 256) ||
       !validOptStr(effort, 64) ||
       !validOptStr(idempotencyKey, 160) ||
@@ -509,7 +503,6 @@ async function dispatch(s, binding, params, signal) {
         inputs,
         tier,
         provider,
-        profileId,
         model,
         effort,
         ...(idempotencyKey ? { idempotencyKey: idempotencyKey.trim() } : {}),

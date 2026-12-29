@@ -1,12 +1,10 @@
 const path = require("node:path");
 const { createHost } = require("./herdr.cjs");
 const { makeTools } = require("./workbench-tools.cjs");
-const { makeProviders, sessionRoute } = require("./workbench-providers.cjs");
 
-function registerWorkbench({ app, ipcMain, safeStorage }, window, lookup) {
+function registerWorkbench({ app, ipcMain }, window, lookup) {
   const dir = path.join(app.getPath("userData"), "workbench");
-  const tools = makeTools(dir),
-    providers = makeProviders(dir, safeStorage);
+  const tools = makeTools(dir);
   const catalogs = new Map();
   const hosts = new Map(),
     streams = new Map();
@@ -41,7 +39,6 @@ function registerWorkbench({ app, ipcMain, safeStorage }, window, lookup) {
         if (valid(event)) event.sender.send("desk:install-progress", d.id, progress);
       });
     }
-    if (op === "provider") return providers(d.action, d);
     const key = d.topic;
     let entry = hosts.get(key);
     if (!entry || op === "create" || op === "catalog" || op === "resume" || op === "list" || op === "rename" || op === "close") {
@@ -79,15 +76,10 @@ function registerWorkbench({ app, ipcMain, safeStorage }, window, lookup) {
         return models;
       }
       if (op === "resume") {
-        const agent = all.find(t => t.id === d.kind)?.selected;
+        const agent = all.find((t) => t.id === d.kind)?.selected;
         if (!agent || d.kind === "herdr") throw Error("未检测到所选 CLI");
         if (d.consent !== true) throw Error("请确认恢复目标");
-        let route = [];
-        if (["codex", "claude"].includes(d.kind)) {
-          const profiles = ["current", "official"].includes(d.provider) ? [] : (await providers("list", {})).items;
-          route = await sessionRoute(dir, d.kind, profiles, d.provider, d.model);
-        }
-        return entry.host.resume(d, agent, route, () => valid(event) && hosts.get(key) === entry);
+        return entry.host.resume(d, agent, [], () => valid(event) && hosts.get(key) === entry);
       }
       if (op === "create") {
         const agent = all.find((t) => t.id === d.kind)?.selected;

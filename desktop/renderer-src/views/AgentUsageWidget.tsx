@@ -46,23 +46,75 @@ function windowTone(usedPercent: number): "ok" | "warn" | "danger" {
   return "ok";
 }
 
-function itemHealth(item: AgentUsageItem): "ok" | "warn" | "danger" | "muted" {
-  if (item.status === "error") return "danger";
-  if (item.status !== "ok") return "muted";
-  const maxUsed = item.windows.reduce((m, w) => Math.max(m, w.usedPercent), 0);
-  if (maxUsed >= 90) return "danger";
-  if (maxUsed >= 70) return "warn";
+export type UsageHealth = "ok" | "warn" | "danger" | "muted";
+export type OverallUsageDot = "ok" | "warn" | "danger" | "idle";
+
+export interface EvaluatedUsageItem {
+  health: UsageHealth;
+  text: string;
+  /** 该账号当前最充裕的独立配额池的已用比例（0-100）；无窗口配额或未就绪时为 null。 */
+  bestUsed: number | null;
+}
+
+/**
+ * 评估单个 CLI 账号的配额健康度：
+ * - 同一 group 内多个时间窗口（如 5 小时 / 每周）取最大值（木桶短板：任一窗口触顶则该池受限）；
+ * - 不同 group 属于彼此独立的并行模型池（如 Antigravity 的 Gemini 与 Claude/GPT），
+ *   仅当所有配额池都触顶/告急时才标为「已耗尽 / 告急」；仍有充裕池子可用时标为「部分耗尽 / 部分告急」。
+ */
+export function evaluateUsageItem(item: AgentUsageItem): EvaluatedUsageItem {
+  if (item.status === "error") return { health: "danger", text: "异常", bestUsed: 100 };
+  if (item.status !== "ok") {
+    return { health: "muted", text: item.installed ? "未获取" : "未安装", bestUsed: null };
+  }
+  if (!item.windows.length) {
+    return { health: "ok", text: "正常", bestUsed: null };
+  }
+  const poolMax = new Map<string, number>();
+  for (const w of item.windows) {
+    const key = w.group || "";
+    const prev = poolMax.get(key) ?? 0;
+    poolMax.set(key, Math.max(prev, w.usedPercent));
+  }
+  const poolUsed = [...poolMax.values()];
+  const minUsed = Math.min(...poolUsed);
+  const maxUsed = Math.max(...poolUsed);
+
+  if (minUsed >= 100) return { health: "danger", text: "已耗尽", bestUsed: minUsed };
+  if (minUsed >= 90) return { health: "danger", text: "告急", bestUsed: minUsed };
+  if (minUsed >= 70) return { health: "warn", text: "偏高", bestUsed: minUsed };
+  if (poolUsed.length > 1) {
+    if (maxUsed >= 100) return { health: "warn", text: "部分耗尽", bestUsed: minUsed };
+    if (maxUsed >= 90) return { health: "warn", text: "部分告急", bestUsed: minUsed };
+  }
+  return { health: "ok", text: "正常", bestUsed: minUsed };
+}
+
+/**
+ * 聚合底栏测量按钮的全局状态点：
+ * - 只要仍有任一在线账号存在充裕配额池（< 70% 已用），整体保持绿色，不因单个次要账号或单个模型池耗尽误报红点；
+ * - 仅当所有带配额窗口的在线账号全部告急/耗尽（或全部在线查询失败）时，才显示红点。
+ */
+export function computeOverallUsageDot(activeItems: AgentUsageItem[]): OverallUsageDot {
+  const tracked = activeItems.filter((it) => it.status === "ok" || it.status === "error");
+  if (!tracked.length) return "idle";
+  const online = tracked.filter((it) => it.status === "ok");
+  if (!online.length) return "danger";
+  const evaluated = online.map(evaluateUsageItem);
+  const windowed = evaluated.filter((e) => e.bestUsed !== null);
+  if (!windowed.length) return "ok";
+  const globalBestUsed = Math.min(...windowed.map((e) => e.bestUsed!));
+  if (globalBestUsed >= 90) return "danger";
+  if (globalBestUsed >= 70) return "warn";
   return "ok";
 }
 
+function itemHealth(item: AgentUsageItem): UsageHealth {
+  return evaluateUsageItem(item).health;
+}
+
 function itemStatusText(item: AgentUsageItem): string {
-  if (item.status === "error") return "异常";
-  if (item.status === "unavailable") return item.installed ? "未获取" : "未安装";
-  const maxUsed = item.windows.reduce((m, w) => Math.max(m, w.usedPercent), 0);
-  if (maxUsed >= 100) return "已耗尽";
-  if (maxUsed >= 90) return "告急";
-  if (maxUsed >= 70) return "偏高";
-  return "正常";
+  return evaluateUsageItem(item).text;
 }
 
 function GaugeIcon({ size = 17 }: { size?: number }) {
@@ -184,15 +236,20 @@ export const AgentUsageWidget: React.FC = () => {
     [items],
   );
 
-  const overallDot = useMemo<"ok" | "warn" | "danger" | "idle">(() => {
-    const tracked = activeItems.filter((it) => it.status === "ok" || it.status === "error");
-    if (!tracked.length) return "idle";
-    if (tracked.some((it) => itemHealth(it) === "danger")) return "danger";
-    if (tracked.some((it) => itemHealth(it) === "warn")) return "warn";
-    return "ok";
-  }, [activeItems]);
+  const overallDot = useMemo<OverallUsageDot>(
+    () => computeOverallUsageDot(activeItems),
+    [activeItems],
+  );
 
   const okCount = activeItems.filter((it) => it.status === "ok").length;
+  const buttonTitle = useMemo(() => {
+    const notes = activeItems
+      .filter((it) => it.status === "ok" || it.status === "error")
+      .map((it) => ({ name: it.name, ev: evaluateUsageItem(it) }))
+      .filter(({ ev }) => ev.health === "warn" || ev.health === "danger")
+      .map(({ name, ev }) => `${name} ${ev.text}`);
+    return notes.length ? `账号计费与额度（${notes.join("，")}）` : "账号计费与额度";
+  }, [activeItems]);
 
   return (
     <div ref={wrapRef} className="db-usage-trigger">
@@ -202,7 +259,7 @@ export const AgentUsageWidget: React.FC = () => {
         data-testid="agent-usage-toggle"
         aria-label="账号计费与额度"
         aria-expanded={open}
-        title="账号计费与额度"
+        title={buttonTitle}
         onClick={() => {
           const next = !open;
           setOpen(next);

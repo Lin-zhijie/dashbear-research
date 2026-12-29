@@ -343,7 +343,7 @@ describe("服务状态和原连接子任务", () => {
         return a;
       },
     );
-    await call("setOption", { provider: "claude" });
+    await call("setOption", { provider: "claude", permission: "default" });
     const { turnId } = await send();
     const task = {
       type: "system",

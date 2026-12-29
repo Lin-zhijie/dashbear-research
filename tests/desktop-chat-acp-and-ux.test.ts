@@ -184,7 +184,6 @@ describe("通用思考强度、全端权限、MiniMax CLI 与多条队列引导"
   });
 
   it("结构化模型调用偏好规则卡与 runningSendMode 校验及增量编译正确", () => {
-    const profId = "11111111-1111-4111-8111-111111111111";
     const clean = modelPolicy.sanitizePolicy({
       dispatch: { runningSendMode: "steer" },
       routing: {
@@ -202,8 +201,7 @@ describe("通用思考强度、全端权限、MiniMax CLI 与多条队列引导"
             id: "r2",
             enabled: true,
             provider: "codex",
-            profileId: profId,
-            model: "deepseek-flash",
+            model: "gpt-6.2-mini",
             tendency: "轻量检索与复核使用",
           },
           {
@@ -224,11 +222,10 @@ describe("通用思考强度、全端权限、MiniMax CLI 与多条队列引导"
         { provider: "mcode", available: true },
         { provider: "codex", available: true },
       ],
-      profiles: [{ id: profId, name: "DeepSeek", urls: { codex: "https://api.deepseek.com" }, models: ["deepseek-flash"] }],
     });
     expect(ctx.text).toContain("MiniMax Code / minimax/MiniMax-M4");
     expect(ctx.text).toContain("常规编码与批量整理优先使用");
-    expect(ctx.text).toContain(`profileId="${profId}"`);
+    expect(ctx.text).toContain("Codex / gpt-6.2-mini");
     expect(ctx.text).not.toContain("已停用规则不应注入");
   });
 

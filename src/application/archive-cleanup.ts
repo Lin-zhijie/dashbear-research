@@ -42,15 +42,17 @@ export class ArchiveCleanup {
     this.records = new RunGovernanceRepository(database.connection);
   }
 
-  async sweep(now = new Date()) {
+  async sweep(now = new Date(), options: { shouldStop?: () => boolean } = {}) {
     const deleted: string[] = [];
     const settings = await readRunSettings(this.configPath);
     if (!settings.cleanupEnabled) return deleted;
+    if (options.shouldStop?.()) return deleted;
     await this.retryPending();
     const cutoff = now.getTime() - settings.retentionDays * DAY;
     if (!Number.isFinite(cutoff) || cutoff < 0) return deleted;
     const changed = new Map<string, TopicRecord>();
     for (const run of this.runs.listExpiredArchives(new Date(cutoff).toISOString())) {
+      if (options.shouldStop?.()) break;
       try {
         const topic = this.topics.findById(run.topicId);
         if (!topic || topic.status !== "active" || !eligible(run, cutoff)) continue;

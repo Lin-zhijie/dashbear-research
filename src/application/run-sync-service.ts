@@ -412,6 +412,8 @@ export class RunSyncService {
   private readonly lastTopicSignatures = new Map<string, string>();
   private readonly localAheadByTopic = new Map<string, Set<string>>();
   private readonly duplicatesByTopic = new Map<string, DuplicateRunIdReport[]>();
+  /** 同一课题的工作区同步按 topicId 串行化，避免启动异步同步与列表读取并发交错写回。 */
+  private readonly topicQueues = new Map<string, Promise<void>>();
 
   constructor(private readonly database: KernelDatabase) {
     this.runs = new RunRepository(database.connection);
@@ -435,6 +437,19 @@ export class RunSyncService {
   }
 
   async syncTopic(topic: TopicRecord, options: SyncTopicOptions = {}): Promise<SyncTopicResult> {
+    const key = topic.id;
+    const previous = this.topicQueues.get(key) ?? Promise.resolve();
+    const result = previous.then(() => this.syncTopicOnce(topic, options));
+    const tail = result.then(() => undefined, () => undefined);
+    this.topicQueues.set(key, tail);
+    try {
+      return await result;
+    } finally {
+      if (this.topicQueues.get(key) === tail) this.topicQueues.delete(key);
+    }
+  }
+
+  private async syncTopicOnce(topic: TopicRecord, options: SyncTopicOptions = {}): Promise<SyncTopicResult> {
     const empty: SyncTopicResult = {
       topicId: topic.id,
       skipped: false,

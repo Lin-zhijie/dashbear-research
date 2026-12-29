@@ -5,6 +5,7 @@ const fs = require("node:fs"),
   { randomUUID } = require("node:crypto");
 const { contentHash } = require("../../../shared/agent-attachments.cjs");
 const assignment = require("./assignment.cjs");
+const { defaultPermissionFor } = require("./codex-permissions.cjs");
 const { publicTool } = require("./tool-activity.cjs");
 const emptyDraft = () => ({ text: "", attachmentIds: [] });
 // 队列仅持久化可公开的分类。文件系统错误可能包含本机路径，不能直接展示。
@@ -289,10 +290,12 @@ class Journal {
     }
     if (!cwd) throw Error("请先打开课题聊天");
     return this.transaction(() => {
-      const home = this.create(topicId, cwd, "主聊天", { provider: "codex" }, "home");
+      const defaultPermission = defaultPermissionFor("codex");
+      const home = this.create(topicId, cwd, "主聊天", { provider: "codex", permission: defaultPermission }, "home");
       const b = {
         topicId,
         provider: "codex",
+        permission: defaultPermission,
         title: "课题 Bot",
         homeChatId: home.sessionId,
         selectedSessionId: home.sessionId,
@@ -312,7 +315,9 @@ class Journal {
       title,
       sessionId: randomUUID(),
       role,
+      permission: defaultPermissionFor(selection?.provider),
       ...selection,
+      ...(selection?.permission === undefined ? { permission: defaultPermissionFor(selection?.provider) } : {}),
       status: "idle",
       preview: "",
       unread: 0,

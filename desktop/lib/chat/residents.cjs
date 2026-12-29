@@ -1,4 +1,6 @@
 // 常驻是专业插件页的会话用途。文件页与任务页不设常驻 AI；独立执行会话、旁问和分支都不继承接待职责。
+const { defaultPermissionFor } = require("./codex-permissions.cjs");
+
 function pageRole(pageId) {
   if (typeof pageId !== "string" || !pageId.startsWith("plugin:")) return;
   const id = pageId.slice(7);
@@ -35,7 +37,10 @@ async function open(host, bot, { topicId, pageId }) {
     const { permission, workMode } = bot;
     const s = j.create(topicId, home.cwd, role.name, {
       ...resolved,
-      permission: resolved.provider === bot.provider ? permission : "default",
+      permission:
+        resolved.provider === bot.provider && permission
+          ? permission
+          : defaultPermissionFor(resolved.provider),
       workMode: resolved.provider === bot.provider ? workMode : undefined,
       ...host.roles.snapshot(role),
       residentPage: pageId,

@@ -8,7 +8,7 @@ import { providers, scopeOf } from "./logic.js";
 import { effortLabel, modelChoices, type Catalogs, type ModelChoice } from "./modelChoices.js";
 import { cachedModels, catalogScope, modelRevision, readModels, recentModels, watchModelSettings } from "./modelCatalog.js";
 
-const chat = window.dashbear.chat;
+const getChat = (): ChatBridge => window.dashbear.chat;
 type Tools = Awaited<ReturnType<ChatBridge["listProviders"]>>;
 const names = Object.keys(providers) as ChatProvider[];
 const toolsStorageKey = "dashbear.detectedProviders.v2";
@@ -37,7 +37,7 @@ function saveTools(items: Tools) {
 let detection: { expires: number; result: Promise<Tools> } | undefined;
 function detect(refresh: boolean) {
   if (!detection || refresh || detection.expires < Date.now()) {
-    const result = chat.listProviders(refresh ? { refresh: true } : undefined).then((items) => {
+    const result = getChat().listProviders(refresh ? { refresh: true } : undefined).then((items) => {
       saveTools(items);
       return items;
     });
@@ -58,34 +58,144 @@ export function prefetchModelPicker(session: ChatSession, workspaceRoot?: string
     void readModels(
       scope,
       session.provider,
-      () => chat.getOptions({ ...scopeOf(session), provider: session.provider, refresh: false, modelsOnly: true }),
+      () => getChat().getOptions({ ...scopeOf(session), provider: session.provider, refresh: false, modelsOnly: true }),
       false,
     ).catch(() => {});
   }
 }
 
+export type ModelPickerConfigure = (
+  selection: Partial<ChatSelection>,
+  group?: string,
+  label?: string,
+  opts?: { keepOpen?: boolean },
+) => Promise<void | boolean> | void | boolean;
+
 type Props = {
   session: ChatSession;
   workspaceRoot?: string;
-  configure: (
-    selection: Partial<ChatSelection>,
-    group?: string,
-    label?: string,
-    opts?: { keepOpen?: boolean },
-  ) => Promise<void>;
-  close: () => void;
-  focusEffort: boolean;
+  configure: ModelPickerConfigure;
+  close?: () => void;
+  focusEffort?: boolean;
 };
 
+export type ModelPickerPopoverProps = {
+  open: boolean;
+  anchorRef?: React.RefObject<HTMLElement | null>;
+  onClose: () => void;
+  session?: ChatSession;
+  workspaceRoot?: string;
+  configure: ModelPickerConfigure;
+  focusEffort?: boolean;
+  className?: string;
+  id?: string;
+  testId?: string;
+  ariaLabel?: string;
+};
+
+export function isOutsidePopover(
+  target: EventTarget | null,
+  popup: { contains(node: Node | null): boolean } | null | undefined,
+  anchor: { contains(node: Node | null): boolean } | null | undefined,
+): boolean {
+  if (!target || typeof target !== "object") return false;
+  if (typeof Node !== "undefined" && !(target instanceof Node)) return false;
+  const node = target as Node;
+  if (popup?.contains(node)) return false;
+  if (anchor?.contains(node)) return false;
+  return true;
+}
+
+/** 统一的模型与推理强度浮层：选中模型或调节档位后保持展开，仅在点击外部、再点触发按钮、按 Esc 或窗口失焦时关闭。 */
+export function ModelPickerPopover({
+  open,
+  anchorRef,
+  onClose,
+  session,
+  workspaceRoot,
+  configure,
+  focusEffort = false,
+  className = "bc-popup",
+  id,
+  testId,
+  ariaLabel = "选择模型和智能体",
+}: ModelPickerPopoverProps) {
+  const popupRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    if (!open || !session) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (isOutsidePopover(e.target, popupRef.current, anchorRef?.current)) {
+        onCloseRef.current();
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isImeKey(e) || e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      onCloseRef.current();
+      anchorRef?.current?.focus?.();
+    };
+    const onBlur = () => {
+      onCloseRef.current();
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [open, session, anchorRef]);
+
+  if (!open || !session) return null;
+  return (
+    <div
+      ref={popupRef}
+      className={className}
+      id={id}
+      data-testid={testId}
+      role="dialog"
+      aria-label={ariaLabel}
+      data-menu="model"
+    >
+      <ModelPicker
+        session={session}
+        workspaceRoot={workspaceRoot}
+        configure={configure}
+        close={onClose}
+        focusEffort={focusEffort}
+      />
+    </div>
+  );
+}
+
 export function ModelPicker(props: Props) {
-  const revision = useSyncExternalStore(watchModelSettings, modelRevision);
+  const revision = useSyncExternalStore(watchModelSettings, modelRevision, modelRevision);
   const scope = catalogScope(props.session, props.workspaceRoot);
   // 仅在会话身份或配置修订号变更时重置内部状态；切换模型/强度不重建弹窗，避免闪烁。
   const mountKey = `${revision}:${props.session.topicId}:${props.session.sessionId}:${props.session.generation}:${props.workspaceRoot || ""}`;
   return <Picker key={mountKey} {...props} scope={scope} />;
 }
 
-function Picker({ session: s, scope, configure, close, focusEffort }: Props & { scope: string }) {
+function Picker({ session: rawSession, scope, configure, focusEffort = false }: Props & { scope: string }) {
+  const [optimistic, setOptimistic] = useState<{
+    provider: ChatProvider;
+    model?: string;
+    effort?: string;
+  }>();
+  const inFlight = useRef(0);
+  const configSeq = useRef(0);
+  useEffect(() => {
+    if (inFlight.current === 0) setOptimistic(undefined);
+  }, [rawSession.provider, rawSession.model, rawSession.effort]);
+  const s = useMemo(
+    () => (optimistic ? { ...rawSession, ...optimistic } : rawSession),
+    [rawSession, optimistic],
+  );
   const [tools, setTools] = useState<Tools | undefined>(() => cachedTools());
   const [detectionError, setDetectionError] = useState(false);
   const [preview, show] = useState(s.provider);
@@ -93,7 +203,7 @@ function Picker({ session: s, scope, configure, close, focusEffort }: Props & { 
     Object.fromEntries(
       names.map((provider) => [
         provider,
-        cachedModels(scope, provider, true) ?? recentModels(provider, provider === s.provider ? s.profileId : undefined),
+        cachedModels(scope, provider, true) ?? recentModels(provider),
       ]),
     ),
   );
@@ -118,7 +228,7 @@ function Picker({ session: s, scope, configure, close, focusEffort }: Props & { 
   const visible = useMemo(() => (searching ? available : [preview]), [available, preview, searching]);
   const rows = useMemo(
     () => modelChoices(visible, catalogs, s, query),
-    [visible, catalogs, s.provider, s.profileId, s.model, query],
+    [visible, catalogs, s.provider, s.model, query],
   );
   const selected = rows.findIndex((row) => row.current);
   const position = highlight ? rows.findIndex((row) => row.key === highlight) : -1;
@@ -126,10 +236,10 @@ function Picker({ session: s, scope, configure, close, focusEffort }: Props & { 
   const active = rows[cursor];
   const current = useMemo(() => {
     const list = catalogs[s.provider]?.models || [];
-    if (s.model) return list.find((m) => m.id === s.model && m.profileId === s.profileId);
-    // 默认模型未显式指定时，若当前客户端首位官方模型具备强度选项，允许直接预览调节。
-    return list.find((m) => !m.profileId && m.efforts?.some(Boolean));
-  }, [catalogs, s.provider, s.model, s.profileId]);
+    if (s.model) return list.find((m) => m.id === s.model);
+    // 默认模型未显式指定时，若当前客户端首位模型具备强度选项，允许直接预览调节。
+    return list.find((m) => m.efforts?.some(Boolean));
+  }, [catalogs, s.provider, s.model]);
   const effortProvider = searching ? (active?.provider ?? preview) : preview;
   const effortModel = useMemo(() => {
     if (searching) {
@@ -140,11 +250,11 @@ function Picker({ session: s, scope, configure, close, focusEffort }: Props & { 
     if (active && active.provider === preview && active.model?.efforts?.some(Boolean)) {
       return active.model;
     }
-    return list.find((m) => !m.profileId && m.efforts?.some(Boolean)) ?? list.find((m) => m.efforts?.some(Boolean));
+    return list.find((m) => m.efforts?.some(Boolean));
   }, [searching, active, preview, s.provider, current, catalogs]);
-  const effortKey = effortModel ? `${effortProvider}:${effortModel.profileId || ""}:${effortModel.id}` : "";
+  const effortKey = effortModel ? `${effortProvider}:${effortModel.id}` : "";
   const stagedKeyFor = (provider: ChatProvider, model?: ModelChoice["model"]) =>
-    model ? `${provider}:${model.profileId || ""}:${model.id}` : "";
+    model ? `${provider}:${model.id}` : "";
   const fallbackStagedKey = `${effortProvider}:__default__`;
   const effectiveEffort = useMemo(() => {
     if (!effortModel) return undefined;
@@ -153,12 +263,12 @@ function Picker({ session: s, scope, configure, close, focusEffort }: Props & { 
     const byProvider = stagedEfforts[fallbackStagedKey];
     if (byProvider !== undefined && effortModel.efforts.includes(byProvider)) return byProvider || undefined;
     if (byProvider === "") return undefined;
-    if (effortProvider === s.provider && effortModel.id === s.model && effortModel.profileId === s.profileId) {
+    if (effortProvider === s.provider && effortModel.id === s.model) {
       return s.effort;
     }
     if (effortProvider === s.provider && !s.model) return s.effort;
     return undefined;
-  }, [effortModel, effortKey, fallbackStagedKey, stagedEfforts, effortProvider, s.provider, s.model, s.profileId, s.effort]);
+  }, [effortModel, effortKey, fallbackStagedKey, stagedEfforts, effortProvider, s.provider, s.model, s.effort]);
   const loading = visible.some((p) => !catalogs[p]) || (searching && !tools);
   const refreshing = visible.some((p) => refreshingSet.has(p));
   const issue = visible.find((p) => catalogs[p]?.error);
@@ -200,7 +310,7 @@ function Picker({ session: s, scope, configure, close, focusEffort }: Props & { 
       next.add(p);
       return next;
     });
-    void readModels(scope, p, () => chat.getOptions({ ...scopeOf(s), provider: p, refresh: force, modelsOnly: true }), force)
+    void readModels(scope, p, () => getChat().getOptions({ ...scopeOf(s), provider: p, refresh: force, modelsOnly: true }), force)
       .catch(() => ({ models: [], error: "读取模型失败，请刷新" }))
       .then((result) => {
         if (pending.get(p) !== n) return;
@@ -232,9 +342,31 @@ function Picker({ session: s, scope, configure, close, focusEffort }: Props & { 
     setLimit(100);
     if (list.current) list.current.scrollTop = 0;
   }
-  function pick({ current: isCurrent, provider, model }: ModelChoice, viaKeyboard = false) {
-    if (isCurrent) return close();
-    const hasEfforts = Boolean(model?.efforts?.some(Boolean));
+  function applySelection(
+    payload: Partial<ChatSelection>,
+    nextOptimistic: { provider: ChatProvider; model?: string; effort?: string },
+    group?: string,
+    label?: string,
+  ) {
+    const seq = ++configSeq.current;
+    inFlight.current += 1;
+    setOptimistic(nextOptimistic);
+    void Promise.resolve(configure(payload, group, label, { keepOpen: true }))
+      .then((ok) => {
+        if (ok === false && configSeq.current === seq) setOptimistic(undefined);
+      })
+      .catch(() => {
+        if (configSeq.current === seq) setOptimistic(undefined);
+      })
+      .finally(() => {
+        inFlight.current = Math.max(0, inFlight.current - 1);
+      });
+  }
+  function pick(row: ModelChoice) {
+    const { current: isCurrent, provider, model } = row;
+    mark(row.key);
+    // 选中模型或再次点选当前模型都保持弹窗打开，方便继续调节推理强度或核对选择。
+    if (isCurrent) return;
     const exactKey = stagedKeyFor(provider, model);
     const providerKey = `${provider}:__default__`;
     const hasStaged = Object.hasOwn(stagedEfforts, exactKey) || Object.hasOwn(stagedEfforts, providerKey);
@@ -248,13 +380,11 @@ function Picker({ session: s, scope, configure, close, focusEffort }: Props & { 
       : provider === s.provider && s.effort && model?.efforts?.includes(s.effort)
         ? s.effort
         : undefined;
-    const isCrossProvider = provider !== s.provider || model?.profileId !== s.profileId;
-    const keepOpen = !viaKeyboard && hasEfforts && isCrossProvider && !hasStaged;
-    void configure(
-      { provider, model: model?.id, profileId: model?.profileId, effort: resolvedEffort },
+    applySelection(
+      { provider, model: model?.id, effort: resolvedEffort },
+      { provider, model: model?.id, effort: resolvedEffort },
       [providers[provider], model?.group].filter(Boolean).join(" · "),
       model?.label,
-      keepOpen ? { keepOpen: true } : undefined,
     );
   }
   const showEffort = Boolean(effortModel?.efforts?.some(Boolean));
@@ -279,7 +409,7 @@ function Picker({ session: s, scope, configure, close, focusEffort }: Props & { 
             if (isImeKey(e)) return;
             if (e.key === "Enter" && active) {
               e.preventDefault();
-              pick(active, true);
+              pick(active);
             }
             if ((e.key === "ArrowDown" || e.key === "ArrowUp") && rows.length) {
               e.preventDefault();
@@ -422,12 +552,11 @@ function Picker({ session: s, scope, configure, close, focusEffort }: Props & { 
               [effortKey]: nextVal,
               [fallbackStagedKey]: nextVal,
             }));
-            if (effortProvider === s.provider && effortModel.profileId === s.profileId) {
-              void configure(
+            if (effortProvider === s.provider) {
+              const nextModel = s.model || effortModel.id;
+              applySelection(
                 { ...(s.model ? {} : { model: effortModel.id }), effort },
-                undefined,
-                undefined,
-                { keepOpen: true },
+                { provider: s.provider, model: nextModel, effort },
               );
             }
           }}
@@ -462,7 +591,12 @@ function Effort({
   const levels = ["", ...new Set(choices.filter(Boolean))];
   const initial = Math.max(0, levels.indexOf(value || ""));
   const [at, change] = useState(initial);
+  const latestAt = useRef(at);
+  latestAt.current = at;
   const dragging = useRef(false);
+  useEffect(() => {
+    if (!dragging.current) change(initial);
+  }, [initial]);
   const label = effortLabel(levels[at]);
   const percent = (at * 100) / (levels.length - 1) + "%";
   function commit(index: number) {
@@ -492,11 +626,18 @@ function Effort({
             dragging.current = false;
             commit(e.currentTarget.valueAsNumber);
           }}
+          onLostPointerCapture={() => {
+            if (dragging.current) {
+              dragging.current = false;
+              commit(latestAt.current);
+            }
+          }}
           onPointerCancel={() => {
             dragging.current = false;
             change(initial);
           }}
           onChange={(e) => {
+            latestAt.current = e.currentTarget.valueAsNumber;
             change(e.currentTarget.valueAsNumber);
             if (!dragging.current) commit(e.currentTarget.valueAsNumber);
           }}

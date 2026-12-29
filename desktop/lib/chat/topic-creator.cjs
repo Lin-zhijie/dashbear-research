@@ -307,7 +307,6 @@ function promoteSessionToTopic(host, session, result) {
       topicId: topic.id,
       provider: session.provider,
       ...(session.model ? { model: session.model } : {}),
-      ...(session.profileId ? { profileId: session.profileId } : {}),
       ...(session.effort ? { effort: session.effort } : {}),
       ...(session.permission ? { permission: session.permission } : {}),
       title: "课题 Bot",

@@ -3,7 +3,6 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeftIcon, ChevronDownIcon, ChevronRightIcon, SearchIcon } from "../icons.js";
 import { SessionMenu } from "./SessionMenu.js";
 
-type Provider = { id:string; name:string; urls: Record<string,string>; models:string[] };
 export type ModelTarget = { provider:string; model:string };
 export type Dialog = {
   kind: "hooks" | "menu" | "session" | "digits" | "readonly";
@@ -90,7 +89,7 @@ export function EffortPicker({dialog,choose,pending}:{dialog:Dialog; choose:(ind
   </>;
 }
 
-export function SessionModels({ topic, kind, model, effort, provider, disabled, native, select }: {
+export function SessionModels({ topic, kind, model, effort, disabled, native, select }: {
   topic:string; kind:string; model?:string; effort?:string; provider?:string; disabled:boolean;
   native:()=>void; select:(target:ModelTarget)=>void;
 }) {
@@ -98,15 +97,10 @@ export function SessionModels({ topic, kind, model, effort, provider, disabled, 
   const [open,setOpen] = useState(false);
   const [query,setQuery] = useState("");
   const close = useCallback(()=>setOpen(false),[]);
-  const [providers,setProviders] = useState<Provider[]>();
   const [official,setOfficial] = useState<string[]>();
-  const [error,setError] = useState(false);
   useEffect(()=>{
     if (!open) return;
     let alive = true;
-    window.dashbear.desk("provider",{action:"list"}).then((data:{items:Provider[]})=>{
-      if (alive) setProviders(data.items.filter(p=>p.urls[kind]));
-    }).catch(()=>{ if (alive) { setError(true); setProviders([]); } });
     if (kind === "codex") {
       window.dashbear.desk("catalog",{topic}).then((items:string[])=>{
         if (alive) setOfficial(items);
@@ -115,22 +109,16 @@ export function SessionModels({ topic, kind, model, effort, provider, disabled, 
     return ()=>{alive=false;};
   },[open,topic,kind]);
   useEffect(()=>{ if (disabled) close(); },[disabled,close]);
-  const groups = [
-    ...(providers ?? []),
-    {id:"official", name:kind==="codex" ? "OpenAI" : "Anthropic", models:official ?? []},
-  ];
+  const groupName = kind==="codex" ? "Codex" : "Claude";
   const same=(id:string)=>!!model && id.toLowerCase()===model.toLowerCase();
-  const matching = groups.filter(g=>g.models.some(same));
-  const active = provider ?? (providers && official && matching.length===1 ? matching[0].id : undefined);
   const term = normalized(query);
-  const filtered = groups.map(g=>({...g, models:g.models.filter(m=>normalized(g.name+" "+m).includes(term))}))
-    .filter(g=>g.models.length>0).sort((a,b)=>Number(b.id===active)-Number(a.id===active));
-  const current = model && !matching.some(g=>g.id===active) && normalized(model).includes(term);
+  const filtered = (official ?? []).filter(m=>normalized(groupName+" "+m).includes(term));
+  const current = model && !(official ?? []).some(same) && normalized(model).includes(term);
   return <>
     <button type="button" ref={anchor} disabled={disabled} className="wb-model-picker"
       title={model ? "切换模型 · " + model : "切换模型"} aria-label="切换模型" aria-expanded={open}
       onClick={()=>{
-        if (!open) { setQuery(""); setError(false); setProviders(undefined); setOfficial(undefined); }
+        if (!open) { setQuery(""); setOfficial(undefined); }
         setOpen(v=>!v);
       }}>
       <span>{model ? displayName(model) : "选择模型"}</span>
@@ -138,24 +126,23 @@ export function SessionModels({ topic, kind, model, effort, provider, disabled, 
     </button>
     {open && !disabled && anchor.current && <SessionMenu anchor={anchor.current} close={close} variant="model">
       <label className="wb-model-search"><SearchIcon size={15}/>
-        <input type="search" aria-label="搜索模型或服务" value={query} placeholder="搜索模型或服务" autoComplete="off"
+        <input type="search" aria-label="搜索模型" value={query} placeholder="搜索模型" autoComplete="off"
           onChange={e=>setQuery(e.target.value)} />
       </label>
       <div className="wb-model-list" role="menu" aria-label="可选模型">
         {current && <div className="wb-model-current"><span>{displayName(model!)}</span><MenuCheck/></div>}
-        {filtered.map(g=><div role="group" aria-label={g.name} key={g.id}>
-          <small>{g.name}</small>
-          {g.models.map(m=>{
-            const checked = g.id===active && same(m);
-            return <button type="button" key={m} title={g.name+" · "+m} data-model={m}
+        {filtered.length > 0 && <div role="group" aria-label={groupName}>
+          <small>{groupName}</small>
+          {filtered.map(m=>{
+            const checked = same(m);
+            return <button type="button" key={m} title={groupName+" · "+m} data-model={m}
               role="menuitemradio" aria-checked={checked}
-              onClick={()=>select({provider:g.id,model:m})}>
+              onClick={()=>select({provider:"current",model:m})}>
               <span>{displayName(m)}</span>{checked && <MenuCheck/>}
             </button>;
           })}
-        </div>)}
-        {error && <small>供应商列表读取失败</small>}
-        {(!official || !providers) ? <small>正在读取模型…</small> :
+        </div>}
+        {!official ? <small>正在读取模型…</small> :
           !filtered.length && !current && <small role="status">未找到匹配的模型</small>}
       </div>
       <hr/>
@@ -163,7 +150,6 @@ export function SessionModels({ topic, kind, model, effort, provider, disabled, 
         <button type="button" title="通过当前 CLI 的 /model 菜单选择" onClick={native}>
           {kind==="codex" ? "当前服务 · 模型与推理强度" : "当前服务 · 原生模型菜单"}<ChevronRightIcon size={13}/>
         </button>
-        <button type="button" onClick={()=>select({provider:"official",model:""})}>其他官方模型…</button>
       </div>
     </SessionMenu>}
   </>;

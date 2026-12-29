@@ -19,6 +19,8 @@ export interface AutoArchiveSweepOptions {
   /** 限定课题范围；省略时扫描全部课题（内核启动时使用）。 */
   topicIds?: readonly string[];
   now?: Date;
+  /** 收到停机信号时提前结束当前批次，不中断单个 Run 的落盘。 */
+  shouldStop?: () => boolean;
 }
 
 export interface AutoArchivedRunReport {
@@ -48,6 +50,7 @@ export interface AutoArchiveSweepResult {
 export class AutoArchiveService {
   private readonly topics: TopicRepository;
   private readonly runs: RunRepository;
+  private readonly inFlight = new Set<string>();
 
   constructor(
     database: KernelDatabase,
@@ -63,6 +66,9 @@ export class AutoArchiveService {
     const earliest = new Date(now.getTime() - GOVERNANCE_MIN_HOURS * 3_600_000).toISOString();
     const result: AutoArchiveSweepResult = { archived: [], skipped: [] };
     for (const candidate of this.runs.listAutoArchivable(earliest, options.topicIds)) {
+      if (options.shouldStop?.()) break;
+      if (this.inFlight.has(candidate.id)) continue;
+      this.inFlight.add(candidate.id);
       try {
         const topic = this.topics.findById(candidate.topicId);
         if (topic === undefined || topic.status !== "active") {
@@ -84,6 +90,8 @@ export class AutoArchiveService {
         const reason = error instanceof Error ? error.message : String(error);
         result.skipped.push({ runId: candidate.id, reason });
         logKernelEvent("run.auto_archive_failed", { runId: candidate.id, reason });
+      } finally {
+        this.inFlight.delete(candidate.id);
       }
     }
     return result;

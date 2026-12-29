@@ -46,47 +46,37 @@ function persistSnapshots() {
   } catch {}
 }
 
-function saveSnapshot(provider: ChatProvider, profileId: string | undefined, models: ChatOptions["models"]) {
+function saveSnapshot(provider: ChatProvider, models: ChatOptions["models"]) {
   if (!models.length) return;
   loadSnapshots();
   const entry: SnapshotEntry = { models, updatedAt: Date.now() };
-  const exactKey = provider + "\0" + (profileId || "");
-  recentSnapshots.set(exactKey, entry);
-  if (!profileId) recentSnapshots.set(provider, entry);
+  recentSnapshots.set(provider, entry);
   persistSnapshots();
 }
 
 /** 将设置页或其他面板探测到的模型目录同步回全站共享快照，供聊天模型选择器立即可用。 */
 export function syncCatalogSnapshot(
   provider: ChatProvider,
-  models: { id: string; label?: string; group?: string; profileId?: string; efforts?: string[] }[],
+  models: { id: string; label?: string; group?: string; efforts?: string[] }[],
 ) {
   if (!Array.isArray(models) || !models.length) return;
   saveSnapshot(
     provider,
-    undefined,
     models.map((m) => ({
       id: m.id,
       label: m.label || m.id,
       ...(m.group ? { group: m.group } : {}),
-      ...(m.profileId ? { profileId: m.profileId } : {}),
       efforts: Array.isArray(m.efforts) ? m.efforts : [],
     })),
   );
 }
 
-export function recentModels(provider: ChatProvider, profileId?: string): ModelCatalog | undefined {
+export function recentModels(provider: ChatProvider): ModelCatalog | undefined {
   loadSnapshots();
   const now = Date.now();
-  const exact = recentSnapshots.get(provider + "\0" + (profileId || ""));
+  const exact = recentSnapshots.get(provider);
   if (exact && now - exact.updatedAt < snapshotMaxAgeMs && exact.models.length) {
     return { models: exact.models };
-  }
-  if (!profileId) {
-    const fallback = recentSnapshots.get(provider);
-    if (fallback && now - fallback.updatedAt < snapshotMaxAgeMs && fallback.models.length) {
-      return { models: fallback.models };
-    }
   }
   return undefined;
 }
@@ -112,7 +102,7 @@ export function invalidateModels() {
 export function catalogScope(s: ChatSession, workspaceRoot?: string) {
   return JSON.stringify([
     s.topicId, workspaceRoot, s.sessionId, s.generation, s.nativeId,
-    s.provider, s.profileId, s.model, s.effort, s.workMode, s.permission,
+    s.provider, s.model, s.effort, s.workMode, s.permission,
   ]);
 }
 
@@ -145,7 +135,7 @@ export function readModels(
     if (!result.error) {
       entry.ready = catalog;
       entry.expires = Date.now() + freshMs;
-      if (result.models.length) saveSnapshot(provider, result.profileId, result.models);
+      if (result.models.length) saveSnapshot(provider, result.models);
     }
     return catalog;
   }).finally(() => {

@@ -1,4 +1,4 @@
-// 模型调用偏好、自由调度策略、角色默认（不含任何明文密钥，自定义供应商通过 profileId 关联）。
+// 模型调用偏好、自由调度策略、角色默认（不含任何明文密钥）。
 const { createHash } = require("node:crypto");
 const fsSync = require("node:fs");
 const fs = require("node:fs/promises");
@@ -45,16 +45,11 @@ function sanitizeRoute(raw) {
   const provider = providers.includes(raw.provider) ? raw.provider : undefined;
   if (!provider) return null;
   const model = cleanStr(raw.model, 256);
-  const profileId =
-    cleanStr(raw.profileId, 64) && ["codex", "claude"].includes(provider) && /^[\da-f-]{36}$/i.test(raw.profileId)
-      ? raw.profileId
-      : undefined;
   const effort = cleanStr(raw.effort, 64);
   const autoSwitch = raw.autoSwitch === true;
   return {
     provider,
     ...(model ? { model } : {}),
-    ...(profileId ? { profileId } : {}),
     ...(effort ? { effort } : {}),
     ...(autoSwitch ? { autoSwitch: true } : {}),
   };
@@ -66,10 +61,6 @@ function sanitizeRule(raw, idx = 0) {
   if (!provider) return null;
   const id = cleanStr(raw.id, 64) || `rule-${idx + 1}`;
   const model = cleanStr(raw.model, 256);
-  const profileId =
-    cleanStr(raw.profileId, 64) && ["codex", "claude"].includes(provider) && /^[\da-f-]{36}$/i.test(raw.profileId)
-      ? raw.profileId
-      : undefined;
   const effort = cleanStr(raw.effort, 64);
   const tendency = cleanMultiline(raw.tendency, 1000);
   return {
@@ -77,7 +68,6 @@ function sanitizeRule(raw, idx = 0) {
     enabled: raw.enabled !== false,
     provider,
     ...(model ? { model } : {}),
-    ...(profileId ? { profileId } : {}),
     ...(effort ? { effort } : {}),
     tendency,
   };
@@ -112,10 +102,6 @@ function sanitizePolicy(raw) {
       const entry = input.agentDefaults[p];
       if (!entry || typeof entry !== "object") continue;
       const model = cleanStr(entry.model, 256);
-      const profileId =
-        cleanStr(entry.profileId, 64) && ["codex", "claude"].includes(p) && /^[\da-f-]{36}$/i.test(entry.profileId)
-          ? entry.profileId
-          : undefined;
       const effort = cleanStr(entry.effort, 64);
       const effortByModel = {};
       if (entry.effortByModel && typeof entry.effortByModel === "object") {
@@ -130,10 +116,9 @@ function sanitizePolicy(raw) {
           }
         }
       }
-      if (model || profileId || effort || Object.keys(effortByModel).length) {
+      if (model || effort || Object.keys(effortByModel).length) {
         agentDefaults[p] = {
           ...(model ? { model } : {}),
-          ...(profileId ? { profileId } : {}),
           ...(effort ? { effort } : {}),
           ...(Object.keys(effortByModel).length ? { effortByModel } : {}),
         };
@@ -185,83 +170,6 @@ function readPolicySync(dir, { defaultAutoStart = true } = {}) {
   }
 }
 
-function isProfileAvailable(provider, profileId, validProfiles) {
-  if (!profileId) return true;
-  if (!Array.isArray(validProfiles)) return false;
-  return validProfiles.some((item) => item && item.id === profileId && Boolean(item.urls?.[provider]));
-}
-
-/**
- * 根据当前仍存在的内置供应商列表清理失效的 profileId 关联：
- * - routing.rules：直接删除关联已删除供应商的规则项
- * - fallback.order：直接删除关联已删除供应商的兜底项
- * - rolePolicies：删除关联已删除供应商的角色指定（回退为跟随默认）
- * - agentDefaults：清除失效的 profileId/model/effort，保留其余模型的档位记忆
- */
-function pruneDeletedProfiles(policy, validProfiles = []) {
-  const p = sanitizePolicy(policy);
-  let changed = false;
-
-  const rules = (p.routing.rules || []).filter((rule) => {
-    const keep = isProfileAvailable(rule.provider, rule.profileId, validProfiles);
-    if (!keep) changed = true;
-    return keep;
-  });
-
-  const fallbackOrder = (p.fallback.order || []).filter((route) => {
-    const keep = isProfileAvailable(route.provider, route.profileId, validProfiles);
-    if (!keep) changed = true;
-    return keep;
-  });
-
-  const rolePolicies = {};
-  for (const [roleKey, route] of Object.entries(p.rolePolicies || {})) {
-    if (isProfileAvailable(route.provider, route.profileId, validProfiles)) {
-      rolePolicies[roleKey] = route;
-    } else {
-      changed = true;
-    }
-  }
-
-  const agentDefaults = {};
-  for (const [prov, entry] of Object.entries(p.agentDefaults || {})) {
-    if (!entry) continue;
-    if (entry.profileId && !isProfileAvailable(prov, entry.profileId, validProfiles)) {
-      changed = true;
-      const effortByModel = entry.effortByModel && Object.keys(entry.effortByModel).length ? entry.effortByModel : undefined;
-      if (effortByModel) agentDefaults[prov] = { effortByModel };
-    } else {
-      agentDefaults[prov] = entry;
-    }
-  }
-
-  if (!changed) return { policy: p, changed: false };
-  return {
-    changed: true,
-    policy: sanitizePolicy({
-      ...p,
-      routing: { ...p.routing, rules },
-      agentDefaults,
-      rolePolicies,
-      fallback: { ...p.fallback, order: fallbackOrder },
-    }),
-  };
-}
-
-async function prunePolicyFile(dir, validProfiles = []) {
-  const file = policyFile(dir);
-  let raw;
-  try {
-    raw = JSON.parse(await fs.readFile(file, "utf8"));
-  } catch {
-    return { changed: false, policy: null };
-  }
-  const { policy: next, changed } = pruneDeletedProfiles(raw, validProfiles);
-  if (!changed) return { changed: false, policy: next };
-  const saved = await writePolicy(dir, next);
-  return { changed: true, policy: saved };
-}
-
 async function writePolicy(dir, next) {
   const clean = sanitizePolicy(next);
   const file = policyFile(dir);
@@ -281,7 +189,7 @@ async function writePolicy(dir, next) {
  */
 function resolveSelection(policy, { explicit, roleId, tier, topicBot } = {}) {
   const p = sanitizePolicy(policy);
-  const hasExplicitRoute = !!(explicit && (explicit.provider || explicit.model || explicit.profileId));
+  const hasExplicitRoute = !!(explicit && (explicit.provider || explicit.model));
   const roleSlot =
     (tier === "fast" && p.rolePolicies.fast) ||
     (roleId && p.rolePolicies[roleId]) ||
@@ -291,7 +199,6 @@ function resolveSelection(policy, { explicit, roleId, tier, topicBot } = {}) {
     ? {
         provider: explicit.provider || roleSlot?.provider || topicBot?.provider || "codex",
         model: explicit.model,
-        profileId: explicit.profileId,
         effort: explicit.effort,
       }
     : roleSlot
@@ -299,14 +206,12 @@ function resolveSelection(policy, { explicit, roleId, tier, topicBot } = {}) {
       : {
           provider: topicBot?.provider || "codex",
           model: topicBot?.model,
-          profileId: topicBot?.profileId,
           effort: topicBot?.effort,
         };
 
   const agentDef = p.agentDefaults[base.provider];
-  if (!base.model && !base.profileId && agentDef) {
-    if (agentDef.model) base.model = agentDef.model;
-    if (agentDef.profileId) base.profileId = agentDef.profileId;
+  if (!base.model && agentDef?.model) {
+    base.model = agentDef.model;
   }
   if (!base.effort && agentDef) {
     if (base.model && agentDef.effortByModel?.[base.model]) {
@@ -318,7 +223,6 @@ function resolveSelection(policy, { explicit, roleId, tier, topicBot } = {}) {
   return {
     provider: base.provider,
     ...(base.model ? { model: base.model } : {}),
-    ...(base.profileId ? { profileId: base.profileId } : {}),
     ...(base.effort ? { effort: base.effort } : {}),
   };
 }
@@ -341,74 +245,29 @@ function rememberModelEffort(policy, provider, model, effort) {
 
 /**
  * 派工时解析主 Bot / 常驻专家显式点名的模型线路，并带优雅容错回退。
- * 当主 Bot 点名的 Agent 或供应商不可用时，不报错阻塞任务，自动回退至角色/Agent 默认线路并返回原因。
+ * 当主 Bot 点名的 Agent 不可用时，不报错阻塞任务，自动回退至角色/Agent 默认线路并返回原因。
  */
 function resolveDispatchSelection(
   policy,
-  { roleId, tier, topicBot, requested, profiles = [], availableProviders } = {},
+  { roleId, tier, topicBot, requested, availableProviders } = {},
 ) {
   const p = sanitizePolicy(policy);
   const fallbackBase = resolveSelection(p, { roleId, tier, topicBot });
-  const hasRequest = !!(
-    requested &&
-    (requested.provider || requested.profileId || requested.model || requested.effort)
-  );
+  const hasRequest = !!(requested && (requested.provider || requested.model || requested.effort));
   if (!hasRequest || !p.routing.enabled) {
     return { route: fallbackBase };
   }
 
   const rawProvider = cleanStr(requested.provider, 64)?.toLowerCase();
-  const rawProfile = cleanStr(requested.profileId, 160);
   const rawModel = cleanStr(requested.model, 256);
   const rawEffort = cleanStr(requested.effort, 64);
 
-  // 1. 解析目标 Agent
   let provider = rawProvider;
   if (provider && !providers.includes(provider)) {
     return {
       route: fallbackBase,
       fallbackReason: `请求的助手「${rawProvider}」不受支持，已自动回退至默认线路`,
     };
-  }
-
-  // 2. 若传了 profileId（支持传 UUID 或供应商显示名称），尝试匹配已配置的合法供应商
-  let matchedProfile;
-  if (rawProfile) {
-    const lower = rawProfile.toLowerCase();
-    const candidates = profiles.filter(
-      (item) =>
-        item &&
-        (item.id === rawProfile || (typeof item.name === "string" && item.name.trim().toLowerCase() === lower)),
-    );
-    if (provider) {
-      matchedProfile = candidates.find((item) => !!item.urls?.[provider]);
-    } else {
-      matchedProfile = candidates.find((item) => item.urls?.codex || item.urls?.claude);
-      if (matchedProfile) {
-        const hasAvail = availableProviders instanceof Set && availableProviders.size > 0;
-        const codexOk = !!matchedProfile.urls?.codex && (!hasAvail || availableProviders.has("codex"));
-        const claudeOk = !!matchedProfile.urls?.claude && (!hasAvail || availableProviders.has("claude"));
-        provider = codexOk
-          ? "codex"
-          : claudeOk
-            ? "claude"
-            : matchedProfile.urls?.codex
-              ? "codex"
-              : "claude";
-      }
-    }
-    if (!matchedProfile) {
-      return {
-        route: fallbackBase,
-        fallbackReason: `所选自定义供应商「${rawProfile}」未配置或不支持目标助手，已自动回退至默认线路`,
-      };
-    }
-    if (!["codex", "claude"].includes(provider || fallbackBase.provider)) {
-      return {
-        route: fallbackBase,
-        fallbackReason: `助手「${provider || fallbackBase.provider}」不支持自定义供应商，已自动回退至默认线路`,
-      };
-    }
   }
 
   provider = provider || fallbackBase.provider;
@@ -419,36 +278,13 @@ function resolveDispatchSelection(
     };
   }
 
-  let resolvedModel = rawModel;
-  let fallbackReason;
-  if (matchedProfile) {
-    const profileModels = Array.isArray(matchedProfile.models) ? matchedProfile.models : [];
-    if (!resolvedModel) {
-      resolvedModel = profileModels[0];
-    } else if (!profileModels.includes(resolvedModel)) {
-      const ci = profileModels.find((m) => m.toLowerCase() === resolvedModel.toLowerCase());
-      if (ci) {
-        resolvedModel = ci;
-      } else if (profileModels[0]) {
-        fallbackReason = `供应商「${matchedProfile.name}」未登记模型「${resolvedModel}」，已自动改用「${profileModels[0]}」`;
-        resolvedModel = profileModels[0];
-      } else {
-        return {
-          route: fallbackBase,
-          fallbackReason: `供应商「${matchedProfile.name}」未配置可用模型，已自动回退至默认线路`,
-        };
-      }
-    }
-  }
-
   const explicit = {
     provider,
-    ...(matchedProfile ? { profileId: matchedProfile.id } : {}),
-    ...(resolvedModel ? { model: resolvedModel } : {}),
+    ...(rawModel ? { model: rawModel } : {}),
     ...(rawEffort ? { effort: rawEffort } : {}),
   };
   const route = resolveSelection(p, { explicit, roleId, tier, topicBot });
-  return { route, requestedApplied: true, ...(fallbackReason ? { fallbackReason } : {}) };
+  return { route, requestedApplied: true };
 }
 
 const PROVIDER_LABELS = {
@@ -463,7 +299,7 @@ const PROVIDER_LABELS = {
 /**
  * 为有权派工的席位（课题 Bot 与页面常驻 Bot）组装紧凑的「可用模型池与调度策略」增量块（绝不含密钥）。
  */
-function buildRoutingContext({ policy, providerStatuses = [], catalogsByProvider = {}, profiles = [] } = {}) {
+function buildRoutingContext({ policy, providerStatuses = [], catalogsByProvider = {} } = {}) {
   const p = sanitizePolicy(policy);
   const lines = [];
 
@@ -474,45 +310,32 @@ function buildRoutingContext({ policy, providerStatuses = [], catalogsByProvider
   const poolLines = [];
   for (const prov of providers) {
     if (readySet.size > 0 && !readySet.has(prov)) continue;
-    const officialModels = (catalogsByProvider[prov] || [])
-      .filter((m) => m && !m.profileId && m.id)
+    const models = (catalogsByProvider[prov] || [])
+      .filter((m) => m && m.id)
       .slice(0, 8)
       .map((m) => m.id);
-    const customProfiles = profiles.filter((prof) => prof && prof.urls?.[prov]);
-    const parts = [];
-    if (officialModels.length) parts.push(`官方: ${officialModels.join(", ")}`);
-    for (const prof of customProfiles.slice(0, 6)) {
-      const mList = Array.isArray(prof.models) && prof.models.length ? prof.models.slice(0, 4).join(", ") : "默认模型";
-      parts.push(`供应商「${prof.name}」(profileId="${prof.id}"): ${mList}`);
-    }
     const def = p.agentDefaults[prov];
     const defNote = def?.model ? ` [默认: ${def.model}${def.effort ? `/${def.effort}` : ""}]` : "";
-    if (parts.length || readySet.has(prov) || defNote) {
-      poolLines.push(`- \`${prov}\`（${PROVIDER_LABELS[prov] || prov}）${defNote}${parts.length ? `：${parts.join("；")}` : ""}`);
+    if (models.length || readySet.has(prov) || defNote) {
+      poolLines.push(`- \`${prov}\`（${PROVIDER_LABELS[prov] || prov}）${defNote}${models.length ? `：${models.join(", ")}` : ""}`);
     }
   }
 
-  const activeRules = (p.routing.rules || []).filter(
-    (r) => r.enabled && isProfileAvailable(r.provider, r.profileId, profiles),
-  );
+  const activeRules = (p.routing.rules || []).filter((r) => r.enabled);
   const compiledRules = activeRules.map((r) => {
     const provLabel = PROVIDER_LABELS[r.provider] || r.provider;
-    const prof = r.profileId ? profiles.find((x) => x && x.id === r.profileId) : null;
-    const targetName = prof ? `${provLabel} · 内部供应商「${prof.name}」` : provLabel;
     const params = [
       `provider=${r.provider}`,
-      ...(r.profileId ? [`profileId="${r.profileId}"`] : []),
       ...(r.model ? [`model="${r.model}"`] : []),
       ...(r.effort ? [`effort="${r.effort}"`] : []),
     ].join(", ");
     const tendency = r.tendency || "按场景按需调用";
-    return `- ${targetName}${r.model ? ` / ${r.model}` : ""}${r.effort ? `（${r.effort}）` : ""} [${params}]：${tendency}`;
+    return `- ${provLabel}${r.model ? ` / ${r.model}` : ""}${r.effort ? `（${r.effort}）` : ""} [${params}]：${tendency}`;
   });
   const hasRules = Boolean(p.routing.enabled && compiledRules.length > 0);
   const hasStrategy = Boolean(p.routing.enabled && p.routing.instructions);
-  const hasCustomProfiles = profiles.length > 0;
   const brief = policyBrief(p);
-  if (!hasRules && !hasStrategy && !hasCustomProfiles && !brief && !poolLines.length) {
+  if (!hasRules && !hasStrategy && !brief && !poolLines.length) {
     return { key: "empty", text: "", empty: true };
   }
 
@@ -533,7 +356,7 @@ function buildRoutingContext({ policy, providerStatuses = [], catalogsByProvider
   }
   if (p.routing.enabled) {
     lines.push(
-      "派工选型用法：调用 `dashbear_propose_expert` 时，可直接传入可选参数 `provider`、`profileId`（自定义供应商 ID 或名称）、`model`、`effort` 按上述策略精准选配子会话；留空时由宿主按角色/默认配置自动兜底。",
+      "派工选型用法：调用 `dashbear_propose_expert` 时，可直接传入可选参数 `provider`、`model`、`effort` 按上述策略精准选配子会话；留空时由宿主按角色/默认配置自动兜底。",
     );
   }
 
@@ -559,8 +382,6 @@ function policyBrief(policy, roleNames = {}) {
 module.exports = {
   DEFAULT_POLICY,
   sanitizePolicy,
-  pruneDeletedProfiles,
-  prunePolicyFile,
   readPolicySync,
   writePolicy,
   resolveSelection,

@@ -13,9 +13,9 @@ const { homeBinding } = require("./codex-recovery.cjs");
 const { memory } = require("./home-memory.cjs");
 const { buildHandoffContext, hasConversationHistory, routeLabel } = require("./handoff-context.cjs");
 const modelPolicy = require("./model-policy.cjs");
-const { providers, listProviders, profiles, timeout } = require("./transport.cjs");
+const { providers, listProviders, timeout } = require("./transport.cjs");
 const { RpcAdapter } = require("./rpc-adapter.cjs");
-const { permissionsFor } = require("./codex-permissions.cjs");
+const { permissionsFor, defaultPermissionFor } = require("./codex-permissions.cjs");
 const { ClaudeAdapter } = require("./claude.cjs");
 const { checkedNotes } = require("./notes.cjs");
 const { composeMessage } = require("./message-format.cjs");
@@ -71,21 +71,14 @@ function selection(old, input) {
   const base = provider === old.provider ? old : {};
   const get = (k) => (Object.hasOwn(input, k) ? input[k] : base[k]);
   const model = get("model") || undefined;
-  const profileId = Object.hasOwn(input, "model")
-    ? input.profileId || undefined
-    : get("profileId") || undefined;
-  const effort = model !== base.model || profileId !== base.profileId ? input.effort : get("effort");
-  // 新供应商不继承上一路线的自动审查或完全访问。保留已选的只读限制。
-  const inherited = profileId === base.profileId || base.permission === "readOnly" ? base.permission : undefined;
-  const permission = (Object.hasOwn(input, "permission") ? input.permission : inherited) ?? "default";
+  const effort = model !== base.model ? input.effort : get("effort");
+  const permission = (Object.hasOwn(input, "permission") ? input.permission : base.permission) ?? defaultPermissionFor(provider);
   if (!permissionsFor(provider).includes(permission)) throw Error("该权限模式不可用");
-  if (profileId && (!["codex", "claude"].includes(provider) || !/^[\da-f-]{36}$/i.test(profileId)))
-    throw Error("无效供应商");
-  for (const v of [model, effort, profileId])
+  for (const v of [model, effort])
     if (v != null && (typeof v !== "string" || v.length > 512 || /[\0\r\n]/.test(v)))
       throw Error("无效会话选项");
-  const workMode = profileId === base.profileId ? base.workMode : undefined;
-  return { provider, model, profileId, effort, permission, workMode };
+  const workMode = base.workMode;
+  return { provider, model, effort, permission, workMode };
 }
 class Host {
   constructor(dir, publish = () => {}, factory = adapter, lookupRun, readTopic, createTopic, lookupArtifact) {
@@ -217,7 +210,7 @@ class Host {
       { provider } = selected,
       live = provider === s.provider ? this.live.get(s.sessionId)?.adapter.catalog : undefined,
       key = JSON.stringify([s.topicId, s.cwd, selected]),
-      modelKey = JSON.stringify([provider, selected.profileId || ""]);
+      modelKey = JSON.stringify([provider, ""]);
     const result = {
       ...selected,
       supportsCompact: ["codex", "claude"].includes(provider),
@@ -237,7 +230,6 @@ class Host {
       for (const item of this.live.values()) {
         if (
           item.s?.provider === provider &&
-          (item.s?.profileId || "") === (selected.profileId || "") &&
           item.adapter?.catalog?.models?.length
         ) {
           liveModels = item.adapter.catalog.models;
@@ -308,10 +300,6 @@ class Host {
     result.workModes = result.modeStatus === "known" ? catalog.workModes : [];
     result.models = [...(modelsOnly && catalog?.models ? catalog.models :
       liveModels?.length ? liveModels : catalog?.models || [])];
-    const local = await profiles(this.dir);
-    for (const p of local.filter((p) => p.urls[provider]))
-      for (const id of p.models)
-        result.models.push({ id, label: id, group: p.name, profileId: p.id, efforts: [] });
     // 只有真实客户端补读本机模型，避免夹具访问用户配置。
     if (provider === "claude" && this.factory === adapter) {
       const home = process.env.CLAUDE_CONFIG_DIR || path.join(require("node:os").homedir(), ".claude");
@@ -326,7 +314,7 @@ class Host {
           .map(([, v]) => v),
       ];
       for (const id of configured)
-        if (typeof id === "string" && id && !result.models.some((m) => m.id === id && !m.profileId))
+        if (typeof id === "string" && id && !result.models.some((m) => m.id === id))
           result.models.push({ id, label: id, group: "本机配置", efforts: [] });
     }
     for (const c of live?.commands?.length ? live.commands : catalog?.commands || []) {
@@ -341,7 +329,7 @@ class Host {
     const { topicId } = bot;
     const home = this.j.session({ topicId, sessionId: bot.homeChatId });
     const roleId = d.roleId || "general";
-    const hasExplicitSelection = ["provider", "model", "profileId", "effort"].some((k) => Object.hasOwn(d, k));
+    const hasExplicitSelection = ["provider", "model", "effort"].some((k) => Object.hasOwn(d, k));
     const resolved = hasExplicitSelection
       ? d
       : {
@@ -362,7 +350,7 @@ class Host {
         const permPolicy = this.policy?.dispatch?.workerPermission || "inherit";
         const desired =
           permPolicy === "inherit"
-            ? parent.permission || home.permission || bot.permission || "default"
+            ? parent.permission || home.permission || bot.permission || defaultPermissionFor(fields.provider)
             : permPolicy;
         if (permissionsFor(fields.provider).includes(desired)) fields.permission = desired;
       }
@@ -422,14 +410,6 @@ class Host {
     // 后台温和并发预热所有已安装但尚无模型缓存的客户端，结果全站共享。
     await Promise.allSettled(targets.map((p) => this.probeModelCatalog(p)));
   }
-  async syncPolicyWithProfiles(localProfiles) {
-    const list = Array.isArray(localProfiles) ? localProfiles : await profiles(this.dir).catch(() => []);
-    const { policy: pruned, changed } = modelPolicy.pruneDeletedProfiles(this.policy, list);
-    if (changed) {
-      this.policy = await modelPolicy.writePolicy(this.dir, pruned).catch(() => pruned);
-    }
-    return this.policy;
-  }
   async listModelCatalog(d = {}) {
     const target = typeof d?.provider === "string" && providers.includes(d.provider) ? d.provider : undefined;
     let probeError;
@@ -442,40 +422,30 @@ class Host {
       }
     }
     const byProvider = {};
-    const local = await profiles(this.dir).catch(() => []);
-    await this.syncPolicyWithProfiles(local);
     for (const p of providers) {
       const merged = [];
       const seen = new Set();
       const push = (item) => {
         if (!item?.id) return;
-        const k = `${item.profileId || ""}\0${item.id}`;
-        if (seen.has(k)) return;
-        seen.add(k);
+        if (seen.has(item.id)) return;
+        seen.add(item.id);
         merged.push({
           id: item.id,
           label: item.label || item.id,
           ...(item.group ? { group: item.group } : {}),
-          ...(item.profileId ? { profileId: item.profileId } : {}),
           efforts: Array.isArray(item.efforts) ? item.efforts : [],
         });
       };
       // 1. 活连接里的最新模型
       for (const item of this.live.values()) {
-        if (item.s?.provider === p && !item.s?.profileId && Array.isArray(item.adapter?.catalog?.models)) {
+        if (item.s?.provider === p && Array.isArray(item.adapter?.catalog?.models)) {
           item.adapter.catalog.models.forEach(push);
         }
       }
       // 2. 持久化模型缓存
       const cached = this.modelCatalogs.get(JSON.stringify([p, ""]));
       if (Array.isArray(cached?.models)) cached.models.forEach(push);
-      // 3. 自定义供应商模型
-      for (const prof of local.filter((x) => x.urls?.[p])) {
-        for (const id of prof.models || []) {
-          push({ id, label: id, group: prof.name, profileId: prof.id, efforts: [] });
-        }
-      }
-      // 4. Claude 本机配置文件中声明的模型
+      // 3. Claude 本机配置文件中声明的模型
       if (p === "claude" && this.factory === adapter) {
         const homeDir = process.env.CLAUDE_CONFIG_DIR || path.join(require("node:os").homedir(), ".claude");
         let config = {};
@@ -496,13 +466,10 @@ class Host {
     }
     return {
       byProvider,
-      profiles: local.map(({ id, name, urls, models }) => ({ id, name, urls, models })),
       ...(probeError ? { error: probeError } : {}),
     };
   }
   async routingSnapshot() {
-    const local = await profiles(this.dir).catch(() => []);
-    await this.syncPolicyWithProfiles(local);
     const catalogsByProvider = {};
     for (const p of providers) {
       const cached = this.modelCatalogs.get(JSON.stringify([p, ""]));
@@ -510,7 +477,7 @@ class Host {
         catalogsByProvider[p] = cached.models;
       } else {
         for (const item of this.live.values()) {
-          if (item.s?.provider === p && !item.s?.profileId && item.adapter?.catalog?.models?.length) {
+          if (item.s?.provider === p && item.adapter?.catalog?.models?.length) {
             catalogsByProvider[p] = item.adapter.catalog.models;
             break;
           }
@@ -521,12 +488,11 @@ class Host {
       policy: this.policy,
       providerStatuses: this.providersCache?.items || [],
       catalogsByProvider,
-      profiles: local,
     });
   }
   async dispatchWorker(
     parentSession,
-    { roleId, title, task, runId, artifactRef, artifactRefs, inputs, tier, provider, profileId, model, effort, idempotencyKey },
+    { roleId, title, task, runId, artifactRef, artifactRefs, inputs, tier, provider, model, effort, idempotencyKey },
   ) {
     const bot = this.j.bot(parentSession.topicId);
     const roles = await this.roles.list(true);
@@ -611,7 +577,6 @@ class Host {
       }
     }
     const requestId = crypto.randomUUID();
-    const localProfiles = await profiles(this.dir).catch(() => []);
     const availableProviders = this.providersCache?.items?.length
       ? new Set(this.providersCache.items.filter((x) => x.available).map((x) => x.provider))
       : undefined;
@@ -619,8 +584,7 @@ class Host {
       roleId,
       tier,
       topicBot: bot,
-      requested: { provider, profileId, model, effort },
-      profiles: localProfiles,
+      requested: { provider, model, effort },
       availableProviders,
     });
     const binding = await assignment.initial(this, home, {
@@ -632,11 +596,11 @@ class Host {
     if (this.closed) throw Error("聊天宿主已退出");
     const permPolicy = this.policy?.dispatch?.workerPermission || "inherit";
     const inheritedPermission =
-      parentSession.permission || home.permission || bot.permission || "default";
+      parentSession.permission || home.permission || bot.permission || defaultPermissionFor(resolved.provider);
     const desiredPermission = permPolicy === "inherit" ? inheritedPermission : permPolicy;
     const childPermission = permissionsFor(resolved.provider).includes(desiredPermission)
       ? desiredPermission
-      : "default";
+      : defaultPermissionFor(resolved.provider);
     const created = this.create(
       bot,
       {
@@ -666,10 +630,9 @@ class Host {
       ...(inputs?.length ? { inputs: assignment.inputList(inputs, runId) } : {}),
     };
     const displayLabel =
-      routeLabel(resolved, localProfiles) + (resolved.effort ? ` · ${resolved.effort}` : "");
+      routeLabel(resolved) + (resolved.effort ? ` · ${resolved.effort}` : "");
     const dispatchedRoute = {
       provider: child.provider,
-      ...(child.profileId ? { profileId: child.profileId } : {}),
       ...(child.model ? { model: child.model } : {}),
       ...(child.effort ? { effort: child.effort } : {}),
       label: displayLabel,
@@ -1257,11 +1220,9 @@ class Host {
     if (this.closed) throw Error("宿主已退出");
     if (op === "listProviders") return this.listProvidersCached(d?.refresh === true);
     if (op === "listModelCatalog") return this.listModelCatalog(d);
-    if (op === "getModelPolicy") return this.syncPolicyWithProfiles();
+    if (op === "getModelPolicy") return this.policy;
     if (op === "saveModelPolicy") {
-      const local = await profiles(this.dir).catch(() => []);
-      const { policy: pruned } = modelPolicy.pruneDeletedProfiles(d, local);
-      this.policy = await modelPolicy.writePolicy(this.dir, pruned);
+      this.policy = await modelPolicy.writePolicy(this.dir, d);
       return this.policy;
     }
     if (op === "listRoles") return this.roles.list();
@@ -1276,7 +1237,7 @@ class Host {
         typeof cwd === "string" && cwd.trim() && fsSync.existsSync(cwd)
           ? cwd
           : topicCreator.stagingDir(this.dir, draftTopicId);
-      const hasExplicitSelection = ["provider", "model", "profileId", "effort", "permission"].some((k) =>
+      const hasExplicitSelection = ["provider", "model", "effort", "permission"].some((k) =>
         Object.hasOwn(d || {}, k),
       );
       const baseSelection = {
@@ -1724,7 +1685,7 @@ class Host {
         // 清除仅撤销本会话的显式覆盖，不探测目录或重选模型。待投递原件仍按原选择处理。
         const clearing = Object.hasOwn(d, "clearWorkMode");
         const next = clearing ? null : selection(s, d);
-        const reroute = next ? next.provider !== s.provider || next.profileId !== s.profileId : false;
+        const reroute = next ? next.provider !== s.provider : false;
         const permissionOnly =
           !!next &&
           Object.hasOwn(d, "permission") &&
@@ -1750,7 +1711,6 @@ class Host {
         }
         if (reroute && !d.handoff && (s.nativeId || s.source))
           throw Error("更换服务请新建子会话，原生历史不可跨服务发送");
-        if (next.profileId && reroute && !d.confirmRoute) throw Error("请先确认供应商");
         if (Object.hasOwn(d, "workMode")) {
           if (reroute || typeof d.workMode !== "string") throw Error("请先确认当前线路");
           const { workModes } = await this.options({ ...s, sessionId: "" });
@@ -1759,24 +1719,23 @@ class Host {
         }
         if (!permissionOnly && (next.effort !== undefined || next.model)) {
           let catalog = await this.options({ ...s, ...next, sessionId: "" }, false, next.provider, true);
-          let model = catalog.models.find((m) => m.id === next.model && m.profileId === next.profileId);
+          let model = catalog.models.find((m) => m.id === next.model);
           if (!model || (next.effort !== undefined && !model.efforts.includes(next.effort))) {
             catalog = await this.options({ ...s, ...next, sessionId: "" }, true, next.provider, true);
-            model = catalog.models.find((m) => m.id === next.model && m.profileId === next.profileId);
+            model = catalog.models.find((m) => m.id === next.model);
           }
           if (!model || (next.effort !== undefined && !model.efforts.includes(next.effort)))
             throw Error("目标模型或强度未在目录中确认");
         }
         const prevRoute = {
           provider: s.provider,
-          profileId: s.profileId,
           model: s.model,
         };
         const modelChanged = s.model !== next.model;
         const hotModelOnly =
           !reroute &&
           !Object.hasOwn(d, "workMode") &&
-          (s.permission ?? "default") === (next.permission ?? "default") &&
+          (s.permission ?? defaultPermissionFor(s.provider)) === (next.permission ?? defaultPermissionFor(next.provider)) &&
           s.workMode === next.workMode;
 
         if (permissionOnly && s.status !== "idle") {
@@ -1808,8 +1767,7 @@ class Host {
           const restoringPrevious =
             s.pendingHandoff &&
             s.previousRoute &&
-            s.previousRoute.provider === next.provider &&
-            (s.previousRoute.profileId || "") === (next.profileId || "");
+            s.previousRoute.provider === next.provider;
           if (restoringPrevious) {
             s.nativeId = s.previousRoute.nativeId;
             s.codexBinding = s.previousRoute.codexBinding;
@@ -1828,7 +1786,6 @@ class Host {
             if (!s.previousRoute && s.nativeId) {
               s.previousRoute = {
                 provider: s.provider,
-                profileId: s.profileId,
                 nativeId: s.nativeId,
                 codexBinding: s.codexBinding,
                 nativeTools: s.nativeTools,
@@ -1856,26 +1813,21 @@ class Host {
             delete s.pendingPrefixRefresh;
             s.pendingHandoff = {
               fromProvider: prevRoute.provider,
-              fromProfileId: prevRoute.profileId,
               fromModel: prevRoute.model,
               toProvider: next.provider,
-              toProfileId: next.profileId,
               toModel: next.model,
               switchedAt: Date.now(),
             };
           }
-          const localProfiles = await profiles(this.dir).catch(() => []);
-          const fromLabel = routeLabel(prevRoute, localProfiles);
-          const toLabel = routeLabel(next, localProfiles);
+          const fromLabel = routeLabel(prevRoute);
+          const toLabel = routeLabel(next);
           j.message(s, {
             type: "notice",
             switchDivider: {
               fromProvider: prevRoute.provider,
-              fromProfileId: prevRoute.profileId,
               fromModel: prevRoute.model,
               fromLabel,
               toProvider: next.provider,
-              toProfileId: next.profileId,
               toModel: next.model,
               toLabel,
               restored: !!restoringPrevious,
@@ -1906,10 +1858,10 @@ class Host {
           Object.assign(bot, {
             provider: s.provider,
             model: s.model,
-            profileId: s.profileId,
             effort: s.effort,
             permission: s.permission,
           });
+          delete bot.profileId;
           j.saveBot(bot);
         }
         // 静默记忆该模型的常用推理强度，供下次默认带出。
@@ -2105,15 +2057,14 @@ class Host {
     let seed = s.seed;
     let sentHandoff = false;
     try {
-      const [, memSeed, localProfiles] = await Promise.all([
+      const [, memSeed] = await Promise.all([
         live.adapter.prepare?.(home),
         home && s.needsMemory ? memory(this, s) : Promise.resolve(undefined),
-        !command && s.pendingHandoff && !repair ? profiles(this.dir).catch(() => []) : Promise.resolve([]),
       ]);
       if (memSeed !== undefined) seed = memSeed;
       if (repair && connection.repairFrom) throw Error("未确认新的 Antigravity 会话，消息未投递。");
       if (!command && s.pendingHandoff) {
-        const handoffText = buildHandoffContext(j, s, s.pendingHandoff, localProfiles);
+        const handoffText = buildHandoffContext(j, s, s.pendingHandoff);
         if (handoffText) {
           seed = handoffText + (seed || "");
           sentHandoff = true;

@@ -1,4 +1,4 @@
-// 跨 Agent / 跨自定义供应商原地切换时的预算化上下文交接器（借鉴 Orca agent-session-handoff-context.ts）。
+// 跨 Agent 原地切换时的预算化上下文交接器（借鉴 Orca agent-session-handoff-context.ts）。
 // 确定性构建、零额外模型调用、严格遵守 /clear 边界与安全防注入分隔。
 const { invalidArgument } = require("./agy-recovery.cjs");
 const { clean, publicTool } = require("./tool-activity.cjs");
@@ -15,10 +15,9 @@ const PROVIDER_NAMES = {
   opencode: "OpenCode",
 };
 
-function routeLabel({ provider, profileId, model }, profileList = []) {
+function routeLabel({ provider, model }) {
   const base = PROVIDER_NAMES[provider] || provider;
-  const custom = profileId ? profileList.find((p) => p.id === profileId)?.name : "";
-  return [base, custom, model || "默认模型"].filter(Boolean).join(" · ");
+  return [base, model || "默认模型"].filter(Boolean).join(" · ");
 }
 
 function excerptMiddle(text, max) {
@@ -55,7 +54,7 @@ function collectHistoryRows(journal, sessionId) {
  * - 优先级 1：最近的关键工具调用与改动路径（单独预算 MAX_TOOL_CHARS）
  * - 优先级 2：其余历史问答按时间倒序填充剩余预算，最后恢复时间正序输出
  */
-function buildHandoffContext(journal, session, meta = {}, profileList = []) {
+function buildHandoffContext(journal, session, meta = {}) {
   const rows = collectHistoryRows(journal, session.sessionId);
   const repairing = meta.recovery === "agy";
   const dialog = [];
@@ -130,14 +129,8 @@ function buildHandoffContext(journal, session, meta = {}, profileList = []) {
   const merged = [...pickedDialog, ...pickedTools].sort((a, b) => a.rowid - b.rowid);
   if (!repairing && !merged.length) return "";
 
-  const fromLabel = routeLabel(
-    { provider: meta.fromProvider || session.provider, profileId: meta.fromProfileId, model: meta.fromModel },
-    profileList,
-  );
-  const toLabel = routeLabel(
-    { provider: meta.toProvider || session.provider, profileId: meta.toProfileId, model: meta.toModel },
-    profileList,
-  );
+  const fromLabel = routeLabel({ provider: meta.fromProvider || session.provider, model: meta.fromModel });
+  const toLabel = routeLabel({ provider: meta.toProvider || session.provider, model: meta.toModel });
 
   return [
     repairing

@@ -1,5 +1,4 @@
 import { globalViewTitles } from "../types.js";
-import { useProviders } from "./ProviderModels.js";
 import { ModelPolicyPanel } from "./ModelPolicyPanel.js";
 import React, { useEffect, useRef, useState } from "react";
 import { installing, installTools, watchInstallation, type Installation, type Tool } from "./tool-install.js";
@@ -63,13 +62,13 @@ function InstallStatus({ job }: { job: Installation }) {
   );
 }
 
-export function AgentManager({ agent = "" }: { agent?: string }) {
+export function AgentManager({ agent: _agent = "" }: { agent?: string }) {
   return (
     <div className="db-page-scroll wb wb-manager">
       <section>
         <h2>{globalViewTitles.agents}</h2>
-        <p className="wb-muted">管理本机 AI 工具、模型供应商，以及主 Bot 的模型调度与偏好策略。</p>
-        <LocalTools initialAgent={agent} />
+        <p className="wb-muted">管理本机 AI 工具，以及主 Bot 的模型调度与偏好策略。</p>
+        <LocalTools />
       </section>
     </div>
   );
@@ -77,20 +76,17 @@ export function AgentManager({ agent = "" }: { agent?: string }) {
 export function LocalTools({
   onClose,
   need,
-  initialAgent = "",
 }: {
   onClose?: () => void;
   need?: string;
-  initialAgent?: string;
 }) {
   const modal = useRef<HTMLDialogElement>(null);
-  const [tab, setTab] = useState<"agents" | "providers" | "policy">("agents"),
+  const [tab, setTab] = useState<"agents" | "policy">("agents"),
     [tools, setTools] = useState<Tool[]>([]);
   const [busy, setBusy] = useState(""),
     [note, setNote] = useState("");
   const [installation, setInstallation] = useState<Installation>();
   const [updating, setUpdating] = useState("");
-  const models = useProviders(initialAgent, () => setTab("providers"));
   const [updates, setUpdates] = useState<Record<string, UpdateInfo>>({});
   const round = useRef(0);
   const checking = tools.some((t) => t.selected && t.updateVia && !updates[t.id]);
@@ -283,7 +279,6 @@ export function LocalTools({
             installation?.ids.includes(t.id) ? "等待安装" : "安装 " + toolName(t.id)}
         </button>
       )}
-      {t.id !== "herdr" && models.picker(t.id)}
       {t.selected && t.updateVia && (
         <button
           className={
@@ -333,19 +328,13 @@ export function LocalTools({
         <button type="button" role="tab" aria-selected={tab === "agents"} aria-pressed={tab === "agents"} onClick={() => setTab("agents")}>
           Agent 配置
         </button>
-        <button type="button" role="tab" aria-selected={tab === "providers"} aria-pressed={tab === "providers"} onClick={() => setTab("providers")}>
-          模型与供应商
-        </button>
         <button type="button" role="tab" aria-selected={tab === "policy"} aria-pressed={tab === "policy"} onClick={() => setTab("policy")}>
           调度与偏好
         </button>
       </div>
       {installation && <InstallStatus job={installation} />}
       {note && <p role="status">{note}</p>}
-      {models.dialogs}
-      {tab === "providers" ? (
-        models.panel
-      ) : tab === "policy" ? (
+      {tab === "policy" ? (
         <ModelPolicyPanel />
       ) : (
         <>

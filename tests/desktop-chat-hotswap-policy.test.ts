@@ -1,7 +1,7 @@
-// 验证 Phase 1-3 核心能力：同线路进程内热切换、跨 Agent/自定义供应商原地交接与反悔恢复、
+// 验证 Phase 1-3 核心能力：同线路进程内热切换、跨 Agent 原地交接与反悔恢复、
 // 异步直启派工与完成自动唤醒、四层模型偏好解析与回退优先级链。
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,7 +12,6 @@ const require = createRequire(import.meta.url);
 const { Host } = require("../desktop/lib/chat/host.cjs");
 const modelPolicy = require("../desktop/lib/chat/model-policy.cjs");
 
-const arkProfile = randomUUID();
 const catalog = (provider: ChatProvider) => ({
   models: [
     { id: `${provider}-pro`, label: `${provider}-pro`, efforts: ["medium", "high"] },
@@ -34,20 +33,6 @@ beforeEach(async () => {
   sentTexts = [];
   closeCalls = 0;
   liveOptionCalls = [];
-  writeFileSync(
-    join(dir, "providers.json"),
-    JSON.stringify({
-      active: {},
-      items: [
-        {
-          id: arkProfile,
-          name: "火山方舟",
-          models: ["deepseek-v4-1-flash"],
-          urls: { codex: "https://ark.invalid/v1", claude: "https://ark.invalid/anthropic" },
-        },
-      ],
-    }),
-  );
   host = new Host(dir, () => {}, (s: any, _: string, emit: Function) => ({
     catalog: catalog(s.provider),
     discover: async () => catalog(s.provider),
@@ -57,7 +42,7 @@ beforeEach(async () => {
     },
     async send(text: string) {
       sentTexts.push({ sessionId: s.sessionId, provider: s.provider, model: s.model, text });
-      emit({ type: "native", id: `native-${s.provider}-${s.profileId || "official"}` });
+      emit({ type: "native", id: `native-${s.provider}` });
       emit({ type: "text", final: `回复来自 ${s.provider}/${s.model || "default"}` });
     },
     close: vi.fn(() => {
@@ -91,7 +76,7 @@ it("同线路切换模型与强度在进程内热切换，不关闭活连接，�
 
   await host.call(
     "setOption",
-    { ...scope, provider: "codex", model: "codex-pro", effort: "high", confirmRoute: true, handoff: true },
+    { ...scope, provider: "codex", model: "codex-pro", effort: "high", handoff: true },
     dir,
   );
   expect(closeCalls).toBe(closesBefore);
@@ -102,16 +87,16 @@ it("同线路切换模型与强度在进程内热切换，不关闭活连接，�
   expect(savedPolicy.agentDefaults.codex?.effortByModel?.["codex-pro"]).toBe("high");
 });
 
-it("跨 Agent 与自定义供应商原地无缝交接：插入分割线、首轮携带预算上下文、发前切回无损恢复原线程、主聊天同步 Bot 默认", async () => {
+it("跨 Agent 原地无缝交接：插入分割线、首轮携带预算上下文、发前切回无损恢复原线程、主聊天同步 Bot 默认", async () => {
   await host.call("sendMessage", { ...scope, text: "请帮我梳理 FPGA 论文核心贡献", clientOperationId: randomUUID() }, dir);
   await waitIdle(scope.sessionId);
   const originalNativeId = (await host.call("getSnapshot", scope, dir)).session.nativeId;
-  expect(originalNativeId).toBe("native-codex-official");
+  expect(originalNativeId).toBe("native-codex");
 
   // 1. 切到 Claude（跨 Agent 原地切换）
   await host.call(
     "setOption",
-    { ...scope, provider: "claude", model: "claude-pro", confirmRoute: true, handoff: true },
+    { ...scope, provider: "claude", model: "claude-pro", handoff: true },
     dir,
   );
   let snap = await host.call("getSnapshot", scope, dir);
@@ -119,32 +104,30 @@ it("跨 Agent 与自定义供应商原地无缝交接：插入分割线、首轮
   expect(snap.session.pendingHandoff).toBe(true);
   expect(snap.messages.some((m: any) => m.switchDivider?.toProvider === "claude")).toBe(true);
 
-  // 2. 尚未发消息前切回原 Codex 官方路线：无损恢复原 nativeId
+  // 2. 尚未发消息前切回原 Codex：无损恢复原 nativeId
   await host.call(
     "setOption",
-    { ...scope, provider: "codex", model: undefined, profileId: undefined, confirmRoute: true, handoff: true },
+    { ...scope, provider: "codex", model: undefined, handoff: true },
     dir,
   );
   snap = await host.call("getSnapshot", scope, dir);
   expect(snap.session.nativeId).toBe(originalNativeId);
   expect(snap.session.pendingHandoff).toBeUndefined();
 
-  // 3. 切到自定义供应商火山方舟并发新消息：自动注入预算化历史交接上下文，首轮后清除 pendingHandoff
+  // 3. 切到 Claude 并发新消息：自动注入预算化历史交接上下文，首轮后清除 pendingHandoff
   await host.call(
     "setOption",
     {
       ...scope,
-      provider: "codex",
-      profileId: arkProfile,
-      model: "deepseek-v4-1-flash",
-      confirmRoute: true,
+      provider: "claude",
+      model: "claude-fast",
       handoff: true,
     },
     dir,
   );
   const { bot } = await host.call("listBotSessions", scope.topicId, dir);
-  expect(bot.profileId).toBe(arkProfile);
-  expect(bot.model).toBe("deepseek-v4-1-flash");
+  expect(bot.provider).toBe("claude");
+  expect(bot.model).toBe("claude-fast");
 
   await host.call("sendMessage", { ...scope, text: "基于刚才的梳理给出大纲", clientOperationId: randomUUID() }, dir);
   await waitIdle(scope.sessionId);
@@ -165,13 +148,13 @@ it("四层模型策略正确解析角色路由与 tier=fast，且异步派工自
       claude: { model: "claude-pro", effort: "high" },
     },
     rolePolicies: {
-      general: { provider: "codex", profileId: arkProfile, model: "deepseek-v4-1-flash" },
+      general: { provider: "codex", model: "codex-fast" },
       fast: { provider: "claude", model: "claude-fast", effort: "low" },
     },
     fallback: {
       mode: "prompt",
       order: [
-        { provider: "codex", profileId: arkProfile, model: "deepseek-v4-1-flash" },
+        { provider: "codex", model: "codex-fast" },
         { provider: "claude", model: "claude-pro", effort: "high" },
       ],
     },
@@ -180,8 +163,7 @@ it("四层模型策略正确解析角色路由与 tier=fast，且异步派工自
   const policy = await host.call("getModelPolicy");
   expect(modelPolicy.resolveSelection(policy, { roleId: "general" })).toMatchObject({
     provider: "codex",
-    profileId: arkProfile,
-    model: "deepseek-v4-1-flash",
+    model: "codex-fast",
   });
   expect(modelPolicy.resolveSelection(policy, { roleId: "general", tier: "fast" })).toMatchObject({
     provider: "claude",
@@ -197,7 +179,7 @@ it("四层模型策略正确解析角色路由与 tier=fast，且异步派工自
     task: "请核对模块依赖并汇报",
   });
   expect(dispatched.provider).toBe("codex");
-  expect(dispatched.model).toBe("deepseek-v4-1-flash");
+  expect(dispatched.model).toBe("codex-fast");
 
   // 等待子会话完成并自动唤醒父会话
   await waitIdle(dispatched.sessionId);
@@ -212,20 +194,18 @@ it("四层模型策略正确解析角色路由与 tier=fast，且异步派工自
   const before = (await host.call("getSnapshot", scope, dir)).session;
   await expect(host.call("switchToFallback", scope, dir)).rejects.toThrow("未知操作");
   const after = (await host.call("getSnapshot", scope, dir)).session;
-  expect([after.provider, after.model, after.profileId]).toEqual([before.provider, before.model, before.profileId]);
+  expect([after.provider, after.model]).toEqual([before.provider, before.model]);
 });
 
 it("缓存模型目录直读与按需刷新、自由调度策略仅增量注入派工席位、主 Bot 点名选模型与容错回退", async () => {
   const { contextBlocks } = require("../desktop/lib/chat/bot-context.cjs");
 
-  // 1. 预置缓存并验证 listModelCatalog 返回官方缓存 + 自定义供应商模型
+  // 1. 预置缓存并验证 listModelCatalog 返回已缓存模型
   host.recordModelCatalog(JSON.stringify(["codex", ""]), [
     { id: "gpt-6.3-astra", label: "GPT-6.3-Astra", efforts: ["medium", "high", "xhigh"] },
   ]);
   const cat = await host.call("listModelCatalog");
-  expect(cat.byProvider.codex.some((m: any) => m.id === "gpt-6.3-astra" && !m.profileId)).toBe(true);
-  expect(cat.byProvider.codex.some((m: any) => m.id === "deepseek-v4-1-flash" && m.profileId === arkProfile)).toBe(true);
-  expect(cat.profiles.some((p: any) => p.id === arkProfile && p.name === "火山方舟")).toBe(true);
+  expect(cat.byProvider.codex.some((m: any) => m.id === "gpt-6.3-astra")).toBe(true);
 
   // 2. 保存自由调度策略并验证增量注入（只给主 Bot，不给无派工权的执行子会话）
   await host.call("saveModelPolicy", {
@@ -233,7 +213,7 @@ it("缓存模型目录直读与按需刷新、自由调度策略仅增量注入�
     dispatch: { autoStart: true, wakeupParent: true },
     routing: {
       enabled: true,
-      instructions: "常规编码优先派给火山方舟 DeepSeek Flash，核心决策用 GPT-6.3-Astra。",
+      instructions: "常规编码优先派给 Claude，核心决策用 GPT-6.3-Astra。",
     },
     agentDefaults: { codex: { model: "gpt-6.3-astra", effort: "high" } },
     rolePolicies: {},
@@ -244,8 +224,7 @@ it("缓存模型目录直读与按需刷新、自由调度策略仅增量注入�
   const homeAdapter: any = { session: homeConn, codex: true };
   const firstBlocks = contextBlocks(homeAdapter, "请拆解任务").map((b: any) => b.text).join("\n");
   expect(firstBlocks).toContain("【可用模型池与调度策略");
-  expect(firstBlocks).toContain("火山方舟");
-  expect(firstBlocks).toContain("常规编码优先派给火山方舟 DeepSeek Flash");
+  expect(firstBlocks).toContain("常规编码优先派给 Claude");
   // 未变更时第二轮 0 额外注入
   expect(contextBlocks(homeAdapter, "继续")).toEqual([]);
 
@@ -258,35 +237,33 @@ it("缓存模型目录直读与按需刷新、自由调度策略仅增量注入�
   const workerBlocks = contextBlocks({ session: workerConn, codex: true }, "执行").map((b: any) => b.text).join("\n");
   expect(workerBlocks).not.toContain("【可用模型池与调度策略");
 
-  // 4. 主 Bot 按策略显式点名「火山方舟」与模型（支持用供应商名称匹配）
+  // 4. 主 Bot 按策略显式点名助手与模型
   const parent = host.j.session(scope);
   const picked = await host.dispatchWorker(parent, {
     roleId: "general",
-    title: "方舟编码任务",
+    title: "Claude 编码任务",
     task: "批量梳理测试",
-    provider: "codex",
-    profileId: "火山方舟",
-    model: "deepseek-v4-1-flash",
+    provider: "claude",
+    model: "claude-pro",
     effort: "high",
   });
-  expect(picked.provider).toBe("codex");
-  expect(picked.model).toBe("deepseek-v4-1-flash");
+  expect(picked.provider).toBe("claude");
+  expect(picked.model).toBe("claude-pro");
   expect(picked.fallbackReason).toBeUndefined();
-  expect(picked.routeLabel).toContain("火山方舟");
+  expect(picked.routeLabel).toContain("Claude");
   await waitIdle(picked.sessionId);
 
-  // 5. 若点名了不存在的供应商，优雅回退至默认并在卡片注明原因，不阻塞派工
+  // 5. 若点名了不受支持的助手，优雅回退至默认并在卡片注明原因，不阻塞派工
   const fallbackPicked = await host.dispatchWorker(parent, {
     roleId: "general",
-    title: "异常供应商回退测试",
+    title: "异常助手回退测试",
     task: "继续推进",
-    provider: "codex",
-    profileId: "不存在的渠道",
+    provider: "unknown-agent",
     model: "ghost-model",
   });
   expect(fallbackPicked.provider).toBe("codex");
   expect(fallbackPicked.model).toBe("gpt-6.3-astra");
-  expect(fallbackPicked.fallbackReason).toContain("不存在的渠道");
+  expect(fallbackPicked.fallbackReason).toContain("unknown-agent");
   await waitIdle(fallbackPicked.sessionId);
   const parentSnap = await host.call("getSnapshot", scope, dir);
   const noticeWithFallback = parentSnap.messages.find((m: any) => m.dispatchedSessionId === fallbackPicked.sessionId);
