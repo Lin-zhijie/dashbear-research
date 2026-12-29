@@ -1,4 +1,5 @@
 .db-files {
+  position: relative;
   display: flex;
   flex: 1;
   min-height: 0;
@@ -16,12 +17,19 @@
   max-width: 48%;
   flex: none;
   background: var(--db-bg-sidebar);
-  border-right: 1px solid var(--db-border);
-}
-.db-files.is-tree-right > .db-files-list {
-  border-right: 0;
   border-left: 1px solid var(--db-border);
 }
+.db-files-list[hidden] { display: none; }
+.db-files.is-tree-overlay > .db-files-list {
+  position: absolute;
+  inset: 0 0 0 auto;
+  min-width: min(180px, 100%);
+  max-width: 100%;
+  z-index: 16;
+  box-shadow: -3px 0 14px #0001;
+}
+.db-files > .db-split-resizer { touch-action: none; }
+.db-files > .db-split-resizer:focus-visible::after { background: var(--accent); }
 
 .db-files :is(.db-editor-label, .db-editor-close, .db-open-heading, .db-explorer-heading button) {
   font: inherit;
@@ -178,7 +186,6 @@
 .db-files .db-code-block { max-height: none; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .db-edit-pair > .db-reader-main { flex: 1; box-sizing: border-box; padding: 0; }
 .db-edit-pair .db-prose { padding: 18px 26px 40px; }
-.db-file-code + .db-reader-main { border-left: 1px solid var(--db-border); }
 .db-file-error { padding: 7px 14px; background: color-mix(in srgb, orange 12%, transparent); overflow-wrap: anywhere; }
 .db-file-error button { margin-left: 12px; }
 .db-editor-blank {

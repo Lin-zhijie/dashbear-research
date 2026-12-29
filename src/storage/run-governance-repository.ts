@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import type { ArchiveCategory, RunRecord } from "../domain/run.js";
+import type { RunRecord } from "../domain/run.js";
 
 export interface RunTombstone {
   id: string;
@@ -37,7 +37,7 @@ export interface ArchiveOperationRecord {
   runId: string;
   topicId: string;
   state: "intent" | "moving" | "manifested" | "completed" | "failed";
-  category: ArchiveCategory;
+  category: string;
   summary: string;
   sourceDirectory: string;
   targetDirectory: string;
@@ -83,7 +83,7 @@ interface ArchiveOperationRow {
   run_id: string;
   topic_id: string;
   state: ArchiveOperationRecord["state"];
-  category: ArchiveCategory;
+  category: string;
   summary: string;
   source_directory: string;
   target_directory: string;
@@ -199,59 +199,6 @@ export class RunGovernanceRepository {
     }));
   }
 
-  insertArchiveOperation(input: ArchiveOperationRecord): ArchiveOperationRecord {
-    this.db.prepare(`
-      INSERT INTO run_archive_operations(
-        id, run_id, topic_id, state, category, summary, source_directory,
-        target_directory, manifest_sha256, error_json, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      input.id,
-      input.runId,
-      input.topicId,
-      input.state,
-      input.category,
-      input.summary,
-      input.sourceDirectory,
-      input.targetDirectory,
-      input.manifestSha256 ?? null,
-      input.error === undefined ? null : JSON.stringify(input.error),
-      input.createdAt,
-      input.updatedAt,
-    );
-    return this.findArchiveOperation(input.id)!;
-  }
-
-  updateArchiveOperation(input: {
-    id: string;
-    state: ArchiveOperationRecord["state"];
-    manifestSha256?: string;
-    error?: Record<string, unknown>;
-    updatedAt: string;
-  }): ArchiveOperationRecord {
-    const current = this.findArchiveOperation(input.id);
-    if (current === undefined) throw new Error(`archive operation disappeared: ${input.id}`);
-    this.db.prepare(`
-      UPDATE run_archive_operations
-      SET state = ?, manifest_sha256 = ?, error_json = ?, updated_at = ?
-      WHERE id = ?
-    `).run(
-      input.state,
-      input.manifestSha256 ?? current.manifestSha256 ?? null,
-      input.error === undefined
-        ? (current.error === undefined ? null : JSON.stringify(current.error))
-        : JSON.stringify(input.error),
-      input.updatedAt,
-      input.id,
-    );
-    return this.findArchiveOperation(input.id)!;
-  }
-
-  findArchiveOperation(id: string): ArchiveOperationRecord | undefined {
-    const row = this.db.prepare("SELECT * FROM run_archive_operations WHERE id = ?").get(id) as ArchiveOperationRow | undefined;
-    return row === undefined ? undefined : this.archiveOperationFromRow(row);
-  }
-
   listArchiveOperations(runId: string): ArchiveOperationRecord[] {
     return (this.db.prepare(
       "SELECT * FROM run_archive_operations WHERE run_id = ? ORDER BY created_at DESC, id DESC",
@@ -263,15 +210,12 @@ export class RunGovernanceRepository {
       id: run.id,
       topicId: run.topicId,
       runType: run.runType,
-      status: run.status,
       title: run.title,
       goal: run.goal,
       relativeDirectory: run.relativeDirectory,
-      disposition: run.disposition,
       version: run.version,
       createdAt: run.createdAt,
       updatedAt: run.updatedAt,
-      archivedAt: run.archivedAt,
     };
   }
 

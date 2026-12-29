@@ -4,14 +4,14 @@
 
 ## 1. 优先 Patch 与四类直接改工作区例外
 
-内核不设路径权限分级，也没有任何写入拦截；是否走 patch、是否需要独享 worktree，由 Agent 按改动本身判断（内核在创建或拉起 Run 时通过 `workflowGuidance` 提供建议）。
+内核不设路径权限分级，也没有任何写入拦截；是否走 patch、是否需要独享 worktree，由 Agent 按改动本身判断（内核在创建或接续 Run 时通过 `workflowGuidance` 提供建议）。
 
-**所有正式改动优先走 `research_create_patch → research_validate_patch → research_apply_patch`**，使改动可复核、可回退，并作为归档时唯一的正式证据。仅以下四类任务允许直接修改工作区，并在 Run README 或 `progress.json` 中写清理由：
+**所有正式改动优先走 `research_create_patch → research_validate_patch → research_apply_patch`**，使改动可复核、可回退。仅以下四类任务允许直接修改工作区，并在 Run README 或 `progress.json` 中写清理由：
 
 1. **数据库迁移文件**：执行后无法简单回退；
 2. **依赖锁文件与构建产物**：由工具自动生成，不手工塞进 patch；
 3. **大规模目录搬迁或数据重排**：改用 Git diff、搬迁清单与路径映射交付；
-4. **`runs/**/tmp/**` 等临时内容**：随用随清，不作正式证据。
+4. **Run 根 `tmp/` 中的一次性内容**。只放可重建且无人依赖的内容。候选 worktree 由内核单独保全与释放，不能手工清扫。
 
 ## 2. 小改不建 Worktree，大改按需隔离
 
@@ -49,16 +49,16 @@ Run 默认直接在正式工作区工作；**独享 worktree 的唯一目的是�
 - **调优默认叠加，不要频繁重建 Worktree**：
   - **增量微调**：保留已落地的旧 patch，直接基于当前落地结果生成轻量增量 patch 并应用；
   - **替换原 patch**：调用 `research_reverse_patch` 回退旧 patch → 在正式工作区调整 → 用 `research_create_patch(source="official-dirty")` 重新生成并 `research_apply_patch` 应用。**严禁手工编辑 `.patch` 文件**（会破坏 SHA-256 校验）。
-- **严格逆序回退**：当存在更晚落地且路径重叠的 patch 时，必须按**相反顺序**先回退较晚的 patch，再回退较早的 patch。已回退的 patch 重新计入未落地（`unlanded`）。
-- **后像漂移（Post-image Drift）**：已经落地的 patch 其后像若被后续修改覆盖，**不算未落地**（不会触发挂起），仅在显式核对（`research_get_run(checkDrift=true)`）或归档时作为体检事实出现在 `patches.drifted` 与 `attentionReasons` 中；代价是该 patch 从此无法再回退。
+- **严格逆序回退**：当存在更晚落地且路径重叠的 patch 时，必须按**相反顺序**先回退较晚的 patch，再回退较早的 patch。回退事实保留在对应补丁详情。
+- **后像漂移**。已经落地的 patch 若被后续修改覆盖，原应用记录仍然有效，但反向应用可能失败。需要时用 `research_get_run(checkDrift=true)` 核对漂移。
 - **外部手工落地后的核账**：若用户已在 DashBear 之外手工把某条 patch 的改动落入正式工作区，不要强行重复 `research_apply_patch`，改为运行 `dashbear patch reconcile --run-id <runId> --patch-id <patchId> --evidence-path <证据路径> --reason "<原因>" --json`，凭完整后像与授权证据完成核账。
 
 ## 6. 原生 Git 提交与 Run 对齐原则
 
-提交与 Run **完全解绑**，且**不由内核执行**：内核没有 commit/push/rewrite 工具，没有提交策略，也不记录提交收据；归档是纯目录迁移，绝不产生任何提交。
+提交与 Run **完全解绑**，且**不由内核执行**：内核没有 commit/push/rewrite 工具，没有提交策略，也不记录提交收据。
 
 1. **必须由用户明确指定才提交**：绝不因为完成了一个语义单元、跑完测试或写完文档就自行 `git commit`。
 2. **按交付聚合提交**：用户指示提交时，用原生 `git add` / `git commit` 一次覆盖同一交付的全部改动，不要按文件、工具调用、测试次数或对话轮次拆成碎片提交。
 3. **说明范围与夹带改动**：提交信息写清改了什么、为什么改；若工作区夹带了用户自己尚未提交的其他改动，提交前必须明确说明范围。
 4. **推送与复用**：是否 `git push` 完全由用户决定；工作区已有有效提交时直接复用，不重复提交相同成果。
-5. **汇报如实区分状态**：明确区分「patch 已应用」「Run 已归档」「已 Git 提交」三种独立事实——**绝不能把已归档或已应用 patch 说成已进主干/已提交**。归档时若存在未落地 patch 或后像漂移，内核会如实写入 manifest 的 `unlandedPatches` 与 `driftedPatches`，不阻塞归档。
+5. **分别核实补丁和提交**。汇报哪些补丁已应用、哪些尚未应用，提交与推送以 Git 记录为准。

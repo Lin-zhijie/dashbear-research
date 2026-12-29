@@ -9,7 +9,6 @@
 | [run-progress-tools.ts](run-progress-tools.ts) | Run 当前进展报告的读取和更新工具。 |
 | [workspace-tools.ts](workspace-tools.ts) | 候选工作区准备工具。 |
 | [patch-tools.ts](patch-tools.ts) | patch 创建、验证、应用和反向工具。 |
-| [archive-tools.ts](archive-tools.ts) | Run 归档工具。 |
 | [tool-common.ts](tool-common.ts) | 新工具共用的结果、错误和轨迹封装。 |
 
 - [git-tools.ts](git-tools.ts)：两个只读 Git 历史 MCP 接口注册、鉴权与审计；内核不执行提交。

@@ -182,7 +182,7 @@ function parseMarkdownSummary(rawText) {
       externalRefs.add(href);
       pushSample("external", label, href);
     } else if (/(^|\/)runs\/(explore|change|daily|archive)\/[^/]+/i.test(href)) {
-      const runKey = href.match(/(runs\/(?:explore|change|daily|archive)\/[^/#?]+)/i)?.[1] || href;
+      const runKey = href.match(/(runs\/(?:explore|change|daily|archive\/[^/#?]+)\/[^/#?]+)/i)?.[1] || href;
       runRefs.add(runKey);
       pushSample("run", label, href);
     } else if (!/^mailto:/i.test(href)) {

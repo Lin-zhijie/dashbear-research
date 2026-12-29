@@ -6,7 +6,7 @@ import { DIRECTORY_DATE_SEQUENCE_REGEX, runName } from "./run-name.js";
 import { inspectRunDirectory, STANDARD_RUN_ROOTS, type DuplicateRunIdReport } from "./run-sync-service.js";
 
 function identity(run: RunRecord) {
-  return { runId: run.id, title: run.title, status: run.status, relativeDirectory: run.relativeDirectory,
+  return { runId: run.id, title: run.title, relativeDirectory: run.relativeDirectory,
     deliveryKey: run.deliveryKey ?? null };
 }
 
@@ -113,20 +113,15 @@ export async function inspectRegistrations(topic: TopicRecord, runs: readonly Ru
       else observed.set(disk.id, relativeDirectory);
       // 跨端镜像中的本机 topicId 和绝对路径不参与身份判断。
       const registered = run ?? byId.get(disk.id);
-      // 历史 completed/cancelled 表示当时的处置，不是当前目录位置。老归档也可无状态。
-      const directoryStatus = root.archived ? "archived" : "active";
-      const declared = disk.declaredStatus;
-      const differs = declared !== undefined && declared !== "completed" && declared !== "cancelled"
-        && declared !== directoryStatus;
-      if (registered && (differs || registered.status !== directoryStatus || registered.id !== disk.id || registered.relativeDirectory !== relativeDirectory
+      if (registered && (registered.id !== disk.id || registered.relativeDirectory !== relativeDirectory
           || registered.deliveryKey !== disk.deliveryKey || registered.runType !== disk.runType
           || registered.runDate !== disk.runDate || registered.sequenceNumber !== disk.sequenceNumber
-          || registered.status !== disk.status || (disk.relativeDirectory && disk.relativeDirectory !== relativeDirectory))) {
-        identityConflicts.push({ ...identity(registered), observedPath: relativeDirectory, directoryStatus,
+          || (disk.relativeDirectory && disk.relativeDirectory !== relativeDirectory))) {
+        identityConflicts.push({ ...identity(registered), observedPath: relativeDirectory,
           registered: { runDate: registered.runDate, sequenceNumber: registered.sequenceNumber, runType: registered.runType },
           disk: { runId: disk.id, runDate: disk.runDate, sequenceNumber: disk.sequenceNumber, deliveryKey: disk.deliveryKey ?? null, runType: disk.runType,
-            status: disk.status, declaredStatus: declared, relativeDirectory: disk.relativeDirectory },
-          reason: "登记与 run.json 的身份、状态或路径不一致" });
+            relativeDirectory: disk.relativeDirectory },
+          reason: "登记与 run.json 的身份或路径不一致" });
       }
       if (run?.directoryMissing) metadataIssues.push({ ...identity(run), reason: "目录可读，缓存仍标记缺失" });
     }

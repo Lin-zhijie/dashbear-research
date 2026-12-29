@@ -210,7 +210,7 @@ class RpcAdapter {
   async init() {
     const s = this.session,
       spec = await this.resolve(s, this.dir);
-    const homeRoute = this.codex && s.role === "home" && { args: spec.args, env: spec.env };
+    const homeRoute = this.codex && s.role === "home" && { args: spec.args, env: spec.env, codexProfile: spec.codexProfile };
     if (s.provider === "opencode")
       Object.assign(spec.env, { OPENCODE_CLIENT: "acp", OPENCODE_ENABLE_QUESTION_TOOL: "false" });
     this.roleTools = await roleTools(s, { deferTransport: this.codex });
@@ -278,9 +278,15 @@ class RpcAdapter {
         capabilities: { experimentalApi: true },
       });
       this.rpc.notify("initialized");
+      const config = (this.roleTools || spec.codexProfile) &&
+        (await this.rpc.call("config/read", { cwd: s.cwd, includeLayers: false })).config;
+      if (spec.codexProfile) {
+        if (!hello?.codexHome || path.relative(path.toNamespacedPath(spec.codexProfile.targetHome), path.toNamespacedPath(hello.codexHome)))
+          throw Error("Codex 未确认独立会话目录。");
+        this.refreshLogin = await require("./codex-login.cjs").loginCodex(spec, this.rpc, config);
+      }
       if (this.roleTools) {
         // Codex 对配置做深合并。只传新表不会清空全局或项目级配置，逐项关停后再按线程注入。
-        const { config } = await this.rpc.call("config/read", { cwd: s.cwd, includeLayers: false });
         if (!config || config.mcp_servers?.dashbear_role) throw Error("无法确认 Codex 的会话工具配置。");
         if (homeRoute) this.route = routeKey(s, homeRoute, config);
         // Dynamic tools are a thread/start property, persisted by app-server.
@@ -750,6 +756,13 @@ class RpcAdapter {
   }
   frame({ method, params: p = {}, id }) {
     if (this.closed) return;
+    if (id != null && this.codex && this.refreshLogin && method === "account/chatgptAuthTokens/refresh") {
+      this.refreshLogin(p.previousAccountId).then(
+        tokens => { if (!this.closed) this.rpc.answer(id, tokens); },
+        () => { if (!this.closed) this.rpc.answer(id, null, { code: -32603, message: "Codex 登录已变化或无法刷新" }); },
+      ).catch(error => this.fail(error));
+      return;
+    }
     const source = p.threadId ?? p.sessionId;
     const child = this.children.has(source) ? source : undefined;
     if (id != null) {

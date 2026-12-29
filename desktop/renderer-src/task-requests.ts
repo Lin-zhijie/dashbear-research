@@ -15,8 +15,27 @@ export class TaskRequests {
   clear() { this.pending.clear(); }
 }
 
-export function queueKey(queue: string, type: string, query: string, favorites: boolean) {
-  return JSON.stringify([queue, type, query.trim(), favorites]);
+export type RunOrder = {sortBy: "activity" | "created"; direction: "asc" | "desc"};
+
+export function listKey(order: RunOrder, type: string, query: string, favorites: boolean) {
+  return JSON.stringify([order.sortBy, order.direction, type, query.trim(), favorites]);
+}
+
+export function parseRunOrder(value: string | null): RunOrder {
+  const [field, direction] = value?.split(":") ?? [];
+  return {sortBy: field === "created" ? "created" : "activity", direction: direction === "asc" ? "asc" : "desc"};
+}
+
+export function runTime(value?: string, full = false) {
+  if (!value) return "时间未知";
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime()) || date.getTime() === 0) return "时间未知";
+  if (full) return date.toLocaleString("zh-CN", {hour12:false});
+  const today = new Date();
+  return date.toDateString() === today.toDateString()
+    ? date.toLocaleTimeString("zh-CN", {hour:"2-digit", minute:"2-digit", hour12:false})
+    : date.toLocaleDateString("zh-CN", {year: date.getFullYear() !== today.getFullYear() ? "numeric" : undefined,
+        month: "2-digit", day: "2-digit"});
 }
 
 export function remember<T>(cache: Map<string, T>, key: string, value: T, limit: number) {

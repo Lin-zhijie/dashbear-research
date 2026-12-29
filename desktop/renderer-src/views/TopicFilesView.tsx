@@ -2,7 +2,7 @@ import { isImeKey } from "../ime.js";
 import React, { lazy, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ChevronDownIcon, CloseIcon, ExternalLinkIcon, FileIcon, FolderIcon } from "../icons.js";
 import { topicImageUrl, TopicMarkdown } from "./TopicMarkdown.js";
-import { resolveDocumentPath, DocumentModes, ImageReader, PdfReader, TextReader, useSplitScroll } from "@dashbear/document-kit";
+import { resolveDocumentPath, DocumentModes, ImageReader, PdfReader, TextReader } from "@dashbear/document-kit";
 import type { TopicFilePreview, TopicRecord } from "../types.js";
 import { basename, dirty, editorsFor, type EditorTab, type FileEditors, type SessionFiles, type Mode } from "./file-editors.js";
 import { TopicFileTree } from "./TopicFileTree.js";
@@ -51,6 +51,7 @@ interface EmbeddedFilesOptions {
 
 interface Props {
   side?: SessionFiles;
+  sideTreeButton?: React.RefObject<HTMLButtonElement | null>;
   embedded?: EmbeddedFilesOptions;
   topic: TopicRecord;
   visible: boolean;
@@ -60,12 +61,13 @@ interface Props {
   onToast: (message: string, error?: boolean) => void;
 }
 
-export function TopicFilesView({ side, embedded, topic, visible, refreshToken, path, onNavigate, onToast }: Props) {
+export function TopicFilesView({ side, sideTreeButton, embedded, topic, visible, refreshToken, path, onNavigate, onToast }: Props) {
   const topicId = topic.id;
   const group = side ?? embedded?.editors ?? editorsFor(topicId);
   const root = useRef<HTMLDivElement>(null);
-  useSyncExternalStore(group.subscribe, group.snapshot);
+  useSyncExternalStore(group.subscribe, group.snapshot, group.snapshot);
   const [width, setWidth] = useState(group.width);
+  useLayoutEffect(() => setWidth(group.width), [group]);
   const [closeTarget, setCloseTarget] = useState<EditorTab>();
   const [showOpen, setShowOpen] = useState(true);
   const [revision, setRevision] = useState(0);
@@ -89,6 +91,14 @@ export function TopicFilesView({ side, embedded, topic, visible, refreshToken, p
     revealAnchor(root.current, embedded.anchor.value, onToast);
   }, [embedded?.anchor?.seq, visible, tab?.path, tab?.loading, tab?.doc, onToast]);
   const edited = !!tab && dirty(tab);
+  const pendingFiles = group.tabs.filter(t => dirty(t) && t.path.startsWith("runs/")).map(t => t.path).join("\0");
+  useEffect(() => {
+    if (!pendingFiles) return;
+    const protect = () => void window.dashbear.protectRunFiles(topicId, pendingFiles.split("\0")).catch(() => {});
+    protect();
+    const timer = setInterval(protect, 30_000);
+    return () => clearInterval(timer);
+  }, [topicId, pendingFiles]);
   useLayoutEffect(() => {
     if (!side && !embedded) reportPage?.(path ? {key:path,title:basename(path),path,revision:tab?.doc?.hash,dirty:edited} : null);
   }, [reportPage,side,embedded,path,edited,tab?.doc?.hash]);
@@ -97,12 +107,48 @@ export function TopicFilesView({ side, embedded, topic, visible, refreshToken, p
   const firstClick = useRef<HTMLButtonElement | null>(null);
   const navigate = useRef(onNavigate);
   navigate.current = onNavigate;
+  const [pinnedTree, setPinnedTree] = useState(true);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [compact, setCompact] = useState(true);
+  const localTreeButton = useRef<HTMLButtonElement>(null);
+  const treeToggle = sideTreeButton ?? localTreeButton;
+  const treePanel = useRef<HTMLElement>(null);
+  const returnToButton = useRef(false);
+  const treeId = React.useId();
+  useLayoutEffect(() => {
+    const node = root.current!;
+    const measure = () => {
+      if (node.clientWidth) setCompact(node.clientWidth < 660);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+  useLayoutEffect(() => { setDrawerOpen(false); }, [compact, path, group]);
+  const showTree = side ? side.tree : !path || (compact ? drawerOpen : embedded?.treeOpen ?? pinnedTree);
+  const toggleTree = () => {
+    if (side) {
+      side.tree = !side.tree;
+      side.changed();
+    } else if (compact) setDrawerOpen(!showTree);
+    else if (embedded) embedded.onToggleTree();
+    else setPinnedTree(!showTree);
+  };
+  useLayoutEffect(() => {
+    if (showTree && document.activeElement === treeToggle.current) treePanel.current?.focus({ preventScroll: true });
+    if (!showTree && returnToButton.current) treeToggle.current?.focus({ preventScroll: true });
+    returnToButton.current = false;
+  }, [showTree, treeToggle]);
   const open = useCallback((target: string, pinned = false) => {
-    if (side?.path && (root.current?.clientWidth ?? 0) < 660) side.tree = false;
-    if (embedded?.treeOpen && (root.current?.clientWidth ?? 0) < 580) embedded.onToggleTree();
+    if (compact) {
+      if (side) side.tree = false;
+      setDrawerOpen(false);
+      returnToButton.current = !!treePanel.current?.contains(document.activeElement);
+    }
     group.open(target, pinned);
     navigate.current(target);
-  }, [group, side, embedded]);
+  }, [group, side, compact, treeToggle]);
 
   useLayoutEffect(() => {
     if (!visible || !path) return;
@@ -244,67 +290,32 @@ export function TopicFilesView({ side, embedded, topic, visible, refreshToken, p
     </div>;
   });
 
-  const showTree = embedded ? embedded.treeOpen : (!side || side.tree);
-  const treeRight = !!embedded;
-  const explorerNode = showTree && (
-    <>
-      {!treeRight ? null : (
-        <div className="db-split-resizer" onPointerDown={e => {
-          e.currentTarget.setPointerCapture(e.pointerId);
-        }} onPointerMove={e => {
-          if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
-          const rect = e.currentTarget.parentElement!.getBoundingClientRect();
-          const nextWidth = Math.max(186, Math.min(520, rect.right - e.clientX));
-          group.width = nextWidth;
-          group.persist(false);
-          setWidth(nextWidth);
-        }} />
-      )}
-      <aside className="db-files-list" style={{ width }}
-        onClickCapture={keepDoubleClickTarget} onDoubleClickCapture={keepDoubleClickTarget}>
-        <div className="db-explorer-heading">
-          <strong>资源管理器</strong>
-          <button type="button" title="刷新文件" aria-label="刷新文件" onClick={() => setRevision(n => n + 1)}>↻</button>
-          <button type="button" title="打开课题目录" aria-label="打开课题目录" onClick={() => reveal(".")}><FolderIcon /></button>
-        </div>
-        {!side && <button className="db-open-heading" type="button" aria-expanded={showOpen} onClick={() => setShowOpen(value => !value)}>
-          {showOpen ? "⌄" : "›"}　打开的编辑器
-        </button>}
-        {!side && showOpen && <div ref={openList} className="db-open-editors">{tabButtons(true)}</div>}
-        <TopicFileTree group={group} visible={visible} active={path} revealSeq={embedded?.revealSeq} topicId={topicId} token={refreshToken + revision}
-          title={topic.title || basename(topic.workspaceRoot.replaceAll("\\", "/"))} open={open} />
-      </aside>
-      {!treeRight && (
-        <div className="db-split-resizer" onPointerDown={e => {
-          e.currentTarget.setPointerCapture(e.pointerId);
-        }} onPointerMove={e => {
-          if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
-          const rect = e.currentTarget.parentElement!.getBoundingClientRect();
-          const nextWidth = Math.max(186, Math.min(520, side ? rect.right - e.clientX : e.clientX - rect.left));
-          group.width = nextWidth;
-          group.persist(false);
-          setWidth(nextWidth);
-        }} />
-      )}
-    </>
-  );
-  return <div ref={root} className={`db-files ${treeRight ? "is-tree-right" : ""}`} data-testid={side ? "session-files" : embedded ? "embedded-files" : "view-files"}>
-    {!treeRight && explorerNode}
+  const resizeTree = (value: number) => {
+    const limit = Math.min(520, Math.floor((root.current?.clientWidth ?? 0) * 0.48));
+    const next = Math.max(180, Math.min(limit, value));
+    if (group.width === next) return;
+    group.width = next;
+    group.persist(false);
+    setWidth(next);
+  };
+  return <div ref={root} className={`db-files${compact && path ? " is-tree-overlay" : ""}`}
+    data-testid={side ? "session-files" : embedded ? "embedded-files" : "view-files"}>
     <section className="db-files-workspace">
-      {(group.tabs.length > 0 || embedded) && (
+      {(group.tabs.length > 0 || !side) && (
         <div className="db-editor-tabs-bar">
           <div ref={tabs} className="db-editor-tabs" onWheel={e => {
             if (e.deltaY) e.currentTarget.scrollLeft += e.deltaY;
           }}>{tabButtons(false)}</div>
-          {embedded && (
+          {!side && (
             <button
               type="button"
-              className={`db-tree-fab ${embedded.treeOpen ? "is-active" : ""}`}
-              data-testid="srp-tree-toggle"
-              aria-label={embedded.treeOpen ? "收起文件目录" : "展开文件目录"}
-              aria-expanded={embedded.treeOpen}
-              title={embedded.treeOpen ? "收起文件目录" : "展开文件目录"}
-              onClick={embedded.onToggleTree}
+              className={`db-tree-fab ${showTree ? "is-active" : ""}`}
+              ref={treeToggle} aria-controls={treeId} disabled={!path}
+              data-testid={embedded ? "srp-tree-toggle" : "files-tree-toggle"}
+              aria-label={showTree ? "收起文件目录" : "展开文件目录"}
+              aria-expanded={showTree}
+              title={showTree ? "收起文件目录" : "展开文件目录"}
+              onClick={toggleTree}
             >
               <FolderIcon size={15} />
             </button>
@@ -312,11 +323,44 @@ export function TopicFilesView({ side, embedded, topic, visible, refreshToken, p
         </div>
       )}
       {!tab ? <div className="db-editor-blank">
-        <FileIcon size={42} /><strong>从{side || treeRight ? "右" : "左"}侧选择文件</strong>
+        <FileIcon size={42} /><strong>从右侧选择文件</strong>
         <span>单击临时打开，双击保留标签</span>
       </div> : <EditorPane readOnly={!!side} workspaceRoot={topic.workspaceRoot} key={path} {...{ group, tab, topicId, visible, follow, reveal, onToast }} token={refreshToken + revision} />}
     </section>
-    {treeRight && explorerNode}
+    {showTree && !compact && <div className="db-split-resizer" role="separator" tabIndex={0}
+      aria-orientation="vertical" aria-label="调整文件目录宽度" aria-valuemin={180} aria-valuemax={520} aria-valuenow={width}
+      onKeyDown={e => {
+        if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+        e.preventDefault();
+        resizeTree((treePanel.current?.offsetWidth ?? width) + (e.key === "ArrowLeft" ? 16 : -16));
+      }}
+      onPointerDown={e => e.currentTarget.setPointerCapture(e.pointerId)}
+      onPointerMove={e => {
+        if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+        resizeTree(root.current!.getBoundingClientRect().right - e.clientX);
+      }} />}
+    <aside id={treeId} ref={treePanel} hidden={!showTree} tabIndex={-1}
+      aria-label="文件目录" className="db-files-list" style={{ width }}
+      onKeyDown={e => {
+        if (e.key !== "Escape" || isImeKey(e) || !path) return;
+        e.preventDefault();
+        e.stopPropagation();
+        returnToButton.current = true;
+        toggleTree();
+      }}
+      onClickCapture={keepDoubleClickTarget} onDoubleClickCapture={keepDoubleClickTarget}>
+      <div className="db-explorer-heading">
+        <strong>资源管理器</strong>
+        <button type="button" title="刷新文件" aria-label="刷新文件" onClick={() => setRevision(n => n + 1)}>↻</button>
+        <button type="button" title="打开课题目录" aria-label="打开课题目录" onClick={() => reveal(".")}><FolderIcon /></button>
+      </div>
+      {!side && <button className="db-open-heading" type="button" aria-expanded={showOpen} onClick={() => setShowOpen(value => !value)}>
+        {showOpen ? "⌄" : "›"}　打开的编辑器
+      </button>}
+      {!side && showOpen && <div ref={openList} className="db-open-editors">{tabButtons(true)}</div>}
+      <TopicFileTree group={group} visible={visible && showTree} active={path} revealSeq={embedded?.revealSeq} topicId={topicId} token={refreshToken + revision}
+        title={topic.title || basename(topic.workspaceRoot.replaceAll("\\", "/"))} open={open} />
+    </aside>
     {closeTarget && <div className="db-modal-backdrop">
       <div className="db-modal" role="dialog" aria-modal="true" aria-label="保存更改">
         <h3>保存对「{basename(closeTarget.path)}」的更改？</h3>
@@ -347,7 +391,6 @@ function EditorPane({ readOnly, workspaceRoot, tab, group, topicId, visible, tok
   const editable = !readOnly && !!doc?.hash;
   const preview = useRef<HTMLDivElement>(null);
   const restoringPreviewRef = useRef(false);
-  const setEditor = useSplitScroll(mode, preview);
   useLayoutEffect(() => {
     const reader = preview.current;
     if (!reader || !visible || !doc) return;
@@ -462,13 +505,13 @@ function EditorPane({ readOnly, workspaceRoot, tab, group, topicId, visible, tok
       : doc.kind === "binary" || doc.kind === "image" ? <ExternalFile topicId={topicId} path={path} reason={doc.reason}
           readText={() => void group.read(topicId, tab, { forceText: true })} />
       : <div className="db-edit-pair">
-          {editable && (!markdown || mode !== "preview") &&
+          {editable && (!markdown || mode === "edit") &&
             <EditorChunkBoundary>
               <Suspense fallback={<div className="db-editor-blank">正在加载编辑器…</div>}>
-                <CodeEditor tab={tab} markdown={markdown} revision={doc.hash} visible={visible} onChange={text => group.edit(tab, text)} onScroller={setEditor} onScrollChange={() => group.persist(false)} />
+                <CodeEditor tab={tab} markdown={markdown} revision={doc.hash} visible={visible} onChange={text => group.edit(tab, text)} onScrollChange={() => group.persist(false)} />
               </Suspense>
             </EditorChunkBoundary>}
-          {markdown && (mode !== "edit" || !editable) &&
+          {markdown && (mode === "preview" || !editable) &&
             <div className="db-reader-main" ref={preview} onScroll={handlePreviewScroll}>
               <TopicMarkdown workspaceRoot={workspaceRoot} key={token} path={path} topicId={topicId} text={previewText} visible={visible} follow={follow} />
             </div>}

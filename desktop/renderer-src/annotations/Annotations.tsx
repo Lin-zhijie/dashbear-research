@@ -37,6 +37,7 @@ type Props = {
 type State = ReturnType<typeof useShelf> & {
   topic: string;
   edit: (note: Note) => void;
+  askWeb: (source: string, quote: string) => void;
   jump: Props["jump"];
   composerFocusSeq: number;
   takeComposerFocus: () => boolean;
@@ -186,6 +187,12 @@ export function ReadingAnnotations({ topic, active, source, jump, openBot, notif
         ...store,
         topic,
         jump,
+        askWeb: (source, quote) => {
+          if (!ready) { notify("批注正在载入，请稍后再试"); return; }
+          shelf.put({ id: crypto.randomUUID(), quote, source, comment: "", included: true });
+          requestComposerFocus();
+          openBot();
+        },
         composerFocusSeq,
         takeComposerFocus,
         registerComposer,

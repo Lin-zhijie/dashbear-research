@@ -173,6 +173,7 @@ async function launch(session, dir) {
     spec = await invocation(provider, dir),
     file = spec.file;
   if (!file) throw Error(provider + " 未找到原生可执行程序，请检查安装或使用传统终端");
+  if (provider === "codex") require("./codex-home.cjs").isolateCodex(spec, dir);
   const args = [];
   if (session.guidance && !session.discovery) {
     // 不让外部客户端原有的内核连接、工作路径或上次委托影响本次会话。
@@ -268,7 +269,7 @@ function rpcErrorDetail(err, stderrTail) {
   }
   return base;
 }
-function connect({ file, args, env }, cwd, onFrame, onExit) {
+function connect({ file, args, env, maxOutputBytes }, cwd, onFrame, onExit) {
   const child = spawn(file, args, {
     cwd,
     env,
@@ -302,6 +303,17 @@ function connect({ file, args, env }, cwd, onFrame, onExit) {
   });
   child.stdin.on("error", end);
   child.stdout.on("error", end);
+  // 一次性后台任务可限制整次响应，避免客户端在第一行换行前占满内存。交互会话不计量。
+  if (maxOutputBytes) {
+    let size = 0;
+    child.stdout.on("data", chunk => {
+      size += chunk.length;
+      if (size > maxOutputBytes && !closed) {
+        child.stdout.pause();
+        end(Error("CLI 响应超出大小限制"));
+      }
+    });
+  }
   const lines = require("node:readline").createInterface({ input: child.stdout, crlfDelay: Infinity });
   lines.on("line", (line) => {
     if (closed || !line.trim()) return;

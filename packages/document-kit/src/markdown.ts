@@ -40,9 +40,13 @@ type InlineSegment =
   | { kind: "autolink"; url: string }
   | { kind: "image"; alt: string; src: string; width?: number };
 
+const CODE_MARK_OPEN = "\uE000";
+const CODE_MARK_CLOSE = "\uE001";
+const CODE_MARK_RE = /\uE000(\d+)\uE001/g;
+
 /** 允许一层嵌套（图片包在链接里、链接包在图片 alt 里）的标签与目标片段。 */
 const NESTED_LABEL = String.raw`(?:[^\[\]]|\[[^\]]*\]\([^)\s]*\))*`;
-const LINK_TARGET = String.raw`(<[^<>]*>|[^\s)]+)`;
+const LINK_TARGET = String.raw`(<[^<>\uE000]*>|[^\s)\uE000]+)`;
 const LINK_TITLE = String.raw`(?:\s+(?:"[^"]*"|'[^']*'))?`;
 
 const INLINE_TOKEN_PATTERN = new RegExp(
@@ -52,12 +56,12 @@ const INLINE_TOKEN_PATTERN = new RegExp(
     // 内嵌 HTML <img>：只取 src/alt 和数字宽度
     String.raw`<img\b[^>]*>`,
     // 尖括号自动链接：<https://...> / <http://...> / <dashbear://...>
-    String.raw`<((?:https?|dashbear):\/\/[^\s<>]+)>`,
+    String.raw`<((?:https?|dashbear):\/\/[^\s<>\uE000]+)>`,
     // 行内 LaTeX：\(...\) 与严格 $...$（避开价格 $100 与代码块）
-    String.raw`\\\(([^\n]+?)\\\)`,
-    String.raw`(?<![\\$])\$(?!\s)((?:\\.|[^$\\\n])+?)(?<!\s)\$(?![0-9$])`,
-    // 裸链接：正文、表格与列表中的 http(s):// 与 dashbear://（跳过中文/全角标点与空白）
-    String.raw`(?<![A-Za-z0-9_])((?:https?|dashbear):\/\/[^\s<>[\]"'` + "`" + String.raw`\u3000\u3001\u3002\uff0c\uff1b\uff1a\uff01\uff1f\uff08\uff09\u3010\u3011\u300a\u300b\u300c\u300d\u300e\u300f\u2018\u2019\u201c\u201d]+)`,
+    String.raw`\\\(([^\n\uE000]+?)\\\)`,
+    String.raw`(?<![\\$])\$(?!\s)((?:\\.|[^$\\\n\uE000])+?)(?<!\s)\$(?![0-9$])`,
+    // 裸链接：正文、表格与列表中的 http(s):// 与 dashbear://（跳过中文/全角标点、空白与代码占位符）
+    String.raw`(?<![A-Za-z0-9_])((?:https?|dashbear):\/\/[^\s<>[\]"'` + "`" + String.raw`\uE000\uE001\u3000\u3001\u3002\uff0c\uff1b\uff1a\uff01\uff1f\uff08\uff09\u3010\u3011\u300a\u300b\u300c\u300d\u300e\u300f\u2018\u2019\u201c\u201d]+)`,
   ].join("|"),
   "gi",
 );
@@ -73,6 +77,12 @@ function isValidAutolink(url: string): boolean {
   } catch {
     return false;
   }
+}
+
+function isInlineCodeUrl(text: string): boolean {
+  if (!/^https?:\/\/[^/\\\s?#][^\\\s]*$/i.test(text)) return false;
+  if (/[<>[\]{}"'`]/.test(text)) return false;
+  return isValidAutolink(text);
 }
 
 function trimBareUrl(raw: string): { url: string; trailing: string } {
@@ -191,54 +201,87 @@ function pushPlainInlineTokens(text: string, segments: InlineSegment[]): void {
 }
 
 /**
- * 按 CommonMark 规范先精确切出行内代码（支持多反引号包裹单反引号与首尾成对空格剥离），
- * 再对其余文本片段解析链接、图片、公式与自动链接，确保代码内任何字符都不被误解析。
+ * 按 CommonMark 规范先精确提取行内代码（支持多反引号包裹单反引号与首尾成对空格剥离），
+ * 用私用区占位符保护代码后再解析链接、图片、公式与自动链接，
+ * 既确保代码内任何字符都不被误解析，也让 [`code`](url) 这类带行内代码的链接正常生效。
  */
 function splitInlineSegments(line: string): InlineSegment[] {
-  const segments: InlineSegment[] = [];
+  const spans: Array<{ raw: string; body: string }> = [];
+  let masked = "";
   let plainStart = 0;
   let i = 0;
-  while (i < line.length) {
-    if (line[i] !== "`") {
-      i++;
-      continue;
-    }
-    let tickEnd = i;
-    while (tickEnd < line.length && line[tickEnd] === "`") tickEnd++;
-    const tickLen = tickEnd - i;
-    // 查找严格等长的闭合反引号串
-    let search = tickEnd;
-    let closeStart = -1;
-    while (search < line.length) {
-      const next = line.indexOf("`", search);
-      if (next === -1) break;
-      let runEnd = next;
-      while (runEnd < line.length && line[runEnd] === "`") runEnd++;
-      if (runEnd - next === tickLen) {
-        closeStart = next;
-        break;
+  const canMask = !line.includes(CODE_MARK_OPEN) && !line.includes(CODE_MARK_CLOSE);
+  if (canMask && line.includes("`")) {
+    while (i < line.length) {
+      if (line[i] !== "`") {
+        i++;
+        continue;
       }
-      search = runEnd;
+      let tickEnd = i;
+      while (tickEnd < line.length && line[tickEnd] === "`") tickEnd++;
+      const tickLen = tickEnd - i;
+      // 查找严格等长的闭合反引号串
+      let search = tickEnd;
+      let closeStart = -1;
+      while (search < line.length) {
+        const next = line.indexOf("`", search);
+        if (next === -1) break;
+        let runEnd = next;
+        while (runEnd < line.length && line[runEnd] === "`") runEnd++;
+        if (runEnd - next === tickLen) {
+          closeStart = next;
+          break;
+        }
+        search = runEnd;
+      }
+      if (closeStart === -1) {
+        // 未闭合的反引号保留为普通字符
+        i = tickEnd;
+        continue;
+      }
+      if (i > plainStart) masked += line.slice(plainStart, i);
+      let body = line.slice(tickEnd, closeStart);
+      // CommonMark: 首尾各有一个空格且不全为空格时剥去一对空格（如 `` `foo` `` -> `foo`）
+      if (body.length >= 2 && body.startsWith(" ") && body.endsWith(" ") && /[^ ]/.test(body)) {
+        body = body.slice(1, -1);
+      }
+      const raw = line.slice(i, closeStart + tickLen);
+      const id = spans.length;
+      spans.push({ raw, body });
+      masked += CODE_MARK_OPEN + id + CODE_MARK_CLOSE;
+      i = closeStart + tickLen;
+      plainStart = i;
     }
-    if (closeStart === -1) {
-      // 未闭合的反引号保留为普通字符
-      i = tickEnd;
-      continue;
-    }
-    if (i > plainStart) {
-      pushPlainInlineTokens(line.slice(plainStart, i), segments);
-    }
-    let body = line.slice(tickEnd, closeStart);
-    // CommonMark: 首尾各有一个空格且不全为空格时剥去一对空格（如 `` `foo` `` -> `foo`）
-    if (body.length >= 2 && body.startsWith(" ") && body.endsWith(" ") && /[^ ]/.test(body)) {
-      body = body.slice(1, -1);
-    }
-    segments.push({ kind: "code", text: body });
-    i = closeStart + tickLen;
-    plainStart = i;
+    if (plainStart < line.length) masked += line.slice(plainStart);
+  } else {
+    masked = line;
   }
-  if (plainStart < line.length) {
-    pushPlainInlineTokens(line.slice(plainStart), segments);
+
+  const rawSegments: InlineSegment[] = [];
+  pushPlainInlineTokens(masked, rawSegments);
+  if (!spans.length) return rawSegments;
+
+  const restoreRaw = (value: string) =>
+    value.replace(CODE_MARK_RE, (_, idx: string) => spans[Number(idx)]?.raw ?? "");
+  const segments: InlineSegment[] = [];
+  for (const seg of rawSegments) {
+    if (seg.kind === "text") {
+      let last = 0;
+      for (const m of seg.text.matchAll(CODE_MARK_RE)) {
+        const pos = m.index ?? 0;
+        if (pos > last) segments.push({ kind: "text", text: seg.text.slice(last, pos) });
+        const span = spans[Number(m[1])];
+        if (span) segments.push({ kind: "code", text: span.body });
+        last = pos + m[0].length;
+      }
+      if (last < seg.text.length) segments.push({ kind: "text", text: seg.text.slice(last) });
+    } else if (seg.kind === "link") {
+      segments.push({ ...seg, label: restoreRaw(seg.label) });
+    } else if (seg.kind === "image") {
+      segments.push({ ...seg, alt: restoreRaw(seg.alt) });
+    } else {
+      segments.push(seg);
+    }
   }
   return segments;
 }
@@ -394,8 +437,14 @@ function renderInline(raw: string, options?: MarkdownRenderOptions, depth = 0, i
       continue;
     }
     if (segment.kind === "code") {
-      pending += "<code/>";
-      codes.push(`<code>${escapeHtml(segment.text)}</code>`);
+      const codeHtml = `<code>${escapeHtml(segment.text)}</code>`;
+      if (!options?.passive && !insideLink && isInlineCodeUrl(segment.text)) {
+        pending += "<link/>";
+        links.push(renderAnchor(codeHtml, segment.text));
+      } else {
+        pending += "<code/>";
+        codes.push(codeHtml);
+      }
       continue;
     }
     if (segment.kind === "math") {

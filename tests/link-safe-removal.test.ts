@@ -2,7 +2,6 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { removeRunTemporaryEntries } from "../src/application/archive-service.js";
 import { removeLinksWithin, removePathWithoutFollowingLinks } from "../src/infrastructure/filesystem.js";
 import { createWorktree, git, headCommit, removeWorktree } from "../src/infrastructure/git.js";
 
@@ -86,27 +85,4 @@ describe("清理不得跟随联接", { timeout: 30000 }, () => {
     expect(await fs.readFile(path.join(outside, "@types", "keep.txt"), "utf8")).toBe("keep\n");
   });
 
-  it("归档清理 tmp 目录时保留联接目标并如实记录链接", async () => {
-    const root = await tempRoot();
-    const workspaceRoot = path.join(root, "workspace");
-    const runDirectory = path.join(workspaceRoot, "runs", "change", "run-1");
-    const tmpDirectory = path.join(runDirectory, "tmp");
-    await fs.mkdir(tmpDirectory, { recursive: true });
-    await fs.writeFile(path.join(tmpDirectory, "scratch.txt"), "scratch\n");
-    await fs.writeFile(path.join(runDirectory, "README.md"), "# Run\n");
-    const outside = path.join(root, "outside");
-    await fs.mkdir(path.join(outside, "@vitest"), { recursive: true });
-    await fs.writeFile(path.join(outside, "@vitest", "keep.txt"), "keep\n");
-    await fs.symlink(outside, path.join(tmpDirectory, "deps"), "junction");
-
-    const deleted = await removeRunTemporaryEntries(runDirectory);
-
-    expect(await exists(tmpDirectory)).toBe(false);
-    expect(await fs.readFile(path.join(outside, "@vitest", "keep.txt"), "utf8")).toBe("keep\n");
-    expect(await fs.readFile(path.join(runDirectory, "README.md"), "utf8")).toBe("# Run\n");
-    expect(deleted.some(entry => entry.path === "tmp" && entry.type === "directory")).toBe(true);
-    const link = deleted.find(entry => entry.path === "tmp/deps");
-    expect(link?.type).toBe("symlink");
-    expect(link?.target).toBeDefined();
-  });
 });

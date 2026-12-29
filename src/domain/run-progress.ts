@@ -16,7 +16,7 @@ export const temporaryReferencesSchema = z.object({
     index: z.number().int().nonnegative(),
     path: z.string(),
     relativePath: z.string(),
-    cleanupPath: z.string().optional().describe("拼写不同时，归档前核实的 tmp 直接子项，对应删除记录而非可打开地址"),
+    cleanupPath: z.string().optional().describe("拼写不同时，清理前核实的 tmp 直接子项，对应删除记录而非可打开地址"),
   })),
 });
 export type TemporaryReferences = z.infer<typeof temporaryReferencesSchema>;
@@ -38,7 +38,7 @@ export interface RunClaimRecord {
 }
 
 /**
- * 一个 Run 的当前进展报告；更新时递增版本，归档后冻结。
+ * 一个 Run 的当前进展报告；更新时递增版本。
  *
  * 只有描述性事实：做了什么、在做什么、下一步、关键决策、证据与产物。
  * 没有「进展状态」也没有「阻塞标记」——需要用户回答的问题直接在对话里问，

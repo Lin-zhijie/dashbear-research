@@ -193,8 +193,8 @@ it("派工按原任务引用重点材料，切换当前任务不改变来源，�
 
 const active = { id: "run_a", title: "清洗数据", status: "active", directoryPath: "runs/a" };
 const other = { id: "run_b", title: "核对报告", status: "active", directoryPath: "runs/b" };
-const archived = { id: "run_c", title: "旧实验", status: "archived" };
-const unavailable = { id: "run_d", title: "已迁移", status: "unavailable" };
+const archived = { id: "run_c", title: "旧实验", directoryPath: "runs/archive/old" };
+const unavailable = { id: "run_d", title: "已迁移", unavailable: true };
 const linkedRuns = [archived, active, unavailable, other];
 const workspace = {
   linkedRuns,
@@ -208,11 +208,11 @@ it("新旧会话均能还原任务，移除当前项只回退到可用任务，�
   expect(sessionRuns({ linkedRunId: "old" }).currentRunId).toBe("old");
   expect(sessionRuns({ runIds: [], runId: "old" }).runs).toEqual([]);
   expect(sessionRuns(workspace)).toEqual({ runs: linkedRuns, currentRunId: other.id, artifacts: [], currentArtifactKey: undefined });
-  expect(chooseRuns([archived, unavailable, active], other.id).currentRunId).toBe(active.id);
-  expect(chooseRuns([archived, unavailable], archived.id).currentRunId).toBeUndefined();
+  expect(chooseRuns([archived, unavailable, active], other.id).currentRunId).toBe(archived.id);
+  expect(chooseRuns([archived, unavailable], archived.id).currentRunId).toBe(archived.id);
   expect(workspaceLabel(workspace)).toContain("通用任务 · " + other.title);
   expect(workspaceLabel(workspace)).toContain(active.title);
-  expect(workspaceLabel(workspace)).not.toContain(archived.title);
+  expect(workspaceLabel(workspace)).toContain(archived.title);
   expect(workspaceLabel(workspace)).toContain("papers/");
   expect(workspaceLabel({ runIds: [] })).toBe("会话目录");
 });
@@ -227,9 +227,9 @@ it("任务选择保留不可用关联，首次展示无需读取整份任务列�
   );
   expect(html.match(/type="radio"/g)).toHaveLength(4);
   expect(html.match(/checked=""/g)).toHaveLength(1);
-  expect(html.match(/disabled=""/g)).toHaveLength(2);
+  expect(html.match(/disabled=""/g)).toHaveLength(1);
   expect(html.match(/解除关联 ·/g)).toHaveLength(4);
-  expect(html).toContain("已归档");
+  expect(html).not.toContain("已归档");
   expect(html).toContain("不可用");
   expect(html).not.toContain("查找已有任务");
 });
@@ -250,7 +250,7 @@ it("进行中的会话仍能管理关联，真实目录入口只指向有效工�
     );
     expect(html).toContain("会话目录 ↗");
     expect(html).toContain("常驻目录 · papers/");
-    expect(html.match(/>目录 ↗/g)).toHaveLength(2);
+    expect(html.match(/>目录 ↗/g)).toHaveLength(3);
     expect(html).toContain("下一轮生效");
     expect(html).toContain("保存关联");
     expect(html).not.toMatch(/收取|同步|快照|授权|<fieldset disabled/);

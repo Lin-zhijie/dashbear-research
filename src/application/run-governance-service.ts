@@ -6,8 +6,6 @@ import {
   visibleRun,
   type AcceptanceHistory,
   type PatchRecord,
-  type RunHealth,
-  type RunQueue,
   type RunRecord,
   type RunSyncOrigin,
 } from "../domain/run.js";
@@ -26,14 +24,8 @@ import { inspectRegistrations, type UncheckedPath } from "./run-reconciliation.j
 import { requireRun } from "./run-access.js";
 import { requireTopic } from "./research-access.js";
 import { repairAssetIndex, RunIndexService, writeIndex, type IndexAsset } from "./run-index-service.js";
-import { loadGovernanceThresholds, type GovernanceThresholds } from "./governance-config.js";
-import {
-  AUTO_ARCHIVE_AFTER_HOURS,
-  SUSPEND_AFTER_HOURS,
-} from "./governance-thresholds.js";
-import { inspectDirectoryLinks, type ArchiveLinkImpact } from "./archive-link-impact.js";
+import { inspectDirectoryLinks, type DirectoryLinkImpact } from "./directory-link-impact.js";
 import { writeRunMirror } from "./run-files.js";
-import { classifyRunQueue, hasUnlandedPatch, isSuspendableQueue } from "./run-queue.js";
 import {
   STANDARD_RUN_ROOTS,
   RunSyncService,
@@ -41,12 +33,8 @@ import {
   type SyncTopicResult,
 } from "./run-sync-service.js";
 
-/** 阈值常量集中在 governance-thresholds.ts；这里继续导出旧名字，保持既有引用与文档一致。 */
-export { AUTO_ARCHIVE_AFTER_HOURS, SUSPEND_AFTER_HOURS };
 /** 并发信号的统计窗口：这个时长内在课题有活动的不同调用方数量。 */
 const ACTIVE_CALLER_WINDOW_HOURS = 24;
-/** 主干自基线以来前进到这个提交数时，归档紧迫度升为高。 */
-const DRIFT_HIGH_COMMITS = 10;
 
 export type ChecklistStatus = "pass" | "warning" | "fail";
 
@@ -61,19 +49,13 @@ interface PageFacts {
   acceptance: Map<string, AcceptanceHistory>;
   paths: Map<string, Set<string>>;
   activeCallers: number;
-  thresholds: Promise<GovernanceThresholds>;
   readmes: Map<string, Promise<ReadmeRequirement>>;
 }
 
 export interface RunSummary {
   acceptanceHistory: AcceptanceHistory;
   run: ReturnType<typeof visibleRun>;
-  queue: RunQueue;
-  health: RunHealth;
   attentionReasons: string[];
-  /** 是否已被内核挂起（长期未活动）；挂起只是标记，不阻止任何写操作。 */
-  suspended: boolean;
-  suspendedAt?: string;
   /** 距离最近一次真实活动的小时数。 */
   idleHours: number;
   lastActivityAt: string;
@@ -91,8 +73,6 @@ export interface RunSummary {
     validated: number;
     applied: number;
     reversed: number;
-    /** 未落地数量：已创建、已校验或已回退的 patch。 */
-    unlanded: number;
     /** 后像漂移数量：已落地但后像已被后续修改覆盖，只作为体检事实。 */
     driftChecked: boolean;
     drifted: number;
@@ -113,12 +93,11 @@ export interface RunSummary {
     danglingAssets: string[];
   };
   checklist: RunChecklistItem[];
-  /** 并发与漂移信号：内核计算并暴露，Agent 不自己猜归档时机。 */
+  /** 并发与漂移信号：内核计算并暴露。 */
   signals: {
     baseDrift: { checked: boolean; baseCommit?: string; head?: string; commits: number; drifted: boolean };
     overlappingPaths: string[];
     activeCallers: number;
-    archiveUrgency: "low" | "medium" | "high";
     reasons: string[];
   };
   /** 面向管理台的一行行动建议，不替代 checklist 和 attentionReasons。 */
@@ -191,25 +170,15 @@ function checklist(
 
 function nextActionFor(
   run: RunRecord,
-  queue: RunQueue,
   checklist: readonly RunChecklistItem[],
   progress: RunProgressRecord | undefined,
   workspace: RunSummary["workspace"],
-  thresholds: GovernanceThresholds,
 ): string {
   if (run.directoryMissing === true) {
     return "磁盘标准目录中找不到该 Run 目录（可能切换了分支或远端已移除）；切回对应分支或运行对账处理。";
   }
-  if (queue === "archived") return "无需操作；可在详情中核对归档完整性。";
-  if (queue === "suspended") {
-    return `超过 ${thresholds.suspendAfterHours} 小时没有真实活动，已被内核挂起；用 research_resume_run 拉起继续，或确认无遗留后归档。`;
-  }
   if (workspace.state === "missing" || workspace.state === "orphaned") {
     return "独享 worktree 缺失或登记异常；用 research_prepare_run_workspace 重建。";
-  }
-  // 队列先于关闭清单给出指引：清单的失败项是体检事实，不应盖住「下一步该由谁做什么」。
-  if (queue === "unlanded") {
-    return "有 patch 尚未落地：应用它、继续叠加生成增量 patch，或确认不再需要后回退。";
   }
   const guidance = progress?.nextSteps[0] ?? progress?.inProgress[0];
   if (guidance !== undefined && guidance.trim().length > 0) return guidance;
@@ -256,7 +225,6 @@ export class RunGovernanceService {
           paths: this.runs.activePatchPaths(topic.id),
           activeCallers: this.topics.countActiveCallers(topic.id,
             new Date(now.getTime() - ACTIVE_CALLER_WINDOW_HOURS * 3_600_000).toISOString()),
-          thresholds: loadGovernanceThresholds(topic.workspaceRoot),
           readmes: new Map(),
         };
         facts.set(topic.id, page);
@@ -273,31 +241,23 @@ export class RunGovernanceService {
   ): Promise<RunSummary> {
     const progress = this.progress.findByRunId(run.id);
     const patches = options.patches ?? this.runs.listPatches(run.id);
-    const [readmes, workspace, thresholds] = await Promise.all([
+    const [readmes, workspace] = await Promise.all([
       options.readmes ?? this.readmes.inspectRun(topic, run, options.page?.readmes),
       this.inspectWorkspace(run, topic, patches),
-      options.page?.thresholds ?? loadGovernanceThresholds(topic.workspaceRoot),
     ]);
     const acceptanceHistory = (options.page?.acceptance ?? this.topics.acceptanceHistories(topic.id, [run])).get(run.id)!;
     const checklist = this.buildChecklist(run, patches, readmes, workspace, acceptanceHistory);
-    // 队列只由 patch 状态与归档状态得出；AI 不声明任何队列状态。
-    const queue = classifyRunQueue(run, patches);
     const { driftedPatchIds, checked } = options.drift === true
       ? await this.inspectPatchDrift(topic, patches)
       : { driftedPatchIds: [], checked: false };
     const attentionReasons = this.attentionReasons(
-      run, topic, progress, patches, readmes, workspace, queue, now, thresholds, driftedPatchIds,
+      run, topic, readmes, workspace, driftedPatchIds,
     );
-    const health = this.health(run, checklist, attentionReasons, now);
     const signals = await this.signals(run, topic, patches, workspace, now, options.baseDrift === true, options.page);
     return {
       run: visibleRun(run),
       acceptanceHistory,
-      queue,
-      health,
       attentionReasons,
-      suspended: run.suspendedAt !== undefined,
-      ...(run.suspendedAt === undefined ? {} : { suspendedAt: run.suspendedAt }),
       idleHours: Math.round(hoursSince(run.lastActivityAt, now) * 10) / 10,
       lastActivityAt: run.lastActivityAt,
       progress: {
@@ -314,7 +274,6 @@ export class RunGovernanceService {
         validated: patches.filter(patch => patch.status === "validated").length,
         applied: patches.filter(patch => patch.status === "applied").length,
         reversed: patches.filter(patch => patch.status === "reversed").length,
-        unlanded: patches.filter(patch => patch.status !== "applied").length,
         driftChecked: checked,
         drifted: driftedPatchIds.length,
         driftedPatchIds,
@@ -329,7 +288,7 @@ export class RunGovernanceService {
       },
       checklist,
       signals,
-      nextAction: nextActionFor(run, queue, checklist, progress, workspace, thresholds),
+      nextAction: nextActionFor(run, checklist, progress, workspace),
       syncOrigin: run.syncOrigin ?? "local",
       directoryMissing: run.directoryMissing === true,
     };
@@ -338,7 +297,7 @@ export class RunGovernanceService {
   async reconcile(caller: CallerIdentity, command: ReconcileRunsCommand, trace: TopicTrace) {
     const topic = requireTopic(this.topics, command.topicId);
     const applied: string[] = [];
-    let linkImpact: ArchiveLinkImpact | undefined;
+    let linkImpact: DirectoryLinkImpact | undefined;
     let syncSummary: SyncTopicResult | undefined;
     if (!command.dryRun && command.syncFromDisk === true) {
       syncSummary = await this.sync.syncTopic(topic, {
@@ -368,7 +327,7 @@ export class RunGovernanceService {
     if (!command.dryRun) {
       if (command.quarantineUnregistered) {
         // 严禁隔离带合法 run.json 的目录（importable）：只隔离真正无合法 run.json 且无 worktree 的目录。
-        const siblings = runs.filter(run => run.status === "active" && !run.directoryMissing)
+        const siblings = runs.filter(run => !run.directoryMissing)
           .map(run => run.directoryPath);
         for (const item of unregistered.filter(entry => entry.worktreeFree)) {
           const { target, impact } = await this.quarantineDirectory(topic, item.path, siblings);
@@ -469,9 +428,6 @@ export class RunGovernanceService {
         currentVersion: run.version,
       });
     }
-    if (run.status === "archived") {
-      throw new ResearchError("RUN_STATUS_CONFLICT", "Archived Run workspace is already released");
-    }
     if (run.candidateStatus !== "prepared" || run.candidatePath === undefined) {
       throw new ResearchError("RUN_RELEASE_CONFLICT", "Run has no prepared candidate workspace to release");
     }
@@ -569,7 +525,6 @@ export class RunGovernanceService {
       expectedVersion: run.version,
       candidatePath: null,
       candidateStatus: "none",
-      lastActivityAt: now,
       updatedAt: now,
     });
     await writeRunMirror(updated);
@@ -621,8 +576,8 @@ export class RunGovernanceService {
     const items: RunChecklistItem[] = [];
     items.push(checklist("acceptance", "验收登记", acceptance.state === "missing" ? "warning" : "pass", acceptance.detail));
 
-    // Run 自身不完整仍记为 fail（体检事实，不再拒绝收口与归档）；父级索引不完整只作说明，
-    // 不把无关 Run 染黄，也不阻塞收口与归档。
+    // Run 自身不完整仍记为 fail（体检事实，不再拒绝收口）；父级索引不完整只作说明，
+    // 不把无关 Run 染黄，也不阻塞收口。
     const blocking = readmes.filter(blocksClose);
     const advisory = readmes.filter(isAdvisoryReadme);
     items.push(checklist(
@@ -632,18 +587,8 @@ export class RunGovernanceService {
       blocking.length > 0
         ? `${blocking.length} 个 Run 自身 README/索引不完整`
         : advisory.length > 0
-          ? `${advisory.length} 个父级 README/索引不完整（不阻塞收口与归档）`
+          ? `${advisory.length} 个父级 README/索引不完整`
           : "已检查的报告与索引未发现缺口",
-    ));
-    // 未落地是队列事实而不是收口条件：如实记录数量，归档时写入 manifest。
-    const unlanded = patches.filter(patch => patch.status !== "applied");
-    items.push(checklist(
-      "patches",
-      "Patch 落地",
-      unlanded.length === 0 ? "pass" : "warning",
-      unlanded.length === 0
-        ? "没有未落地的 patch"
-        : `${unlanded.length} 个 patch 尚未落地（已创建、已校验或已回退）；不阻塞归档，状态记入 manifest`,
     ));
     // 独享 worktree 是正常使用中的临时工作区，仅缺失或孤儿登记异常才记为 fail。
     items.push(checklist(
@@ -656,42 +601,20 @@ export class RunGovernanceService {
         ? `独享 worktree 已就绪，${workspace.dirtyPaths.length} 个脏路径`
         : `工作区状态为 ${workspace.state}`,
     ));
-    // 活跃 Run 默认处于未决定，处置在归档时由所选类别确定，属于正常态而非告警。
-    items.push(checklist(
-      "disposition",
-      "处置结论",
-      "pass",
-      run.disposition === "undecided" ? "尚未确定；归档时按所选类别确定" : `处置为 ${run.disposition}`,
-    ));
     return items;
   }
 
   private attentionReasons(
     run: RunRecord,
     topic: TopicRecord,
-    progress: RunProgressRecord | undefined,
-    patches: readonly PatchRecord[],
     readmes: readonly ReadmeRequirement[],
     workspace: RunSummary["workspace"],
-    queue: RunQueue,
-    now: Date,
-    thresholds: GovernanceThresholds,
     driftedPatchIds: readonly string[],
   ): string[] {
     const reasons: string[] = [];
     if (run.directoryMissing === true) reasons.push("RUN_DIRECTORY_MISSING");
     if (this.sync.isLocalAhead(topic.id, run.id)) reasons.push("SYNC_LOCAL_AHEAD");
-    const age = hoursSince(run.lastActivityAt, now);
-    if (run.status !== "archived") {
-      if (run.suspendedAt !== undefined) reasons.push("AUTO_SUSPENDED");
-      // 未落地满挂起阈值只挂起、不归档；活跃池满自动归档阈值由内核归档。
-      else if (!run.keepOpen) {
-        if (age >= thresholds.suspendAfterHours && isSuspendableQueue(queue)) reasons.push("SUSPEND_DUE");
-        else if (age >= thresholds.autoArchiveAfterHours && queue === "active") reasons.push("AUTO_ARCHIVE_DUE");
-      }
-      if (hasUnlandedPatch(patches)) reasons.push("UNLANDED_PATCHES");
-      if (driftedPatchIds.length > 0) reasons.push("PATCH_POSTIMAGE_DRIFT");
-    }
+    if (driftedPatchIds.length > 0) reasons.push("PATCH_POSTIMAGE_DRIFT");
     if (readmes.some(blocksClose)) reasons.push("README_OR_INDEX_DRIFT");
     if (workspace.state === "missing" || workspace.state === "orphaned") reasons.push("CANDIDATE_WORKSPACE_BROKEN");
     return reasons;
@@ -727,37 +650,6 @@ export class RunGovernanceService {
     return { driftedPatchIds, checked };
   }
 
-  private health(
-    _run: RunRecord,
-    checklist: readonly RunChecklistItem[],
-    reasons: readonly string[],
-    _now: Date,
-  ): RunHealth {
-    // critical 只表示真实硬故障，不表示尚未收口。
-    if (
-      reasons.some(reason =>
-        reason.endsWith("CRITICAL")
-        || reason === "RUN_DIRECTORY_MISSING"
-        || reason === "CANDIDATE_WORKSPACE_BROKEN",
-      )
-    ) return "critical";
-    // 仅真实需处理的事实触发 warning；后像漂移、同步提示与自动归档计时不产生假警报。
-    const warningReasons = new Set([
-      "AUTO_SUSPENDED",
-      "SUSPEND_DUE",
-      "UNLANDED_PATCHES",
-      "README_OR_INDEX_DRIFT",
-    ]);
-    if (
-      checklist.some(item => item.status === "fail")
-      || reasons.some(reason => warningReasons.has(reason))
-    ) return "warning";
-    return "healthy";
-  }
-  /**
-   * 并发与漂移信号：归档时机由内核调节，Agent 不自己猜。
-   * 「只有自己改就可以慢慢做」仍然受漂移约束：主干走得越远，冲突概率越高。
-   */
   private async signals(
     run: RunRecord,
     topic: TopicRecord,
@@ -769,7 +661,7 @@ export class RunGovernanceService {
   ): Promise<RunSummary["signals"]> {
     let head: string | undefined;
     let commits = 0;
-    if (checkBase && run.status !== "archived" && run.baseCommit !== undefined) {
+    if (checkBase && run.baseCommit !== undefined) {
       try {
         head = await headCommit(topic.workspaceRoot);
         if (head !== run.baseCommit) {
@@ -786,7 +678,7 @@ export class RunGovernanceService {
       ...patches.flatMap(patch => patch.affectedPaths),
       ...workspace.dirtyPaths,
     ]);
-    // 其它未归档 Run 的改动以已登记 patch 为准：逐个读取候选 worktree 代价过高，不在列表路径上做。
+    // 其它 Run 的改动以已登记 patch 为准：逐个读取候选 worktree 代价过高，不在列表路径上做。
     const paths = shared?.paths ?? this.runs.activePatchPaths(topic.id);
     const overlappingPaths = [...own].filter(entry => {
       const owners = paths.get(entry);
@@ -798,12 +690,8 @@ export class RunGovernanceService {
     );
     const reasons: string[] = [];
     if (drifted) reasons.push(`主干自该 Run 基线以来已前进 ${commits} 个提交`);
-    if (overlappingPaths.length > 0) reasons.push(`与其它未归档 Run 共有 ${overlappingPaths.length} 个改动路径`);
+    if (overlappingPaths.length > 0) reasons.push(`与其它 Run 共有 ${overlappingPaths.length} 个改动路径`);
     if (activeCallers > 1) reasons.push(`最近 ${ACTIVE_CALLER_WINDOW_HOURS} 小时有 ${activeCallers} 个调用方在该课题活动`);
-    let archiveUrgency: RunSummary["signals"]["archiveUrgency"] = "low";
-    if (drifted || overlappingPaths.length > 0 || activeCallers > 1) archiveUrgency = "medium";
-    // 与其它未归档 Run 改动同一路径意味着真实冲突风险：第二个落地时前像必然不再匹配。
-    if (overlappingPaths.length > 0 || commits >= DRIFT_HIGH_COMMITS) archiveUrgency = "high";
     return {
       baseDrift: {
         checked: head !== undefined,
@@ -814,7 +702,6 @@ export class RunGovernanceService {
       },
       overlappingPaths,
       activeCallers,
-      archiveUrgency,
       reasons,
     };
   }
@@ -868,7 +755,6 @@ export class RunGovernanceService {
     const importable: Array<{
       runId: string;
       title: string;
-      status: string;
       relativeDirectory: string;
       path: string;
       tombstoned: boolean;
@@ -881,7 +767,6 @@ export class RunGovernanceService {
         importable.push({
           runId: inspection.run.id,
           title: inspection.run.title,
-          status: inspection.run.status,
           relativeDirectory,
           path: directory,
           tombstoned: isTombstoned,
@@ -930,7 +815,6 @@ export class RunGovernanceService {
         path: path.relative(topic.workspaceRoot, resolved).replaceAll("\\", "/"),
         runId: run?.id,
         title: run?.title,
-        status: run?.status,
         dirtyPaths,
         registeredRun: run !== undefined,
       });
@@ -952,7 +836,7 @@ export class RunGovernanceService {
       if (report.status !== "complete") readmeIssues.push({ runId: run.id, title: run.title,
         scope: report.scope, path: run.relativeDirectory + "/README.md", status: report.status });
     }
-    // 父索引是共享资产，按路径各查一次，空分类与归档父级也不能漏查。
+    // 父索引是共享资产，按路径各查一次，现有的各级目录也不能漏查。
     for (const parent of ["runs", "runs/archive", ...STANDARD_RUN_ROOTS.map(root => root.segments.join("/")), ".dashbear"]) {
       const directory = path.join(topic.workspaceRoot, parent);
       const run = runs.find(item => item.relativeDirectory.startsWith(parent + "/"));
@@ -990,8 +874,8 @@ export class RunGovernanceService {
     }
     assertInside(topic.workspaceRoot, target);
     // 先确定同名避让后的真实目标。扫描失败只登记未核查范围，隔离本身的失败仍向上传递。
-    const impact = await inspectDirectoryLinks(topic.workspaceRoot, source, target, undefined, siblings)
-      .catch((): ArchiveLinkImpact => ({
+    const impact = await inspectDirectoryLinks(topic.workspaceRoot, source, target, siblings)
+      .catch((): DirectoryLinkImpact => ({
         incoming: [], outgoing: [],
         unchecked: [path.relative(topic.workspaceRoot, source).replaceAll("\\", "/")],
       }));
@@ -1064,7 +948,7 @@ export class RunGovernanceService {
     await writeTextAtomic(readmePath, [...before, ...separator, row, ...after].join("\n").replace(/\n{3,}/g, "\n\n").trimEnd() + "\n");
   }
 
-  /** 候选 worktree 移除后刷新 tmp 索引，避免归档前留下悬空链接。 */
+  /** 候选 worktree 移除后刷新 tmp 索引，避免留下悬空链接。 */
   private async refreshTemporaryIndex(runDirectory: string): Promise<void> {
     const temporaryDirectory = path.join(runDirectory, "tmp");
     if (!(await exists(temporaryDirectory))) return;
@@ -1080,7 +964,7 @@ export class RunGovernanceService {
     await writeIndex(
       temporaryDirectory,
       "Run 临时目录",
-      "保存可删除的 worktree、缓存和一次性文件；归档时清理。",
+      "仅放随时可丢弃的缓存和中间文件。默认闲置 24 小时自动清理，交付物、证据与接续材料必须移到 tmp 外。",
       assets,
     );
   }

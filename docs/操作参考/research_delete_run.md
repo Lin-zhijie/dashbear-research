@@ -9,7 +9,7 @@
 - 调用方对 Run 所属课题有访问权限；
 - 已通过 `research_get_run` 或 `research_list_runs` 读取当前 `version`；
 - 调用方明确知道删除后该 Run 不再出现在内核查询和任务列表中。
-- Run 未归档；候选 worktree 仍存在时内核会保留释放快照路径，不阻止删除登记。
+- 若仍有独享 worktree，先核实净变化并用 [research_release_run_workspace](../MCP接口/research_release_run_workspace.md) 保全和释放。
 
 ## 输入
 
@@ -28,7 +28,7 @@
 | `title` | Run 标题 |
 | `directoryPath` | 保留的 Run 目录 |
 | `deletedAt` | 删除时间 |
-| `tombstoneId` | 删除痕迹 ID，可在 `research_reconcile_runs` 中核对 |
+| `tombstoneId` | 删除痕迹 ID，可在 `dashbear run reconcile` 中核对 |
 | `workspaceFilesPreserved` | 固定为 `true` |
 
 ## 内部流程

@@ -6,7 +6,7 @@
 
 | 字段 | 类型 | 必填 | 默认值 | 说明 |
 |---|---|---|---|---|
-| `runId` | `run_<uuid>` | 是 | | active Run |
+| `runId` | `run_<uuid>` | 是 | | 已登记的 Run ID |
 | `expectedVersion` | integer | 是 | | Run 版本 |
 | `title` | string | 是 | | patch 标题 |
 | `slug` | string | 否 | 标题 | patch 文件名 |

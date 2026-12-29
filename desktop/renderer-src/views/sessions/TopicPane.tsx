@@ -17,12 +17,14 @@ type Mount = (page: HostedPage, node: HTMLDivElement | null) => void;
 export type PaneHosts = Partial<Record<HostedPage, HTMLDivElement | null>>;
 export const TopicPane = createContext<{
   module?: TopicModuleId;
-  request?: { seq: number; page: TopicPage; path?: string };
+  expanded: boolean;
+  setExpanded: (next: boolean) => void;
+  request?: { seq: number; page: TopicPage | "sessions"; path?: string; anchor?: string; take: () => boolean };
+  cancelPending: () => void;
   mount: Mount;
   select: (page: TopicPage | "sessions", filePath?: string) => void;
   navigateFile: (path: string, mode?: "push" | "replace") => void;
-  queue: (queue: string) => void;
-}>({ mount() {}, select() {}, navigateFile() {}, queue() {} });
+}>({ expanded: false, setExpanded() {}, mount() {}, select() {}, navigateFile() {}, cancelPending() {} });
 
 export function TopicPaneOutlet({ page }: { page: HostedPage }) {
   const { mount } = useContext(TopicPane);

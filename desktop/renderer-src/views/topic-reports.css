@@ -525,45 +525,37 @@
 }
 
 .db-rpt-reader-body {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 224px minmax(0, 1fr) 256px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: minmax(0, 1fr);
 }
 
-.db-rpt-reader-body.is-no-outline {
-  grid-template-columns: minmax(0, 1fr) 256px;
-}
-
-.db-rpt-reader-body.is-no-rail {
-  grid-template-columns: 224px minmax(0, 1fr);
-}
-
-.db-rpt-reader-body.is-solo {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.db-rpt-reader-body.is-pdf {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.db-rpt-rail-left,
 .db-rpt-rail-right {
+  box-sizing: border-box;
+  width: 256px;
   min-height: 0;
   overflow-y: auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
   padding: 20px 16px 32px;
   background: color-mix(in srgb, var(--sidebar-bg) 42%, var(--bg));
-}
-
-.db-rpt-rail-left {
-  border-right: 1px solid var(--line-2);
-}
-
-.db-rpt-rail-right {
   border-left: 1px solid var(--line-2);
   display: flex;
   flex-direction: column;
   gap: 18px;
+}
+
+.db-rpt-rail-right[hidden] { display: none; }
+.db-rpt-rail-right > section { flex: none; }
+.db-rpt-reader-body.is-compact .db-rpt-rail-right {
+  position: absolute;
+  inset: 0 0 0 auto;
+  max-width: 100%;
+  z-index: 8;
+  box-shadow: -4px 0 18px #0002;
 }
 
 .db-rpt-rail-title {
@@ -665,6 +657,22 @@
   flex-wrap: wrap;
 }
 
+.db-rpt-md-editor {
+  display: block;
+}
+.db-rpt-md-editor > * {
+  overflow: visible;
+}
+.db-rpt-editor-textarea {
+  width: 100%;
+  min-height: min(62vh, 560px);
+  padding: 14px 16px;
+  font-family: var(--font-mono, var(--db-font-mono));
+  font-size: 13.5px;
+  line-height: 1.7;
+  resize: vertical;
+}
+
 .db-rpt-ref-group {
   display: flex;
   flex-direction: column;
@@ -761,29 +769,12 @@
 }
 
 /* Responsive collapse */
-@container reports (max-width: 1120px) {
-  .db-rpt-reader-body {
-    grid-template-columns: minmax(0, 1fr) 240px;
-  }
-  .db-rpt-rail-left {
-    display: none;
-  }
-}
-
 @container reports (max-width: 820px) {
   .db-rpt-scroll {
     padding: 16px 16px 36px;
   }
   .db-rpt-stage {
     padding: 20px 18px 48px;
-  }
-  .db-rpt-reader-body,
-  .db-rpt-reader-body.is-no-outline,
-  .db-rpt-reader-body.is-no-rail {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .db-rpt-rail-right {
-    display: none;
   }
 }
 

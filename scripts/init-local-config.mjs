@@ -1,14 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { promises as fs } from "node:fs";
-import os from "node:os";
 import path from "node:path";
+import { configPath as resolveConfigPath } from "../shared/dashbear-home.cjs";
 
-const dataDirectory = path.join(
-  process.env.LOCALAPPDATA ?? path.join(os.homedir(), ".local", "share"),
-  "DashBear",
-  "research-kernel",
-);
-const configPath = path.join(dataDirectory, "config.json");
+const configPath = resolveConfigPath();
+const dataDirectory = path.dirname(configPath);
 
 if (process.env.DASHBEAR_DEV_PROFILE) {
   const { validateDevelopmentEnvironment } = await import("../shared/development.cjs");
@@ -18,17 +14,16 @@ if (process.env.DASHBEAR_DEV_PROFILE) {
     throw Error("请通过 npm run desktop:dev 初始化开发配置。");
   }
 }
-await fs.mkdir(dataDirectory, { recursive: true });
-const dataReadmePath = path.join(dataDirectory, "README.md");
-try {
-  await fs.access(dataReadmePath);
-} catch {
-  await fs.writeFile(dataReadmePath, [
+await fs.mkdir(dataDirectory, { recursive: true, mode: 0o700 });
+if (!process.env.DASHBEAR_KERNEL_CONFIG || process.env.DASHBEAR_DEV_PROFILE) {
+  await fs.writeFile(path.join(dataDirectory, "README.md"), [
     "# DashBear 内核数据",
     "",
     "保存科研内核 SQLite 数据库、本机配置、日志和运行数据。",
     "",
-  ].join("\n"), { encoding: "utf8", flag: "wx" });
+  ].join("\n"), { encoding: "utf8", flag: "wx" }).catch(error => {
+    if (error.code !== "EEXIST") throw error;
+  });
 }
 try {
   await fs.access(configPath);

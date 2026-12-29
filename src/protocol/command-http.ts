@@ -1,8 +1,14 @@
+import { z } from "zod";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { agentOperation } from "./agent-operations.js";
 import { commands } from "../cli/commands.js";
 import { guidanceWrites } from "./core-commands.js";
 import { registerOperations, type KernelOperations } from "./kernel-operations.js";
+
+export const desktopRuns = new Set([
+  "/desktop/runs/activity", "/desktop/runs/cleanup/preview", "/desktop/runs/cleanup/history",
+  "/desktop/runs/cleanup/restore", "/desktop/runs/cleanup/protect",
+]);
 
 // Local JSON requests use the same business handlers as external clients.
 export async function handleCommand(req: IncomingMessage, res: ServerResponse, options: KernelOperations) {
@@ -16,7 +22,7 @@ export async function handleCommand(req: IncomingMessage, res: ServerResponse, o
   const internal = req.url === "/desktop/agent";
   if (internal && options.caller.kind === "user-ui") return reject(403, "PERMISSION_DENIED", "会话需要 Agent 身份");
   const desktop = guidanceWrites.get(req.url!);
-  if (desktop && options.caller.kind !== "user-ui") return reject(403, "PERMISSION_DENIED", "仅管理台可调用此操作");
+  if ((desktop || desktopRuns.has(req.url!)) && options.caller.kind !== "user-ui") return reject(403, "PERMISSION_DENIED", "仅管理台可调用此操作");
   const chunks: Buffer[] = [];
   let length = 0;
   const limit = desktop === "desktop_l1" ? 6_001_024 : 1_048_576;
@@ -29,6 +35,33 @@ export async function handleCommand(req: IncomingMessage, res: ServerResponse, o
   try { body = JSON.parse(Buffer.concat(chunks).toString("utf8")); }
   catch { return reject(400, "INVALID_INPUT", "需要 JSON 对象"); }
   if (internal) return agentOperation(options, body, send, reject);
+  if (desktopRuns.has(req.url!)) {
+    const cleanup = options.cleanup;
+    if (!cleanup) return reject(503, "UNAVAILABLE", "内核未装配 Run 清理服务");
+    const input = body?.arguments ?? body;
+    try {
+      let data;
+      switch (req.url) {
+        case "/desktop/runs/activity": {
+          const { topicId, relativePath } = z.object({
+            topicId: z.string().min(1), relativePath: z.string().min(1),
+          }).strict().parse(input);
+          data = await cleanup.fileSaved(topicId, relativePath);
+          break;
+        }
+        case "/desktop/runs/cleanup/preview": data = await cleanup.preview(input); break;
+        case "/desktop/runs/cleanup/history": data = cleanup.history(); break;
+        case "/desktop/runs/cleanup/restore": data = await cleanup.restore(input?.runId); break;
+        case "/desktop/runs/cleanup/protect":
+          data = cleanup.protect(input?.runIds, input?.topicId, input?.paths);
+          break;
+      }
+      return send(200, { ok: true, data });
+    } catch (error) {
+      if (error instanceof z.ZodError) return reject(400, "INVALID_INPUT", error.message);
+      return reject(422, "RUN_OPERATION_FAILED", String(error));
+    }
+  }
   const command = body?.command;
   if (!desktop && command === "doctor") return send(200, { ok: true, data: { commands: [...commands.keys()] } });
   const name = desktop ?? commands.get(command);

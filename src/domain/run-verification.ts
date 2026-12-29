@@ -5,7 +5,7 @@ export interface RunVerificationRecord {
   topicId: string;
   /** 验证针对的工作区绝对路径（独享 worktree 或正式工作区）。 */
   workspacePath: string;
-  /** 验证时该工作区的内容树哈希；归档时据此判断证据是否对应当前内容。 */
+  /** 验证时该工作区的内容树哈希，用于判断证据是否对应当前内容。 */
   treeHash: string;
   /** 实际执行的验证命令。 */
   command: string;

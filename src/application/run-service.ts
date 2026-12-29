@@ -7,27 +7,21 @@ import {
   visiblePatch,
   visibleRun,
   type PatchRecord,
-  type RunDisposition,
-  type RunQueue,
   type RunRecord,
-  type RunStatus,
   type RunType,
   type WorkspaceMode,
 } from "../domain/run.js";
-import { progressResolver } from "./progress-references.js";
-import type { RunProgressRecord, RunProgressReference } from "../domain/run-progress.js";
+import type { RunProgressRecord } from "../domain/run-progress.js";
 import { digest } from "../domain/values.js";
 import { logKernelEvent } from "../audit/kernel-log.js";
 import { ResearchError } from "../errors/research-error.js";
-import { ensureDirectoryWithReadme } from "../infrastructure/directory-readme.js";
 import { assertInside, removePathWithoutFollowingLinks } from "../infrastructure/filesystem.js";
 import { gitRoot } from "../infrastructure/git.js";
 import { KernelDatabase } from "../storage/database.js";
 import { RunGovernanceRepository } from "../storage/run-governance-repository.js";
 import { RunProgressRepository } from "../storage/run-progress-repository.js";
-import { RunRepository } from "../storage/run-repository.js";
+import { RunRepository, activityWindow } from "../storage/run-repository.js";
 import { TopicRepository } from "../storage/topic-repository.js";
-import type { AutoArchiveService } from "./auto-archive-service.js";
 import {
   buildGuidanceNextRead,
   reportBreadcrumb,
@@ -51,9 +45,6 @@ import { withCreationLock, verifyCreation } from "./run-creation.js";
 import { runName, runRelativeDirectory } from "./run-name.js";
 import { stampRunDiskFingerprint } from "./run-sync-service.js";
 import { RunGovernanceService, type RunSummary } from "./run-governance-service.js";
-import { classifyRunQueue } from "./run-queue.js";
-import { repairAssetIndex } from "./run-index-service.js";
-import type { SuspendService } from "./suspend-service.js";
 import { WorkspaceService, type WorkspaceView } from "./workspace-service.js";
 
 
@@ -68,22 +59,11 @@ function localDate(timeZone: string, date = new Date()): string {
   return `${values.year}-${values.month}-${values.day}`;
 }
 
-function encodeCursor(activityAt: string, id: string): string {
-  return Buffer.from(JSON.stringify({ activityAt, id })).toString("base64url");
-}
-
-function decodeCursor(cursor: string): { activityAt: string; id: string } {
+function decodeCursor(cursor: string, scope: string): { time: string; id: string } {
   try {
-    const parsed = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")) as unknown;
-    if (
-      typeof parsed === "object" &&
-      parsed !== null &&
-      "activityAt" in parsed &&
-      "id" in parsed &&
-      typeof parsed.activityAt === "string" &&
-      typeof parsed.id === "string"
-    ) {
-      return { activityAt: parsed.activityAt, id: parsed.id };
+    const parsed = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
+    if (parsed?.scope === scope && typeof parsed.time === "string" && typeof parsed.id === "string") {
+      return { time: parsed.time, id: parsed.id };
     }
   } catch {
     // Malformed cursors intentionally share one stable validation error.
@@ -115,21 +95,17 @@ export interface ReuseCandidate {
   title: string;
   goal: string;
   runType: RunType;
-  status: RunStatus;
-  disposition: RunDisposition;
   relativeDirectory: string;
   lastActivityAt: string;
   reason: string;
   resume: {
     tool: "research_resume_run";
-    arguments: { runId: string; note: string };
+    arguments: { runId: string };
   };
 }
 
 /** 课题当前 Run 概况：新建之前先看这里，能复用就不要新建。 */
 export interface RunBacklog {
-  active: number;
-  archived: number;
   total: number;
 }
 
@@ -199,10 +175,6 @@ export interface UpdateRunCommand {
   categories?: string[];
   tags?: string[];
   runType?: RunType;
-  status?: Extract<RunStatus, "active">;
-  disposition?: RunDisposition;
-  keepOpen?: boolean;
-  nextCheckAt?: string | null;
   assigneeId?: string | null;
   appendAcceptance?: AcceptanceAddition;
 }
@@ -223,11 +195,7 @@ export interface ResumeRunCommand {
 export interface ResumeRunResult {
   run: RunRecord;
   progress: RunProgressRecord;
-  reopened: boolean;
-  restoredFromArchive: boolean;
   claimed: boolean;
-  /** 本次调用是否解除了内核写入的挂起标记。 */
-  resumedFromSuspend: boolean;
   note?: string;
   allowedActions: string[];
   summary: RunSummary;
@@ -270,33 +238,30 @@ export interface ListRunsCommand {
   view?: "full" | "navigation" | "counts";
   topicId?: string;
   runType?: RunType;
-  status?: RunStatus;
-  queue?: RunQueue;
+  sortBy?: "activity" | "created";
+  direction?: "asc" | "desc";
   search?: string;
-  includeArchived?: boolean;
   cursor?: string;
   limit: number;
-  /** 只看收藏或只看未收藏；省略时不过滤。收藏不影响任何队列归属。 */
   favorite?: boolean;
 }
 
 export type RunListItem = (RunSummary & { allowedActions: string[] }) | {
   run: ReturnType<typeof navigationRun>;
-  queue: RunQueue;
 };
 
 function navigationRun(run: RunRecord, patchCount: number) {
-  const { id, topicId, title, runType, status, directoryPath, relativeDirectory, version,
-    archiveCategory, disposition, favorite, keepOpen, lastActivityAt, candidateStatus } = run;
-  return { id, topicId, title, runType, status, directoryPath, relativeDirectory, version,
-    archiveCategory, disposition, favorite: favorite === true, keepOpen, lastActivityAt, candidateStatus, patchCount };
+  const { id, topicId, title, runType, directoryPath, relativeDirectory, version,
+    favorite, createdAt, lastActivityAt, candidateStatus } = run;
+  return { id, topicId, title, runType, directoryPath, relativeDirectory, version,
+    favorite, createdAt, lastActivityAt, candidateStatus, patchCount };
 }
 
 export interface ListRunsResult {
   items: RunListItem[];
   nextCursor?: string;
   total: number;
-  queueCounts: Record<RunQueue, number>;
+  stats: { total: number; recent: number; windowStart: string; asOf: string };
 }
 
 export class RunService {
@@ -311,9 +276,7 @@ export class RunService {
     private readonly database: KernelDatabase,
     private readonly workspaceService: WorkspaceService,
     private readonly governance = new RunGovernanceService(database),
-    private readonly suspend?: SuspendService,
-    private readonly timeZone = process.env.DASHBEAR_TIMEZONE ?? "Asia/Shanghai",
-    private readonly autoArchive?: AutoArchiveService,
+    private readonly timeZone = process.env.DASHBEAR_TIMEZONE ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
     private readonly l4RuleMatcher?: L4RuleMatcher,
   ) {
     this.readmes = new ReadmeService(database);
@@ -395,14 +358,16 @@ export class RunService {
         throw new ResearchError("RUN_NOT_FOUND", "原请求的 Run 已取消登记，请核对历史并为新请求换键。", { runId: saved.id });
       }
       if (current.directoryMissing) name.warnings.push("原请求的目录标记缺失，保留登记。请用 dashbear run reconcile 核对。");
-      if (current.status === "archived") name.warnings.push("原请求指向已归档 Run，仅返回当前登记，不拉起。新建请换请求键。");
       return { ...base, existing: current, reason: "idempotency" };
     }
     // 显式交付以键和目标为准；只有未给交付键的 daily 才回退到同日无键桶。
+    const matches = command.deliveryKey === undefined ? [] :
+      this.runs.listByDeliveryKey(topic.id, command.deliveryKey)
+        .filter(run => !run.directoryMissing && run.goal === command.goal.trim());
     const existing = command.deliveryKey !== undefined
-      ? this.runs.listByDeliveryKey(topic.id, command.deliveryKey)
-          .find(run => run.status !== "archived" && !run.directoryMissing && run.goal === command.goal.trim())
-      : bucketKey ? this.runs.findOpenDaily(topic.id, bucketKey) : undefined;
+      ? (matches.length === 1 ? matches[0] : undefined)
+      : bucketKey ? this.runs.findUniqueDaily(topic.id, bucketKey) : undefined;
+    if (matches.length > 1) name.warnings.push("多条任务具有相同目标和交付键，未自动续写，请按 ID 核对。");
     return { ...base, existing, reason: command.deliveryKey ? "deliveryKey" : "dailyBucket" };
   }
 
@@ -481,8 +446,7 @@ export class RunService {
     const reservation = this.database.immediate(() => this.reserveCreation(caller, command));
     const { topic, receipt, reason, name: { warnings }, nowIso } = reservation;
     if (reservation.reused) {
-      const existing = reservation.run;
-      const run = reason === "dailyBucket" ? await this.reopenDaily(caller, topic, existing, command, trace, nowIso) : existing;
+      const run = reservation.run;
       await verifyCreation(run);
       const guidance = await this.creationGuidance(topic, run, command.workflow);
       if (reason !== "idempotency") {
@@ -555,7 +519,7 @@ export class RunService {
       const hints = this.reuseHints(topic, created, true);
       if (hints.reuseCandidates.length > 0) {
         warnings.push(
-          `已新建 Run。另有相同目标的未归档任务，请核对交付范围。`,
+          `已新建 Run。另有相同目标的任务，请核对交付范围。`,
         );
       }
       await verifyCreation(created);
@@ -563,7 +527,7 @@ export class RunService {
       // 复用、重放和拉起都有引导，只有真正新建才需要开题提醒。
       if (created.runType === "explore" && !created.acceptance.length) {
         guidance.workflowGuidance.acceptanceReminder =
-          "尚未登记验收条件。可在归档前用 dashbear run update 补记条件和来源，补记不算预注册。";
+          "尚未登记验收条件。可用 dashbear run update 补记条件和来源，补记不算预注册。";
       }
       // 成功回执是最后一步。退出后即使响应丢失，也不能再回滚已经确认的结果。
       this.database.immediate(() => {
@@ -607,7 +571,7 @@ export class RunService {
     } catch (error) {
       // 已确认、身份已改变或已被显式取消的登记均不在本次清理范围。
       const latest = this.runs.findById(created.id, "registered");
-      if (!latest || latest.directoryPath !== directoryPath || latest.status !== "active"
+      if (!latest || latest.directoryPath !== directoryPath
           || !this.runs.pendingCreations(topic.id).some(item => item.runId === created.id
             && item.requestKey === receipt.key && item.requestHash === receipt.requestHash)) throw error;
       if (latest.candidateStatus === "prepared") {
@@ -643,8 +607,6 @@ export class RunService {
     trace.step("read_run", {
       runId: run.id,
       patchCount: patches.length,
-      status: run.status,
-      queue: summary.queue,
     });
     const reportingGuidance = this.buildReportingGuidance(run, readmes, {
       force: false,
@@ -681,84 +643,37 @@ export class RunService {
     } else {
       topicIds = this.topics.listIds();
     }
-    // 读取前做一次轻量增量同步：git pull 带来的新增、更新或已归档 Run 立即投影到本机数据库，不改写工作区文件。
-    await this.syncTopicsBestEffort(topicIds, true);
-    // 读取时顺带补一次过期挂起：只碰超期且未挂起的行，失败绝不影响读取结果。
-    if (this.suspend !== undefined) {
-      try {
-        await this.suspend.sweep({ topicIds });
-      } catch (error) {
-        logKernelEvent("run.suspend_sweep_failed", {
-          reason: error instanceof Error ? error.message : String(error),
-        });
-      }
+    // Navigation, counts and subsequent pages use the projection directly. The initial
+    // full read can still discover files imported from another machine.
+    if (!command.cursor && command.view !== "navigation" && command.view !== "counts") {
+      await this.syncTopicsBestEffort(topicIds, true);
     }
-    // 读取时顺带补一次自动归档兜底：归档活跃池里静止超过阈值的本机 Run，失败绝不影响读取结果。
-    if (this.autoArchive !== undefined) {
-      try {
-        await this.autoArchive.sweep({ topicIds });
-      } catch (error) {
-        logKernelEvent("run.auto_archive_sweep_failed", {
-          reason: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
-    const topics = new Map(topicIds.map(id => [id, this.topics.findById(id)!]));
+    const { sortBy = "activity", direction = "desc", favorite, runType } = command;
     const search = command.search?.trim().toLowerCase();
-    const cursor = command.cursor === undefined ? undefined : decodeCursor(command.cursor);
-    // 先做轻量分类和分页。即使请求完整摘要，也只检查本页涉及的目录。
-    const base = topicIds.flatMap(id => {
-      const states = this.runs.patchStatesByRun(id);
-      return this.runs.listByTopic(id).map(run => {
-        const patches = states.get(run.id) ?? [];
-        return { run, queue: classifyRunQueue(run, patches), lastActivityAt: run.lastActivityAt, patchCount: patches.length };
-      });
-    }).filter(({ run }) =>
-      (command.runType === undefined || run.runType === command.runType) &&
-      (command.status === undefined || run.status === command.status) &&
-      (command.includeArchived !== false || run.status !== "archived") &&
-      (command.favorite === undefined || (run.favorite === true) === command.favorite) &&
-      (!search || [run.title, run.goal, run.slug, ...run.tags, ...run.categories]
-        .some(value => value.toLowerCase().includes(search))));
-    const queueCounts: Record<RunQueue, number> = {
-      unlanded: 0, active: 0, archived: 0, unregistered: 0, suspended: 0,
+    const scope = digest({ topicId: command.topicId, runType, favorite, search, sortBy, direction });
+    const pageOptions = {
+      topicIds, sortBy, direction, window: activityWindow(this.timeZone),
+      limit: command.view === "counts" ? 0 : command.limit,
+      ...(search ? { search } : {}), ...(runType ? { runType } : {}),
+      ...(favorite !== undefined ? { favorite } : {}),
+      ...(command.cursor ? { cursor: decodeCursor(command.cursor, scope) } : {}),
     };
-    for (const { queue } of base) queueCounts[queue]++;
-    const filtered = base.filter(row => command.queue === undefined || row.queue === command.queue);
-    if (command.view === "counts") {
-      trace.step("read_counts", { total: filtered.length });
-      return { items: [], total: filtered.length, queueCounts };
-    }
-    const afterCursor = filtered.filter(row => !cursor || row.lastActivityAt < cursor.activityAt
-      || (row.lastActivityAt === cursor.activityAt && row.run.id < cursor.id))
-      .sort((left, right) => right.lastActivityAt.localeCompare(left.lastActivityAt)
-        || right.run.id.localeCompare(left.run.id));
-    const hasMore = afterCursor.length > command.limit;
-    const page = afterCursor.slice(0, command.limit);
-    let items: RunListItem[];
+    const { total, stats, hasMore, page } = this.database.connection.transaction(() => this.runs.page(pageOptions)).deferred();
+    let items: RunListItem[] = [];
     if (command.view === "navigation") {
-      const archived = this.runs.patchCountsByRun(page.filter(row => row.queue === "archived").map(row => row.run.id));
-      items = page.map(({ run, queue, patchCount }) => ({
-        run: navigationRun(run, archived.get(run.id) ?? patchCount), queue,
-      }));
-    } else {
-      items = (await this.governance.summarizePage(page.map(row => row.run), topics))
+      const counts = this.runs.patchCountsByRun(page.map(run => run.id));
+      items = page.map(run => ({ run: navigationRun(run, counts.get(run.id) ?? 0) }));
+    } else if (page.length) {
+      const topics = new Map(topicIds.map(id => [id, this.topics.findById(id)!]));
+      items = (await this.governance.summarizePage(page, topics))
         .map(summary => ({ ...summary, allowedActions: this.allowedActions(summary.run, summary) }));
     }
-    trace.step("read_runs", {
-      itemCount: items.length,
-      hasMore,
-      queue: command.queue,
-      total: filtered.length,
-    });
-    return {
-      items,
-      total: filtered.length,
-      queueCounts,
-      ...(hasMore && page.length > 0
-        ? { nextCursor: encodeCursor(page[page.length - 1]!.lastActivityAt, page[page.length - 1]!.run.id) }
-        : {}),
-    };
+    trace.step("read_runs", { itemCount: items.length, hasMore, sortBy, direction });
+    const last = page.at(-1);
+    if (!last || !hasMore) return { items, total, stats };
+    const time = sortBy === "created" ? last.createdAt : last.lastActivityAt;
+    const nextCursor = Buffer.from(JSON.stringify({ scope, time, id: last.id })).toString("base64url");
+    return { items, total, stats, nextCursor };
   }
 
   async update(
@@ -774,195 +689,60 @@ export class RunService {
       });
     }
     const addition = command.appendAcceptance;
-    // 在任何目录操作前判断，不能借同一请求的 status=active 解冻补记。
-    if (addition && run.status !== "active") {
-      throw new ResearchError("RUN_STATUS_CONFLICT", "归档记录已冻结，不能补记验收条件。", { runId: run.id });
-    }
-    // 归档可逆：重新打开已归档 Run 时由内核把目录移回工作区、退役 manifest 并重建索引。
-    const unarchiving = run.status === "archived" && command.status === "active";
-    if (command.keepOpen !== undefined && run.status === "archived" && !unarchiving) {
-      throw new ResearchError("RUN_STATUS_CONFLICT", "已归档任务需恢复后才能设置常驻。", { runId: run.id });
-    }
-    // 状态迁移与类型变更不设门禁。
     const targetType = command.runType ?? run.runType;
-
-    let nextDirectory = run.directoryPath;
-    let nextRelativeDirectory = run.relativeDirectory;
-    let moved = false;
-    let restoredManifestHistoryPath: string | undefined;
-    let restoredNumbering: { runDate: string; sequenceNumber: number; bucketKey: string | null } | undefined;
-    if (unarchiving) {
-      const restored = await this.restoreFromArchive(topic, run, targetType);
-      nextDirectory = restored.directoryPath;
-      nextRelativeDirectory = restored.relativeDirectory;
-      restoredManifestHistoryPath = restored.manifestHistoryPath;
-      restoredNumbering = {
-        runDate: restored.runDate,
-        sequenceNumber: restored.sequenceNumber,
-        bucketKey: restored.bucketKey,
-      };
-      moved = true;
-    } else if (targetType !== run.runType) {
-      nextRelativeDirectory = path.posix.join(
-        "runs",
-        targetType,
-        path.basename(run.directoryPath),
-      );
-      nextDirectory = assertInside(topic.workspaceRoot, path.join(topic.workspaceRoot, nextRelativeDirectory));
-      if (await fs.stat(nextDirectory).then(() => true, () => false)) {
-        throw new ResearchError("RUN_DIRECTORY_CONFLICT", "Target run directory already exists", {
-          targetDirectory: nextDirectory,
-        });
-      }
-      await ensureDirectoryWithReadme(path.dirname(nextDirectory), {
-        title: `${targetType} Runs`,
-        purpose: `保存 ${targetType} 类型 Run。`,
-      });
-      await fs.rename(run.directoryPath, nextDirectory);
-      moved = true;
-    }
-
     const now = new Date().toISOString();
-    const status = command.status ?? run.status;
-    const currentProgress = this.progress.findByRunId(run.id);
-    try {
-      const updated = this.database.immediate(() => {
-        if (addition) {
-          // 类型变更可能经过异步搬迁，写锁内重新核对状态和版本，再与同一 Run 的既有补记比较。
-          const latest = requireRun(this.runs, this.topics, run.id).run;
-          if (latest.status !== "active" || latest.topicId !== run.topicId) {
-            throw new ResearchError("RUN_STATUS_CONFLICT", "Run 已变化，不能补记。");
-          }
-          if (latest.version !== command.expectedVersion) {
-            throw new ResearchError("RUN_VERSION_CONFLICT", "Run 版本已变化，请重新读取。");
-          }
-          const history = this.topics.acceptanceHistories(topic.id, [latest]).get(run.id)!;
-          if (history.additions.some(item => item.criterion === addition.criterion && item.source === addition.source)) {
-            throw new ResearchError("VALIDATION_ERROR", "同一条件与来源已经补记，请读取 Run 核对。");
-          }
-          this.topics.insertAudit({
-            eventId: `evt_${randomUUID()}`, traceId: trace.traceId,
-            callerId: caller.id, callerKind: caller.kind, action: "RUN_ACCEPTANCE_ADDED",
-            topicId: topic.id, fromVersion: latest.version, toVersion: latest.version + 1,
-            inputDigest: digest(command), details: { runId: run.id, addition },
-            createdAt: new Date().toISOString(),
-          });
+    const updated = this.database.immediate(() => {
+      if (addition) {
+        const latest = requireRun(this.runs, this.topics, run.id).run;
+        if (latest.version !== command.expectedVersion) {
+          throw new ResearchError("RUN_VERSION_CONFLICT", "Run 版本已变化，请重新读取。");
         }
-        const next = this.runs.update(run.id, {
-          expectedVersion: run.version,
-          ...(command.title === undefined ? {} : { title: command.title.trim() }),
-          ...(command.goal === undefined ? {} : { goal: command.goal.trim() }),
-          ...(command.categories === undefined ? {} : { categories: command.categories }),
-          ...(command.tags === undefined ? {} : { tags: command.tags }),
-          runType: targetType,
-          status,
-          directoryPath: nextDirectory,
-          relativeDirectory: nextRelativeDirectory,
-          ...(command.disposition === undefined ? {} : { disposition: command.disposition }),
-          ...(command.keepOpen === undefined ? {} : { keepOpen: command.keepOpen }),
-          ...(command.nextCheckAt === undefined ? {} : { nextCheckAt: command.nextCheckAt }),
-          ...(command.assigneeId === undefined ? {} : { assigneeId: command.assigneeId }),
-          ...(unarchiving
-            ? {
-              reopenedAt: now,
-              disposition: "undecided" as const,
-              archiveCategory: null,
-              archivedAt: null,
-              ...(restoredNumbering === undefined
-                ? {}
-                : {
-                  runDate: restoredNumbering.runDate,
-                  sequenceNumber: restoredNumbering.sequenceNumber,
-                  bucketKey: restoredNumbering.bucketKey,
-                }),
-            }
-            : {}),
-          lastActivityAt: now,
-          updatedAt: now,
-        });
-        if (unarchiving && currentProgress !== undefined) {
-          const progressUpdate = this.progress.update({
-            runId: run.id,
-            expectedVersion: currentProgress.version,
-            summary: currentProgress.summary,
-            completed: currentProgress.completed,
-            inProgress: currentProgress.inProgress.length > 0
-              ? currentProgress.inProgress
-              : [],
-            nextSteps: currentProgress.nextSteps,
-            decisions: currentProgress.decisions,
-            evidence: currentProgress.evidence,
-            artifacts: currentProgress.artifacts,
-            updatedBy: caller.id,
-            updatedByKind: caller.kind,
-            updatedAt: now,
-          });
-          if (progressUpdate === undefined) {
-            throw new ResearchError("RUN_PROGRESS_VERSION_CONFLICT", "Run progress changed concurrently");
-          }
+        const history = this.topics.acceptanceHistories(topic.id, [latest]).get(run.id)!;
+        if (history.additions.some(item => item.criterion === addition.criterion && item.source === addition.source)) {
+          throw new ResearchError("VALIDATION_ERROR", "同一条件与来源已经补记，请读取 Run 核对。");
         }
-        return next;
-      });
-      // 任何元数据更新都算真实活动：解除挂起标记并让磁盘镜像反映最新状态。
-      this.runs.clearSuspended(updated.id);
-      await writeRunMirror(this.runs.findById(updated.id) ?? updated);
-      if (unarchiving) {
-        await this.rebaseAssetPaths(
-          caller,
-          topic,
-          updated,
-          run.directoryPath,
-          nextDirectory,
-          nextRelativeDirectory,
-          now,
-        );
-        const mirroredProgress = this.progress.findByRunId(updated.id);
-        if (mirroredProgress) await writeProgressMirror(updated, mirroredProgress);
-      }
-      await stampRunDiskFingerprint(this.runs, updated);
-      await this.governance.refreshIndexes(topic);
-      this.topics.insertAudit({
-        eventId: `evt_${randomUUID()}`,
-        traceId: trace.traceId,
-        callerId: caller.id,
-        callerKind: caller.kind,
-        action: targetType === run.runType ? "RUN_UPDATED" : "RUN_PROMOTED",
-        topicId: topic.id,
-        fromVersion: run.version,
-        toVersion: updated.version,
-        inputDigest: digest(command),
-        details: {
-          fromType: run.runType,
-          toType: updated.runType,
-          fromStatus: run.status,
-          toStatus: updated.status,
-          disposition: updated.disposition,
-          ...(command.keepOpen === undefined ? {} : { keepOpen: updated.keepOpen }),
-          ...(unarchiving ? { unarchived: true, fromArchiveCategory: run.archiveCategory ?? null } : {}),
-        },
-        createdAt: now,
-      });
-      if (unarchiving) {
-        logKernelEvent("run.resumed", {
-          runId: updated.id,
-          via: "research_update_run",
-          restoredFromArchive: true,
-          relativeDirectory: updated.relativeDirectory,
-          by: caller.id,
+        this.topics.insertAudit({
+          eventId: `evt_${randomUUID()}`, traceId: trace.traceId,
+          callerId: caller.id, callerKind: caller.kind, action: "RUN_ACCEPTANCE_ADDED",
+          topicId: topic.id, fromVersion: latest.version, toVersion: latest.version + 1,
+          inputDigest: digest(command), details: { runId: run.id, addition },
+          createdAt: new Date().toISOString(),
         });
       }
-      trace.step("update_run", { runId: updated.id, version: updated.version });
-      return updated;
-    } catch (error) {
-      if (moved) {
-        await fs.rename(nextDirectory, run.directoryPath).catch(() => undefined);
-        if (unarchiving) {
-          await this.reviveArchiveManifest(run.directoryPath, restoredManifestHistoryPath).catch(() => undefined);
-        }
-      }
-      await this.governance.refreshIndexes(topic).catch(() => undefined);
-      throw error;
-    }
+      const next = this.runs.update(run.id, {
+        expectedVersion: run.version,
+        ...(command.title === undefined ? {} : { title: command.title.trim() }),
+        ...(command.goal === undefined ? {} : { goal: command.goal.trim() }),
+        ...(command.categories === undefined ? {} : { categories: command.categories }),
+        ...(command.tags === undefined ? {} : { tags: command.tags }),
+        runType: targetType,
+        ...(command.assigneeId === undefined ? {} : { assigneeId: command.assigneeId }),
+        ...(targetType === run.runType ? {} : { bucketKey: null }),
+        updatedAt: now,
+      });
+      return next;
+    });
+    await writeRunMirror(this.runs.findById(updated.id) ?? updated);
+    await stampRunDiskFingerprint(this.runs, updated);
+    await this.governance.refreshIndexes(topic);
+    this.topics.insertAudit({
+      eventId: `evt_${randomUUID()}`,
+      traceId: trace.traceId,
+      callerId: caller.id,
+      callerKind: caller.kind,
+      action: targetType === run.runType ? "RUN_UPDATED" : "RUN_PROMOTED",
+      topicId: topic.id,
+      fromVersion: run.version,
+      toVersion: updated.version,
+      inputDigest: digest(command),
+      details: {
+        fromType: run.runType,
+        toType: updated.runType,
+      },
+      createdAt: now,
+    });
+    trace.step("update_run", { runId: updated.id, version: updated.version });
+    return updated;
   }
 
   async delete(
@@ -997,7 +777,7 @@ export class RunService {
         runId: run.id,
         topicId: topic.id,
         title: run.title,
-        status: run.status,
+        status: "unregistered",
         directoryPath: run.directoryPath,
         relativeDirectory: run.relativeDirectory,
         reason: command.reason,
@@ -1043,11 +823,7 @@ export class RunService {
     };
   }
 
-  /**
-   * 收藏或取消收藏：只翻转一个独立标记。
-   * 不改状态、队列、挂起标记、最后活动时间与版本号，也不写入工作区文件；
-   * 被收藏的 Run 仍然照常出现在它原本的队列里。
-   */
+  /** 本地偏好不改变活动时间或任务版本。 */
   async setFavorite(
     caller: CallerIdentity,
     command: SetRunFavoriteCommand,
@@ -1071,7 +847,6 @@ export class RunService {
       inputDigest: digest(command),
       details: {
         favorite: updated.favorite,
-        status: updated.status,
         lastActivityAt: updated.lastActivityAt,
       },
       createdAt: changedAt,
@@ -1101,7 +876,7 @@ export class RunService {
     for (const topicId of topicIds) {
       const topic = this.topics.findById(topicId);
       if (topic === undefined || topic.status !== "active") continue;
-      // 不同队列与搜索可共享同一轮在途扫描。完成即释放，后续读取和缺失定位仍能发现外部变化。
+      // 不同排序与搜索可共享同一轮在途扫描。完成即释放，后续读取和缺失定位仍能发现外部变化。
       const key = JSON.stringify([topicId, topic.workspaceRoot, topic.version]);
       const pending = listing && this.listScans.get(key);
       if (pending) {
@@ -1138,11 +913,7 @@ export class RunService {
     };
   }
 
-  /**
-   * 拉起已有 Run：一次调用、零版本号。已归档的 Run 由内核移回工作目录、退役归档
-   * manifest 并重建索引；已关闭的 Run 重新打开；note 追加到进展决策，不覆盖既有进展。
-   * 默认认领负责人，但不覆盖已经登记的负责人。
-   */
+  /** 按原 ID 和路径接续。仅查看不产生写入，认领不改变活动时间。 */
   async resume(
     caller: CallerIdentity,
     command: ResumeRunCommand,
@@ -1153,209 +924,121 @@ export class RunService {
     const now = new Date().toISOString();
     const trimmedNote = command.note?.trim();
     const note = trimmedNote !== undefined && trimmedNote.length > 0 ? trimmedNote : undefined;
-    const restoring = run.status === "archived";
-    const reopening = run.status !== "active";
-    let nextDirectory = run.directoryPath;
-    let nextRelativeDirectory = run.relativeDirectory;
-    let moved = false;
-    let restoredManifestHistoryPath: string | undefined;
-    let restoredNumbering: { runDate: string; sequenceNumber: number; bucketKey: string | null } | undefined;
-    if (restoring) {
-      const restored = await this.restoreFromArchive(topic, run, run.runType);
-      nextDirectory = restored.directoryPath;
-      nextRelativeDirectory = restored.relativeDirectory;
-      restoredManifestHistoryPath = restored.manifestHistoryPath;
-      restoredNumbering = {
-        runDate: restored.runDate,
-        sequenceNumber: restored.sequenceNumber,
-        bucketKey: restored.bucketKey,
-      };
-      moved = true;
-    }
-    try {
-      const result = this.database.immediate(() => {
-        const current = this.runs.findById(run.id);
-        if (current === undefined) {
-          throw new ResearchError("RUN_NOT_FOUND", "Run was not found", { runId: run.id });
-        }
-        const currentProgress = this.progress.findByRunId(current.id);
-        if (currentProgress === undefined) {
-          throw new ResearchError("RUN_PROGRESS_NOT_FOUND", "Run progress report was not found", { runId: current.id });
-        }
-        const claimed = command.claim !== false && current.assigneeId === undefined;
-        const decisions = note === undefined
-          ? currentProgress.decisions
-          : [...currentProgress.decisions, `恢复 ${now}：${note}`];
-        const inProgress = currentProgress.inProgress.length > 0
-          ? currentProgress.inProgress
-          : [];
-        // 先解除挂起标记再更新：同一事务内失败会整体回滚，不会留下半解除状态。
-        const resumedFromSuspend = this.runs.clearSuspended(current.id);
-        let updated: RunRecord;
-        try {
-          updated = this.runs.update(current.id, {
-            expectedVersion: current.version,
-            status: "active",
-            directoryPath: nextDirectory,
-            relativeDirectory: nextRelativeDirectory,
-            ...(restoring
-              ? {
-                archiveCategory: null,
-                archivedAt: null,
-                ...(restoredNumbering === undefined
-                  ? {}
-                  : {
-                    runDate: restoredNumbering.runDate,
-                    sequenceNumber: restoredNumbering.sequenceNumber,
-                    bucketKey: restoredNumbering.bucketKey,
-                  }),
-              }
-              : {}),
-            ...(reopening
-              ? {
-                reopenedAt: now,
-                disposition: "undecided" as const,
-              }
-              : {}),
-            ...(claimed ? { assigneeId: caller.id } : {}),
-            lastActivityAt: now,
-            updatedAt: now,
-          });
-        } catch (error) {
-          throw new ResearchError(
-            "RUN_VERSION_CONFLICT",
-            `Run changed concurrently; retry research_resume_run (${error instanceof Error ? error.message : String(error)})`,
-            { runId: current.id },
-          );
-        }
-        const progressUpdate = this.progress.update({
-          runId: current.id,
-          expectedVersion: currentProgress.version,
-          summary: currentProgress.summary,
-          completed: currentProgress.completed,
-          inProgress,
-          nextSteps: currentProgress.nextSteps,
-          decisions,
-          evidence: currentProgress.evidence,
-          artifacts: currentProgress.artifacts,
-          updatedBy: caller.id,
-          updatedByKind: caller.kind,
-          updatedAt: now,
-        });
-        if (progressUpdate === undefined) {
-          throw new ResearchError(
-            "RUN_PROGRESS_VERSION_CONFLICT",
-            "Run progress changed concurrently",
-            { runId: current.id },
-          );
-        }
-        return { updated, progress: progressUpdate, claimed, resumedFromSuspend };
+    const result = this.database.immediate(() => {
+      const current = this.runs.findById(run.id);
+      if (current === undefined) {
+        throw new ResearchError("RUN_NOT_FOUND", "Run was not found", { runId: run.id });
+      }
+      const currentProgress = this.progress.findByRunId(current.id);
+      if (currentProgress === undefined) {
+        throw new ResearchError("RUN_PROGRESS_NOT_FOUND", "Run progress report was not found", { runId: current.id });
+      }
+      const claimed = command.claim !== false && current.assigneeId === undefined;
+      const decisions = note === undefined
+        ? currentProgress.decisions
+        : [...currentProgress.decisions, `接续 ${now}：${note}`];
+      if (!claimed && !note) return { updated: current, progress: currentProgress, claimed };
+      const updated = this.runs.update(current.id, {
+        expectedVersion: current.version,
+        ...(claimed ? { assigneeId: caller.id } : {}),
+        ...(note ? { lastActivityAt: now } : {}),
+        updatedAt: now,
       });
-      await writeRunMirror(result.updated);
-      if (restoring) {
-        await this.rebaseAssetPaths(
-          caller,
-          topic,
-          result.updated,
-          run.directoryPath,
-          nextDirectory,
-          nextRelativeDirectory,
-          now,
+      if (!note) return { updated, progress: currentProgress, claimed };
+      const progressUpdate = this.progress.update({
+        runId: current.id,
+        expectedVersion: currentProgress.version,
+        summary: currentProgress.summary,
+        completed: currentProgress.completed,
+        inProgress: currentProgress.inProgress,
+        nextSteps: currentProgress.nextSteps,
+        decisions,
+        evidence: currentProgress.evidence,
+        artifacts: currentProgress.artifacts,
+        updatedBy: caller.id,
+        updatedByKind: caller.kind,
+        updatedAt: now,
+      });
+      if (progressUpdate === undefined) {
+        throw new ResearchError(
+          "RUN_PROGRESS_VERSION_CONFLICT",
+          "Run progress changed concurrently",
+          { runId: current.id },
         );
-        // Rebasing references can advance the progress version.
-        result.progress = this.progress.findByRunId(result.updated.id) ?? result.progress;
       }
-      await writeProgressMirror(result.updated, result.progress);
+      return { updated, progress: progressUpdate, claimed };
+    });
+    if (result.claimed || note) {
+      await writeRunMirror(result.updated);
+      if (note) await writeProgressMirror(result.updated, result.progress);
       await stampRunDiskFingerprint(this.runs, result.updated);
-      await this.governance.refreshIndexes(topic);
-      this.topics.insertAudit({
-        eventId: `evt_${randomUUID()}`,
-        traceId: trace.traceId,
-        callerId: caller.id,
-        callerKind: caller.kind,
-        action: restoring ? "RUN_UNARCHIVED" : reopening ? "RUN_REOPENED" : "RUN_RESUMED",
-        topicId: topic.id,
-        fromVersion: run.version,
-        toVersion: result.updated.version,
-        inputDigest: digest(command),
-        details: {
-          runId: run.id,
-          fromStatus: run.status,
-          toStatus: result.updated.status,
-          restoredFromArchive: restoring,
-          reopened: reopening,
-          claimed: result.claimed,
-          resumedFromSuspend: result.resumedFromSuspend,
-          ...(note === undefined ? {} : { note }),
-          ...(run.archiveCategory === undefined ? {} : { fromArchiveCategory: run.archiveCategory }),
-        },
-        createdAt: now,
-      });
-      logKernelEvent("run.resumed", {
-        runId: result.updated.id,
-        restoredFromArchive: restoring,
-        reopened: reopening,
-        claimed: result.claimed,
-        resumedFromSuspend: result.resumedFromSuspend,
-        relativeDirectory: result.updated.relativeDirectory,
-        by: caller.id,
-      });
-      const readmes = await this.readmes.inspectRun(topic, result.updated, undefined, true);
-      const summary = await this.governance.summarize(result.updated, topic, new Date(), { readmes });
-      const matchedRules = this.matchCustomL4Rules({
-        trigger: "resume_run",
-        runType: result.updated.runType,
-        categories: result.updated.categories,
-      });
-      const rootLooseEntries = await countRunRootLooseEntries(result.updated.directoryPath);
-      const workflowGuidance = buildWorkflowGuidance(result.updated, {
-        readmeStatus: readmes.find(item => item.scope === "run")?.status,
-        action: "resume",
-        matchedRules,
-        splitMetrics: {
-          progressVersion: result.progress.version,
-          patchCount: summary.patches.total,
-          rootLooseEntries,
-        },
-      });
-      const resumeWarnings: string[] = [];
-      if (summary.signals.overlappingPaths.length) {
-        resumeWarnings.push(`与其他 Run 有 ${summary.signals.overlappingPaths.length} 个改动路径重叠，请核对 summary.signals.overlappingPaths。`);
-      }
-      const reportingGuidance = this.buildReportingGuidance(result.updated, readmes, {
-        force: restoring || result.resumedFromSuspend,
-        action: "resume",
-        matchedRules,
-      });
-      trace.step("resume_run", {
-        runId: result.updated.id,
-        version: result.updated.version,
-        restoredFromArchive: restoring,
-        reopened: reopening,
-        claimed: result.claimed,
-      });
-      return {
-        run: result.updated,
-        progress: result.progress,
-        reopened: reopening,
-        restoredFromArchive: restoring,
-        claimed: result.claimed,
-        resumedFromSuspend: result.resumedFromSuspend,
-        ...(note === undefined ? {} : { note }),
-        allowedActions: this.allowedActions(result.updated, summary),
-        summary,
-        ...(resumeWarnings.length === 0 ? {} : { warnings: resumeWarnings }),
-        workflowGuidance,
-        ...(reportingGuidance === undefined ? {} : { reportingGuidance }),
-      };
-    } catch (error) {
-      if (moved) {
-        await fs.rename(nextDirectory, run.directoryPath).catch(() => undefined);
-        await this.reviveArchiveManifest(run.directoryPath, restoredManifestHistoryPath).catch(() => undefined);
-      }
-      await this.governance.refreshIndexes(topic).catch(() => undefined);
-      throw error;
     }
+    this.topics.insertAudit({
+      eventId: `evt_${randomUUID()}`,
+      traceId: trace.traceId,
+      callerId: caller.id,
+      callerKind: caller.kind,
+      action: "RUN_RESUMED",
+      topicId: topic.id,
+      fromVersion: run.version,
+      toVersion: result.updated.version,
+      inputDigest: digest(command),
+      details: {
+        runId: run.id,
+        claimed: result.claimed,
+        ...(note === undefined ? {} : { note }),
+      },
+      createdAt: now,
+    });
+    logKernelEvent("run.resumed", {
+      runId: result.updated.id,
+      claimed: result.claimed,
+      relativeDirectory: result.updated.relativeDirectory,
+      by: caller.id,
+    });
+    const readmes = await this.readmes.inspectRun(topic, result.updated, undefined, true);
+    const summary = await this.governance.summarize(result.updated, topic, new Date(), { readmes });
+    const matchedRules = this.matchCustomL4Rules({
+      trigger: "resume_run",
+      runType: result.updated.runType,
+      categories: result.updated.categories,
+    });
+    const rootLooseEntries = await countRunRootLooseEntries(result.updated.directoryPath);
+    const workflowGuidance = buildWorkflowGuidance(result.updated, {
+      readmeStatus: readmes.find(item => item.scope === "run")?.status,
+      action: "resume",
+      matchedRules,
+      splitMetrics: {
+        progressVersion: result.progress.version,
+        patchCount: summary.patches.total,
+        rootLooseEntries,
+      },
+    });
+    const resumeWarnings: string[] = [];
+    if (summary.signals.overlappingPaths.length) {
+      resumeWarnings.push(`与其他 Run 有 ${summary.signals.overlappingPaths.length} 个改动路径重叠，请核对 summary.signals.overlappingPaths。`);
+    }
+    const reportingGuidance = this.buildReportingGuidance(result.updated, readmes, {
+      force: false,
+      action: "resume",
+      matchedRules,
+    });
+    trace.step("resume_run", {
+      runId: result.updated.id,
+      version: result.updated.version,
+      claimed: result.claimed,
+    });
+    return {
+      run: result.updated,
+      progress: result.progress,
+      claimed: result.claimed,
+      ...(note === undefined ? {} : { note }),
+      allowedActions: this.allowedActions(result.updated, summary),
+      summary,
+      ...(resumeWarnings.length === 0 ? {} : { warnings: resumeWarnings }),
+      workflowGuidance,
+      ...(reportingGuidance === undefined ? {} : { reportingGuidance }),
+    };
   }
 
   /** 新建、幂等重放、交付复用和 daily 接续共享同一份现场事实与提示。 */
@@ -1390,7 +1073,6 @@ export class RunService {
       matchedRules?: readonly MatchedL4Rule[];
     },
   ): ReportingGuidance | undefined {
-    if (run.status !== "active") return undefined;
     const rootReadme = readmes.find(item => item.scope === "run");
     const readmeStatus: ReadmeStatus = rootReadme?.status ?? "missing";
     const currentProgress = this.progress.findByRunId(run.id);
@@ -1463,16 +1145,13 @@ export class RunService {
     const rows = this.runs.listByTopic(topic.id);
     if (publishing) rows.push(current);
     const backlog: RunBacklog = {
-      active: rows.filter(run => run.status === "active").length,
-      archived: rows.filter(run => run.status === "archived").length,
       total: rows.length,
     };
-    // 复用默认来自活跃池：已归档的 Run 只有在用户显式指定时才拉起，因此不再作为候选。
     // 保留数字、大小写和技术符号，避免把不同实验变量误并为同一目标。
     const normalize = (goal: string) => goal.normalize("NFC").trim().replace(/\s+/gu, " ").replace(/[。！？]+$/u, "");
     const goal = normalize(current.goal);
     const reuseCandidates = rows
-      .filter(run => run.id !== current.id && run.status !== "archived" && !run.directoryMissing
+      .filter(run => run.id !== current.id && !run.directoryMissing
         && goal.length > 0 && normalize(run.goal) === goal
         && (!run.deliveryKey || !current.deliveryKey || run.deliveryKey === current.deliveryKey))
       .sort((left, right) => right.lastActivityAt.localeCompare(left.lastActivityAt)
@@ -1483,220 +1162,15 @@ export class RunService {
         title: run.title,
         goal: run.goal,
         runType: run.runType,
-        status: run.status,
-        disposition: run.disposition,
         relativeDirectory: run.relativeDirectory,
         lastActivityAt: run.lastActivityAt,
         reason: "目标一致，请核对是否同一交付",
         resume: {
           tool: "research_resume_run",
-          arguments: { runId: run.id, note: `复用已有 Run：${run.title}` },
+          arguments: { runId: run.id },
         },
       }));
     return { reuseCandidates, backlog };
-  }
-
-  /**
-   * 归档回退：把归档目录移回工作区，并换成本日期的新编号，避免后续改动继续落在
-   * 很久以前的那条记录里。同名目录冲突时顺延编号，不把回退变成新的阻塞。
-   */
-  private async restoreFromArchive(
-    topic: TopicRecord,
-    run: RunRecord,
-    targetType: RunType,
-  ): Promise<{
-    directoryPath: string;
-    relativeDirectory: string;
-    manifestHistoryPath: string | undefined;
-    runDate: string;
-    sequenceNumber: number;
-    bucketKey: string | null;
-  }> {
-    if (!(await fs.stat(run.directoryPath).then(() => true, () => false))) {
-      throw new ResearchError(
-        "RUN_STATUS_CONFLICT",
-        "Archived Run directory is missing; restore the directory before resuming",
-        { runId: run.id, directoryPath: run.directoryPath },
-      );
-    }
-    const topicTimeZone = typeof topic.preferences.timezone === "string"
-      ? topic.preferences.timezone
-      : this.timeZone;
-    const runDate = localDate(topicTimeZone, new Date());
-    let sequenceNumber = this.runs.nextSequence(topic.id, runDate);
-    let relativeDirectory = runRelativeDirectory(targetType, runDate, sequenceNumber, run.slug);
-    let directoryPath = assertInside(topic.workspaceRoot, path.join(topic.workspaceRoot, relativeDirectory));
-    while (await fs.stat(directoryPath).then(() => true, () => false)) {
-      sequenceNumber += 1;
-      relativeDirectory = runRelativeDirectory(targetType, runDate, sequenceNumber, run.slug);
-      directoryPath = assertInside(topic.workspaceRoot, path.join(topic.workspaceRoot, relativeDirectory));
-    }
-    await ensureDirectoryWithReadme(path.dirname(directoryPath), {
-      title: `${targetType} Runs`,
-      purpose: `保存 ${targetType} 类型 Run。`,
-    });
-    await fs.rename(run.directoryPath, directoryPath);
-    const manifestHistoryPath = await this.retireArchiveManifest(directoryPath);
-    const bucketSuffix = run.bucketKey === undefined
-      ? undefined
-      : run.bucketKey.slice(run.bucketKey.indexOf(":") + 1);
-    return {
-      directoryPath,
-      relativeDirectory,
-      manifestHistoryPath,
-      runDate,
-      sequenceNumber,
-      bucketKey: bucketSuffix === undefined ? null : `${runDate}:${bucketSuffix}`,
-    };
-  }
-
-  /**
-   * 目录改名后把已登记的绝对路径重新指向新目录。只改写确实搬过去的文件，不伪造
-   * 不存在的目标；其余记录保持原样，由对账如实暴露。
-   */
-  private async rebaseAssetPaths(
-    caller: CallerIdentity,
-    topic: TopicRecord,
-    run: RunRecord,
-    previousDirectory: string,
-    nextDirectory: string,
-    nextRelativeDirectory: string,
-    now: string,
-  ): Promise<void> {
-    const exists = (target: string) => fs.stat(target).then(() => true, () => false);
-    for (const patch of this.runs.listPatches(run.id)) {
-      const patchPath = path.join(nextDirectory, "patches", path.basename(patch.patchPath));
-      const manifestPath = path.join(nextDirectory, "patches", path.basename(patch.manifestPath));
-      if (!(await exists(patchPath)) || !(await exists(manifestPath))) continue;
-      this.runs.updatePatch({ patchId: patch.id, patchPath, manifestPath, updatedAt: now });
-    }
-    for (const release of this.governanceRecords.listWorkspaceReleases(run.id)) {
-      const patchPath = release.patchPath === undefined
-        ? undefined
-        : path.join(nextDirectory, "releases", path.basename(release.patchPath));
-      const manifestPath = release.manifestPath === undefined
-        ? undefined
-        : path.join(nextDirectory, "releases", path.basename(release.manifestPath));
-      if (patchPath === undefined && manifestPath === undefined) continue;
-      if (patchPath !== undefined && !(await exists(patchPath))) continue;
-      if (manifestPath !== undefined && !(await exists(manifestPath))) continue;
-      this.governanceRecords.updateWorkspaceReleasePaths({
-        id: release.id,
-        ...(patchPath === undefined ? {} : { patchPath }),
-        ...(manifestPath === undefined ? {} : { manifestPath }),
-      });
-    }
-    const progress = this.progress.findByRunId(run.id);
-    if (progress === undefined) return;
-    const operations = this.governanceRecords.listArchiveOperations(run.id);
-    // 显式拉起仍按原协议更新已搬迁的路径。与只读解析共用目录边界和可读性检查。
-    const resolve = progressResolver(topic, run, operations, previousDirectory);
-    const rewrite = async (reference: RunProgressReference): Promise<RunProgressReference> => {
-      const original = reference.path.replaceAll("\\", "/");
-      if (!path.isAbsolute(original) && !original.startsWith("runs/")) return reference;
-      const result = await resolve(original);
-      if (result.kind !== "run" || !result.currentPath) return reference;
-      return { ...reference, path: path.isAbsolute(original)
-        ? result.currentPath : nextRelativeDirectory + "/" + result.relativePath };
-    };
-    const evidence = await Promise.all(progress.evidence.map(rewrite));
-    const artifacts = await Promise.all(progress.artifacts.map(rewrite));
-    const changed = evidence.some((value, index) => value.path !== progress.evidence[index]!.path)
-      || artifacts.some((value, index) => value.path !== progress.artifacts[index]!.path);
-    if (!changed) return;
-    this.progress.update({
-      runId: run.id,
-      expectedVersion: progress.version,
-      summary: progress.summary,
-      completed: progress.completed,
-      inProgress: progress.inProgress,
-      nextSteps: progress.nextSteps,
-      decisions: progress.decisions,
-      evidence,
-      artifacts,
-      updatedBy: caller.id,
-      updatedByKind: caller.kind,
-      updatedAt: now,
-    });
-  }
-
-  /** 归档 manifest 退役到 manifest-history：保留痕迹，但不再冒充当前归档状态。 */
-  private async retireArchiveManifest(directoryPath: string): Promise<string | undefined> {
-    const manifestPath = path.join(directoryPath, "manifest.json");
-    if (!(await fs.stat(manifestPath).then(() => true, () => false))) return undefined;
-    const historyDirectory = path.join(directoryPath, "manifest-history");
-    await fs.mkdir(historyDirectory, { recursive: true });
-    const historyPath = path.join(
-      historyDirectory,
-      `${new Date().toISOString().replaceAll(":", "-")}-restored-manifest.json`,
-    );
-    await fs.rename(manifestPath, historyPath);
-    await repairAssetIndex(path.join(directoryPath, "README.md"), "report").catch(() => false);
-    return historyPath;
-  }
-
-  private async reviveArchiveManifest(directoryPath: string, historyPath: string | undefined): Promise<void> {
-    if (historyPath === undefined) return;
-    await fs.rename(historyPath, path.join(directoryPath, "manifest.json"));
-  }
-
-  private async reopenDaily(
-    caller: CallerIdentity,
-    topic: TopicRecord,
-    run: RunRecord,
-    command: CreateRunCommand,
-    trace: TopicTrace,
-    now: string,
-  ): Promise<RunRecord> {
-    if (run.status === "active") return run;
-    const currentProgress = this.progress.findByRunId(run.id);
-    if (currentProgress === undefined) {
-      throw new ResearchError("RUN_PROGRESS_NOT_FOUND", "Daily Run progress report was not found", { runId: run.id });
-    }
-    const updated = this.database.immediate(() => {
-      const next = this.runs.update(run.id, {
-        expectedVersion: run.version,
-        status: "active",
-        reopenedAt: now,
-        disposition: "undecided",
-        lastActivityAt: now,
-        updatedAt: now,
-      });
-      const progressUpdate = this.progress.update({
-        runId: run.id,
-        expectedVersion: currentProgress.version,
-        summary: `复用 daily bucket：${command.goal.trim()}`,
-        completed: currentProgress.completed,
-        inProgress: [command.goal.trim()],
-        nextSteps: command.acceptance,
-        decisions: [...currentProgress.decisions, "同一日期和 bucket 的 daily Run 重新打开继续使用"],
-        evidence: currentProgress.evidence,
-        artifacts: currentProgress.artifacts,
-        updatedBy: caller.id,
-        updatedByKind: caller.kind,
-        updatedAt: now,
-      });
-      if (progressUpdate === undefined) {
-        throw new ResearchError("RUN_PROGRESS_VERSION_CONFLICT", "Daily Run progress changed concurrently");
-      }
-      return next;
-    });
-    await writeRunMirror(updated);
-    await this.governance.refreshIndexes(topic);
-    this.topics.insertAudit({
-      eventId: `evt_${randomUUID()}`,
-      traceId: trace.traceId,
-      callerId: caller.id,
-      callerKind: caller.kind,
-      action: "RUN_REOPENED",
-      topicId: topic.id,
-      fromVersion: run.version,
-      toVersion: updated.version,
-      inputDigest: digest(command),
-      details: { runId: run.id, reason: "daily bucket reuse" },
-      createdAt: now,
-    });
-    return updated;
   }
 
   /**
@@ -1708,19 +1182,12 @@ export class RunService {
   }
 
   private allowedActions(
-    run: Pick<RunRecord, "id" | "status" | "candidateStatus">,
+    run: Pick<RunRecord, "id" | "candidateStatus">,
     summary: RunSummary,
   ): string[] {
-    if (run.status === "archived") {
-      return ["research_get_run", "research_resume_run", "research_reconcile_runs"];
-    }
     const actions = ["research_get_run", "research_resume_run", "research_update_run", "research_reconcile_runs"];
-    // 归档不设前置门禁：任何未归档 Run 都可以发起归档交付，是否成立由归档流程按内容判断。
-    actions.push("research_archive_run");
     if (run.candidateStatus === "prepared") actions.push("research_release_run_workspace");
-    if (run.status === "active") {
-      actions.push("research_prepare_run_workspace", "research_create_patch");
-    }
+    actions.push("research_prepare_run_workspace", "research_create_patch");
     if (summary.patches.total > 0) {
       actions.push("research_validate_patch", "research_apply_patch", "research_reverse_patch");
     }

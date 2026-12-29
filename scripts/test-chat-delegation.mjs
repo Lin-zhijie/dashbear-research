@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -60,7 +60,7 @@ function respond({ input, tools }) {
   }
   if (request.includes(assignment)) return reply("msg_child", answer);
   const role = text("developer");
-  for (const fragment of ["DashBear", topicId, "课题 Bot", "委派", "spawn_agent", "wait_agent"])
+  for (const fragment of ["DashBear", topicId, "课题 Bot", "委派", "客户端原生子 Agent", "只读核查"])
     assert.ok(role.includes(fragment), "主聊天开发者指令缺少 " + fragment);
   assert.ok(request.includes(task) && request.includes("请实际调用当前助手的原生子 Agent"));
   assert.ok(!request.includes("/delegate"));
@@ -163,7 +163,10 @@ base_url = "http://127.0.0.1:${server.address().port}/v1"
 wire_api = "responses"
 requires_openai_auth = false
 `);
-  const { file } = await launch({ provider: "codex" }, dir);
+  const { file, env: childEnv } = await launch({ provider: "codex" }, dir);
+  const privateHome = join(dir, "agents", "codex-home");
+  assert.equal(childEnv.CODEX_HOME, privateHome);
+  assert.equal(childEnv.CODEX_SQLITE_HOME, privateHome);
   const version = execFileSync(file, ["--version"], { cwd, encoding: "utf8", windowsHide: true, timeout: 6000 });
   console.log(version.trim(), "· Node", process.version, "· 127.0.0.1:" + server.address().port);
   host = new Host(dir);
@@ -180,6 +183,10 @@ requires_openai_auth = false
   assert.deepEqual(await replay(host, main), history);
   assert.equal(calls.length, 5);
   await host.close();
+  assert.ok((await stat(join(privateHome, "sessions"))).isDirectory());
+  assert.ok((await stat(join(privateHome, "state_5.sqlite"))).isFile());
+  for (const name of ["sessions", "state_5.sqlite", "session_index.jsonl"])
+    await assert.rejects(stat(join(home, name)), { code: "ENOENT" });
   host = new Host(dir);
   assert.deepEqual(await replay(host, main), history);
   const { messages } = await host.call("getSnapshot", main);

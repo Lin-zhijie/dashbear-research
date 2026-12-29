@@ -269,7 +269,7 @@ export class TopicRepository {
       if (original) parts.push(original.origin === "creation"
         ? `创建时登记 ${original.criteria.length} 条` : `原记录 ${original.criteria.length} 条，登记来源和时间未知`);
       if (additions.length) parts.push(`事后补记 ${additions.length} 条，不算预注册`);
-      history.detail = parts.join("，") || "未登记验收条件，不影响归档";
+      history.detail = parts.join("，") || "未登记验收条件";
     }
     return histories;
   }

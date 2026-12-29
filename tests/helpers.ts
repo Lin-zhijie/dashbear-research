@@ -1,3 +1,5 @@
+import { RunCleanup } from "../src/application/run-cleanup.js";
+import { readRunSettings } from "../src/application/run-settings.js";
 import { invokeOperation } from "../src/protocol/operation-client.js";
 import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
@@ -5,8 +7,6 @@ import os from "node:os";
 import path from "node:path";
 import type { Client } from "@modelcontextprotocol/client";
 import { Client as McpClient, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { ArchiveService } from "../src/application/archive-service.js";
-import { AutoArchiveService } from "../src/application/auto-archive-service.js";
 import { GuidanceService } from "../src/application/guidance-service.js";
 import type { L4RuleMatcher } from "../src/application/workflow-guidance.js";
 import { createPluginPathsHotplug } from "../src/application/plugin-hotplug.js";
@@ -15,7 +15,6 @@ import { PatchService } from "../src/application/patch-service.js";
 import { RunProgressService } from "../src/application/run-progress-service.js";
 import { RunGovernanceService } from "../src/application/run-governance-service.js";
 import { RunService } from "../src/application/run-service.js";
-import { SuspendService } from "../src/application/suspend-service.js";
 import { TopicService } from "../src/application/topic-service.js";
 import { TopicHandoffService } from "../src/application/topic-handoff-service.js";
 import { WorkspaceService } from "../src/application/workspace-service.js";
@@ -42,10 +41,7 @@ export interface TestKernel {
   topicHandoffService: TopicHandoffService;
   runProgressService: RunProgressService;
   runGovernanceService: RunGovernanceService;
-  suspendService: SuspendService;
   patchService: PatchService;
-  archiveService: ArchiveService;
-  autoArchiveService: AutoArchiveService;
   pluginHost: PluginHost;
   traceSink: MemoryTraceSink;
   running: RunningKernelServer;
@@ -127,14 +123,7 @@ export async function startTestKernel(options: {
   const traceSink = new MemoryTraceSink();
   const workspaceService = new WorkspaceService(database);
   const runGovernanceService = new RunGovernanceService(database);
-  const suspendService = new SuspendService(database, runGovernanceService);
   const patchService = new PatchService(database);
-  const archiveService = new ArchiveService(
-    database,
-    workspaceService,
-    runGovernanceService,
-  );
-  const autoArchiveService = new AutoArchiveService(database, archiveService);
   const guidanceService = new GuidanceService(database);
   await guidanceService.initialize();
   const l4RuleMatcher: L4RuleMatcher = options.l4RuleMatcher ?? guidanceService.matchL4Rules.bind(guidanceService);
@@ -142,9 +131,7 @@ export async function startTestKernel(options: {
     database,
     workspaceService,
     runGovernanceService,
-    suspendService,
-    process.env.DASHBEAR_TIMEZONE ?? "Asia/Shanghai",
-    autoArchiveService,
+    process.env.DASHBEAR_TIMEZONE ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
     l4RuleMatcher,
   );
   const pluginHost = await PluginHost.discover({
@@ -156,7 +143,10 @@ export async function startTestKernel(options: {
   });
   const topicHandoffService = new TopicHandoffService(database);
   const runProgressService = new RunProgressService(database, runGovernanceService.sync);
+  const configPath = path.join(tempRoot, "test-config.json");
   const running = await startKernelServer({
+    cleanup: new RunCleanup(database, runGovernanceService, configPath),
+    loadSettings: () => readRunSettings(configPath),
     config: testConfig,
     topicService: service,
     workspaceService,
@@ -166,7 +156,6 @@ export async function startTestKernel(options: {
     runProgressService,
     runGovernanceService,
     patchService,
-    archiveService,
     pluginHost,
     ...(options.pluginConfigPath === undefined
       ? {}
@@ -197,10 +186,7 @@ export async function startTestKernel(options: {
     topicHandoffService,
     runProgressService,
     runGovernanceService,
-    suspendService,
     patchService,
-    archiveService,
-    autoArchiveService,
     pluginHost,
     traceSink,
     running,

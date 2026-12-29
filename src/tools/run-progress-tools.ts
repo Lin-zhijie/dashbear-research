@@ -9,7 +9,7 @@ import { reportBreadcrumbSchema, safelyWriteTrace, toolError, toolResult } from 
 
 const referenceSchema = z.object({
   path: z.string().trim().min(1).max(2_048)
-    .describe("持久引用可用 evidence/、artifacts/ 下的 Run 相对文件、literature:KEY、DOI 或 HTTP(S) URL。根 tmp/ 随归档清理。"),
+    .describe("持久引用可用 evidence/、artifacts/ 下的 Run 相对文件、literature:KEY、DOI 或 HTTP(S) URL。根 tmp/ 会自动清理，只放可以重建的临时材料。"),
   note: z.string().trim().min(1).max(1_000).optional(),
 });
 
@@ -85,7 +85,7 @@ export function registerRunProgressTools(
     "research_get_run_progress",
     {
       title: "读取任务进展报告",
-      description: "读取 Run 当前实时进展报告；已归档 Run 返回冻结的进展快照。按 references 同字段下标读取现址，仅 available 有可读本地文件。",
+      description: "读取 Run 当前实时进展报告。按 references 同字段下标读取现址，仅 available 有可读本地文件。",
       inputSchema: getInputSchema,
       outputSchema: z.object({
         traceId: z.string(),
@@ -123,7 +123,7 @@ export function registerRunProgressTools(
     "research_update_run_progress",
     {
       title: "更新任务进展报告",
-      description: "更新未归档 Run 进展。replace 使用进展版本，append 合并列表并更新摘要。回执分别报告进展、镜像与验证声明登记结果。",
+      description: "更新 Run 进展。replace 使用进展版本，append 合并列表并更新摘要。回执分别报告进展、镜像与验证声明登记结果。",
       inputSchema: updateInputSchema,
       outputSchema: z.object({
         traceId: z.string(),

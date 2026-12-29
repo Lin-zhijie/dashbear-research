@@ -50,16 +50,36 @@ describe("内置示例课题", () => {
     await supplyBundle();
     await fs.mkdir(path.join(base, "runtime"));
     await fs.writeFile(path.join(base, "runtime/node.exe"), "");
-    vi.stubEnv("LOCALAPPDATA", path.join(base, "home"));
+    vi.stubEnv("DASHBEAR_HOME", path.join(base, "home", ".dashbear"));
     try {
       await start();
       const topic = repository.list({ limit: 2 })[0]!;
-      const expected = path.join(base, "home", "DashBear", "examples", "seed-is-all-you-need");
+      const expected = path.join(base, "home", ".dashbear", "examples", "seed-is-all-you-need");
       expect(topic.workspaceRoot).toBe(expected);
       expect(await fs.readdir(root)).toEqual(["history.bundle"]);
       await fs.writeFile(path.join(expected, "README.md"), "我的研究");
       await start();
       expect(await fs.readFile(path.join(expected, "README.md"), "utf8")).toBe("我的研究");
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("迁移后保留已登记的旧版示例，不在新目录建立同名空目录", async () => {
+    await supplyBundle();
+    await fs.mkdir(path.join(base, "runtime"));
+    await fs.writeFile(path.join(base, "runtime/node.exe"), "");
+    const local = path.join(base, "local");
+    const old = path.join(local, "DashBear", "examples", "seed-is-all-you-need");
+    const home = path.join(base, "home", ".dashbear");
+    await fs.mkdir(old, { recursive: true });
+    await topics.createTopic(caller, {
+      title: "保留", goal: "", workspaceRoot: old, preferences: {}, idempotencyKey: "manual",
+    }, trace);
+    vi.stubEnv("LOCALAPPDATA", local);
+    vi.stubEnv("DASHBEAR_HOME", home);
+    try {
+      await start();
+      expect(repository.listIds()).toHaveLength(1);
+      await expect(fs.stat(path.join(home, "examples"))).rejects.toMatchObject({ code: "ENOENT" });
     } finally { vi.unstubAllEnvs(); }
   });
 

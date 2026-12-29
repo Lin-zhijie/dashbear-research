@@ -233,7 +233,7 @@ const FACTORY_INSTRUCTION_SPECS: ReadonlyArray<{ id: string; text: string }> = [
   },
   {
     id: "inst_no_fabrication",
-    text: "不得伪造工具调用、证据、验证结果或完成/归档状态；工具不可用、权限不足或状态冲突时必须如实报告。",
+    text: "不得伪造工具调用、证据、验证结果或完成情况；工具不可用、权限不足或状态冲突时必须如实报告。",
   },
   {
     id: "inst_untrusted_content",
@@ -245,7 +245,7 @@ const FACTORY_INSTRUCTION_SPECS: ReadonlyArray<{ id: string; text: string }> = [
   },
   {
     id: "inst_explicit_native_git_commit",
-    text: "Git 提交与 Run/归档完全解耦：内核不提供提交工具也不设提交门禁，归档只迁移记录不产生提交；正式提交仅在用户明确指定后由原生 git 执行。",
+    text: "Git 提交与 Run 解耦。内核不提供提交工具，也不设提交门禁。正式提交仅在用户明确指定后由原生 git 执行。",
   },
   {
     id: "inst_verify_quality",

@@ -161,7 +161,29 @@ export const UsageStandardsView: React.FC<UsageStandardsViewProps> = ({
         </div>
       ) : (
         <div className="db-split db-g-workbench">
-          <aside className="db-split-left db-g-sidebar">
+          <main className="db-split-content db-g-main">
+            <EntryEditorWorkspace
+              entry={selectedEntry}
+              entryBody={entryBody}
+              entryLoading={entryLoading}
+              categories={coreCategories}
+              l4Rules={l4Rules}
+              externalDraft={externalDraft}
+              externalDraftSeq={externalDraftSeq}
+              startInEditSeq={startInEditSeq}
+              onClearExternalDraft={onClearExternalDraft}
+              onSaveEntry={onSaveEntry}
+              onResetEntry={onResetEntry}
+              onSelectSavedEntry={saved => onSelectEntryId(saved.id)}
+              onPromoteToL3={onPromoteToL3}
+              onBindToL4={onBindToL4}
+              onToast={onToast}
+              emptyTitle="选择一条 DashBear 规范"
+              emptyHint="你可以在这里自由覆写行动总纲、汇报指南、解释质量标准、补丁规范，或随时一键恢复出厂默认。"
+            />
+          </main>
+
+          <aside className="db-split-index db-g-sidebar">
             <div className="db-g-sidebar-top">
               <div className="db-g-search-wrap">
                 <span className="db-g-search-icon"><SearchIcon size={13} /></span>
@@ -253,28 +275,6 @@ export const UsageStandardsView: React.FC<UsageStandardsViewProps> = ({
               )}
             </div>
           </aside>
-
-          <main className="db-split-right db-g-main">
-            <EntryEditorWorkspace
-              entry={selectedEntry}
-              entryBody={entryBody}
-              entryLoading={entryLoading}
-              categories={coreCategories}
-              l4Rules={l4Rules}
-              externalDraft={externalDraft}
-              externalDraftSeq={externalDraftSeq}
-              startInEditSeq={startInEditSeq}
-              onClearExternalDraft={onClearExternalDraft}
-              onSaveEntry={onSaveEntry}
-              onResetEntry={onResetEntry}
-              onSelectSavedEntry={saved => onSelectEntryId(saved.id)}
-              onPromoteToL3={onPromoteToL3}
-              onBindToL4={onBindToL4}
-              onToast={onToast}
-              emptyTitle="选择一条 DashBear 规范"
-              emptyHint="你可以在这里自由覆写行动总纲、汇报指南、解释质量标准、补丁与归档规范，或随时一键恢复出厂默认。"
-            />
-          </main>
         </div>
       )}
     </div>

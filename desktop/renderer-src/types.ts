@@ -23,7 +23,8 @@ export type TopicModuleId = "overview" | "tasks" | "reports" | "files" | "git" |
 export const globalViewTitles = {
   kernel: "内核服务",
   mcp: "AI 客户端接入",
-  agents: "AI 工具与调度",
+  agents: "Agent 配置",
+  policy: "调度与偏好",
   plugins: "插件管理",
   guidance: "AI 指导中心",
   tools: "命令与接口",
@@ -92,7 +93,7 @@ export interface ManagerState {
 }
 
 export interface TopicRecord {
-  activity?: { latest: string; active: number; unlanded: number };
+  activity?: { latest: string; total: number; recent: number };
   id: string;
   title: string;
   goal: string;
@@ -130,6 +131,8 @@ export interface DirectoryInspection {
 export interface TopicWorkspaceSession {
   topicId: string;
   activeModule: TopicModuleId;
+  /** 只在课题页签存续期间保留，关闭页签或重启后默认收起。 */
+  paneExpanded?: boolean;
   focusRunId: string | null;
   filePath?: string;
   refreshToken: number;
@@ -291,11 +294,13 @@ export type AppUpdateAction =
   | "auto-on"
   | "auto-off";
 export interface DashBearBridge {
+  browser: import("./browser-api.js").BrowserApi;
   developmentRoot?: string;
   chat: import("./chat-types.js").ChatBridge;
   appUpdate: (action: AppUpdateAction) => Promise<AppUpdateState>;
   onAppUpdate: (callback: (state: AppUpdateState) => void) => () => void;
   listTopicFiles: (request: TopicFileRequest) => Promise<TopicFileEntry[]>;
+  watchTopicDirectory?: (request: TopicFileRequest, onChange: () => void, onError: () => void) => () => void;
   listTopicReports: (topicId: string) => Promise<TopicReportsPayload>;
   ensureReportsDir: (topicId: string) => Promise<string>;
   getAgentUsage: (options?: { force?: boolean }) => Promise<AgentUsageSnapshot>;
@@ -341,17 +346,15 @@ export interface DashBearBridge {
   getCommit: (request: { topicId: string; commit: string }) => Promise<any>;
   listRuns: (request: any) => Promise<any>;
   getRun: (runId: string) => Promise<any>;
-  updateRun: (request: { runId: string; expectedVersion: number; patch: Record<string, unknown> }) => Promise<any>;
-  resumeRun: (request: { runId: string; expectedVersion?: number; reason?: string }) => Promise<any>;
-  archiveRun: (run: { runId: string; expectedVersion?: number; category: string; summary: string; dryRun?: boolean }) => Promise<any>;
+  previewRunCleanup: (settings: RunSettings) => Promise<RunCleanupPreview>;
+  runCleanupHistory: () => Promise<{ items: RunCleanupEvent[] }>;
+  restoreCleanedRun: (runId: string) => Promise<{runId: string}>;
+  protectRunFiles: (topicId: string, paths: string[], runIds?: string[]) => Promise<unknown>;
   deleteRun: (run: {
     runId: string;
     expectedVersion: number;
     confirmRunId?: string;
     reason: string;
-    /** 同步删除磁盘文件时必须带 topicId，用于核对目录是否位于归档区内。 */
-    topicId?: string;
-    deleteFiles?: boolean;
   }) => Promise<any>;
   getRunSettings: () => Promise<RunSettings>;
   saveRunSettings: (input: RunSettings) => Promise<RunSettings>;
@@ -509,9 +512,15 @@ export interface PluginAssetSnapshot {
   };
 }
 
+export interface RunCleanupPreview {
+  count: number; bytes: number; examples: string[]; tmpCount: number; tmpBytes: number;
+}
+export interface RunCleanupEvent {
+  runId:string; title:string; action:"tmp"|"removed"|"restored"|"purged"; at:string; bytes:number; recoverUntil?:string;
+}
 export interface RunSettings {
-  autoArchiveAfterHours: number;
-  suspendAfterHours: number;
+  tmpCleanupEnabled: boolean;
+  tmpIdleHours: number;
   cleanupEnabled: boolean;
   retentionDays: number;
 }

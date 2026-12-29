@@ -100,7 +100,7 @@ async function packageWindows() {
           fs.rmSync(path.join(resources, "default_app.asar"), { force: true });
           const place = name => copy(path.join(root, name), path.join(app, name));
           for (const name of ["desktop/assets", "desktop/lib", "desktop/preload.cjs", "desktop/renderer-dist",
-            "shared", "scripts/init-local-config.mjs", "scripts/run-kernel-background.cjs",
+            "shared", "scripts/home", "scripts/init-local-config.mjs", "scripts/run-kernel-background.cjs",
             "scripts/official-plugins.mjs", "config/agent-policy.md", "config/guidance",
             "examples/seed-is-all-you-need/history.bundle", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md",
             "distribution/official-plugins.v1.json", "distribution/windows/package.json",

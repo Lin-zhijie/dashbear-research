@@ -189,21 +189,6 @@ export function ToolsView({ plugins, request, onNavigate, runtimeKey, onToast }:
       }}><RefreshIcon /></button>
     </div>
     <div className="tc-panel">
-      <aside>
-        <label className="tc-search"><SearchIcon /><input type="search" placeholder={mcp ? "搜索全部工具" : cli ? "搜索所有来源" : "搜索文档标题"}
-          aria-label="搜索目录" value={query} onChange={e => setQuery(e.target.value)}
-          onKeyDown={e => { if (e.key === "Enter" && !isImeKey(e) && selected) chooseEntry(selected, false); }} /></label>
-        <div className="tc-list" ref={list}>
-          {[...groups].map(([group, items]) => <div key={group}>
-            {!active && <h3>{group}</h3>}
-            {items.map(item => <button key={item.key} data-entry={item.key} aria-current={selected === item}
-              onClick={() => chooseEntry(item, true)}>
-              <span>{item.label}</span>{item.caption && item.caption !== item.label && <code>{item.cli?.command ?? item.caption}</code>}
-            </button>)}
-          </div>)}
-          {!rows.length && current && !current.error && <p>{query ? "没有匹配项" : "当前分组为空"}</p>}
-        </div>
-      </aside>
       <article key={detailKey}>
         {current?.error && <p role="alert">读取失败，请刷新重试。{current.error}</p>}
         {current?.commands?.errors.map(error => <p key={error} role="alert">{error}</p>)}
@@ -218,7 +203,7 @@ export function ToolsView({ plugins, request, onNavigate, runtimeKey, onToast }:
             <p>选择上方插件查看它的命令。搜索框会同时查找其他来源，按 Enter 打开匹配项。</p>
             <button className="tc-action" onClick={() => openDoc("插件CLI.md")}>插件 CLI 目录规范 <ArrowRightIcon /></button>
             <h4>查阅帮助和参数</h4>
-            {snippet("dashbear --help --json")}{snippet("dashbear schema run archive --json")}
+            {snippet("dashbear --help --json")}{snippet("dashbear schema run reconcile --json")}
             <p>用 <code>--input</code> 读取 JSON 文件，<code>--json</code> 保留结构化结果、警告和即时引导，<code>--out</code> 将完整结果写入新文件。</p>
           </> : <>
             <div className="tc-title">
@@ -233,8 +218,7 @@ export function ToolsView({ plugins, request, onNavigate, runtimeKey, onToast }:
               {(spec.examples.length ? spec.examples : [selected.caption + " --help"]).map(value =>
                 <React.Fragment key={value}>{snippet(value)}</React.Fragment>)}
               {cmd && <p className="tc-hint">示例中的 T、R、哈希或文件名请按实际替换。用 {selected.caption} --help 查阅用法。</p>}
-              {cmd === "run archive" && <p>示例只预演，去掉 --dry-run 会执行归档。</p>}
-              {cmd === "run reconcile" && <p>默认预演，加 --apply 执行修复。</p>}
+              {cmd === "run reconcile" && <p>默认仅预演，添加 --apply 才会执行修复。</p>}
               {cmd === "handoff in" && <p>示例仅读取，去掉 --no-claim 会认领交接。</p>}
             </>}
             {(tool || spec) && <><h4>{cli ? "命令选项" : "输入参数"} <small>{fields.length}</small></h4>
@@ -245,6 +229,21 @@ export function ToolsView({ plugins, request, onNavigate, runtimeKey, onToast }:
                 </tr>)}</tbody></table> : <p>无输入参数</p>}</>}
           </>}
       </article>
+      <aside aria-label="工具与文档目录">
+        <label className="tc-search"><SearchIcon /><input type="search" placeholder={mcp ? "搜索全部工具" : cli ? "搜索所有来源" : "搜索文档标题"}
+          aria-label="搜索目录" value={query} onChange={e => setQuery(e.target.value)}
+          onKeyDown={e => { if (e.key === "Enter" && !isImeKey(e) && selected) chooseEntry(selected, false); }} /></label>
+        <div className="tc-list" ref={list}>
+          {[...groups].map(([group, items]) => <div key={group}>
+            {!active && <h3>{group}</h3>}
+            {items.map(item => <button key={item.key} data-entry={item.key} aria-current={selected === item}
+              onClick={() => chooseEntry(item, true)}>
+              <span>{item.label}</span>{item.caption && item.caption !== item.label && <code>{item.cli?.command ?? item.caption}</code>}
+            </button>)}
+          </div>)}
+          {!rows.length && current && !current.error && <p>{query ? "没有匹配项" : "当前分组为空"}</p>}
+        </div>
+      </aside>
     </div>
   </section>;
 }

@@ -204,64 +204,7 @@ export const GitHistoryView: React.FC<Props> = ({ topic, visible = true, navRequ
       </div>
 
       <div className="db-split">
-        <div className="db-split-left" style={{ width: 340 }}>
-          <div className="db-list-scroll" data-testid="commits-list">
-            {loading && visibleCommits.length === 0 ? (
-              <div className="db-empty"><span>正在读取 Git 提交历史...</span></div>
-            ) : visibleCommits.length === 0 ? (
-              <div className="db-empty">
-                <strong>{topicMeta?.error ? "无法读取 Git 仓库" : "暂无 Git 提交记录"}</strong>
-                <span>{topicMeta?.error || "当前筛选条件下没有匹配的提交。"}</span>
-              </div>
-            ) : (
-              <>
-                {visibleCommits.map((c: any) => {
-                  const sha = commitShaOf(c);
-                  const shortSha = c.shortCommit || sha.slice(0, 7);
-                  return (
-                    <button
-                      key={sha}
-                      type="button"
-                      className={`db-list-row ${selectedHash === sha ? "is-active" : ""}`}
-                      data-commit-row={sha}
-                      onClick={() => {
-                        setSelectedHash(sha);
-                        onNavChange?.({ commitHash: sha }, "push");
-                      }}
-                    >
-                      <div className="db-list-row-title">
-                        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                          {c.subject || "(无标题提交)"}
-                        </span>
-                      </div>
-                      <div className="db-list-row-meta">
-                        <span style={{ fontFamily: "var(--db-font-mono)" }}>{shortSha}</span>
-                        <span>{c.authorName || ""}</span>
-                        <span>{formatCommitDate(c.committedAt)}</span>
-                        {typeof c.filesChanged === "number" && (
-                          <span>{c.filesChanged} 文件 (+{c.insertions ?? 0}/-{c.deletions ?? 0})</span>
-                        )}
-                      </div>
-                    </button>
-                  );
-                })}
-                {hasMore && (
-                  <button
-                    type="button"
-                    className="db-btn"
-                    style={{ margin: "6px 4px", justifyContent: "center" }}
-                    disabled={loading}
-                    onClick={() => setLimit(prev => Math.min(200, prev + 30))}
-                  >
-                    {loading ? "正在加载更多..." : "加载更多提交"}
-                  </button>
-                )}
-              </>
-            )}
-          </div>
-        </div>
-
-        <div className="db-split-right" data-testid="commit-detail-pane">
+        <div className="db-split-content" data-testid="commit-detail-pane">
           <div className="db-page-scroll">
             {detailLoading && !commitDetail ? (
               <div className="db-empty" style={{ marginTop: 48 }}>
@@ -351,8 +294,65 @@ export const GitHistoryView: React.FC<Props> = ({ topic, visible = true, navRequ
               </>
             ) : (
               <div className="db-empty" style={{ marginTop: 64 }}>
-                <strong>选择左侧提交查看变更与 Diff</strong>
+                <strong>选择提交查看变更与 Diff</strong>
               </div>
+            )}
+          </div>
+        </div>
+
+        <div className="db-split-index" style={{ width: 340 }}>
+          <div className="db-list-scroll" data-testid="commits-list">
+            {loading && visibleCommits.length === 0 ? (
+              <div className="db-empty"><span>正在读取 Git 提交历史...</span></div>
+            ) : visibleCommits.length === 0 ? (
+              <div className="db-empty">
+                <strong>{topicMeta?.error ? "无法读取 Git 仓库" : "暂无 Git 提交记录"}</strong>
+                <span>{topicMeta?.error || "当前筛选条件下没有匹配的提交。"}</span>
+              </div>
+            ) : (
+              <>
+                {visibleCommits.map((c: any) => {
+                  const sha = commitShaOf(c);
+                  const shortSha = c.shortCommit || sha.slice(0, 7);
+                  return (
+                    <button
+                      key={sha}
+                      type="button"
+                      className={`db-list-row ${selectedHash === sha ? "is-active" : ""}`}
+                      data-commit-row={sha}
+                      onClick={() => {
+                        setSelectedHash(sha);
+                        onNavChange?.({ commitHash: sha }, "push");
+                      }}
+                    >
+                      <div className="db-list-row-title">
+                        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {c.subject || "(无标题提交)"}
+                        </span>
+                      </div>
+                      <div className="db-list-row-meta">
+                        <span style={{ fontFamily: "var(--db-font-mono)" }}>{shortSha}</span>
+                        <span>{c.authorName || ""}</span>
+                        <span>{formatCommitDate(c.committedAt)}</span>
+                        {typeof c.filesChanged === "number" && (
+                          <span>{c.filesChanged} 文件 (+{c.insertions ?? 0}/-{c.deletions ?? 0})</span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+                {hasMore && (
+                  <button
+                    type="button"
+                    className="db-btn"
+                    style={{ margin: "6px 4px", justifyContent: "center" }}
+                    disabled={loading}
+                    onClick={() => setLimit(prev => Math.min(200, prev + 30))}
+                  >
+                    {loading ? "正在加载更多..." : "加载更多提交"}
+                  </button>
+                )}
+              </>
             )}
           </div>
         </div>

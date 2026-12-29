@@ -178,7 +178,7 @@ it("多个任务直接工作，切换默认落点不重连不改系统前缀，�
   // 仅切换 currentRunId 时活跃路径集合未变，不重连且系统前缀逐字节不变。
   expect(connections).toHaveLength(1);
   expect(connections[0].guidance.currentRunId).toBe(run.id);
-  expect(host.lookupRun).toHaveBeenCalledTimes(2);
+  expect(host.lookupRun.mock.calls.length).toBeGreaterThan(2);
   const detached = await setLinks(a, []);
   expect(detached.runIds).toEqual([]);
   expect(detached.currentRunId).toBeUndefined();
@@ -231,24 +231,39 @@ it("相同派工卡重复打开已创建的会话，不要求重新解析已归�
   expect((await sub(data)).sessionId).toBe(results[0].sessionId);
 });
 
-it("归档与登记变化在投递前剔除失效路径，同一目录可重新激活，关联记录不丢", async () => {
+it("旧目录可继续写入，登记或标记失效时剔除权限，恢复后可重新关联", async () => {
   const other = await secondRun();
   const a = await sub({ runIds: [run.id, other.id] });
   await send(a);
   run.status = "archived";
   await fs.writeFile(path.join(run.directoryPath, "run.json"), JSON.stringify(run));
   await send(a);
+  expect(connections).toHaveLength(1);
+  await fs.writeFile(path.join(run.directoryPath, "run.json"), "{}");
+  await send(a);
   expect(connections[1].guidance.runs.map((r: any) => r.id)).toEqual([other.id]);
   expect(canonicalManifest(connections[1])).not.toContain(run.id);
   const snap = (await host.call("getSnapshot", a)).session;
-  expect(snap.linkedRuns[0].status).toBe("archived");
+  expect(snap.linkedRuns[0].unavailable).toBe(true);
   expect(snap.currentRunId).toBe(other.id);
   await expect(setLinks(a, a.runIds, run.id)).rejects.toThrow("不可用");
   run.status = "active";
   await fs.writeFile(path.join(run.directoryPath, "run.json"), JSON.stringify(run));
   const back = await host.call("refreshSessionRuns", a, cwd);
-  expect(back.linkedRuns[0].status).toBe("active");
+  expect(back.linkedRuns[0].unavailable).toBeUndefined();
   expect(back.currentRunId).toBe(other.id);
+});
+
+it("即使旧标记留在原位，取消登记也会撤销下一轮写入范围", async () => {
+  const a = await sub({runIds:[run.id]});
+  await send(a);
+  host.lookupRun = vi.fn(async () => undefined);
+  await send(a);
+  const snapshot = (await host.call("getSnapshot", a)).session;
+  expect(snapshot.linkedRuns[0]).toMatchObject({id:run.id, unavailable:true});
+  expect(snapshot.linkedRuns[0].directoryPath).toBeUndefined();
+  expect(snapshot.currentRunId).toBeUndefined();
+  expect(await fs.readdir(run.directoryPath)).toContain("run.json");
 });
 
 it("工作区编辑拒绝跨课题、伪造路径与旧窗口覆盖，不把选择结果当作文件权限", async () => {

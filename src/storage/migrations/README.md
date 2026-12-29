@@ -27,4 +27,6 @@
 - [0028-unify-topic-catalog.sql](0028-unify-topic-catalog.sql) 让同一内核的客户端共用课题列表，保留课题和 Run，按更新时间和 ID 建立分页索引。
 - [0030-run-report-observations.sql](0030-run-report-observations.sql) 保存本机产出前正文摘要，供报告演化核对。
 - [0031-run-creation-intents.sql](0031-run-creation-intents.sql) 记录尚未确认的创建请求，保留中断依据，不回填历史。
-- [0032-run-keep-open.sql](0032-run-keep-open.sql) 保存单个 Run 的常驻设置，旧任务默认关闭。
+- [0032-run-keep-open.sql](0032-run-keep-open.sql) 旧版单任务偏好，后续由 0033 移除。
+- [0033-run-activity.sql](0033-run-activity.sql) 按创建、进展与补丁记录回填最近活动时间，移除旧状态字段并建立时间索引。
+- [0034-run-cleanup.sql](0034-run-cleanup.sql) 本机清理记录、恢复期限与旧任务的临时材料保护。

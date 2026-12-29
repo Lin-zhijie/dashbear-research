@@ -1,5 +1,6 @@
 // 一个会话至多拥有一条活连接。请求回调只留在相应连接中，磁盘只保存展示信息。
 const { acceptAgyThread, invalidArgument } = require("./agy-recovery.cjs");
+const { clearDeliveredContext } = require("./bot-context.cjs");
 const { randomUUID } = require("node:crypto");
 const { timeout } = require("./transport.cjs");
 const { clean, publicTool, statusOf } = require("./tool-activity.cjs");
@@ -62,6 +63,10 @@ class Live {
   active() {
     return !this.closed && this.s.status !== "idle";
   }
+  elapsedMs() {
+    if (Number.isFinite(this.turnDurationMs) && this.turnDurationMs >= 0) return this.turnDurationMs;
+    return Number.isFinite(this.startedAt) ? Math.max(0, Date.now() - this.startedAt) : undefined;
+  }
   finish() {
     if (this.closed || this.redirecting) return;
     this.flush();
@@ -119,6 +124,10 @@ class Live {
         delete s.previousRoute;
       }
       // 落盘本轮增量注入回执（仅在回合真正成功后推进，中断或失败则下次自动重发）。
+      if (this.adapter?.pendingMemory) {
+        this.host.memory?.acknowledge(s, this.adapter.pendingMemory);
+        delete this.adapter.pendingMemory;
+      }
       if (this.adapter?.pendingSoulKey !== undefined) {
         s.deliveredSoulKey = this.adapter.pendingSoulKey;
         delete this.adapter.pendingSoulKey;
@@ -154,11 +163,12 @@ class Live {
         s.nativePrefixVersion = this.connection.guidance.systemVersion;
         s.deliveredSystemVersion = this.connection.guidance.systemVersion;
       }
-      const turnDurationMs = this.turnDurationMs ?? Math.max(0, Date.now() - this.startedAt);
+      const turnDurationMs = this.elapsedMs() ?? 0;
       this.carryover = null;
       if (this.lastAnswer)
         this.j.message(s, { settled: true, checkpoint: s.checkpoint, turnDurationMs }, this.lastAnswer);
       this.j.delivery(s, "dispatching", "completed", "deliveryOp", turnDurationMs);
+      if (this.memoryCandidate) this.host.memory?.completed(s, this.memoryCandidate, this.lastAnswer);
     });
     // 若此会话是主 Bot 派出的异步执行子会话，完成后自动向父会话发回执并唤醒核验。
     if (s.parentSessionId && s.reportToParent && !s.userOwned) {
@@ -177,11 +187,12 @@ class Live {
     if (this.closed || this.redirecting) return;
     this.flush();
     const text = clean(error?.message) || "连接失败，请核对后再发送";
-    const turnDurationMs = this.turnDurationMs ?? Math.max(0, Date.now() - this.startedAt);
+    const turnDurationMs = this.elapsedMs();
     this.j.message(this.s, { type: "error", text, ...(Number.isFinite(turnDurationMs) ? { turnDurationMs } : {}) }, previous);
+    if (previous && previous === this.lastAnswer) this.lastAnswer = null;
     const cause = require("./service.cjs").reason(error, this.s.provider);
     const finalCause = this.blocked && cause === "disconnect" ? "quota" : cause;
-    void this.close(finalCause, { fromError: true }).then(() => {
+    void this.close(finalCause, { fromError: true, turnDurationMs }).then(() => {
       if (this.s.parentSessionId && this.s.reportToParent && !this.s.userOwned) {
         void this.host.notifyParentCompletion?.(this.s, { ok: false, error: text });
       }
@@ -372,6 +383,7 @@ class Live {
         throw Error("子会话不能复用父会话");
       this.j.transaction(() => {
         if (this.connection.repairFrom) acceptAgyThread(this.j, s, this.connection, e.id);
+        if (s.nativeId && s.nativeId !== e.id) delete s.deliveredMemory;
         s.nativeFork = e.fork;
         s.nativeId = e.id;
         if (e.nativeTools !== undefined) s.nativeTools = e.nativeTools;
@@ -382,8 +394,7 @@ class Live {
           s.usage = null;
           delete s.goal;
           delete s.checkpoint;
-          delete s.deliveredSoulKey;
-          delete s.deliveredPolicyKey;
+          clearDeliveredContext(s);
           delete s.pendingPrefixRefresh;
           this.j.message(s, { type: "notice", text: "原 Codex 线程已找不到。课题 Bot 将在新线程接续，历史仍可在此查阅。" });
         } else if (e.recovery === "archived") {
@@ -524,8 +535,12 @@ class Live {
       s.usage = null;
       // 压缩后重置 SOUL.md 回执，保证下一轮自动重新注入最新偏好；
       // 若底层系统前缀落后于最新版（此前做过热补丁），趁压缩窗口安排下次重连替换底层。
-      delete s.deliveredSoulKey;
-      delete s.deliveredPolicyKey;
+      clearDeliveredContext(s);
+      delete this.adapter.pendingMemory;
+      if (!this.adapter?.codex && s.provider !== "claude") {
+        delete s.deliveredSystemVersion;
+        delete s.nativePrefixVersion;
+      }
       const currentSysVer = this.connection?.guidance?.systemVersion;
       if (
         currentSysVer &&
@@ -555,6 +570,7 @@ class Live {
     this.expire();
     const s = this.s;
     const extraPatch = opts.mergedIntoNext ? { mergedIntoNext: true } : undefined;
+    const turnDurationMs = this.elapsedMs();
     this.j.transaction(() => {
       for (const m of this.items.values()) {
         if (m.agent?.status === "running")
@@ -563,8 +579,10 @@ class Live {
           this.j.message(s, { tool: { ...m.tool, status: "cancelled" } }, m);
       }
       this.j.expire(s);
+      if (this.lastAnswer && Number.isFinite(turnDurationMs))
+        this.j.message(s, { turnDurationMs }, this.lastAnswer);
       // 主动发新消息打断上一轮，绝不标成 unknown（发送未确认），改标 superseded。
-      this.j.interrupt(s, "superseded", extraPatch);
+      this.j.interrupt(s, "superseded", extraPatch, turnDurationMs);
       delete s.approvalEscalated;
     });
     this.host.releaseUnsettledApprovals?.(s);
@@ -588,6 +606,7 @@ class Live {
       keepOutbox: true,
       skipCancel: attemptedCancel,
       detached: true,
+      turnDurationMs,
     });
     void closing;
     return false;
@@ -607,13 +626,17 @@ class Live {
       this.host.live.delete(s.sessionId);
     }
     if (s.status !== "idle") {
+      const turnDurationMs = Number.isFinite(opts?.turnDurationMs) ? opts.turnDurationMs : this.elapsedMs();
       if (!keepOutbox) require("./outbox.cjs").hold(s, "本轮中断，确认后继续");
       this.j.expire(s);
-      const hadStored = this.j.interrupt(s);
+      if (!opts?.fromError && this.lastAnswer && Number.isFinite(turnDurationMs))
+        this.j.message(s, { turnDurationMs }, this.lastAnswer);
+      const hadStored = this.j.interrupt(s, "unknown", undefined, turnDurationMs);
       if (!silent && !hadStored)
         this.j.message(s, {
           type: "notice",
           recovery,
+          ...(Number.isFinite(turnDurationMs) ? { turnDurationMs } : {}),
           ...(recovery === "invalid_request" && s.pendingHandoff?.recovery === "agy" ? { repairFailed: true } : {}),
           text:
             (recovery === "plugin_changed" && opts?.reason) ||
@@ -626,7 +649,9 @@ class Live {
                 : "模型服务拒绝了请求。下次发送时将用原模型重建上下文，保留本地历史。请核对已完成的操作。",
               billing: "原服务报告计费异常，请先在原客户端核对。未切换账户或线路。",
               quota: "服务用量受限。请核对可用额度后再继续。",
-              context: "上下文已满。请先压缩上下文，或从已完成的回复分支。",
+              context: this.adapter?.pendingMemory && this.adapter?.memoryDelivery?.current?.text
+                ? "上下文已满，本轮课题记忆未确认送达。请先压缩上下文。若仍超出窗口，请换用更大窗口、手动精简记忆或暂时停用注入。"
+                : "上下文已满。请先压缩上下文，或从已完成的回复分支。",
               auth: "当前登录或权限不可用。请先在原客户端核对授权。",
             }[recovery] || "连接已结束，请核对上一轮结果，未自动重发。",
         });

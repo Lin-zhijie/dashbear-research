@@ -8,7 +8,6 @@ import {
   ArrowLeftIcon,
   ArrowRightIcon,
   ChevronRightIcon,
-  CloseIcon,
   ExternalLinkIcon,
   FileIcon,
   FileTextIcon,
@@ -22,18 +21,24 @@ import {
   UsersIcon,
 } from "../../icons.js";
 import { requestLink } from "../../links.js";
+import { revealAnchor } from "../../document-link.js";
 import { dirty, sessionEditableFilesFor } from "../file-editors.js";
 import { RoleIcon } from "../RoleUI.js";
 import { topicImageUrl, TopicMarkdown, useTopicImages } from "../TopicMarkdown.js";
 import { compareWorkersStable, providers, sessionDisplayState } from "./logic.js";
 import {
-  builtInTabs,
+  openPaneTab,
+  closePaneTab,
+  movePaneTab,
+  type SessionPaneSnapshot,
   getSessionPaneSnapshot,
   patchSessionPaneSnapshot,
   subscribeSessionPane,
   type ArtifactTabItem,
   type PaneTab,
 } from "./session-pane-bus.js";
+import { paneTabInfo, SessionPaneLauncher, SessionPaneTabs } from "./SessionPaneTabs.js";
+import { webAddress, searchAddress, type WebTab } from "../browser/navigation.js";
 import { computeTopTabClick } from "../right-split-dock.js";
 import {
   SplitDockBottomHeader,
@@ -43,15 +48,19 @@ import {
   useRightSplitDock,
 } from "../RightSplitDock.js";
 import SessionConsole from "../SessionConsole.js";
-import { isTopicPage, pageLabels, TopicPane, TopicPaneOutlet } from "./TopicPane.js";
+import { isTopicPage, TopicPane, TopicPaneOutlet } from "./TopicPane.js";
 import "./session-right-pane.css";
+import { runTime } from "../../task-requests.js";
 
 const TopicFilesView = lazy(() => import("../TopicFilesView.js").then((m) => ({ default: m.TopicFilesView })));
 const TopicDocxViewer = lazy(() => import("../TopicDocxViewer.js"));
+const BrowserPanels = lazy(() => import("../browser/BrowserPanels.js"));
+const BrowserTools = lazy(() => import("../browser/BrowserTools.js"));
 
 export type { PaneTab };
 
 interface Props {
+  active: boolean;
   topic: TopicRecord;
   session: Pick<ChatSession, "sessionId" | "linkedRuns">;
   sessions?: ChatSession[];
@@ -64,7 +73,6 @@ interface Props {
   onMaximize: (next: boolean) => void;
   onOpenPluginPage: (item: ArtifactTabItem) => void;
   onNotify: (message: string, error?: boolean) => void;
-  onBoardCount?: (counts: { attention: number; active: number }) => void;
 }
 
 const WIDTH_KEY = "dashbear.sessionPane.width";
@@ -94,36 +102,25 @@ export interface BoardRunItem {
   title: string;
   goal: string;
   runType: string;
-  status: string;
-  disposition?: string;
-  queue: string;
   progressSummary: string;
   updatedAt?: string;
   createdAt?: string;
-  unlandedPatches: number;
   totalPatches: number;
   appliedPatches: number;
   workspaceState?: string;
-  health?: string;
-  nextAction?: string;
+
 }
 
 export function normalizeBoardRunItem(item: any): BoardRunItem | null {
   const run = item?.run ?? item;
   if (!run?.id) return null;
-  const queue =
-    item?.queue ||
-    item?.summary?.queue ||
-    run.queue ||
-    (run.status === "archived" ? "archived" : "active");
   const progressSummary =
     item?.progress?.summary ||
     item?.summary?.progress?.summary ||
     run.progressSummary ||
     "";
   const patchesObj = item?.patches ?? item?.summary?.patches;
-  const unlandedPatches = Number(patchesObj?.unlanded ?? 0);
-  const totalPatches = Number(patchesObj?.total ?? 0);
+  const totalPatches = Number(run.patchCount ?? patchesObj?.total ?? 0);
   const appliedPatches = Number(patchesObj?.applied ?? 0);
   const workspaceState =
     item?.workspace?.state ||
@@ -135,18 +132,13 @@ export function normalizeBoardRunItem(item: any): BoardRunItem | null {
     title: String(run.title || run.slug || run.id),
     goal: String(run.goal || ""),
     runType: String(run.runType || "daily"),
-    status: String(run.status || "active"),
-    disposition: run.disposition,
-    queue,
     progressSummary,
-    updatedAt: run.updatedAt || run.lastActivityAt,
+    updatedAt: run.lastActivityAt,
     createdAt: run.createdAt,
-    unlandedPatches,
     totalPatches,
     appliedPatches,
     workspaceState,
-    health: item?.health || item?.summary?.health,
-    nextAction: item?.nextAction || item?.summary?.nextAction,
+
   };
 }
 
@@ -180,28 +172,15 @@ function sessionStateMeta(s: ChatSession): { text: string; cls: string } {
   return { text: st.label, cls: st.cls };
 }
 
-function queueStatusBadge(run: BoardRunItem): { text: string; cls: string } | null {
-  const q = run.queue;
-  if (q === "unlanded") {
-    return { text: run.unlandedPatches > 0 ? `待核 ${run.unlandedPatches} Patch` : "待核 Patch", cls: "is-warn" };
-  }
-  if (q === "suspended") return { text: "已挂起", cls: "is-warn" };
-  if (run.status === "archived") {
-    if (run.disposition === "adopted") return { text: "已采纳", cls: "is-ok" };
-    if (run.disposition === "lessons") return { text: "经验", cls: "" };
-    return { text: "已归档", cls: "" };
-  }
-  if (run.totalPatches > 0) {
-    return {
-      text: `Patch ${run.appliedPatches}/${run.totalPatches}`,
-      cls: run.appliedPatches === run.totalPatches ? "is-ok" : "is-warn",
-    };
-  }
-  return null;
-}
 
-type CockpitTab = "overview" | "doc" | "patches" | "files";
+type CockpitTab = SessionPaneSnapshot["runTab"];
+type DrillNavigation = {
+  tab: CockpitTab;
+  setTab: (next: CockpitTab) => void;
+  anchor?: { value: string };
+};
 export function SessionRightPane({
+  active,
   topic,
   session,
   sessions = [],
@@ -214,225 +193,153 @@ export function SessionRightPane({
   onMaximize,
   onOpenPluginPage,
   onNotify,
-  onBoardCount,
 }: Props) {
   const pane = React.useContext(TopicPane);
-  const initial = getSessionPaneSnapshot(topic.id, session.sessionId);
-  const [tab, setTabState] = useState<PaneTab>(initial.tab);
-  const [bottomTab, setBottomTabState] = useState<PaneTab | null>(initial.bottomTab);
-  const [splitRatio, setSplitRatioState] = useState<number>(initial.splitRatio);
+  // Workbench keys the pane by session. Every writer, including late callbacks,
+  // stays bound to the original editor group and layout.
+  const sessionId = session.sessionId;
+  const editors = sessionEditableFilesFor(topic.id, sessionId);
+  useSyncExternalStore(editors.subscribe, editors.snapshot);
+  const hasDirtyFiles = editors.tabs.some(dirty);
+  const [view, setView] = useState(() => getSessionPaneSnapshot(topic.id, sessionId));
+  const update = useCallback((patch: Partial<SessionPaneSnapshot>) => {
+    setView(patchSessionPaneSnapshot(topic.id, sessionId, patch));
+  }, [topic.id, sessionId]);
+  const { tab, openTabs, bottomTab, splitRatio, fileTreeOpen, selectedRunId, runDocPath, artifacts, shellId, pages } = view;
+  const filePath = editors.tabs.some(t => t.path === view.filePath) ? view.filePath : editors.tabs[0]?.path ?? "";
+  const [newTab, setNewTab] = useState(false);
+  const picking = !tab || newTab;
   const [percent, setPercent] = useState(() => {
     const saved = Number(localStorage.getItem(WIDTH_KEY));
     return saved >= 25 && saved <= 74 ? saved : 40;
   });
-  const [filePath, setFilePathState] = useState(initial.filePath);
-  const [fileTreeOpen, setFileTreeOpenState] = useState(initial.fileTreeOpen);
   const [fileAnchor, setFileAnchor] = useState<{ seq: number; value: string }>();
   const [fileRevealSeq, setFileRevealSeq] = useState(0);
-  const [selectedRunId, setSelectedRunIdState] = useState<string | null>(initial.selectedRunId);
-  const [runDocPath, setRunDocPathState] = useState(initial.runDocPath);
-  const [drillInitialTab, setDrillInitialTab] = useState<CockpitTab>("overview");
-  const [artifacts, setArtifactsState] = useState<ArtifactTabItem[]>(initial.artifacts);
-  const [shellId, setShellIdState] = useState<string | null>(initial.shellId);
+  const [runAnchor, setRunAnchor] = useState<{ value: string }>();
   const [boardSeq, setBoardSeq] = useState(0);
-  const artifactDragIdxRef = useRef<number | null>(null);
-  const [artifactDragOverIdx, setArtifactDragOverIdx] = useState<number | null>(null);
-
-  const scopeRef = useRef({ topicId: topic.id, sessionId: session.sessionId });
-  scopeRef.current = { topicId: topic.id, sessionId: session.sessionId };
-
-  const setTab = useCallback((next: PaneTab) => {
-    setTabState(next);
-    patchSessionPaneSnapshot(scopeRef.current.topicId, scopeRef.current.sessionId, { tab: next });
-  }, []);
-  const persistSplit = useCallback((nextBottom: PaneTab | null, nextRatio: number) => {
-    setBottomTabState(nextBottom);
-    setSplitRatioState(nextRatio);
-    patchSessionPaneSnapshot(scopeRef.current.topicId, scopeRef.current.sessionId, {
-      bottomTab: nextBottom,
-      splitRatio: nextRatio,
-    });
-  }, []);
-  const setFilePath = useCallback((next: string) => {
-    setFilePathState(next);
-    patchSessionPaneSnapshot(scopeRef.current.topicId, scopeRef.current.sessionId, { filePath: next });
-  }, []);
-  const setFileTreeOpen = useCallback((next: boolean | ((prev: boolean) => boolean)) => {
-    setFileTreeOpenState((prev) => {
-      const value = typeof next === "function" ? next(prev) : next;
-      patchSessionPaneSnapshot(scopeRef.current.topicId, scopeRef.current.sessionId, { fileTreeOpen: value });
-      return value;
-    });
-  }, []);
-  const setSelectedRunId = useCallback((next: string | null) => {
-    setSelectedRunIdState(next);
-    patchSessionPaneSnapshot(scopeRef.current.topicId, scopeRef.current.sessionId, { selectedRunId: next });
-  }, []);
-  const setRunDocPath = useCallback((next: string) => {
-    setRunDocPathState(next);
-    patchSessionPaneSnapshot(scopeRef.current.topicId, scopeRef.current.sessionId, { runDocPath: next });
-  }, []);
-  const setArtifacts = useCallback((next: (prev: ArtifactTabItem[]) => ArtifactTabItem[]) => {
-    setArtifactsState((prev) => {
-      const value = next(prev);
-      patchSessionPaneSnapshot(scopeRef.current.topicId, scopeRef.current.sessionId, { artifacts: value });
-      return value;
-    });
-  }, []);
-  const setShellId = useCallback((next: string | null) => {
-    setShellIdState(next);
-    patchSessionPaneSnapshot(scopeRef.current.topicId, scopeRef.current.sessionId, { shellId: next });
-  }, []);
-
-  const editors = sessionEditableFilesFor(topic.id, session.sessionId);
-  useSyncExternalStore(editors.subscribe, editors.snapshot);
-  const hasDirtyFiles = editors.tabs.some((t) => dirty(t));
-
-  // Restore exact per-session right-pane state whenever switching topic or session
-  React.useLayoutEffect(() => {
-    const snap = getSessionPaneSnapshot(topic.id, session.sessionId);
-    setTabState(snap.tab);
-    setBottomTabState(snap.bottomTab);
-    setSplitRatioState(snap.splitRatio);
-    const validFile =
-      snap.filePath && editors.tabs.some((t) => t.path === snap.filePath)
-        ? snap.filePath
-        : (editors.tabs[0]?.path ?? "");
-    setFilePathState(validFile);
-    setFileTreeOpenState(snap.fileTreeOpen);
-    setSelectedRunIdState(snap.selectedRunId);
-    setRunDocPathState(snap.runDocPath);
-    setArtifactsState(snap.artifacts);
-    setShellIdState(snap.shellId);
-  }, [topic.id, session.sessionId, editors]);
-
-  const tabIds = useMemo<PaneTab[]>(
-    () => [...builtInTabs, ...artifacts.map((a): PaneTab => `artifact:${a.id}`)],
-    [artifacts],
-  );
-
+  const setShellId = useCallback((next: string | null) => update({ shellId: next }), [update]);
   const split = useRightSplitDock<PaneTab>({
-    storageKey: `dashbear.splitDock.sessionPane:${topic.id}:${session.sessionId}`,
-    tabIds,
-    topTab: tab,
-    setTopTab: setTab,
+    storageKey: `dashbear.splitDock.sessionPane:${topic.id}:${sessionId}`,
+    tabIds: openTabs,
+    // The placeholder is never rendered or saved while the tab set is empty.
+    topTab: tab ?? "board",
+    setTopTab: next => update({ tab: next }),
     bottomTabOverride: bottomTab,
     ratioOverride: splitRatio,
-    onPersist: persistSplit,
+    onPersist: (next, ratio) => update({ bottomTab: next, splitRatio: ratio }),
   });
-
-  const activeTopTab = split.resolved.topTab;
   const activeBottomTab = split.resolved.bottomTab;
   const isSplit = split.resolved.isSplit;
-
-  const activateTab = useCallback(
-    (target: PaneTab) => {
-      if (isSplit && target === activeBottomTab) return;
-      setTab(target);
-    },
-    [isSplit, activeBottomTab, setTab],
-  );
-
-  useEffect(() => {
-    if ((activeTopTab === "files" || activeBottomTab === "files") && !filePath && editors.tabs.length > 0) {
-      setFilePath(editors.tabs[0]!.path);
+  const focusBottom = useRef(false);
+  const bottomPanel = useRef<HTMLDivElement>(null);
+  React.useLayoutEffect(() => {
+    if (!open) setNewTab(false);
+    if (focusBottom.current) {
+      focusBottom.current = false;
+      bottomPanel.current?.focus({ preventScroll: true });
     }
-  }, [activeTopTab, activeBottomTab, filePath, editors.tabs.length, setFilePath]);
+  }, [open, view]);
 
-  // Replay explicit navigation only once. A pane tab click or a chat switch
-  // must not reopen a cached path from another session.
-  const opened = useRef(false);
-  const lastRequest = useRef<number | undefined>(undefined);
+  // Links and page navigation both reveal an existing target in place.
+  // Only an explicit tab click swaps an already visible lower pane.
+  const reveal = useCallback((id: PaneTab, patch: Partial<SessionPaneSnapshot> = {}) => {
+    const current = getSessionPaneSnapshot(topic.id, sessionId);
+    focusBottom.current = current.bottomTab === id;
+    update({ ...openPaneTab(current, id), ...patch });
+    setNewTab(false);
+    onToggleOpen(true);
+  }, [topic.id, sessionId, update, onToggleOpen]);
+
+  const openFile = useCallback((path: string, anchor?: string, record = true) => {
+    editors.open(path);
+    setFileRevealSeq(n => n + 1);
+    setFileAnchor(prev => anchor ? { seq: (prev?.seq ?? 0) + 1, value: anchor } : undefined);
+    reveal("files", { filePath: path });
+    if (record) pane.select("files", path);
+  }, [editors, reveal, pane]);
+
+  const newPage = useCallback((query: string) => {
+    const url = webAddress(query) || searchAddress(query);
+    if (!url) return onNotify("请输入有效的 HTTP 或 HTTPS 网址", true);
+    pane.cancelPending();
+    const page: WebTab = {
+      id: `web:${crypto.randomUUID()}`, url, title: new URL(url).hostname,
+    };
+    const current = getSessionPaneSnapshot(topic.id, sessionId);
+    reveal(page.id, { pages: [...current.pages, page] });
+    pane.select("sessions");
+  }, [topic.id, sessionId, reveal, pane, onNotify]);
+
+  const updatePage = useCallback((next: WebTab) => {
+    const current = getSessionPaneSnapshot(topic.id, sessionId).pages;
+    const item = current.find(p => p.id === next.id);
+    if (!item || (next.url === item.url && next.title === item.title && !item.restore && !item.section)) return;
+    update({ pages: current.map(p => p === item ? next : p) });
+  }, [topic.id, sessionId, update]);
+
+  const showLauncher = useCallback(() => {
+    pane.cancelPending();
+    setNewTab(true);
+    onToggleOpen(true);
+  }, [pane, onToggleOpen]);
+  useEffect(() => {
+    if (!active) return;
+    const shortcut = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.altKey || e.shiftKey || !(e.ctrlKey || e.metaKey) ||
+          e.key.toLowerCase() !== "t" || document.querySelector('[aria-modal="true"]')) return;
+      e.preventDefault();
+      showLauncher();
+      document.querySelector<HTMLInputElement>(".srp-search")?.focus();
+    };
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [active, showLauncher]);
+
   React.useLayoutEffect(() => {
     const request = pane.request;
-    const first = !opened.current;
-    opened.current = true;
-    if (!first && (!request || lastRequest.current === request.seq)) return;
-    const page = request?.page ?? pane.module;
-    if (!isTopicPage(page)) return;
-    lastRequest.current = request?.seq;
-    if (!open) onToggleOpen(true);
-    if (page === "overview" && request) setSelectedRunId(null);
-    if (page === "files" && request?.path) {
-      setFileAnchor(undefined);
-      editors.open(request.path);
-      setFilePath(request.path);
-      setFileRevealSeq(n => n + 1);
+    if (!request?.take()) return;
+    const { page, path, anchor } = request;
+    if (page === "sessions") {
+      if (open) onToggleOpen(false);
+    } else if (page === "files" && path) {
+      openFile(path, anchor, false);
+    } else if (page === "overview") {
+      reveal("board", { selectedRunId: null });
+    } else {
+      reveal(page);
     }
-    activateTab(page === "overview" ? "board" : page);
-  }, [pane.request?.seq, pane.module, editors, activateTab, onToggleOpen, setFilePath, setSelectedRunId]);
+  }, [pane.request, open, reveal, openFile, onToggleOpen]);
 
-  const tabsRef = useRef<HTMLDivElement>(null);
-  React.useLayoutEffect(() => {
-    if (open) tabsRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')
-      ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  }, [activeTopTab, open, maximized]);
-
-  // Listen to session-pane link requests (file / run / artifact / terminal / board)
-  useEffect(() => {
-    return subscribeSessionPane((req) => {
-      if (req.topicId !== topic.id) return;
-      onToggleOpen(true);
-      if (req.kind === "file") {
-        editors.open(req.path);
-        setFilePath(req.path);
-        setFileRevealSeq((n) => n + 1);
-        activateTab("files");
-        pane.select("files", req.path);
-        setFileAnchor(prev => req.anchor ? { seq: (prev?.seq ?? 0) + 1, value: req.anchor } : undefined);
-      } else if (req.kind === "run") {
-        setSelectedRunId(req.runId);
-        setRunDocPath(req.path || "README.md");
-        setDrillInitialTab(req.path ? "doc" : "overview");
-        activateTab("board");
-      } else if (req.kind === "artifact") {
-        setArtifacts((prev) => {
-          const exists = prev.find((x) => x.id === req.item.id);
-          return exists ? prev.map((x) => (x.id === req.item.id ? req.item : x)) : [...prev, req.item];
+  React.useLayoutEffect(() => subscribeSessionPane(req => {
+    if (req.topicId !== topic.id) return;
+    switch (req.kind) {
+      case "web":
+        if (active && webAddress(req.url)) {
+          req.accepted?.();
+          newPage(req.url);
+        }
+        break;
+      case "file":
+        openFile(req.path, req.anchor);
+        break;
+      case "run":
+        setRunAnchor(req.anchor ? { value: req.anchor } : undefined);
+        reveal("board", { selectedRunId: req.runId, runDocPath: req.path || "README.md", runTab: req.path ? "doc" : "overview" });
+        break;
+      case "artifact": {
+        const previous = getSessionPaneSnapshot(topic.id, sessionId).artifacts;
+        reveal(`artifact:${req.item.id}`, {
+          artifacts: [...previous.filter(item => item.id !== req.item.id), req.item],
         });
-        activateTab(`artifact:${req.item.id}`);
-      } else if (req.kind === "terminal") {
-        activateTab("terminal");
-      } else if (req.kind === "board") {
-        activateTab("board");
+        break;
       }
-    });
-  }, [topic.id, editors, pane, onToggleOpen, setArtifacts, setFilePath, setRunDocPath, setSelectedRunId, activateTab]);
+      case "board":
+      case "terminal":
+        reveal(req.kind);
+    }
+  }), [topic.id, sessionId, openFile, reveal, active, newPage]);
 
-  const pendingDecisionCount = useMemo(
-    () => sessions.filter((s) => !s.archived && Boolean(s.pendingDecision)).length,
-    [sessions],
-  );
-  const [counts, setCounts] = useState({ attention: 0, active: 0 });
-  const handleCounts = useCallback(
-    (next: { attention: number; active: number }) => {
-      setCounts(next);
-    },
-    [],
-  );
-  useEffect(() => {
-    onBoardCount?.({ attention: counts.attention + pendingDecisionCount, active: counts.active });
-  }, [counts.attention, counts.active, pendingDecisionCount, onBoardCount]);
-
-  useEffect(() => {
-    if (open && (activeTopTab === "board" || activeBottomTab === "board")) return;
-    let alive = true;
-    void window.dashbear
-      .listRuns({ topicId: topic.id, view: "counts" })
-      .then((res) => {
-        if (!alive || !res) return;
-        const c = res.queueCounts || res.counts || {};
-        const attention = Number(c.unlanded ?? 0) + Number(c.suspended ?? 0);
-        const active = Number(c.active ?? 0);
-        handleCounts({ attention, active });
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [topic.id, open, refreshToken, handleCounts, activeTopTab, activeBottomTab]);
-
-  if (!open) return null;
+  if (!open && !pages.length) return null;
 
   const updatePercent = (next: number) => {
     const clamped = Math.max(25, Math.min(74, Math.round(next * 10) / 10));
@@ -442,33 +349,40 @@ export function SessionRightPane({
     } catch {}
   };
 
-  const closeArtifact = (id: string, e: React.MouseEvent) => {
-    e.stopPropagation();
-    const key: PaneTab = `artifact:${id}`;
-    setArtifacts((prev) => prev.filter((x) => x.id !== id));
-    if (bottomTab === key) persistSplit(null, splitRatio);
-    if (tab === key) setTab(bottomTab && bottomTab !== key ? bottomTab : "board");
+  const cancelPicker = () => {
+    setNewTab(false);
+    if (!tab) onToggleOpen(false);
   };
-
-  const tabMeta = (id: PaneTab): { label: string; icon?: React.ReactNode } => {
-    if (id === "board") return { label: pageLabels.overview };
-    if (id === "tasks" || id === "reports" || id === "git") return { label: pageLabels[id] };
-    if (id === "files") return { label: "文件", icon: <FileIcon size={12} /> };
-    if (id === "terminal") return { label: "终端", icon: <TerminalIcon size={12} /> };
-    const art = artifacts.find((x) => `artifact:${x.id}` === id);
-    return { label: art?.preview.title || "产物预览" };
-  };
-
-  const handleTopTabClick = (clicked: PaneTab) => {
-    if (clicked === "board") setSelectedRunId(null);
-    const page = clicked === "board" ? "overview" : isTopicPage(clicked) ? clicked : "sessions";
+  const recordTab = (id: PaneTab) => {
+    const page = id === "board" ? "overview" : isTopicPage(id) ? id : "sessions";
     pane.select(page, page === "files" ? filePath : undefined);
-    const next = computeTopTabClick(tabIds, activeTopTab, activeBottomTab, clicked);
-    setTab(next.topTab);
-    if (next.bottomTab !== activeBottomTab) {
-      persistSplit(next.bottomTab, splitRatio);
+  };
+  const choose = (id: PaneTab) => {
+    setNewTab(false);
+    if (!tab || !openTabs.includes(id)) {
+      update(openPaneTab(view, id));
+    } else {
+      const next = computeTopTabClick(openTabs, tab, activeBottomTab, id);
+      update({ tab: next.topTab, bottomTab: next.bottomTab });
+    }
+    recordTab(id);
+  };
+  const close = (id: PaneTab) => {
+    pane.cancelPending();
+    const next = closePaneTab(view, id);
+    update({
+      ...next,
+      ...(id.startsWith("artifact:") ? { artifacts: artifacts.filter(a => `artifact:${a.id}` !== id) } : {}),
+      ...(id.startsWith("web:") ? { pages: pages.filter(page => page.id !== id) } : {}),
+    });
+    if (!next.tab && !newTab) onToggleOpen(false);
+    if (tab === id) {
+      if (next.tab) recordTab(next.tab);
+      else pane.select("sessions");
     }
   };
+
+  const bottomInfo = activeBottomTab && paneTabInfo(activeBottomTab, artifacts, pages);
 
   const renderPanel = (panelTab: PaneTab) => {
     if (panelTab === "tasks" || panelTab === "reports" || panelTab === "git") {
@@ -483,26 +397,17 @@ export function SessionRightPane({
           linkedRuns={(session.linkedRuns ?? []).map((r) => r.id)}
           selectedRunId={selectedRunId}
           docPath={runDocPath}
-          initialDrillTab={drillInitialTab}
+          drill={{ tab: view.runTab, setTab: runTab => { setRunAnchor(undefined); update({ runTab }); }, anchor: runAnchor }}
           refreshToken={refreshToken + boardSeq}
           onSelectRun={(id, initialTab = "overview") => {
-            setSelectedRunId(id);
-            setDrillInitialTab(initialTab);
-            setRunDocPath("README.md");
+            setRunAnchor(undefined);
+            update({ selectedRunId: id, runDocPath: "README.md", runTab: initialTab });
           }}
-          onSelectDoc={setRunDocPath}
+          onSelectDoc={path => { setRunAnchor(undefined); update({ runDocPath: path }); }}
           onSelectSession={onSelectSession}
           onRefresh={() => setBoardSeq((n) => n + 1)}
           onOpenRunPage={onOpenRunPage}
-          onOpenFile={(p, anchor) => {
-            editors.open(p);
-            setFilePath(p);
-            setFileRevealSeq((n) => n + 1);
-            activateTab("files");
-            pane.select("files", p);
-            if (anchor) setFileAnchor((prev) => ({ seq: (prev?.seq ?? 0) + 1, value: anchor }));
-          }}
-          onCounts={handleCounts}
+          onOpenFile={openFile}
           onNotify={onNotify}
         />
       );
@@ -513,15 +418,15 @@ export function SessionRightPane({
           <Suspense fallback={<div className="db-empty">正在打开文件工作区…</div>}>
             <TopicFilesView
               topic={topic}
-              visible={open && (activeTopTab === "files" || activeBottomTab === "files")}
+              visible={open && !picking && (tab === "files" || activeBottomTab === "files")}
               refreshToken={refreshToken}
               path={filePath}
-              onNavigate={(p, mode) => { setFileAnchor(undefined); setFilePath(p); pane.navigateFile(p, mode); }}
+              onNavigate={(p, mode) => { setFileAnchor(undefined); update({ filePath: p }); pane.navigateFile(p, mode); }}
               onToast={onNotify}
               embedded={{
                 editors,
                 treeOpen: fileTreeOpen,
-                onToggleTree: () => setFileTreeOpen((v) => !v),
+                onToggleTree: () => update({ fileTreeOpen: !fileTreeOpen }),
                 anchor: fileAnchor,
                 revealSeq: fileRevealSeq,
               }}
@@ -546,17 +451,12 @@ export function SessionRightPane({
     if (art) {
       return (
         <ArtifactPreviewTab
+          key={art.id}
           topic={topic}
           item={art}
           refreshToken={refreshToken}
           onOpenPluginPage={() => onOpenPluginPage(art)}
-          onOpenFile={(relPath) => {
-            editors.open(relPath);
-            setFilePath(relPath);
-            setFileRevealSeq((n) => n + 1);
-            activateTab("files");
-            pane.select("files", relPath);
-          }}
+          onOpenFile={openFile}
           onNotify={onNotify}
         />
       );
@@ -574,6 +474,7 @@ export function SessionRightPane({
         aria-valuemax={74}
         aria-valuenow={Math.round(percent)}
         className="srp-resize"
+        style={open ? undefined : { display: "none" }}
         tabIndex={0}
         onKeyDown={(e) => {
           if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
@@ -589,96 +490,25 @@ export function SessionRightPane({
           if (rect.width > 0) updatePercent(((rect.right - e.clientX) * 100) / rect.width);
         }}
       />
-      <aside className={`srp ${maximized ? "is-maximized" : ""}`} aria-label="会话工作区侧栏" data-testid="session-right-pane" style={{ width: `${percent}%` }}>
-        <div
+      <aside className={open ? `srp ${maximized ? "is-maximized" : ""}` : undefined} aria-label="会话工作区侧栏"
+        data-testid={open ? "session-right-pane" : undefined} style={{ width: `${percent}%`, display: open ? undefined : "none" }}>
+        {open && <div
           className={`srp-head ${split.dropZone === "top" ? "db-split-head-drop-active" : ""}`}
           onDragOver={split.onTopBarDragOver}
           onDrop={split.onTopBarDrop}
         >
-          <div ref={tabsRef} className="srp-tabs" role="tablist" aria-label="工作区标签">
-            {builtInTabs.map(id => (
-              <button key={id} type="button" role="tab" aria-selected={activeTopTab === id}
-                className={`srp-tab ${activeTopTab === id ? "is-active" : ""} ${activeBottomTab === id ? "is-bottom-docked" : ""}`}
-                data-testid={`srp-tab-${id}`} draggable={split.canSplit}
-                onDragStart={e => split.startTabDrag(id, e, "top")} onDragEnd={split.endTabDrag}
-                onClick={() => handleTopTabClick(id)}>
-                <span className="srp-tab-label">{tabMeta(id).label}</span>
-                {id === "tasks" && (counts.attention > 0 || counts.active > 0) && (
-                  <span className={`srp-tab-badge ${counts.attention > 0 ? "is-warn" : ""}`}>
-                    {counts.attention || counts.active}
-                  </span>
-                )}
-                {id === "files" && hasDirtyFiles && <span className="srp-tab-dot is-dirty" title="有未保存更改" />}
-                {id === "terminal" && shellId && <span className="srp-tab-dot is-live" title="终端运行中" />}
-                {activeBottomTab === id && <span className="db-tab-bottom-badge">下</span>}
-              </button>
-            ))}
-            {artifacts.map((item, idx) => {
-              const key: PaneTab = `artifact:${item.id}`;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTopTab === key}
-                  className={`srp-tab ${activeTopTab === key ? "is-active" : ""} ${activeBottomTab === key ? "is-bottom-docked" : ""} ${artifactDragOverIdx === idx ? "is-drag-over" : ""}`}
-                  title={`${item.pluginName} · ${item.preview.title}（左右拖可排序，向下拖可上下分栏）`}
-                  draggable
-                  onDragStart={(e) => {
-                    artifactDragIdxRef.current = idx;
-                    e.dataTransfer.effectAllowed = "move";
-                    e.dataTransfer.setData("text/plain", item.id);
-                    split.startTabDrag(key, e, "top");
-                  }}
-                  onDragOver={(e) => {
-                    if (artifactDragIdxRef.current === null) return;
-                    e.preventDefault();
-                    e.dataTransfer.dropEffect = "move";
-                    if (artifactDragOverIdx !== idx) setArtifactDragOverIdx(idx);
-                  }}
-                  onDragLeave={() => {
-                    if (artifactDragOverIdx === idx) setArtifactDragOverIdx(null);
-                  }}
-                  onDrop={(e) => {
-                    if (artifactDragIdxRef.current === null) return;
-                    e.preventDefault();
-                    const from = artifactDragIdxRef.current;
-                    artifactDragIdxRef.current = null;
-                    setArtifactDragOverIdx(null);
-                    split.endTabDrag();
-                    if (from !== idx) {
-                      setArtifacts((prev) => {
-                        if (from < 0 || idx < 0 || from >= prev.length || idx >= prev.length) return prev;
-                        const next = [...prev];
-                        const [moved] = next.splice(from, 1);
-                        if (!moved) return prev;
-                        next.splice(idx, 0, moved);
-                        return next;
-                      });
-                    }
-                  }}
-                  onDragEnd={() => {
-                    artifactDragIdxRef.current = null;
-                    setArtifactDragOverIdx(null);
-                    split.endTabDrag();
-                  }}
-                  onClick={() => handleTopTabClick(key)}
-                >
-                  <span className="srp-tab-label">{item.preview.title}</span>
-                  {activeBottomTab === key && <span className="db-tab-bottom-badge">下</span>}
-                  <span
-                    role="button"
-                    aria-label={`关闭 ${item.preview.title}`}
-                    className="srp-tab-x"
-                    onClick={(e) => closeArtifact(item.id, e)}
-                  >
-                    <CloseIcon size={11} />
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-          {split.canSplit && (
+          <SessionPaneTabs
+            ids={openTabs} top={tab} bottom={activeBottomTab} picking={picking}
+            artifacts={artifacts} pages={pages}
+            onChoose={choose} onCancel={cancelPicker} onClose={close}
+            onNew={showLauncher}
+            onMove={(id, index) => update(movePaneTab(view, id, index))}
+            split={split}
+          />
+          {picking && <Suspense fallback={null}>
+            <BrowserTools topicId={topic.id} onNewTab={newPage} notify={onNotify} />
+          </Suspense>}
+          {!picking && split.canSplit && (
             <button
               type="button"
               className="db-split-toggle-btn srp-split-toggle"
@@ -698,54 +528,72 @@ export function SessionRightPane({
               <path d={maximized ? "M2 6h4V2m4 0v4h4M2 10h4v4m4 0v-4h4" : "M2 6V2h4m4 0h4v4M2 10v4h4m4 0h4v-4"} />
             </svg>
           </button>
-        </div>
+        </div>}
 
-        <div
-          className={`srp-body db-split-body ${split.dragging ? "is-dragging-tab" : ""}`}
-          ref={split.bodyRef}
-          onDragOver={split.onBodyDragOver}
-          onDragLeave={split.onBodyDragLeave}
-          onDrop={split.onBodyDrop}
-        >
-          <div
-            className="db-split-pane"
-            data-testid="srp-pane-top"
-            style={{ flex: isSplit ? `${split.ratio} 1 0` : "1 1 0" }}
-          >
-            {renderPanel(activeTopTab)}
-          </div>
-
-          {isSplit && activeBottomTab && (
-            <>
-              <SplitDockDivider
-                containerRef={split.bodyRef}
-                ratio={split.ratio}
-                onRatioChange={split.setRatio}
-              />
-              <SplitDockBottomHeader
-                tabId={activeBottomTab}
-                label={tabMeta(activeBottomTab).label}
-                icon={tabMeta(activeBottomTab).icon}
-                onStartDrag={split.startTabDrag}
-                onEndDrag={split.endTabDrag}
-                onSwap={split.swapPanes}
-                onMerge={() => split.mergeToTop(false)}
-              />
-              <div
-                className="db-split-pane"
-                data-testid="srp-pane-bottom"
-                style={{ flex: `${1 - split.ratio} 1 0` }}
-              >
-                {renderPanel(activeBottomTab)}
-              </div>
-            </>
-          )}
-
-          <SplitDockDropOverlay
-            zone={split.dropZone}
-            label={split.dragging ? tabMeta(split.dragging.tabId).label : undefined}
+        {open && picking && (
+          <SessionPaneLauncher
+            ids={openTabs} hasDirtyFiles={hasDirtyFiles} files={editors.tabs.map(t => t.path)}
+            onChoose={choose} onFile={openFile} onWeb={newPage} onCancel={cancelPicker}
           />
-        </div>
+        )}
+          <div
+            style={picking || !open ? { display: "none" } : undefined}
+            className={`srp-body db-split-body ${split.dragging ? "is-dragging-tab" : ""}`}
+            ref={split.bodyRef}
+            onDragOver={split.onBodyDragOver}
+            onDragLeave={split.onBodyDragLeave}
+            onDrop={split.onBodyDrop}
+          >
+            {pages.length > 0 && active && (open || !pages.every(page => page.restore)) && (
+              <Suspense fallback={null}>
+                <BrowserPanels pages={pages} topicId={topic.id}
+                  top={open && !picking ? tab : null} bottom={open && !picking ? activeBottomTab : null}
+                  ratio={split.ratio} onPage={updatePage} onNewTab={newPage} onClose={close}
+                  onNew={showLauncher} notify={onNotify} />
+              </Suspense>
+            )}
+            {open && !picking && tab && !tab.startsWith("web:") && <div
+              className="db-split-pane"
+              id={`srp-panel-${tab}`} role="tabpanel" aria-labelledby={`srp-label-${tab}`}
+              data-testid="srp-pane-top"
+              style={{ flex: isSplit ? `${split.ratio} 1 0` : "1 1 0" }}
+            >
+              {renderPanel(tab)}
+            </div>}
+
+            {open && !picking && isSplit && activeBottomTab && bottomInfo && (
+              <>
+                <SplitDockDivider
+                  containerRef={split.bodyRef}
+                  ratio={split.ratio}
+                  onRatioChange={split.setRatio}
+                />
+                <SplitDockBottomHeader
+                  tabId={activeBottomTab}
+                  label={bottomInfo.label}
+                  icon={<bottomInfo.Icon size={12} />}
+                  onStartDrag={split.startTabDrag}
+                  onEndDrag={split.endTabDrag}
+                  onSwap={split.swapPanes}
+                  onMerge={() => split.mergeToTop(false)}
+                />
+                {!activeBottomTab.startsWith("web:") && <div
+                  className="db-split-pane"
+                  ref={bottomPanel} tabIndex={-1} role="region"
+                  id={`srp-panel-${activeBottomTab}`} aria-labelledby={`srp-label-${activeBottomTab}`}
+                  data-testid="srp-pane-bottom"
+                  style={{ flex: `${1 - split.ratio} 1 0` }}
+                >
+                  {renderPanel(activeBottomTab)}
+                </div>}
+              </>
+            )}
+
+            <SplitDockDropOverlay
+              zone={split.dropZone}
+              label={split.dragging ? paneTabInfo(split.dragging.tabId, artifacts, pages).label : undefined}
+            />
+          </div>
       </aside>
     </>
   );
@@ -759,7 +607,7 @@ function RunBoardTab({
   linkedRuns,
   selectedRunId,
   docPath,
-  initialDrillTab,
+  drill,
   refreshToken,
   onSelectRun,
   onSelectDoc,
@@ -767,7 +615,6 @@ function RunBoardTab({
   onRefresh,
   onOpenRunPage,
   onOpenFile,
-  onCounts,
   onNotify,
 }: {
   topic: TopicRecord;
@@ -776,7 +623,7 @@ function RunBoardTab({
   linkedRuns: string[];
   selectedRunId: string | null;
   docPath: string;
-  initialDrillTab: CockpitTab;
+  drill: DrillNavigation;
   refreshToken: number;
   onSelectRun: (runId: string | null, initialTab?: CockpitTab) => void;
   onSelectDoc: (path: string) => void;
@@ -784,47 +631,30 @@ function RunBoardTab({
   onRefresh: () => void;
   onOpenRunPage: (runId: string, docPath?: string) => void;
   onOpenFile: (path: string, anchor?: string) => void;
-  onCounts: (counts: { attention: number; active: number }) => void;
   onNotify: (message: string, error?: boolean) => void;
 }) {
   const [runs, setRuns] = useState<BoardRunItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const pane = React.useContext(TopicPane);
-  const [totals, setTotals] = useState<Record<string, number>>({});
+  const [totals, setTotals] = useState<{ total?: number; recent?: number }>({});
   const [expandedWorkers, setExpandedWorkers] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     let alive = true;
     setLoading(true);
-    void Promise.all([
-      window.dashbear.listRuns({ topicId: topic.id, view: "summary", includeArchived: false, limit: 40 }).catch(() => null),
-      window.dashbear
-        .listRuns({ topicId: topic.id, queue: "archived", includeArchived: true, view: "summary", limit: 15 })
-        .catch(() => null),
-    ]).then(([openRes, archRes]) => {
+    void window.dashbear.listRuns({topicId:topic.id, limit:40}).then(res => {
       if (!alive) return;
-      const openItems: BoardRunItem[] = (Array.isArray(openRes?.items) ? openRes.items : [])
-        .map(normalizeBoardRunItem)
-        .filter((x: BoardRunItem | null): x is BoardRunItem => !!x);
-      const archItems: BoardRunItem[] = (Array.isArray(archRes?.items) ? archRes.items : [])
-        .map(normalizeBoardRunItem)
-        .filter((x: BoardRunItem | null): x is BoardRunItem => !!x);
-      const byId = new Map<string, BoardRunItem>();
-      for (const r of [...openItems, ...archItems]) {
-        if (!byId.has(r.id)) byId.set(r.id, r);
-      }
-      setRuns([...byId.values()]);
-      // Queue totals are calculated before the queue filter and pagination.
-      const all = archRes?.queueCounts ?? {};
-      setTotals(all);
-      const current = openRes?.queueCounts ?? all;
-      onCounts({ attention: (current.unlanded ?? 0) + (current.suspended ?? 0), active: current.active ?? 0 });
+      setRuns(res.items.map(normalizeBoardRunItem).filter(Boolean));
+      setTotals(res.stats);
+    }).catch(() => {
+      if (alive) setTotals({});
+    }).finally(() => {
+      if (!alive) return;
       setLoading(false);
     });
     return () => {
       alive = false;
     };
-  }, [topic.id, refreshToken, onCounts]);
+  }, [topic.id, refreshToken]);
 
   if (selectedRunId) {
     return (
@@ -835,7 +665,7 @@ function RunBoardTab({
         currentSessionId={currentSessionId}
         sessions={sessions}
         docPath={docPath}
-        initialTab={initialDrillTab}
+        drill={drill}
         refreshToken={refreshToken}
         onBack={() => onSelectRun(null)}
         onSelectDoc={onSelectDoc}
@@ -850,13 +680,6 @@ function RunBoardTab({
 
   const linkedSet = new Set(linkedRuns);
   const runById = new Map(runs.map((r) => [r.id, r]));
-  const attentionRuns = runs.filter(
-    (r) => r.status !== "archived" && (r.queue === "unlanded" || r.queue === "suspended"),
-  );
-  const activeRuns = runs.filter(
-    (r) => r.status !== "archived" && r.queue !== "unlanded" && r.queue !== "suspended",
-  );
-  const archivedRuns = runs.filter((r) => r.status === "archived");
 
   const activeSessions = sessions.filter((s) => !s.archived && s.role !== "worker");
   const liveWorkingSessions = activeSessions
@@ -871,9 +694,8 @@ function RunBoardTab({
   }).length;
   const waitingCount = liveWorkingSessions.filter((s) => sessionDisplayState(s).needsUserAttention).length;
 
-  const renderCard = (run: BoardRunItem, tone: "warn" | "active" | "archived") => {
+  const renderCard = (run: BoardRunItem) => {
     const typeInfo = runTypeLabel(run.runType);
-    const badge = queueStatusBadge(run);
     const isLinked = linkedSet.has(run.id);
     const summaryText = run.progressSummary || run.goal || "";
     const workers = sessionsForRun(sessions, run.id);
@@ -890,10 +712,9 @@ function RunBoardTab({
         tabIndex={0}
         className={[
           "srp-run-card",
-          tone === "warn" || hasNeedsYou ? "is-warn" : "",
+          hasNeedsYou ? "is-warn" : "",
           hasReplying ? "is-live" : "",
           isLinked ? "is-linked" : "",
-          tone === "archived" ? "is-archived" : "",
         ].filter(Boolean).join(" ")}
         onClick={() => onSelectRun(run.id, "overview")}
         onKeyDown={(e) => {
@@ -905,7 +726,7 @@ function RunBoardTab({
       >
         <div className="srp-run-top">
           {hasReplying && <span className="srp-pulse" title="有子会话正在此任务动工" />}
-          {!hasReplying && (tone === "warn" || hasNeedsYou) && <span className="srp-dot-warn" />}
+          {!hasReplying && (hasNeedsYou) && <span className="srp-dot-warn" />}
           <span className="srp-run-name" title={run.title}>{run.title}</span>
           <span className="srp-run-time">{relativeTime(run.updatedAt || run.createdAt)}</span>
           <ChevronRightIcon size={13} className="srp-run-arrow" />
@@ -915,8 +736,8 @@ function RunBoardTab({
 
         <div className="srp-run-tags">
           <span className={`srp-chip ${typeInfo.cls}`}>{typeInfo.text}</span>
-          {badge && <span className={`srp-chip ${badge.cls}`}>{badge.text}</span>}
-          {run.workspaceState === "isolated" && <span className="srp-chip is-worktree">worktree</span>}
+          {run.totalPatches > 0 && <span className="srp-chip">Patch {run.totalPatches}</span>}
+          {run.workspaceState === "prepared" && <span className="srp-chip is-worktree">worktree</span>}
           {isLinked && <span className="srp-chip is-linked">当前会话</span>}
         </div>
 
@@ -1026,20 +847,7 @@ function RunBoardTab({
           </div>
         </div>
 
-        <div className="srp-metrics" role="group" aria-label="按队列查看任务">
-          {([["active", "活跃"], ["unlanded", "未落地"], ["suspended", "挂起"], ["archived", "已归档"]] as const).map(([key, label]) => {
-            const count = totals[key];
-            const warn = (key === "unlanded" || key === "suspended") && (count ?? 0) > 0;
-            return <button key={key} type="button" className={`srp-metric ${warn ? "has-warn" : ""}`}
-              onClick={() => pane.queue(key)}>
-              <span className="srp-metric-head">
-                <span className={warn ? "srp-dot-warn" : key === "active" && (count ?? 0) > 0 ? "srp-pulse" : "srp-dot-muted"} />
-                {label}
-              </span>
-              <span className="srp-metric-val">{count ?? "—"}</span>
-            </button>;
-          })}
-        </div>
+        <div className="srp-run-stats">任务 {totals.total ?? "—"} · 近 7 天有活动 {totals.recent ?? "—"}</div>
       </div>
 
       {/* 待用户决策事项：直接置顶在右侧任务栏，点击直跳对应决策卡片 */}
@@ -1128,31 +936,10 @@ function RunBoardTab({
 
       <details className="srp-recent">
         <summary>最近任务{loading ? " · 正在同步…" : ""}</summary>
-          {attentionRuns.length > 0 && (
-            <section className="srp-section">
-              {renderSectionHead("待你处理", attentionRuns.length, "is-warn")}
-              {attentionRuns.map((r) => renderCard(r, "warn"))}
-            </section>
-          )}
-
-          <section className="srp-section">
-            {renderSectionHead("活跃任务", activeRuns.length, "is-live")}
-            {activeRuns.length === 0 ? (
-              <div className="srp-empty-card">
-                <SparklesIcon size={15} />
-                <span>当前没有活跃的课题任务，随时可让课题 Bot 发起新任务</span>
-              </div>
-            ) : (
-              activeRuns.map((r) => renderCard(r, "active"))
-            )}
-          </section>
-
-          {archivedRuns.length > 0 && (
-            <section className="srp-section">
-              {renderSectionHead("近期归档", archivedRuns.length, "")}
-              {archivedRuns.map(r => renderCard(r, "archived"))}
-            </section>
-          )}
+        <section className="srp-section">
+          {runs.map(renderCard)}
+          {!loading && !runs.length && <div className="srp-empty-card">{totals.total === 0 ? "暂无任务" : "暂时无法读取任务"}</div>}
+        </section>
       </details>
       <TopicPaneOutlet page="overview" />
     </div>
@@ -1166,7 +953,7 @@ function RunDrillDown({
   currentSessionId,
   sessions,
   docPath,
-  initialTab,
+  drill,
   refreshToken,
   onBack,
   onSelectDoc,
@@ -1181,7 +968,7 @@ function RunDrillDown({
   currentSessionId: string;
   sessions: ChatSession[];
   docPath: string;
-  initialTab: CockpitTab;
+  drill: DrillNavigation;
   refreshToken: number;
   onBack: () => void;
   onSelectDoc: (path: string) => void;
@@ -1191,58 +978,56 @@ function RunDrillDown({
   onOpenFile: (path: string, anchor?: string) => void;
   onNotify: (message: string, error?: boolean) => void;
 }) {
-  const [tab, setTab] = useState<CockpitTab>(initialTab);
+  const { tab, setTab, anchor } = drill;
+  const documentRoot = useRef<HTMLDivElement>(null);
   const [detail, setDetail] = useState<any>(null);
   const [progressDoc, setProgressDoc] = useState<any>(null);
   const [files, setFiles] = useState<RunFileItem[]>([]);
+  const [readError, setReadError] = useState("");
   const [docObj, setDocObj] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [localSeq, setLocalSeq] = useState(0);
   const [expandedPatchId, setExpandedPatchId] = useState<string | null>(null);
   const [patchDiffs, setPatchDiffs] = useState<Record<string, string>>({});
   const [patchBusy, setPatchBusy] = useState<string | null>(null);
-  const [archiving, setArchiving] = useState(false);
-  const [archiveBusy, setArchiveBusy] = useState(false);
 
   useEffect(() => {
-    setTab(initialTab);
-  }, [initialTab, runId]);
+    if (tab === "doc" && anchor && docObj?.relativePath === docPath) {
+      revealAnchor(documentRoot.current, anchor.value, onNotify);
+    }
+  }, [anchor, docPath, docObj, tab, onNotify]);
 
   useEffect(() => {
     let alive = true;
     setLoading(true);
-    void window.dashbear
-      .getRun(runId)
-      .then(async (res) => {
-        if (!alive) return;
-        setDetail(res);
-        const dir = res?.run?.directoryPath;
-        const [list, progDoc] = await Promise.all([
-          window.dashbear.listRunFiles({ runId, directoryPath: dir, recursive: true }).catch(() => []),
-          window.dashbear.readRunDocument({ runId, relativePath: "progress.json", directoryPath: dir }).catch(() => null),
-        ]);
-        if (!alive) return;
-        setFiles(Array.isArray(list) ? list.filter((f: any) => !f.directory && f.type !== "directory") : []);
-        if (typeof progDoc?.content === "string") {
-          try {
-            setProgressDoc(JSON.parse(progDoc.content));
-          } catch {
-            setProgressDoc(null);
-          }
-        } else {
-          setProgressDoc(null);
-        }
-      })
-      .catch((e) => {
-        if (alive) onNotify(String(e), true);
-      })
-      .finally(() => {
-        if (alive) setLoading(false);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [runId, refreshToken, localSeq, onNotify]);
+    setReadError("");
+    void window.dashbear.getRun(runId).then(res => {
+      if (!alive) return;
+      if (res?.run?.topicId !== topic.id || res?.run?.id !== runId) throw Error("任务不属于当前课题");
+      setDetail(res);
+    }).catch(error => {
+      if (alive) { setDetail(null); setReadError(error instanceof Error ? error.message : String(error)); }
+    }).finally(() => { if (alive) setLoading(false); });
+    return () => { alive = false; };
+  }, [runId, topic.id, refreshToken, localSeq]);
+
+  useEffect(() => {
+    const directoryPath = detail?.run?.directoryPath;
+    if (!directoryPath || (tab !== "overview" && tab !== "files")) return;
+    let alive = true;
+    // 只在文件页读取整棵目录。概览中的证据和进展分别到达，不阻塞正文。
+    const scope = {runId, directoryPath};
+    void window.dashbear.listRunFiles({...scope, recursive:true, folder: tab === "overview" ? "evidence" : ""})
+      .then(items => {
+        if (alive) setFiles(items.filter(item => !item.directory));
+      }).catch(() => { if (alive) setFiles([]); });
+    if (tab === "overview") {
+      void window.dashbear.readRunDocument({...scope, relativePath:"progress.json"}).then(doc => {
+        if (alive) setProgressDoc(typeof doc?.content === "string" ? JSON.parse(doc.content) : null);
+      }).catch(() => { if (alive) setProgressDoc(null); });
+    }
+    return () => { alive = false; };
+  }, [runId, detail, tab]);
 
   useEffect(() => {
     if (!detail?.run || tab !== "doc") return;
@@ -1359,34 +1144,6 @@ function RunDrillDown({
     }
   }
 
-  async function doArchive(category: "adopted" | "lessons" | "daily") {
-    if (!run || archiveBusy) return;
-    setArchiveBusy(true);
-    try {
-      const note = progressDoc?.summary || summary?.progress?.summary || run.goal || run.title;
-      await window.dashbear.archiveRun({
-        runId,
-        expectedVersion: run.version,
-        category,
-        summary: String(note).slice(0, 300),
-      });
-      onNotify(`已按「${category === "adopted" ? "采纳" : category === "lessons" ? "经验" : "日常"}」归档任务`);
-      setArchiving(false);
-      onRefreshBoard();
-      onBack();
-    } catch (e) {
-      onNotify(e instanceof Error ? e.message : String(e), true);
-    } finally {
-      setArchiveBusy(false);
-    }
-  }
-
-  const unlandedCount = patches.filter((p) => p.status !== "applied" && p.status !== "reversed").length;
-  const overlappingCount = Array.isArray(summary?.signals?.overlappingPaths) ? summary.signals.overlappingPaths.length : 0;
-  const attentionReasons: string[] = Array.isArray(summary?.attentionReasons) ? summary.attentionReasons : [];
-  const checklist: Array<{ id: string; label: string; status: string; detail?: string }> = Array.isArray(summary?.checklist)
-    ? summary.checklist
-    : [];
   const completedItems: string[] = Array.isArray(progressDoc?.completed) ? progressDoc.completed : [];
   const inProgressItems: string[] = Array.isArray(progressDoc?.inProgress) ? progressDoc.inProgress : [];
   const nextStepItems: string[] = Array.isArray(progressDoc?.nextSteps) ? progressDoc.nextSteps : [];
@@ -1401,13 +1158,14 @@ function RunDrillDown({
         <button type="button" className="srp-ghost-btn" onClick={onBack}>
           <ArrowLeftIcon size={13} />看板
         </button>
-        <span className="srp-detail-title" title={run?.title}>{run?.title || "正在读取任务…"}</span>
+        <span className="srp-detail-title" title={run?.title}>{run?.title || (readError ? "任务不可用" : "正在读取任务…")}</span>
         {run && <span className={`srp-chip ${typeInfo.cls}`}>{typeInfo.text}</span>}
         <button type="button" className="srp-icon-btn" title="在完整任务页打开" aria-label="在完整任务页打开" onClick={() => onOpenRunPage()}>
           <ExternalLinkIcon size={13} />
         </button>
       </div>
 
+      {readError && <div className="srp-empty-card" role="alert">{readError}</div>}
       {/* 4 页签分段驾驶舱导航 */}
       <div className="srp-cockpit-nav" role="tablist" aria-label="任务驾驶舱视图">
         <button
@@ -1440,7 +1198,7 @@ function RunDrillDown({
           <GitBranchIcon size={13} />
           <span>Patch</span>
           {patches.length > 0 && (
-            <span className={`srp-cockpit-badge ${unlandedCount > 0 ? "is-warn" : ""}`}>{patches.length}</span>
+            <span className="srp-cockpit-badge">{patches.length}</span>
           )}
         </button>
         <button
@@ -1452,7 +1210,7 @@ function RunDrillDown({
         >
           <FolderIcon size={13} />
           <span>文件</span>
-          {visibleFiles.length > 0 && <span className="srp-cockpit-badge">{visibleFiles.length}</span>}
+          {tab === "files" && visibleFiles.length > 0 && <span className="srp-cockpit-badge">{visibleFiles.length}</span>}
         </button>
       </div>
 
@@ -1463,36 +1221,9 @@ function RunDrillDown({
             <div className="srp-empty-card">正在加载任务驾驶舱…</div>
           ) : (
             <>
-              {/* ① 智能态势提示条 */}
-              {(unlandedCount > 0 || attentionReasons.length > 0 || overlappingCount > 0) ? (
-                <div className="srp-advisory is-warn">
-                  <div className="srp-advisory-body">
-                    <strong>
-                      {unlandedCount > 0
-                        ? `有 ${unlandedCount} 个补丁等待校验或应用`
-                        : attentionReasons[0] || `与其他未归档任务共有 ${overlappingCount} 个改动路径`}
-                    </strong>
-                    {overlappingCount > 0 && unlandedCount > 0 && (
-                      <span>同时与其他活跃任务共有 {overlappingCount} 个路径重叠，建议先校验再落地。</span>
-                    )}
-                  </div>
-                  {unlandedCount > 0 && (
-                    <button type="button" className="srp-advisory-cta" onClick={() => setTab("patches")}>
-                      去处理
-                    </button>
-                  )}
-                </div>
-              ) : summary?.nextAction ? (
-                <div className="srp-advisory is-ok">
-                  <SparklesIcon size={14} />
-                  <div className="srp-advisory-body">
-                    <span>{summary.nextAction}</span>
-                  </div>
-                  <button type="button" className="srp-link-btn" onClick={() => setTab("doc")}>
-                    看报告 →
-                  </button>
-                </div>
-              ) : null}
+              {run && <div className="srp-run-stats">
+                最近活动 {runTime(run.lastActivityAt, true)} · 创建于 {runTime(run.createdAt, true)}
+              </div>}
 
               {/* ② 正在此任务动工的会话（子会话可见化 + 一键直达） */}
               <div className="srp-panel">
@@ -1598,29 +1329,6 @@ function RunDrillDown({
                 </div>
               )}
 
-              {/* ⑤ 内核健康检查矩阵 */}
-              {checklist.length > 0 && (
-                <div className="srp-panel">
-                  <div className="srp-panel-head">
-                    <SparklesIcon size={13} />
-                    <span>状态体检</span>
-                  </div>
-                  <div className="srp-check-grid">
-                    {checklist.map((item) => (
-                      <div
-                        key={item.id}
-                        className={`srp-check-pill is-${item.status}`}
-                        title={item.detail || item.label}
-                      >
-                        <span className="srp-check-mark">
-                          {item.status === "pass" ? "✓" : item.status === "warning" ? "!" : "×"}
-                        </span>
-                        <span className="srp-check-name">{item.label}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
 
               {/* ⑥ 关键产物快捷入口 */}
               <div className="srp-panel">
@@ -1660,43 +1368,15 @@ function RunDrillDown({
                     <button type="button" className="srp-deck-item" onClick={() => setTab("patches")}>
                       <GitBranchIcon size={14} />
                       <span className="srp-deck-name">{patches.length} 个 Patch</span>
-                      <span className="srp-deck-meta">{unlandedCount > 0 ? `${unlandedCount} 待核` : "已同步"}</span>
                     </button>
                   )}
                 </div>
               </div>
 
               {/* ⑦ 底部快捷闭环操作 */}
-              {run && run.status !== "archived" && (
-                <div className="srp-cockpit-foot">
-                  {archiving ? (
-                    <div className="srp-archive-picker">
-                      <span>归档为：</span>
-                      <button type="button" className="srp-mini-btn is-primary" disabled={archiveBusy} onClick={() => void doArchive("adopted")}>
-                        采纳
-                      </button>
-                      <button type="button" className="srp-mini-btn" disabled={archiveBusy} onClick={() => void doArchive("lessons")}>
-                        经验
-                      </button>
-                      <button type="button" className="srp-mini-btn" disabled={archiveBusy} onClick={() => void doArchive("daily")}>
-                        日常
-                      </button>
-                      <button type="button" className="srp-link-btn" disabled={archiveBusy} onClick={() => setArchiving(false)}>
-                        取消
-                      </button>
-                    </div>
-                  ) : (
-                    <>
                       <button type="button" className="srp-ghost-btn" onClick={() => setTab("doc")}>
                         <FileTextIcon size={12} />阅读完整报告
                       </button>
-                      <button type="button" className="srp-ghost-btn" onClick={() => setArchiving(true)}>
-                        归档此任务
-                      </button>
-                    </>
-                  )}
-                </div>
-              )}
             </>
           )}
         </div>
@@ -1736,7 +1416,7 @@ function RunDrillDown({
               </button>
             )}
           </div>
-          <div className="srp-detail-scroll">
+          <div className="srp-detail-scroll" ref={documentRoot}>
             {docObj?.kind === "pdf" ? (
               <PdfReader
                 path={markdownPath}
@@ -1921,22 +1601,20 @@ function EmbeddedTerminalTab({
   onNotify: (message: string, error?: boolean) => void;
 }) {
   const [busy, setBusy] = useState(false);
-  const [checked, setChecked] = useState(!!shellId);
+  const [checked, setChecked] = useState(false);
+  const initialShell = useRef(shellId);
 
   useEffect(() => {
-    if (shellId) {
-      setChecked(true);
-      return;
-    }
     let alive = true;
     void window.dashbear
       .desk("list", { topic: topic.id })
       .then((list: any[]) => {
         if (!alive) return;
-        const found = Array.isArray(list) ? list.find((s) => s.kind === "shell" && !s.archived) : null;
-        if (found?.id) onShellId(found.id);
+        const shells = Array.isArray(list) ? list.filter(s => s.kind === "shell" && !s.archived) : [];
+        const found = shells.find(s => s.id === initialShell.current) ?? shells[0];
+        onShellId(found?.id ?? null);
       })
-      .catch(() => {})
+      .catch(() => { if (alive) onShellId(null); })
       .finally(() => {
         if (alive) setChecked(true);
       });
@@ -1952,7 +1630,7 @@ function EmbeddedTerminalTab({
       const token = crypto.randomUUID();
       const data = await window.dashbear.desk("create", { topic: topic.id, kind: "shell", token });
       if (data?.need) {
-        onNotify("使用内嵌终端需要先在「AI 工具与调度」安装 Herdr。", true);
+        onNotify("使用内嵌终端需要先在「Agent 配置」安装 Herdr。", true);
         return;
       }
       const id = data?.session?.id || data?.id;
@@ -1969,7 +1647,7 @@ function EmbeddedTerminalTab({
     }
   }
 
-  if (!shellId) {
+  if (!checked || !shellId) {
     return (
       <div className="srp-terminal-empty" data-testid="session-terminal-empty">
         <TerminalIcon size={28} />
@@ -1990,7 +1668,7 @@ function EmbeddedTerminalTab({
         id={shellId}
         kind="shell"
         showChat={() => {}}
-        configure={() => onNotify("请前往左侧「AI 工具与调度」配置终端环境。")}
+        configure={() => onNotify("请前往左侧「Agent 配置」配置终端环境。")}
       />
     </div>
   );
@@ -2013,6 +1691,7 @@ function ArtifactPreviewTab({
   onNotify: (message: string, error?: boolean) => void;
 }) {
   const { preview } = item;
+  const markdownRoot = useRef<HTMLDivElement>(null);
   const [subTab, setSubTab] = useState<"preview" | "readme" | "files">("preview");
   const [imagePath, setImagePath] = useState(preview.kind === "image" ? preview.path : "");
   const [mdText, setMdText] = useState(preview.kind === "markdown" ? (preview.markdown ?? "") : "");
@@ -2022,10 +1701,13 @@ function ArtifactPreviewTab({
 
   useEffect(() => {
     setSubTab("preview");
-    setWorkspace(null);
-    setReadmeText(null);
-    setWsFiles([]);
-  }, [item.id]);
+  }, [item]);
+
+  useEffect(() => {
+    if (preview.kind !== "markdown" || subTab !== "preview" || !mdText) return;
+    const anchor = item.anchor || preview.anchor;
+    if (anchor) revealAnchor(markdownRoot.current, anchor, onNotify);
+  }, [item, preview, subTab, mdText, onNotify]);
 
   useEffect(() => {
     if (preview.kind === "image") setImagePath(preview.path);
@@ -2241,6 +1923,7 @@ function ArtifactPreviewTab({
           )}
           {preview.kind === "pdf" ? (
             <PdfReader
+              key={preview.page ?? 1}
               path={preview.path}
               initialPage={preview.page ?? 1}
               active
@@ -2254,7 +1937,7 @@ function ArtifactPreviewTab({
               <ImageReader src={topicImageUrl(topic.id, imagePath || preview.path)} alt={preview.title} />
             </div>
           ) : (
-            <div className="srp-detail-scroll">
+            <div className="srp-detail-scroll" ref={markdownRoot}>
               {preview.subtitle && <div className="srp-empty-card" style={{ marginBottom: 12 }}>{preview.subtitle}</div>}
               <TopicMarkdown
                 workspaceRoot={topic.workspaceRoot}

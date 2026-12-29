@@ -115,16 +115,20 @@ it("侧栏快照与编辑器标签/展开目录/阅读模式可跨重启完整�
   _resetFileEditorsCacheForTests();
 
   patchSessionPaneSnapshot("t1", "s1", {
+    openTabs: ["tasks", "files"],
     tab: "files",
+    bottomTab: "tasks",
+    splitRatio: 0.6,
     filePath: "reports/2026-12-24-demo.md",
     fileTreeOpen: false,
     selectedRunId: "run_1",
+    runTab: "doc",
     runDocPath: "notes.md",
     shellId: "pty_old",
   });
   const eds = sessionEditableFilesFor("t1", "s1");
   const tab = eds.open("reports/2026-12-24-demo.md", true);
-  tab.mode = "split";
+  tab.mode = "edit";
   tab.previewTop = 240;
   tab.scrollTop = 180;
   tab.scrollLeft = 24;
@@ -145,10 +149,14 @@ it("侧栏快照与编辑器标签/展开目录/阅读模式可跨重启完整�
 
   const restoredSnap = getSessionPaneSnapshot("t1", "s1");
   expect(restoredSnap).toMatchObject({
+    openTabs: ["tasks", "files"],
     tab: "files",
+    bottomTab: "tasks",
+    splitRatio: 0.6,
     filePath: "reports/2026-12-24-demo.md",
     fileTreeOpen: false,
     selectedRunId: "run_1",
+    runTab: "doc",
     runDocPath: "notes.md",
     shellId: null,
   });
@@ -161,7 +169,7 @@ it("侧栏快照与编辑器标签/展开目录/阅读模式可跨重启完整�
   expect(restoredEds.tabs[0]).toMatchObject({
     path: "reports/2026-12-24-demo.md",
     pinned: true,
-    mode: "split",
+    mode: "edit",
     previewTop: 240,
     scrollTop: 180,
     scrollLeft: 24,
@@ -171,6 +179,15 @@ it("侧栏快照与编辑器标签/展开目录/阅读模式可跨重启完整�
     docxScrollTop: 640,
     docxZoom: 1.15,
   });
+
+  // Older Markdown editor layouts used their own split mode, independent of the workspace split.
+  const legacy = JSON.parse(store.get("dashbear.fileEditors.v1")!);
+  legacy["session:t1:s1"].tabs[0].mode = "split";
+  store.set("dashbear.fileEditors.v1", JSON.stringify(legacy));
+  forgetEditors("t1");
+  _resetFileEditorsCacheForTests();
+  expect(sessionEditableFilesFor("t1", "s1").tabs[0]?.mode).toBe("preview");
+  expect(getSessionPaneSnapshot("t1", "s1").bottomTab).toBe("tasks");
 
   forgetEditors("t1");
   _resetSessionPaneCacheForTests();

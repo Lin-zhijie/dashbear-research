@@ -36,11 +36,11 @@ export interface ReadmeRequirement {
 }
 
 /**
- * 收口与归档都不再因 README 拒绝：Run 根 README 采用自由叙事检查（正文、演化、结构与导航事实），
+ * 收口都不再因 README 拒绝：Run 根 README 采用自由叙事检查（正文、演化、结构与导航事实），
  * 不完整时作为待补事实返回，由调用方如实记录在 warnings、readmePending、审计与运行日志中。
  * Run 子目录由右侧统一文件树直接展示，不再要求维护子目录 README。
  * 父级索引（`runs/`、`runs/<类型>/`、`runs/archive/<类别>/`、`.dashbear/`）由内核自己生成，
- * 父级不完整只作为体检事实记录，不阻塞收口与归档。
+ * 父级不完整只作为体检事实记录，不阻塞收口。
  */
 export const CLOSE_BLOCKING_SCOPES: ReadonlySet<ReadmeRequirement["scope"]> = new Set(["run"]);
 
@@ -231,8 +231,8 @@ async function inspectRunReadme(spec: RequirementSpec, topic: TopicRecord, run: 
       if (report.evolution === "unchanged") report.findings.push("已有产出，正文仍与产出前首次观察一致，请核对结果与局限");
       if (!report.sectionCount) report.findings.push("已有产出，缺少可导航的二、三级标题");
       if (!linked.size) report.findings.push("尚未链接关键成果或证据文件");
-    } else if (observe && !placeholder && narrative && run.status === "active" && run.syncOrigin !== "imported") {
-      // 仅自然接续和进展写入时观察，列表、归档预演与历史报告不补造基线。
+    } else if (observe && !placeholder && narrative && run.syncOrigin !== "imported") {
+      // 仅自然接续和进展写入时观察，列表与历史报告不补造基线。
       observations?.observeReport(run.id, digest);
     }
   } catch {
@@ -318,15 +318,8 @@ async function requirementSpecs(topic: TopicRecord, run: RunRecord): Promise<Req
       requiredForApply: false,
     },
     {
-      path: run.status === "archived" && run.archiveCategory !== undefined
-        ? path.join(topic.workspaceRoot, "runs", "archive", run.archiveCategory, "README.md")
-        : path.join(topic.workspaceRoot, "runs", run.runType, "README.md"),
-      ...commonSections(
-        "run-type",
-        run.status === "archived" && run.archiveCategory !== undefined
-          ? path.join(topic.workspaceRoot, "runs", "archive", run.archiveCategory)
-          : path.join(topic.workspaceRoot, "runs", run.runType),
-      ),
+      path: path.join(path.dirname(run.directoryPath), "README.md"),
+      ...commonSections("run-type", path.dirname(run.directoryPath)),
       requiredForApply: false,
     },
     reportSpec(run),
@@ -367,7 +360,7 @@ export class ReadmeService {
     }));
   }
 
-  /** 收口与归档不再因 README 拒绝：返回仍然不完整的 Run 自身条目，供调用方如实记录。 */
+  /** 收口不再因 README 拒绝：返回仍然不完整的 Run 自身条目，供调用方如实记录。 */
   async pendingForClose(topic: TopicRecord, run: RunRecord): Promise<ReadmeRequirement[]> {
     return (await this.inspectRun(topic, run)).filter(blocksClose);
   }

@@ -42,7 +42,7 @@ export class AgentRegistry implements CoreRegistry {
     this.target.registerTool(name, {
       ...metadata,
       inputSchema: input,
-      ...(list ? { description: "搜索 Run 与队列统计，默认 view=\"summary\" 可能截断长字段；view=\"full\" 取本页治理详情，navigation 取导航，counts 只计数。读取会同步并触发默认 72h 无活动挂起与 24h 收口自动归档检查。" } : {}),
+      ...(list ? { description: "检索全部 Run。sortBy=activity 或 created，direction=desc 或 asc。默认摘要可能截断长字段，full 取本页详情，navigation 仅取导航，counts 仅取统计。翻页须保留排序及筛选条件。" } : {}),
     }, async args => {
       const raw: Record<string, unknown> = { ...args };
       const summary = list ? raw.view === "summary" : selectable && raw.detail === "summary";

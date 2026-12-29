@@ -29,8 +29,6 @@ function RunSearch({
     async () => {
       const data = await window.dashbear.listRuns({
         topicId,
-        status: "active",
-        includeArchived: false,
         limit: 20,
         cursor,
         search: query || undefined,
@@ -252,7 +250,7 @@ export function RunPicker({
               className="db-btn"
               disabled={runs.some((r) => r.requestId)}
               onClick={() =>
-                updateRuns([...runs, { id: "new", title: "", status: "active", requestId: crypto.randomUUID() }])
+                updateRuns([...runs, { id: "new", title: "", requestId: crypto.randomUUID() }])
               }
             >
               新建探索任务
@@ -266,7 +264,7 @@ export function RunPicker({
                 : "可选择绑定通用 Run，或切到「产物工作区」直接围绕单张图/单篇论文工作。"}
           </small>
           {runs.map((run) => {
-            const active = run.status === "active";
+            const active = !run.unavailable;
             const label = run.title || "新任务";
             return (
               <div className="db-run-row" key={run.id}>
@@ -286,9 +284,7 @@ export function RunPicker({
                       {currentRunId === run.id
                         ? " · 当前"
                         : !active
-                          ? run.status === "archived"
-                            ? " · 已归档"
-                            : " · 不可用"
+                          ? " · 不可用"
                           : ""}
                     </small>
                   </span>

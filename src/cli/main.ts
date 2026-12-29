@@ -36,7 +36,7 @@ function help(prefix: string) {
   print([usage, "带 * 的选项必填。复杂对象和数组使用 JSON。布尔值可用 --no- 前缀。", ...entries.map(item =>
     entries.length === 1 ? [item.command, item.description, item.flags.join(" ")].join("\n") :
       "  " + item.command + "  " + item.description.split(/[。；]/)[0]),
-    "run reconcile 默认预演，--apply 执行修复。run archive 默认执行，--dry-run 预演。handoff in 默认认领。",
+    "run reconcile 默认预演，--apply 执行修复。handoff in 默认认领。",
   ].join("\n"));
 }
 
@@ -171,7 +171,7 @@ async function main() {
   if (!out) print(output);
   else {
     const important = Object.fromEntries(Object.entries(payload).filter(([k]) =>
-      /^(traceId|runId|category|operationId|dryRun|archivePath|tmpCleaned|alreadyArchived|renamedFrom|ignoredExpectedVersion|acceptanceHistory|linkImpact|temporaryReferences|readmePending|unlandedPatches|driftedPatches|warnings|workspaceReleased|receipt|.*Guidance|validation|backlog|reuseCandidates)$/.test(k)));
+      /^(traceId|runId|category|operationId|dryRun|acceptanceHistory|linkImpact|temporaryReferences|readmePending|warnings|workspaceReleased|receipt|.*Guidance|validation|backlog|reuseCandidates)$/.test(k)));
     const ids = Object.fromEntries(["run", "topic", "patch", "progress"].flatMap(key => {
       const item = payload[key] as Data | undefined;
       if (!item) return [];

@@ -41,7 +41,11 @@ describe("分门别类设置弹窗（SettingsModal）", () => {
     expect(openHtml).toContain("插件与能力");
     expect(openHtml).toContain("系统与内核");
     expect(openHtml).toContain("外观与通用");
-    expect(openHtml).toContain("AI 工具与调度");
+    expect(openHtml).toContain("Agent 配置");
+    expect(openHtml).toContain("调度与偏好");
+    expect(openHtml).toContain('data-nav-global="agents"');
+    expect(openHtml).toContain('data-nav-global="policy"');
+    expect(openHtml).not.toContain("AI 工具与调度");
     expect(openHtml).toContain("AI 客户端接入");
     expect(openHtml).not.toContain("AI 指导中心");
     expect(openHtml).toContain("插件管理");

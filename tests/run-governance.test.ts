@@ -6,7 +6,7 @@ import { execFile, execFileSync } from "node:child_process";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import * as linkScanner from "../src/application/archive-link-impact.js";
+import * as linkScanner from "../src/application/directory-link-impact.js";
 import { connectTestClient, structuredContent, startTestKernel, TOKEN_A, TOKEN_UI, type TestKernel } from "./helpers.js";
 
 let kernel: TestKernel | undefined;
@@ -46,7 +46,7 @@ async function completeReadmes(readmes: ReadmeInfo[]): Promise<void> {
           "",
           "## 结果",
           "",
-          "治理门禁、队列状态和归档完整性均已经通过自动化验证。",
+          "治理门禁、列表与目录完整性均已经通过自动化验证。",
           "",
           "## 一级资产",
           "",
@@ -83,7 +83,7 @@ async function createTopic(k: TestKernel) {
 }
 
 describe("Run governance", { timeout: 30000 }, () => {
-  it("验收原件、补记与归档使用同一份登记事实，旧记录不猜时间", async () => {
+  it("验收原件与补记使用同一份登记事实，旧记录不猜时间", async () => {
     const k = kernel = await startTestKernel();
     const topic = await createTopic(k);
     async function call(name: string, args: Record<string, unknown>) {
@@ -110,11 +110,8 @@ describe("Run governance", { timeout: 30000 }, () => {
     expect(initial).toMatchObject({ state: "original", original: {
       criteria: acceptance, origin: "creation", callerId: "agent-a", recordedAt: expect.any(String),
     } });
-    const archive = (id: string, dryRun: boolean) => call("archive_run", { runId: id, dryRun, category: "adopted" });
     const missing = await read(empty.run.id);
     expect(missing.state).toBe("missing");
-    expect((await archive(empty.run.id, true)).acceptanceHistory).toEqual(missing);
-    expect((await archive(empty.run.id, false)).acceptanceHistory).toEqual(missing);
 
     const contract = await fs.readFile(path.join(directoryPath, "contract.json"), "utf8");
     const addition = { criterion: "排除重复行", source: "docs/2001-01-01.md#去重" };
@@ -159,22 +156,10 @@ describe("Run governance", { timeout: 30000 }, () => {
     expect((await read(legacy.id)).additions).toEqual([expect.objectContaining({ ...addition, callerId: null })]);
     const page = await call("list_runs", { view: "full" });
     expect(page.items.find((item: any) => item.run.id === runId).acceptanceHistory).toEqual(final);
-    const preview = await archive(runId, true);
-    const archived = await archive(runId, false);
-    expect(preview.acceptanceHistory).toEqual(final);
-    expect(archived.acceptanceHistory).toEqual(final);
-    expect(archived.checklist.find((item: any) => item.id === "acceptance").detail).toBe(final.detail);
-    const files = () => Promise.all(["manifest.json", "run.json", "contract.json", "progress.json"]
-      .map(file => fs.readFile(path.join(archived.archivePath, file), "utf8")));
+    const files = () => Promise.all(["run.json", "contract.json", "progress.json"]
+      .map(file => fs.readFile(path.join(directoryPath, file), "utf8")));
     const frozen = await files();
-    expect(JSON.parse(frozen[0]!).acceptanceHistory).toEqual(final);
-    expect(frozen[2]).toBe(contract);
-    const archivedVersion = (await call("get_run", { runId })).run.version;
-    for (const extra of [{}, { status: "active" }]) {
-      expect((await update(archivedVersion, addition, extra)).structuredContent)
-        .toMatchObject({ error: { code: "RUN_STATUS_CONFLICT" } });
-    }
-    expect((await archive(runId, false)).acceptanceHistory).toEqual(final);
+    expect(frozen[1]).toBe(contract);
     expect(await read()).toEqual(final);
     expect(await files()).toEqual(frozen);
 
@@ -441,12 +426,12 @@ describe("Run governance", { timeout: 30000 }, () => {
           goal: "继续整理新增事项",
           workspaceMode: "none",
           idempotencyKey: "governance-daily-0002",
-          acceptance: ["未归档的 daily 按同日 bucket 复用"],
+          acceptance: ["daily 按同日 bucket 复用"],
         },
       }),
     );
     expect(reused.reused).toBe(true);
-    expect(reused.run).toMatchObject({ id: created.run.id, status: "active" });
+    expect(reused.run).toMatchObject({ id: created.run.id });
   });
 
   it("CLI 隔离前核对双向相对链接，按避让后的目标建议路径，不改写原文", async () => {
@@ -518,7 +503,7 @@ describe("Run governance", { timeout: 30000 }, () => {
     }
   });
 
-  it("returns queue summaries and reconciles unregistered directories and archive drift", async () => {
+  it("lists Runs and reconciles unregistered directories", async () => {
     kernel = await startTestKernel();
     execFileSync("git", ["init"], { cwd: kernel.workspaceA, windowsHide: true });
     const topic = await createTopic(kernel);
@@ -532,24 +517,24 @@ describe("Run governance", { timeout: 30000 }, () => {
         arguments: {
           topicId: topic.id,
           runType: "daily",
-          title: "归档完整性",
-          goal: "验证归档 manifest 对账",
+          title: "目录完整性",
+          goal: "验证目录对账",
           workspaceMode: "none",
-          idempotencyKey: "governance-archive-0001",
-          acceptance: ["归档漂移可检测和修订"],
+          idempotencyKey: "governance-check-0001",
+          acceptance: ["目录缺失可检测"],
         },
       }));
       const listed = structuredContent<{
-        items: Array<{ run: { id: string }; queue: string; health: string; allowedActions: string[] }>;
-        queueCounts: Record<string, number>;
+        items: Array<{ run: { id: string }; allowedActions: string[] }>;
+        stats: { total: number; recent: number };
         total: number;
       }>(await kernel.client.invoke({
         name: "research_list_runs",
-        arguments: { topicId: topic.id, queue: "active", includeArchived: true, limit: 20 },
+        arguments: { topicId: topic.id, sortBy: "activity", limit: 20 },
       }));
       expect(listed.total).toBe(1);
-      expect(listed.queueCounts.active).toBe(1);
-      expect(listed.items[0]).toMatchObject({ queue: "active", health: "warning" });
+      expect(listed.stats).toMatchObject({ total: 1, recent: 1 });
+      expect(listed.items[0]).not.toHaveProperty("queue");
       expect(listed.items[0]?.allowedActions).toContain("research_update_run");
 
       const unregistered = path.join(kernel.workspaceA, "runs", "change", "legacy-unregistered");
@@ -587,49 +572,6 @@ describe("Run governance", { timeout: 30000 }, () => {
       expect(Array.isArray(agentApply.applied)).toBe(true);
 
       await completeReadmes(created.readmes);
-      const updated = structuredContent<{ receipt: { version: number } }>(await ui.invoke({
-        name: "research_update_run",
-        arguments: {
-          runId: created.run.id,
-          expectedVersion: created.run.version,
-          patch: { disposition: "daily" },
-        },
-      }));
-      const archived = structuredContent<{ archivePath: string }>(await ui.invoke({
-        name: "research_archive_run",
-        arguments: {
-          runId: created.run.id,
-          expectedVersion: updated.receipt.version,
-          category: "daily",
-          summary: "治理测试归档",
-        },
-      }));
-      await fs.appendFile(path.join(archived.archivePath, "README.md"), "\n归档后漂移。\n", "utf8");
-
-      const afterArchive = structuredContent<{ counts: Record<string, number> } & Record<string, unknown>>(
-        await ui.invoke({
-          name: "research_reconcile_runs",
-          arguments: {
-            topicId: topic.id,
-            dryRun: true,
-            repairIndexes: false,
-            quarantineUnregistered: false,
-            reason: "核对归档不再有完整性核对",
-          },
-        }),
-      );
-      // 归档完整性核对已删除：对账不再返回归档清单，也没有归档漂移/缺失计数。
-      expect(afterArchive).not.toHaveProperty("archive");
-      expect(afterArchive.counts).not.toHaveProperty("archiveDrift");
-      expect(afterArchive.counts).not.toHaveProperty("archiveMissing");
-
-      const archivedDetail = structuredContent<{
-        summary: { queue: string; attentionReasons: string[] } & Record<string, unknown>;
-      }>(await ui.invoke({ name: "research_get_run", arguments: { runId: created.run.id } }));
-      expect(archivedDetail.summary).not.toHaveProperty("archive");
-      expect(archivedDetail.summary.queue).toBe("archived");
-      expect(archivedDetail.summary.attentionReasons).not.toContain("ARCHIVE_INTEGRITY_DRIFT");
-
       const applied = structuredContent<{ applied: string[] }>(await ui.invoke({
         name: "research_reconcile_runs",
         arguments: {

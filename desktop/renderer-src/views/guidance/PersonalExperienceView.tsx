@@ -271,7 +271,29 @@ export const PersonalExperienceView: React.FC<PersonalExperienceViewProps> = ({
 
       {scope === "core" ? (
         <div className="db-split db-g-workbench">
-          <aside className="db-split-left db-g-sidebar">
+          <main className="db-split-content db-g-main">
+            <EntryEditorWorkspace
+              entry={selectedEntry}
+              entryBody={entryBody}
+              entryLoading={entryLoading}
+              categories={coreCategories}
+              l4Rules={l4Rules}
+              externalDraft={externalDraft}
+              externalDraftSeq={externalDraftSeq}
+              startInEditSeq={startInEditSeq}
+              onClearExternalDraft={onClearExternalDraft}
+              onSaveEntry={onSaveEntry}
+              onResetEntry={onResetEntry}
+              onSelectSavedEntry={saved => onSelectEntryId(saved.id)}
+              onPromoteToL3={onPromoteToL3}
+              onBindToL4={onBindToL4}
+              onToast={onToast}
+              emptyTitle="还没有个人经验条目"
+              emptyHint="直接在上方「快速记一条经验」输入并回车，或导入本地 .md 笔记；每条经验都可以一键提升为 L3 红线或绑定为 L4 动作提醒。"
+            />
+          </main>
+
+          <aside className="db-split-index db-g-sidebar">
             <div className="db-g-sidebar-top">
               <div className="db-g-search-wrap">
                 <span className="db-g-search-icon"><SearchIcon size={13} /></span>
@@ -431,32 +453,27 @@ export const PersonalExperienceView: React.FC<PersonalExperienceViewProps> = ({
               )}
             </div>
           </aside>
-
-          <main className="db-split-right db-g-main">
-            <EntryEditorWorkspace
-              entry={selectedEntry}
-              entryBody={entryBody}
-              entryLoading={entryLoading}
-              categories={coreCategories}
-              l4Rules={l4Rules}
-              externalDraft={externalDraft}
-              externalDraftSeq={externalDraftSeq}
-              startInEditSeq={startInEditSeq}
-              onClearExternalDraft={onClearExternalDraft}
-              onSaveEntry={onSaveEntry}
-              onResetEntry={onResetEntry}
-              onSelectSavedEntry={saved => onSelectEntryId(saved.id)}
-              onPromoteToL3={onPromoteToL3}
-              onBindToL4={onBindToL4}
-              onToast={onToast}
-              emptyTitle="还没有个人经验条目"
-              emptyHint="直接在上方「快速记一条经验」输入并回车，或导入本地 .md 笔记；每条经验都可以一键提升为 L3 红线或绑定为 L4 动作提醒。"
-            />
-          </main>
         </div>
       ) : (
         <div className="db-split db-g-workbench">
-          <aside className="db-split-left db-g-sidebar">
+          <main className="db-split-content db-g-main">
+            {activePluginSnap && (
+              <PluginEntryWorkspace
+                snapshot={activePluginSnap}
+                selectedItem={selectedPluginItem}
+                newDraft={pluginNewDraft}
+                onCancelNewDraft={() => {
+                  setPluginNewDraft(null);
+                  setSelectedPluginItem("__bootstrap__");
+                }}
+                onSavePluginEntry={onSavePluginEntry}
+                onResetPluginEntry={onResetPluginEntry}
+                onToast={onToast}
+              />
+            )}
+          </main>
+
+          <aside className="db-split-index db-g-sidebar">
             <div className="db-g-sidebar-top">
               <div className="db-g-sidebar-head-row">
                 <span className="db-g-sidebar-stat">
@@ -509,23 +526,6 @@ export const PersonalExperienceView: React.FC<PersonalExperienceViewProps> = ({
               )}
             </div>
           </aside>
-
-          <main className="db-split-right db-g-main">
-            {activePluginSnap && (
-              <PluginEntryWorkspace
-                snapshot={activePluginSnap}
-                selectedItem={selectedPluginItem}
-                newDraft={pluginNewDraft}
-                onCancelNewDraft={() => {
-                  setPluginNewDraft(null);
-                  setSelectedPluginItem("__bootstrap__");
-                }}
-                onSavePluginEntry={onSavePluginEntry}
-                onResetPluginEntry={onResetPluginEntry}
-                onToast={onToast}
-              />
-            )}
-          </main>
         </div>
       )}
     </div>

@@ -232,7 +232,30 @@ export const PlaybookLibraryView: React.FC<PlaybookLibraryViewProps> = ({
 
       {activeScope === "core" ? (
         <div className="db-split db-g-workbench">
-          <aside className="db-split-left db-g-sidebar db-g-playbook-sidebar">
+          <main className="db-split-content db-g-main">
+            <EntryEditorWorkspace
+              entry={activeCorePlaybook}
+              entryBody={entryBody}
+              entryLoading={entryLoading}
+              categories={coreCategories}
+              l4Rules={l4Rules}
+              externalDraft={externalDraft}
+              externalDraftSeq={externalDraftSeq}
+              startInEditSeq={startInEditSeq}
+              duplicateLabel="复制为新剧本"
+              onClearExternalDraft={onClearExternalDraft}
+              onSaveEntry={onSaveEntry}
+              onResetEntry={onResetEntry}
+              onSelectSavedEntry={saved => onSelectEntryId(saved.id)}
+              onPromoteToL3={onPromoteToL3}
+              onBindToL4={onBindToL4}
+              onToast={onToast}
+              emptyTitle="选择一套 Playbook 剧本"
+              emptyHint="查看每个剧本的 workflow 触发键、L4 动作拉动关系，并支持宽屏分屏定制或复制为新剧本。"
+            />
+          </main>
+
+          <aside className="db-split-index db-g-sidebar db-g-playbook-sidebar">
             <div className="db-g-sidebar-top">
               <div className="db-g-search-wrap">
                 <span className="db-g-search-icon"><SearchIcon size={13} /></span>
@@ -309,33 +332,32 @@ export const PlaybookLibraryView: React.FC<PlaybookLibraryViewProps> = ({
               )}
             </div>
           </aside>
-
-          <main className="db-split-right db-g-main">
-            <EntryEditorWorkspace
-              entry={activeCorePlaybook}
-              entryBody={entryBody}
-              entryLoading={entryLoading}
-              categories={coreCategories}
-              l4Rules={l4Rules}
-              externalDraft={externalDraft}
-              externalDraftSeq={externalDraftSeq}
-              startInEditSeq={startInEditSeq}
-              duplicateLabel="复制为新剧本"
-              onClearExternalDraft={onClearExternalDraft}
-              onSaveEntry={onSaveEntry}
-              onResetEntry={onResetEntry}
-              onSelectSavedEntry={saved => onSelectEntryId(saved.id)}
-              onPromoteToL3={onPromoteToL3}
-              onBindToL4={onBindToL4}
-              onToast={onToast}
-              emptyTitle="选择一套 Playbook 剧本"
-              emptyHint="查看每个剧本的 workflow 触发键、L4 动作拉动关系，并支持宽屏分屏定制或复制为新剧本。"
-            />
-          </main>
         </div>
       ) : (
         <div className="db-split db-g-workbench">
-          <aside className="db-split-left db-g-sidebar db-g-playbook-sidebar">
+          <main className="db-split-content db-g-main">
+            {activePluginSnap ? (
+              <PluginEntryWorkspace
+                snapshot={activePluginSnap}
+                selectedItem={selectedPluginItem}
+                newDraft={pluginNewDraft}
+                onCancelNewDraft={() => {
+                  setPluginNewDraft(null);
+                  onSelectPluginItem(pluginPlaybookEntries[0]?.id ?? "__bootstrap__");
+                }}
+                onSavePluginEntry={onSavePluginEntry}
+                onResetPluginEntry={onResetPluginEntry}
+                onToast={onToast}
+              />
+            ) : (
+              <div className="db-empty">
+                <strong>暂无已挂载插件</strong>
+                <span>启用插件后即可在此定制该领域的专属 Playbook 与方法论。</span>
+              </div>
+            )}
+          </main>
+
+          <aside className="db-split-index db-g-sidebar db-g-playbook-sidebar">
             <div className="db-g-sidebar-top">
 
               {activePluginSnap && (
@@ -428,28 +450,6 @@ export const PlaybookLibraryView: React.FC<PlaybookLibraryViewProps> = ({
               )}
             </div>
           </aside>
-
-          <main className="db-split-right db-g-main">
-            {activePluginSnap ? (
-              <PluginEntryWorkspace
-                snapshot={activePluginSnap}
-                selectedItem={selectedPluginItem}
-                newDraft={pluginNewDraft}
-                onCancelNewDraft={() => {
-                  setPluginNewDraft(null);
-                  onSelectPluginItem(pluginPlaybookEntries[0]?.id ?? "__bootstrap__");
-                }}
-                onSavePluginEntry={onSavePluginEntry}
-                onResetPluginEntry={onResetPluginEntry}
-                onToast={onToast}
-              />
-            ) : (
-              <div className="db-empty">
-                <strong>暂无已挂载插件</strong>
-                <span>启用插件后即可在此定制该领域的专属 Playbook 与方法论。</span>
-              </div>
-            )}
-          </main>
         </div>
       )}
     </div>

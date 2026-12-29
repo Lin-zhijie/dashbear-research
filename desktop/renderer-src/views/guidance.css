@@ -113,11 +113,6 @@
 
 .db-g-sidebar {
   width: 296px;
-  min-width: 248px;
-  display: flex;
-  flex-direction: column;
-  background: var(--db-bg-sidebar);
-  border-right: 1px solid var(--db-border-subtle);
 }
 
 .db-g-sidebar-top {
@@ -892,49 +887,6 @@
 
 .db-g-markdown-textarea:focus {
   border-color: var(--db-accent);
-}
-
-.db-g-split-editor {
-  flex: 1;
-  min-height: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  overflow: hidden;
-}
-
-.db-g-split-pane {
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.db-g-split-pane.is-editor {
-  border-right: 1px solid var(--db-border-subtle);
-  padding: 10px 14px 14px 18px;
-}
-
-.db-g-split-pane.is-preview {
-  padding: 10px 18px 14px 16px;
-}
-
-.db-g-pane-label {
-  flex-shrink: 0;
-  font-size: 11.5px;
-  font-weight: 560;
-  color: var(--db-ink-muted);
-  margin-bottom: 8px;
-}
-
-.db-g-preview-scroll {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 12px 16px;
-  border-radius: 8px;
-  border: 1px solid var(--db-border-subtle);
-  background: var(--db-bg-surface);
 }
 
 /* ===== Builtin Side-by-Side Diff ===== */
@@ -2486,7 +2438,6 @@
 /* ===== Structured Cards for DashBear Standards & Playbook Library ===== */
 .db-g-playbook-sidebar {
   width: 332px;
-  min-width: 272px;
 }
 
 .db-g-card-item {

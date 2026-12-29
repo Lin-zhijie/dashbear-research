@@ -58,9 +58,9 @@ describe("Guidance Registry and handoff MCP", () => {
       expect(bootstrap.instructions.join("")).toContain("均不等于科研/工程质量达标");
       expect(bootstrap.instructions.join("")).not.toMatch(/队列|通读完整正文|前沿调研|巨型 Run/);
       expect(bootstrap.instructions.join("").length).toBeLessThan(650);
-      expect(bootstrap.philosophy).not.toContain("gent_usage_");
+      expect(bootstrap.philosophy).not.toContain("gent_usage_patch_worktree");
       // 提交与 Run 已解除绑定：除此之外的提交必须先由用户明确指定。
-      expect(bootstrap.instructions.some(item => item.includes("Git 提交与 Run/归档完全解耦"))).toBe(true);
+      expect(bootstrap.instructions.some(item => item.includes("Git 提交与 Run 解耦"))).toBe(true);
       expect(bootstrap.instructions.some(item => item.includes("用户明确指定"))).toBe(true);
       expect(bootstrap.instructions.some(item => item.includes("敏感动作"))).toBe(false);
       expect(bootstrap.instructions.some(item => item.includes("遵循用户确认"))).toBe(false);
@@ -645,17 +645,6 @@ describe("Guidance Registry and handoff MCP", () => {
 | 资产 | 用途 |
 |---|---|
 `, "utf8");
-      const archivedRun = structuredContent<{ archivePath: string }>(
-        await kernel.client.invoke({
-          name: "research_archive_run",
-          arguments: {
-            runId: run.run.id,
-            category: "adopted",
-            summary: "进展报告测试任务已归档并冻结进展。",
-          },
-        }),
-      );
-      expect(archivedRun.archivePath).toContain(path.join("runs", "archive", "adopted"));
       const frozen = structuredContent<{ progress: { status: string } }>(
         await kernel.client.invoke({
           name: "research_get_run_progress",
@@ -663,13 +652,12 @@ describe("Guidance Registry and handoff MCP", () => {
         }),
       );
       expect(frozen.progress).not.toHaveProperty("status");
-      const rejectedUpdate = await kernel.client.invoke({
+      const nextUpdate = await kernel.client.invoke({
         name: "research_update_run_progress",
         arguments: {
           runId: run.run.id,
           expectedVersion: updated.receipt.version,
-          status: "active",
-          summary: "归档后不应写入",
+          summary: "继续更新",
           completed: [],
           inProgress: [],
           nextSteps: [],
@@ -678,7 +666,7 @@ describe("Guidance Registry and handoff MCP", () => {
           artifacts: [],
         },
       });
-      expect(rejectedUpdate.isError).toBe(true);
+      expect(nextUpdate.isError).not.toBe(true);
 
       const topicOutgoing = structuredContent<{
         handoff: { id: string; status: string; topicId: string };

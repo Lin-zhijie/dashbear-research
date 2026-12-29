@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { MarkdownView, TextEditor } from "@dashbear/document-kit";
+import { DocumentModes, MarkdownEditor, type DocumentMode } from "@dashbear/document-kit";
 import type {
   CustomL4Rule,
   GuidanceCategoryView,
@@ -19,7 +19,7 @@ import {
   type EntryDraft,
 } from "./model.js";
 
-export type EditorPaneMode = "read" | "edit" | "split" | "diff";
+export type EditorPaneMode = DocumentMode | "diff";
 
 interface EntryEditorWorkspaceProps {
   entry: GuidanceEntryView | null;
@@ -60,10 +60,10 @@ export const EntryEditorWorkspace: React.FC<EntryEditorWorkspaceProps> = ({
   onPromoteToL3,
   onBindToL4,
   onToast,
-  emptyTitle = "请选择左侧指导条目",
+  emptyTitle = "请选择指导条目",
   emptyHint = "点击任意条目即可阅读、编辑、对比出厂版或配置触发词。",
 }) => {
-  const [paneMode, setPaneMode] = useState<EditorPaneMode>("read");
+  const [paneMode, setPaneMode] = useState<EditorPaneMode>("preview");
   const [draft, setDraft] = useState<EntryDraft | null>(null);
   const [dirty, setDirty] = useState(false);
   const [metaExpanded, setMetaExpanded] = useState(false);
@@ -74,7 +74,6 @@ export const EntryEditorWorkspace: React.FC<EntryEditorWorkspaceProps> = ({
 
   const lastExternalDraftSeqRef = useRef(0);
   const lastStartEditSeqRef = useRef(0);
-  const draftContentDeferred = React.useDeferredValue(draft?.content ?? "");
 
   // Receive external draft
   useEffect(() => {
@@ -108,19 +107,19 @@ export const EntryEditorWorkspace: React.FC<EntryEditorWorkspaceProps> = ({
       if (!draft?.isNew) {
         setDraft(null);
         setDirty(false);
-        setPaneMode("read");
+        setPaneMode("preview");
       }
       return;
     }
     if (!entryLoading) {
       setDraft(entryToDraft(entry, entryBody));
       setDirty(false);
-      setPaneMode(prev => (prev === "diff" ? "read" : prev));
+      setPaneMode(prev => (prev === "diff" ? "preview" : prev));
     }
   }, [entry?.id, entry?.version, entryBody, entryLoading]);
 
   const enterMode = (nextMode: EditorPaneMode) => {
-    if ((nextMode === "edit" || nextMode === "split") && !draft && entry) {
+    if (nextMode === "edit" && !draft && entry) {
       setDraft(entryToDraft(entry, entryBody));
       setDirty(false);
     }
@@ -175,7 +174,7 @@ export const EntryEditorWorkspace: React.FC<EntryEditorWorkspaceProps> = ({
       }
       if (draft.isNew) {
         setMetaExpanded(false);
-        setPaneMode("read");
+        setPaneMode("preview");
       }
     } finally {
       setSaving(false);
@@ -184,7 +183,7 @@ export const EntryEditorWorkspace: React.FC<EntryEditorWorkspaceProps> = ({
 
   // Ctrl+S / Cmd+S shortcut
   useEffect(() => {
-    if (paneMode !== "edit" && paneMode !== "split") return;
+    if (paneMode !== "edit") return;
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
         e.preventDefault();
@@ -258,7 +257,7 @@ export const EntryEditorWorkspace: React.FC<EntryEditorWorkspaceProps> = ({
       await onResetEntry(entry.id);
       setConfirmReset(false);
       setDirty(false);
-      setPaneMode("read");
+      setPaneMode("preview");
     } finally {
       setResetting(false);
     }
@@ -276,7 +275,7 @@ export const EntryEditorWorkspace: React.FC<EntryEditorWorkspaceProps> = ({
   const activeSourceKind = entry ? getEntrySourceKind(entry) : null;
   const canShowDiff = Boolean(!draft?.isNew && entry && activeSourceKind === "overridden" && entry.builtinContent);
   const canReset = Boolean(!draft?.isNew && entry && activeSourceKind === "overridden");
-  const isEditingOrSplit = paneMode === "edit" || paneMode === "split";
+  const isEditing = paneMode === "edit";
   const workflowMeta = entry ? resolvePlaybookWorkflowMeta(entry) : null;
 
   return (
@@ -284,7 +283,7 @@ export const EntryEditorWorkspace: React.FC<EntryEditorWorkspaceProps> = ({
       <header className="db-g-entry-header">
         <div className="db-g-header-title-row">
           <div className="db-g-title-group">
-            {isEditingOrSplit && draft ? (
+            {isEditing && draft ? (
               <input
                 type="text"
                 className="db-g-title-inline-input"
@@ -315,7 +314,7 @@ export const EntryEditorWorkspace: React.FC<EntryEditorWorkspaceProps> = ({
             )}
 
             <span className="db-g-badge is-muted">
-              {formatBytes(isEditingOrSplit ? (draft?.content ?? "") : entryBody)}
+              {formatBytes(isEditing ? (draft?.content ?? "") : entryBody)}
             </span>
 
             {!draft?.isNew && entry && (
@@ -341,32 +340,14 @@ export const EntryEditorWorkspace: React.FC<EntryEditorWorkspaceProps> = ({
               </button>
             )}
 
-            <div className="db-seg" role="tablist">
-              <button
-                type="button"
-                className={paneMode === "read" ? "is-active" : ""}
-                disabled={Boolean(draft?.isNew)}
-                onClick={() => enterMode("read")}
-              >
-                阅读
-              </button>
-              <button
-                type="button"
-                className={paneMode === "edit" ? "is-active" : ""}
-                onClick={() => enterMode("edit")}
-              >
-                编辑
-              </button>
-              <button
-                type="button"
-                className={paneMode === "split" ? "is-active" : ""}
-                onClick={() => enterMode("split")}
-              >
-                分屏
-              </button>
-            </div>
+            <DocumentModes
+              mode={paneMode === "edit" ? "edit" : "preview"}
+              change={next => enterMode(next)}
+              disabled={Boolean(draft?.isNew && paneMode === "edit")}
+              prefix="core-guidance"
+            />
 
-            {(isEditingOrSplit || dirty) && (
+            {(isEditing || dirty) && (
               <button
                 type="button"
                 className="db-btn db-btn-primary"
@@ -386,7 +367,7 @@ export const EntryEditorWorkspace: React.FC<EntryEditorWorkspaceProps> = ({
                   onClearExternalDraft?.();
                   setDraft(entry ? entryToDraft(entry, entryBody) : null);
                   setDirty(false);
-                  setPaneMode("read");
+                  setPaneMode("preview");
                 }}
               >
                 放弃草稿
@@ -403,7 +384,7 @@ export const EntryEditorWorkspace: React.FC<EntryEditorWorkspaceProps> = ({
               <button
                 type="button"
                 className={`db-btn ${paneMode === "diff" ? "is-active" : ""}`}
-                onClick={() => setPaneMode(paneMode === "diff" ? "read" : "diff")}
+                onClick={() => setPaneMode(paneMode === "diff" ? "preview" : "diff")}
               >
                 对比出厂版
               </button>
@@ -456,7 +437,7 @@ export const EntryEditorWorkspace: React.FC<EntryEditorWorkspaceProps> = ({
 
         {/* Metadata Strip */}
         {paneMode !== "diff" && (
-          isEditingOrSplit && draft ? (
+          isEditing && draft ? (
             <div className="db-g-meta-editor-wrap">
               <div className="db-g-meta-bar">
                 <div className="db-g-meta-quick-row">
@@ -574,7 +555,7 @@ export const EntryEditorWorkspace: React.FC<EntryEditorWorkspaceProps> = ({
         )}
       </header>
 
-      {/* Body: Read / Edit / Split / Diff */}
+      {/* Body: Preview / Edit / Diff */}
       {paneMode === "diff" && canShowDiff && entry ? (
         <BuiltinDiffView
           title={entry.title}
@@ -583,63 +564,36 @@ export const EntryEditorWorkspace: React.FC<EntryEditorWorkspaceProps> = ({
           builtinUpdateAvailable={entry.builtinUpdateAvailable}
           resetting={resetting}
           onReset={() => void handleResetConfirmed()}
-          onClose={() => setPaneMode("read")}
+          onClose={() => setPaneMode("preview")}
         />
       ) : entryLoading && !draft?.isNew ? (
         <div className="db-empty"><span>正在加载完整指导正文…</span></div>
-      ) : paneMode === "read" ? (
-        <div className="db-g-reader-scroll">
-          <MarkdownView
-            className="db-prose db-g-prose"
-            data-testid="core-guidance-prose"
-            text={entryBody}
-          />
-          {entry && (entry.acceptanceChecks?.length ?? 0) > 0 && (
-            <div className="db-g-checks-card">
-              <div className="db-g-checks-title">交付验收自查项</div>
-              <ul>
-                {entry.acceptanceChecks.map((check, i) => (
-                  <li key={i}>{check}</li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </div>
-      ) : paneMode === "edit" && draft ? (
-        <div className="db-g-editor-full">
-          <TextEditor
-            className="db-textarea db-g-markdown-textarea"
-            aria-label="编辑指导正文 Markdown"
-            placeholder="在这里编写 Markdown 指导正文…（Ctrl+S / Cmd+S 保存）"
-            value={draft.content}
-            onChange={val => updateDraft({ content: val })}
-            onSave={() => void handleSaveDraft()}
-          />
-        </div>
-      ) : paneMode === "split" && draft ? (
-        <div className="db-g-split-editor">
-          <div className="db-g-split-pane is-editor">
-            <div className="db-g-pane-label">Markdown 编辑（Ctrl+S 保存）</div>
-            <TextEditor
-              className="db-textarea db-g-markdown-textarea"
-              aria-label="分屏编辑指导正文 Markdown"
-              placeholder="在这里编写 Markdown 指导正文…"
-              value={draft.content}
-              onChange={val => updateDraft({ content: val })}
-              onSave={() => void handleSaveDraft()}
-            />
-          </div>
-          <div className="db-g-split-pane is-preview">
-            <div className="db-g-pane-label">实时预览</div>
-            <div className="db-g-preview-scroll">
-              <MarkdownView
-                className="db-prose db-g-prose"
-                text={draftContentDeferred}
-              />
-            </div>
-          </div>
-        </div>
-      ) : null}
+      ) : (
+        <MarkdownEditor
+          path={entry?.slug || draft?.slug || "guidance.md"}
+          mode={paneMode === "edit" && draft ? "edit" : "preview"}
+          text={paneMode === "edit" && draft ? draft.content : (dirty && draft ? draft.content : entryBody)}
+          className={paneMode === "edit" ? "db-g-editor-full" : "db-g-reader-scroll"}
+          textareaClass="db-textarea db-g-markdown-textarea"
+          proseClass="db-prose db-g-prose"
+          previewTestId="core-guidance-prose"
+          placeholder="在这里编写 Markdown 指导正文…（Ctrl+S / Cmd+S 保存）"
+          previewFooter={
+            entry && (entry.acceptanceChecks?.length ?? 0) > 0 ? (
+              <div className="db-g-checks-card">
+                <div className="db-g-checks-title">交付验收自查项</div>
+                <ul>
+                  {entry.acceptanceChecks.map((check, i) => (
+                    <li key={i}>{check}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : undefined
+          }
+          onChange={val => updateDraft({ content: val })}
+          onSave={() => void handleSaveDraft()}
+        />
+      )}
     </div>
   );
 };

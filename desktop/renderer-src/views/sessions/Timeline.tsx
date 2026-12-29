@@ -8,6 +8,7 @@ import type { ChatNote } from "../../chat-types.js";
 import { useHistory } from "./useHistory.js";
 import React, { useState, useEffect, useLayoutEffect, useRef, memo } from "react";
 import {
+  ArrowDownIcon,
   ChevronRightIcon,
   CloseIcon,
   ActivityIcon,
@@ -1222,7 +1223,7 @@ export function Timeline({
                       {
                         title: "盘点进展",
                         desc: "梳理任务、成果与待确认事项",
-                        prompt: "请盘点本课题当前进展、活跃任务与待确认事项，给我一份简明清单。",
+                        prompt: "请盘点本课题当前进展、近期任务与待确认事项，给我一份简明清单。",
                       },
                       {
                         title: "拆解新任务",
@@ -1284,12 +1285,7 @@ export function Timeline({
                 !page.later &&
                 messages[messages.length - 1]?.type === "user")) && (
               <div className="bc-thinking-row" role="status" aria-live="polite">
-                <span className="bc-thinking-dots" aria-hidden="true">
-                  <i />
-                  <i />
-                  <i />
-                </span>
-                <span>正在思考…</span>
+                正在思考
               </div>
             )}
             {page.later && (
@@ -1323,26 +1319,30 @@ export function Timeline({
           onLocateCrossPage={locateCrossPage}
           onUnpin={unpinView}
         />
+        {away && (
+          <button
+            type="button"
+            className="bc-bottom"
+            aria-label="回到底部"
+            title="回到底部"
+            onClick={bottom}
+          >
+            <ArrowDownIcon size={16} />
+          </button>
+        )}
       </div>
-      {(away || waiting) && (
+      {waiting && (
         <div className="bc-running">
-          {away && (
-            <button className="bc-bottom" onClick={bottom}>
-              ↓ 回到底部
-            </button>
-          )}
-          {waiting && (
-            <button
-              className="bc-go-request"
-              aria-keyshortcuts="Alt+J"
-              title={request?.title || "转到待答"}
-              onClick={() => void goToRequest()}
-            >
-              <span className="bc-dot" data-state="needs_you" />
-              <b>待答 · Alt J</b>
-              <span>{request?.title}</span>
-            </button>
-          )}
+          <button
+            className="bc-go-request"
+            aria-keyshortcuts="Alt+J"
+            title={request?.title || "转到待答"}
+            onClick={() => void goToRequest()}
+          >
+            <span className="bc-dot" data-state="needs_you" />
+            <b>待答 · Alt J</b>
+            <span>{request?.title}</span>
+          </button>
         </div>
       )}
     </>

@@ -67,12 +67,25 @@ export function AgentManager({ agent: _agent = "" }: { agent?: string }) {
     <div className="db-page-scroll wb wb-manager">
       <section>
         <h2>{globalViewTitles.agents}</h2>
-        <p className="wb-muted">管理本机 AI 工具，以及主 Bot 的模型调度与偏好策略。</p>
+        <p className="wb-muted">管理本机 AI 命令行工具与会话运行环境，检查安装与更新状态。</p>
         <LocalTools />
       </section>
     </div>
   );
 }
+
+export function PolicyManager() {
+  return (
+    <div className="db-page-scroll wb wb-manager">
+      <section>
+        <h2>{globalViewTitles.policy}</h2>
+        <p className="wb-muted">配置主 Bot 的模型调度偏好、派工策略与生成中发送行为。</p>
+        <ModelPolicyPanel />
+      </section>
+    </div>
+  );
+}
+
 export function LocalTools({
   onClose,
   need,
@@ -81,8 +94,7 @@ export function LocalTools({
   need?: string;
 }) {
   const modal = useRef<HTMLDialogElement>(null);
-  const [tab, setTab] = useState<"agents" | "policy">("agents"),
-    [tools, setTools] = useState<Tool[]>([]);
+  const [tools, setTools] = useState<Tool[]>([]);
   const [busy, setBusy] = useState(""),
     [note, setNote] = useState("");
   const [installation, setInstallation] = useState<Installation>();
@@ -162,10 +174,10 @@ export function LocalTools({
     }
   }), []);
   useEffect(() => {
-    if (tab !== "agents" || busy || installing()) return;
+    if (busy || installing()) return;
     if (running) void watchUpdate(running);
     else if (!tools.length) void scan(true, false);
-  }, [tab]);
+  }, []);
   async function watchUpdate(job: Update) {
     const { tool } = job;
     const name = toolName(tool.id);
@@ -324,76 +336,62 @@ export function LocalTools({
           </button>
         </div>
       )}
-      <div className="wb-tabs" role="tablist" aria-label="AI 工具与调度分区">
-        <button type="button" role="tab" aria-selected={tab === "agents"} aria-pressed={tab === "agents"} onClick={() => setTab("agents")}>
-          Agent 配置
-        </button>
-        <button type="button" role="tab" aria-selected={tab === "policy"} aria-pressed={tab === "policy"} onClick={() => setTab("policy")}>
-          调度与偏好
-        </button>
-      </div>
       {installation && <InstallStatus job={installation} />}
       {note && <p role="status">{note}</p>}
-      {tab === "policy" ? (
-        <ModelPolicyPanel />
-      ) : (
-        <>
-          <div className="wb-row">
-            <span className="wb-grow wb-muted">
-              {busy ||
-                "已发现 " +
-                  tools.filter((t) => t.selected).length +
-                  " 个本机工具" +
-                  (checking ? " · 正在检查更新…" : count ? " · " + count + " 个可更新" : "")}
-            </span>
-            <button
-              className="db-btn wb-check-all"
-              title="重新发现 CLI 并检查所有可管理工具的版本"
-              disabled={!!busy || checking}
-              onClick={() => void scan()}
-            >
-              {checking && !busy ? "检查中…" : "检查更新"}
-            </button>
-          </div>
-          {!installation && need && missing.some((t) => t.id !== "herdr") && (
-            <p>
-              <button
-                className="db-btn primary"
-                disabled={!!busy}
-                onClick={() =>
-                  void manage(
-                    missing.map((t) => t.id),
-                    "install",
-                  )
-                }
-              >
-                {missing.length > 1 ? "一起安装 · " : "安装本次会话所需的 "}
-                {missing.map((t) => toolName(t.id)).join(" + ")}
-              </button>
-            </p>
-          )}
-          {herdr && (
-            <section className="wb-runtime" aria-label="会话运行环境">
-              <h3>会话运行环境</h3>
-              <div className="wb-muted">
-                内置 CLI 和 Shell 会话都需要 Herdr 来运行和保留终端。仅接入外部 AI 时无需安装。
-                {!herdr.selected && !herdr.package && "请先在系统中安装 Herdr，再点击「检查更新」。"}
-              </div>
-              {toolRow(herdr)}
-            </section>
-          )}
-          {agents.length > 0 && (
-            <section className="wb-agents" aria-label="AI 命令行工具">
-              <h3>AI 命令行工具</h3>
-              <div className="wb-muted">按需安装你使用的 Agent，首次使用时在对应工具中登录。</div>
-              {agents.map(toolRow)}
-            </section>
-          )}
-          <p className="wb-muted">
-            {herdr?.package && "安装由 WinGet 完成。"}点击「检查更新」可重新检测本机工具。路径选择对新会话生效。
-          </p>
-        </>
+      <div className="wb-row">
+        <span className="wb-grow wb-muted">
+          {busy ||
+            "已发现 " +
+              tools.filter((t) => t.selected).length +
+              " 个本机工具" +
+              (checking ? " · 正在检查更新…" : count ? " · " + count + " 个可更新" : "")}
+        </span>
+        <button
+          className="db-btn wb-check-all"
+          title="重新发现 CLI 并检查所有可管理工具的版本"
+          disabled={!!busy || checking}
+          onClick={() => void scan()}
+        >
+          {checking && !busy ? "检查中…" : "检查更新"}
+        </button>
+      </div>
+      {!installation && need && missing.some((t) => t.id !== "herdr") && (
+        <p>
+          <button
+            className="db-btn primary"
+            disabled={!!busy}
+            onClick={() =>
+              void manage(
+                missing.map((t) => t.id),
+                "install",
+              )
+            }
+          >
+            {missing.length > 1 ? "一起安装 · " : "安装本次会话所需的 "}
+            {missing.map((t) => toolName(t.id)).join(" + ")}
+          </button>
+        </p>
       )}
+      {herdr && (
+        <section className="wb-runtime" aria-label="会话运行环境">
+          <h3>会话运行环境</h3>
+          <div className="wb-muted">
+            内置 CLI 和 Shell 会话都需要 Herdr 来运行和保留终端。仅接入外部 AI 时无需安装。
+            {!herdr.selected && !herdr.package && "请先在系统中安装 Herdr，再点击「检查更新」。"}
+          </div>
+          {toolRow(herdr)}
+        </section>
+      )}
+      {agents.length > 0 && (
+        <section className="wb-agents" aria-label="AI 命令行工具">
+          <h3>AI 命令行工具</h3>
+          <div className="wb-muted">按需安装你使用的 Agent，首次使用时在对应工具中登录。</div>
+          {agents.map(toolRow)}
+        </section>
+      )}
+      <p className="wb-muted">
+        {herdr?.package && "安装由 WinGet 完成。"}点击「检查更新」可重新检测本机工具。路径选择对新会话生效。
+      </p>
     </>
   );
   return onClose ? (

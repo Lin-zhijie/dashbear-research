@@ -8,7 +8,7 @@ Run 默认直接在正式工作区工作；本接口用于按需准备一个独�
 
 | 字段 | 类型 | 必填 | 默认值 | 说明 |
 |---|---|---|---|---|
-| `runId` | `run_<uuid>` | 是 | | active Run |
+| `runId` | `run_<uuid>` | 是 | | 已登记的 Run ID |
 | `expectedVersion` | integer | 是 | | Run 当前版本 |
 | `mode` | enum | 是 | | `direct` 或 `isolated` |
 | `baseCommit` | 40 位哈希 | 否 | 当前 HEAD | 独享 worktree 基线 |
@@ -19,6 +19,8 @@ Run 默认直接在正式工作区工作；本接口用于按需准备一个独�
 ## 输出
 
 `workspacePath`、`baseCommit`、`candidateStatus`、Run 新版本和是否复用；`isolated` 还返回 `linkedPaths`，列出本次以联接方式接入的依赖目录。working 模式还返回 baselineId、head；baseCommit 是 B 的快照提交，不等于正式 H。
+
+核对 [`cleanupPolicy`](research_list_runs.md#清理策略) 中当前生效的两项开关和时长。受管候选 worktree 由专用流程保全并释放，不要手工清理。其他写入根 `tmp/` 的内容必须能随时重建。
 
 ## 内部流程
 

@@ -18,6 +18,7 @@ export default defineConfig({
     },
   },
   build: {
+    commonjsOptions: { include: [/node_modules/, /browser-url\.cjs$/] },
     target: "es2022",
     outDir: path.resolve(desktopDir, "renderer-dist"),
     emptyOutDir: true,

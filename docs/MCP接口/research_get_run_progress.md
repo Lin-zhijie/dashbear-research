@@ -1,6 +1,6 @@
 # research_get_run_progress
 
-读取一个 Run 的当前进展报告。每个 Run 创建时自动生成初始报告；未归档（`active`）Run 的进展由 Agent 持续更新，归档后冻结为最终报告。
+读取 Run 当前进展。创建时生成一份初始报告，后续在同一记录上按版本更新。
 
 ## 输入
 
@@ -25,7 +25,7 @@
 
 ## 从原引用找到可读文件
 
-接手归档任务时，`progress.evidence` 和 `progress.artifacts` 仍是登记时的原文。另读顶层 `references` 的同名数组，按相同下标一一对应。只在 `status=available` 时使用 `currentPath` 打开本地文件。以下节选展示第 3 版报告随任务迁移后的返回值。
+接手已有任务时，`progress.evidence` 和 `progress.artifacts` 仍是登记时的原文。另读顶层 `references` 的同名数组，按相同下标一一对应。只在 `status=available` 时使用 `currentPath` 打开本地文件。以下节选展示第 3 版报告中的返回值。
 
 ```json
 {
@@ -35,7 +35,7 @@
     "evidence": [{"path":"tmp/pdfs/a.pdf"},{"path":"literature:K1"}]
   },
   "references": {
-    "artifacts": [{"kind":"run","status":"available","relativePath":"artifacts/r.md","currentPath":"/work/runs/archive/adopted/A/artifacts/r.md"}],
+    "artifacts": [{"kind":"run","status":"available","relativePath":"artifacts/r.md","currentPath":"/work/runs/change/A/artifacts/r.md"}],
     "evidence": [{"kind":"run","status":"cleaned","relativePath":"tmp/pdfs/a.pdf"},{"kind":"literature","status":"source"}]
   }
 }
@@ -46,7 +46,7 @@
 | `available` | 核查时能以只读方式打开普通文件。Run 的 `relativePath` 相对当前 Run，文献文件相对课题。 |
 | `source` | 来源标识为文献条目、DOI 或 HTTP(S) URL，仅识别格式，未联网、未查库。 |
 | `missing` | 归属明确，当前缺失。旧清单只记录删除某个目录时，不能断言其中具体文件曾被清理。 |
-| `cleaned` | 当前缺失，同一操作的清单摘要匹配，且有该文件的删除记录，或归档前存在记录及所属目录的删除记录。大小写不同的直接子项须有清理前核实的 `cleanupPath`，旧档缺少对应证据时不猜测。 |
+| `cleaned` | 文件已缺失且有具体清理记录可核对。仅有上级目录删除记录时，还需证明确曾包含该文件。 |
 | `inaccessible` | 路径含联接、符号链接、非普通文件或读取失败。 |
 | `unresolved` | 归属或格式无法确认，包括越界、其他 Run、缺少对应迁移记录的旧根。 |
 
@@ -56,6 +56,6 @@
 
 - 返回指定 Run 的报告；
 - 报告是当前快照，不替代 Run README、证据文件或最终产物；
-- Run 被归档后进展报告冻结并仍可读取。解析不更改快照、版本或文件。显式拉起属于写操作，仍沿用恢复时的版本和路径更新规则。
+- 解析引用不更改进展、版本或文件。
 
 现址只说明读取时的文件可用性，不能证明内容未变或结论已验证。

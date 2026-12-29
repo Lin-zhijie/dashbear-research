@@ -189,7 +189,7 @@ export class RunIndexService {
 
   /**
    * 父级 README 的资产区由内核根据登记和磁盘事实生成。人工正文保留，只有
-   * `## 一级资产` 的受管区块被替换，避免归档移动后留下失效链接或漏登目录。
+   * `## 一级资产` 的受管区块被替换，避免目录移动后留下失效链接或漏登目录。
    */
   async refresh(topic: TopicRecord, runs: readonly RunRecord[]): Promise<string[]> {
     const key = path.resolve(topic.workspaceRoot).toLowerCase();
@@ -212,7 +212,6 @@ export class RunIndexService {
       { name: "change/", link: "change/README.md", purpose: "正式代码、配置、测试和长期文档变更 Run。" },
       { name: "explore/", link: "explore/README.md", purpose: "问题定义、路线比较、实验和失败分析 Run。" },
       { name: "daily/", link: "daily/README.md", purpose: "同日轻量整理、检查和维护 Run。" },
-      { name: "archive/", link: "archive/README.md", purpose: "已经完成处置并进入长期保存的 Run。" },
     ];
     if (await exists(path.join(root, "unregistered"))) {
       rootAssets.push({
@@ -225,7 +224,7 @@ export class RunIndexService {
     // 崩溃或中途取消时短暂指向尚未创建的目录。
     for (const runType of ["change", "explore", "daily"] as const) {
       const assets = runs
-        .filter(run => run.runType === runType && run.status !== "archived")
+        .filter(run => path.posix.dirname(run.relativeDirectory) === "runs/" + runType)
         .sort((left, right) => left.relativeDirectory.localeCompare(right.relativeDirectory))
         .map(run => ({
           name: `${path.basename(run.directoryPath)}/`,
@@ -235,37 +234,26 @@ export class RunIndexService {
       written.push(await writeIndex(
         path.join(root, runType),
         `${runType} Runs`,
-        `保存 ${runType} 类型的未归档 Run。`,
+        `保存 ${runType} 类型的 Run。`,
         assets,
       ));
     }
 
-    const archiveRoot = path.join(root, "archive");
-    written.push(await writeIndex(
-      archiveRoot,
-      "Archived Runs",
-      "保存已经完成处置并归档的 Run。",
-      [
-        { name: "adopted/", link: "adopted/README.md", purpose: "已采纳成果。" },
-        { name: "lessons/", link: "lessons/README.md", purpose: "失败、未采纳或负向参考。" },
-        { name: "daily/", link: "daily/README.md", purpose: "没有形成正式成果的日常动作。" },
-      ],
-    ));
-    for (const category of ["adopted", "lessons", "daily"] as const) {
-      const assets = runs
-        .filter(run => run.status === "archived" && run.archiveCategory === category)
-        .sort((left, right) => left.relativeDirectory.localeCompare(right.relativeDirectory))
-        .map(run => ({
-          name: `${path.basename(run.directoryPath)}/`,
-          link: `${path.basename(run.directoryPath)}/README.md`,
-          purpose: `${run.title}：${run.goal}`,
-        }));
-      written.push(await writeIndex(
-        path.join(archiveRoot, category),
-        `${category} Run 归档`,
-        `保存归档类别为 ${category} 的 Run。`,
-        assets,
-      ));
+    // Only index historical locations already present. Never create or relocate them.
+    const historic = path.join(root, "archive");
+    if (await exists(historic)) {
+      const groups: IndexAsset[] = [];
+      for (const folder of ["adopted", "lessons", "daily"]) {
+        const parent = path.join(historic, folder);
+        if (!await exists(parent)) continue;
+        const assets = runs.filter(run => path.posix.dirname(run.relativeDirectory) === "runs/archive/" + folder)
+          .map(run => ({ name: path.basename(run.directoryPath) + "/",
+            link: path.basename(run.directoryPath) + "/README.md", purpose: run.title }));
+        written.push(await writeIndex(parent, "历史任务目录", "按原位置访问和接续。", assets));
+        groups.push({ name: folder + "/", link: folder + "/README.md", purpose: "保留原有路径。" });
+      }
+      written.push(await writeIndex(historic, "历史任务目录", "这些任务可直接接续。", groups));
+      rootAssets.push({ name: "archive/", link: "archive/README.md", purpose: "保留原有路径的任务。" });
     }
 
     const unregisteredRoot = path.join(root, "unregistered");
@@ -273,19 +261,19 @@ export class RunIndexService {
       const assets = (await directDirectories(unregisteredRoot)).map(name => ({
         name: `${name}/`,
         link: `${name}/README.md`,
-        purpose: "未登记历史目录；保留原始文件，等待重新登记、归档或明确忽略。",
+        purpose: "未登记历史目录；保留原始文件，可核对后重新登记。",
       }));
       written.push(await writeIndex(
         unregisteredRoot,
         "未登记 Run 目录",
-        "保存没有内核登记或登记已删除的 Run 目录；这里不是正式归档。",
+        "保存没有内核登记或登记已删除的 Run 目录。",
         assets,
       ));
     }
     written.push(await writeIndex(
       root,
       "Run 任务记录",
-      "按 Run 类型保存可独立继续、验证和归档的任务记录；归档任务位于 archive，未登记历史位于 unregistered。",
+      "按创建位置索引可持续接续的任务。",
       rootAssets,
     ));
     return written;

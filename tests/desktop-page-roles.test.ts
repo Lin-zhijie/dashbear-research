@@ -79,7 +79,8 @@ it("预览插件页接待、通用执行和课题 Bot 各自的分工与客户�
   const main = await preview("core");
   expect(main.clientNote).toContain("developerInstructions");
   expect(main.sections.map((v:any)=>v.id)).toEqual(["common","delegation","manual"]);
-  expect(main.text).toContain("文件页与任务页为纯净资产/流程页面，不设常驻 AI");
+  expect(main.text).toMatch(/任务、报告、文件.*不设额外常驻 AI/);
+  expect(main.text).toContain("右栏默认显示目录与大纲");
   expect(main.text).toContain("dashbear://plugin/");
   expect(main.text).not.toContain(main.clientNote);
   await expect(preview("core", { residentPage: "files" })).rejects.toThrow("不匹配");

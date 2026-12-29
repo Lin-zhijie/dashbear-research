@@ -51,16 +51,6 @@ describe("Optional summary and reason fields", { timeout: 30000 }, () => {
       });
       expect(JSON.stringify(release)).not.toContain("Input validation error");
 
-      const archive = await ui.invoke({
-        name: "research_archive_run",
-        arguments: {
-          runId: created.run.id,
-          expectedVersion: created.run.version,
-          category: "adopted",
-          summary: "",
-        },
-      });
-      expect(JSON.stringify(archive)).not.toContain("Input validation error");
     } finally {
       await ui.close().catch(() => undefined);
     }

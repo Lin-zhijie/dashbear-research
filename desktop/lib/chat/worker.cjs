@@ -14,7 +14,7 @@ const lookups = new Map();
 const artifactLookups = new Map();
 const topicCreations = new Map();
 let serial = 0;
-function lookupRun(topicId, runId) {
+function lookupRun(topicId, runId, memory = false) {
   return new Promise((resolve) => {
     const id = ++serial;
     const finish = (record) => {
@@ -24,7 +24,7 @@ function lookupRun(topicId, runId) {
     };
     const timer = setTimeout(finish, 15000);
     lookups.set(id, finish);
-    post({ id, lookupRun: { topicId, runId } });
+    post(memory ? { id, memoryTopic: topicId } : { id, lookupRun: { topicId, runId } });
   });
 }
 function lookupArtifact(topicId, ref) {
@@ -63,6 +63,7 @@ const host = new Host(
   readTopic,
   createTopic,
   lookupArtifact,
+  topicId => lookupRun(topicId, undefined, true),
 );
 let ending;
 function finish() {

@@ -1,6 +1,6 @@
 param(
   [string]$ProjectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path,
-  [string]$ConfigPath = (Join-Path $env:LOCALAPPDATA "DashBear\research-kernel\config.json"),
+  [string]$ConfigPath,
   [string]$TaskName = "DashBear Research Kernel - $env:USERNAME",
   [switch]$Uninstall
 )
@@ -15,6 +15,8 @@ if ($Uninstall) {
   return
 }
 $projectFull = (Resolve-Path -LiteralPath $ProjectRoot).Path
+. (Join-Path $PSScriptRoot "windows-config-path.ps1")
+$ConfigPath = Resolve-DashBearConfigPath $ConfigPath
 $configFull = (Resolve-Path -LiteralPath $ConfigPath).Path
 $config = Get-Content -LiteralPath $configFull -Raw | ConvertFrom-Json
 $legacy = $config.PSObject.Properties["enforce" + "ment"]
@@ -28,7 +30,12 @@ if (-not (Test-Path -LiteralPath (Join-Path $projectFull "dist\server.js"))) {
 $node = (Get-Command node.exe -ErrorAction Stop).Source
 $wrapperPath = Join-Path (Split-Path -Parent $configFull) "run-user-kernel.ps1"
 $runnerPath = Join-Path $projectFull "scripts\run-kernel-background.cjs"
+$homeOverride = if ($env:DASHBEAR_HOME) {
+  $absoluteHome = [IO.Path]::GetFullPath($env:DASHBEAR_HOME)
+  "`$env:DASHBEAR_HOME = '$($absoluteHome.Replace("'", "''"))'"
+}
 $wrapper = @"
+$homeOverride
 `$env:DASHBEAR_KERNEL_CONFIG = '$($configFull.Replace("'", "''"))'
 Set-Location -LiteralPath '$($projectFull.Replace("'", "''"))'
 & '$($node.Replace("'", "''"))' '$($runnerPath.Replace("'", "''"))' '$($configFull.Replace("'", "''"))'

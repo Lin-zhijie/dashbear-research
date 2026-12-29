@@ -271,32 +271,20 @@
 .db-managed-prose table { font-size: 12px; }
 .db-managed-raw { max-height: 340px; margin: 0; }
 
-.db-chat-pending { color:var(--amber);background:var(--amber-soft);border:0;border-radius:var(--r-sm);padding:2px 5px;white-space:nowrap;font-size:12px;cursor:pointer }
+.db-chat-pending {
+  color: color-mix(in srgb, var(--amber) 85%, var(--db-ink));
+  background: var(--amber-soft);
+  border: 0;
+  border-radius: var(--r-sm);
+  padding: 2px 5px;
+  white-space: nowrap;
+  font-size: 12px;
+  cursor: pointer;
+}
 
-/* 课题页签双态指示：工作中（动态翡翠绿脉冲）与工作完成（静态澄澈蓝勾胶囊），互不覆盖。 */
-.db-tab[data-topic-tab] { position: relative; min-width: 0; flex: 0 0 clamp(144px, 15cqi, 208px); }
-.db-tab[data-topic-tab][data-working="true"]::after {
-  content: "";
-  position: absolute;
-  left: 10px;
-  right: 10px;
-  bottom: 0;
-  height: 2px;
-  border-radius: 2px;
-  background: color-mix(in srgb, var(--db-work-dot) 72%, transparent);
-  pointer-events: none;
-}
-.db-tab[data-topic-tab][data-completed="true"]:not(.is-active) {
-  background: var(--db-done-tint);
-  border-color: var(--db-done-border);
-  color: var(--db-ink);
-}
-.db-tab[data-topic-tab][data-completed="true"]:not(.is-active):hover {
-  background: color-mix(in srgb, var(--db-done) 11%, var(--db-bg-hover));
-}
-.db-tab[data-topic-tab][data-completed="true"].is-active {
-  border-color: var(--db-done-border);
-}
+.db-tab[data-topic-tab] { min-width: 0; flex: 0 0 clamp(144px, 15cqi, 208px); }
+
+/* 不透明的徽标底色在选中和未选中页签上保持一致。 */
 .db-tab-working {
   display: inline-flex;
   align-items: center;
@@ -307,8 +295,8 @@
   padding: 0 5px;
   border: 1px solid var(--db-work-border);
   border-radius: 999px;
-  background: var(--db-work-soft);
-  color: var(--db-work);
+  background: var(--green-soft);
+  color: color-mix(in srgb, var(--db-work) 72%, var(--db-ink));
   font-size: 11px;
   font-weight: 650;
   font-variant-numeric: tabular-nums;
@@ -317,9 +305,7 @@
   flex: none;
   transition: background 110ms ease, border-color 110ms ease;
 }
-.db-tab-working:hover {
-  background: color-mix(in srgb, var(--db-work-dot) 22%, transparent);
-}
+.db-tab-working:hover { border-color: currentColor; }
 .db-tab-working-dot {
   width: 6px;
   height: 6px;
@@ -337,8 +323,8 @@
   padding: 0 6px;
   border: 1px solid var(--db-done-border);
   border-radius: 999px;
-  background: var(--db-done-soft);
-  color: var(--db-done);
+  background: var(--blue-soft);
+  color: color-mix(in srgb, var(--db-done) 85%, var(--db-ink));
   font-size: 11px;
   font-weight: 620;
   font-variant-numeric: tabular-nums;
@@ -348,16 +334,24 @@
   flex: none;
   transition: background 110ms ease, border-color 110ms ease;
 }
-.db-tab-done:hover {
-  background: color-mix(in srgb, var(--db-done) 20%, transparent);
-}
+.db-tab-done:hover { border-color: currentColor; }
 .db-tab-done svg { flex: none; }
 .db-tab-done.is-failed {
-  color: var(--red);
+  color: color-mix(in srgb, var(--red) 75%, var(--db-ink));
   background: var(--red-soft);
   border-color: color-mix(in srgb, var(--red) 32%, transparent);
 }
 .db-tab-done.is-failed:hover { border-color: var(--red); }
+
+/* 多种提醒并存时优先保留课题名称，各按钮仍有独立的描述和操作。 */
+.db-tab[data-compact-activity] :is(.db-tab-decision-dot + span, .db-tab-done span, .db-chat-pending span, .db-tab-working-num) {
+  display: none;
+}
+.db-tab[data-compact-activity] :is(.db-tab-decision, .db-tab-done) {
+  justify-content: center;
+  min-width: 20px;
+  padding: 0 4px;
+}
 
 /* 只随窗口可用宽度改变页签尺寸，激活、待答和左右侧栏都不挤动其他页签。 */
 .db-tab-suffix, .db-tab-suffix b { display: none; }
@@ -365,7 +359,8 @@
   .db-topbar-right { grid-template-columns: 28px auto auto 28px; }
   .db-topbar-plugin .db-btn { width: 28px; padding: 0; }
   .db-topbar-plugin span, .db-chat-pending span, .db-tab-done span { display: none; }
-  .db-tab-done { padding: 0 4px; min-width: 20px; }
+  .db-tab-decision, .db-tab-done { padding: 0 4px; min-width: 20px; justify-content: center; }
+  .db-tab-decision-dot + span { display: none; }
 }
 @container topicbar (max-width: 900px) {
   .db-topbar-right .db-btn { width: 28px; padding: 0; }
@@ -373,6 +368,8 @@
 }
 @container topicbar (max-width: 720px) {
   .db-tabstrip .db-tab[data-topic-tab] { flex-basis: 124px; }
+  .db-tab[data-compact-activity] .db-tab-main { padding-inline: 1px; }
+  .db-tab[data-compact-activity] .db-tab-main svg { display: none; }
   .db-chat-pending, .db-tab-done, .db-tab-working { flex: none; }
   .db-tab-home { width: 30px; }
   .db-tab-home span { display: none; }
@@ -385,7 +382,7 @@
   .db-tab-main { padding: 0 3px; gap: 3px; }
 }
 @container topicbar (max-width: 365px) {
-  .db-tabstrip .db-tab[data-topic-tab] { flex-basis: 84px; gap: 1px; padding: 0 1px; }
+  .db-tabstrip .db-tab[data-topic-tab] { gap: 1px; padding: 0 1px; }
   .db-tab-main svg, .db-tab-main .db-tab-label { display: none; }
   .db-tab-main .db-tab-suffix { display: inline; font-size: 12px; overflow: hidden; }
   .db-chat-pending { min-width: 21px; padding: 2px 4px; }

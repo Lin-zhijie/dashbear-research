@@ -1,7 +1,7 @@
 import type { EditorState } from "@codemirror/state";
 import type { TopicFilePreview } from "../types.js";
 
-export type Mode = "preview" | "edit" | "split";
+export type Mode = "preview" | "edit";
 export interface EditorTab {
   path: string;
   pinned: boolean;
@@ -88,7 +88,7 @@ function serializeGroup(group: FileEditors): PersistedEditorGroup {
     tabs: group.tabs.slice(-MAX_SAVED_TABS).map(t => ({
       path: t.path,
       pinned: Boolean(t.pinned),
-      mode: t.mode === "edit" || t.mode === "split" ? t.mode : "preview",
+      mode: t.mode === "edit" ? "edit" : "preview",
       ...(typeof t.pdfPage === "number" && t.pdfPage > 0 ? { pdfPage: t.pdfPage } : {}),
       ...(typeof t.pdfScrollTop === "number" && t.pdfScrollTop > 0 ? { pdfScrollTop: Math.round(t.pdfScrollTop) } : {}),
       ...(typeof t.pdfZoom === "number" && t.pdfZoom > 0 && t.pdfZoom !== 1 ? { pdfZoom: Math.round(t.pdfZoom * 100) / 100 } : {}),
@@ -124,7 +124,7 @@ function hydrateGroup(group: FileEditors, key: string) {
       .map(t => ({
         path: t.path,
         pinned: Boolean(t.pinned),
-        mode: t.mode === "edit" || t.mode === "split" ? t.mode : (/\.(md|markdown)$/i.test(t.path) ? "preview" : "edit"),
+        mode: t.mode === "edit" ? "edit" : (/\.(md|markdown)$/i.test(t.path) ? "preview" : "edit"),
         text: "",
         ...(typeof t.pdfPage === "number" && t.pdfPage > 0 ? { pdfPage: t.pdfPage } : {}),
         ...(typeof t.pdfScrollTop === "number" && t.pdfScrollTop > 0 ? { pdfScrollTop: t.pdfScrollTop } : {}),
@@ -212,7 +212,7 @@ export class FileEditors {
 
   edit(tab: EditorTab, text: string) {
     if (!tab.doc?.hash) return;
-    const notify = !tab.pinned || !dirty(tab) || tab.doc.content === text || tab.mode === "split";
+    const notify = !tab.pinned || !dirty(tab) || tab.doc.content === text;
     tab.pinned = true;
     tab.text = text;
     if (notify) this.changed();

@@ -1,6 +1,6 @@
 ﻿#Requires -RunAsAdministrator
 param(
-  [string]$ConfigPath = (Join-Path $env:LOCALAPPDATA "DashBear\research-kernel\config.json"),
+  [string]$ConfigPath,
   [string]$TaskName = "DashBear Research Kernel",
   [switch]$KeepAcl
 )
@@ -8,7 +8,8 @@ param(
 $ErrorActionPreference = "Stop"
 if ($env:DASHBEAR_DEV_PROFILE) { throw "Development mode does not manage Windows tasks." }
 . (Join-Path $PSScriptRoot 'windows-acl-native.ps1')
-$configFull = [System.IO.Path]::GetFullPath($ConfigPath)
+. (Join-Path $PSScriptRoot "windows-config-path.ps1")
+$configFull = Resolve-DashBearConfigPath $ConfigPath
 # 先持久化停止意图并等待监督进程自行退出，避免它在 ACL 释放期间重启和重新加锁。
 $rawConfig = Get-Content -LiteralPath $configFull -Raw | ConvertFrom-Json
 $keyBytes = [Text.Encoding]::UTF8.GetBytes($configFull.ToLowerInvariant())

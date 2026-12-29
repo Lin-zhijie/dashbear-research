@@ -11,6 +11,7 @@ const projectRoot = installed ? path.resolve(installed, "resources/app") : path.
 const electronPath = installed ? path.resolve(installed, "DashBear.exe") : require("electron");
 const expectedVersion = require(path.join(projectRoot, "package.json")).version;
 const chatOnly = process.argv.includes("--chat-only");
+const paneOnly = process.argv.includes("--pane-only");
 const restartOnly = process.argv.includes("--restart-only");
 const reservation = createServer();
 await new Promise((resolve, reject) => reservation.once("error", reject).listen(0, "127.0.0.1", resolve));
@@ -27,7 +28,7 @@ await fs.writeFile(path.join(agentHome, ".config/opencode/opencode.jsonc"), '{\n
 await fs.writeFile(path.join(tempRoot, "mcode-mcp.json"), "{}");
 const workspace = path.join(tempRoot, "workspace");
 const configPath = path.join(tempRoot, "config.json");
-const evidenceName = restartOnly ? "desktop-restart" : chatOnly ? "desktop-chat" : "desktop-manager";
+const evidenceName = paneOnly ? "desktop-pane" : restartOnly ? "desktop-restart" : chatOnly ? "desktop-chat" : "desktop-manager";
 const screenshotPath = process.env.DASHBEAR_DESKTOP_SMOKE_SCREENSHOT
   ? path.resolve(process.env.DASHBEAR_DESKTOP_SMOKE_SCREENSHOT)
   : path.join(os.tmpdir(), "dashbear-desktop-smoke-evidence", evidenceName + ".png");
@@ -76,13 +77,15 @@ const child = spawn(electronPath, installed ? [] : [projectRoot], {
   env: {
     ...process.env,
     DASHBEAR_KERNEL_CONFIG: configPath,
+    DASHBEAR_HOME: path.join(tempRoot, ".dashbear"),
     DASHBEAR_NODE_EXE: installed ? path.join(projectRoot, "runtime/node.exe") : process.execPath,
-    ...(installed || process.env.DASHBEAR_DESKTOP_SMOKE_HIDDEN === "1"
+    ...(installed || paneOnly || process.env.DASHBEAR_DESKTOP_SMOKE_HIDDEN === "1"
       ? { DASHBEAR_DESKTOP_SMOKE_HIDDEN: "1", LOCALAPPDATA: tempRoot, APPDATA: tempRoot, USERPROFILE: agentHome, HOME: agentHome } : {}),
     DASHBEAR_AUTO_REGISTER_CODEX: "0",
     DASHBEAR_SMOKE_AGENT_HOME: agentHome,
     DASHBEAR_SMOKE_WORKSPACE: workspace,
     DASHBEAR_CHAT_FIXTURE: "1",
+    DASHBEAR_DESKTOP_SMOKE_PANE_ONLY: paneOnly ? "1" : "0",
     DASHBEAR_DESKTOP_SMOKE_CHAT_ONLY: chatOnly ? "1" : "0",
     DASHBEAR_DESKTOP_SMOKE_RESTART: restartOnly ? "1" : "0",
     DASHBEAR_KERNEL_TOKEN: "desktop-smoke-token-0123456789-abcdef",
@@ -162,7 +165,7 @@ const policy = await fs.readFile(path.join(projectRoot, "config/agent-policy.md"
 const expectPluginBlock = expectedPluginModule !== null && policy.includes("<!-- DASHBEAR:PLUGINS -->");
 const coreToolCount = pluginAudit.coreToolCount ?? 15;
 const expectedToolTotal = coreToolCount + (pluginAudit.enabledToolCount ?? 0);
-if (!chatOnly && !restartOnly && state?.pluginUi?.available !== true) {
+if (!chatOnly && !restartOnly && !paneOnly && state?.pluginUi?.available !== true) {
   console.warn(
     `[skip] 插件 iframe UI 未验证：${state?.pluginUi?.reason ?? "插件前端未构建或未进入模块"}`,
   );
@@ -181,7 +184,21 @@ const chatAssertions = [
     state?.botAudit?.annotationReview && state.botAudit.sizes.review?.[0] === 1440],
   ["Electron 正常退出", exit.code === 0],
 ];
-const assertions = restartOnly ? [
+const assertions = paneOnly ? [
+  ["独立工作台启动并退出", exit.code === 0 && !errorLog && aliveAfterManagerExit],
+  ["首次收起、选择、复用和关闭", state?.workspaceTabs],
+  ["多网页、划词提问、摘录、课题隔离和登录清除", state?.browser],
+  ["文件直达、上下分栏与跨课题恢复", state?.restore],
+  ["切换会话、点击会话链接和前进后退时保留右栏开合与各自标签", state?.chatSwitch],
+  ["顶部课题标签分别保留右栏开合，关闭课题标签后重新打开默认收起", state?.topicSwitch],
+  ["选择前不读取面板或计数", state?.calls?.length === 0 && state?.timings?.length === 3],
+  ["收起后忽略迟到的定位", state?.lateLinkIgnored],
+  ["主聊天与子会话隔离、关闭工具后保留草稿", state?.draft],
+  ["任务和报告直达", state?.links],
+  ["重新加载时收起、手动打开后恢复", state?.reload],
+  ["无渲染错误", state?.consoleErrors?.length === 0],
+  ["选择页截图", screenshotExists],
+] : restartOnly ? [
   ["启动入口及重启后的更新渠道正确", [state?.before, state?.after].every(
     s => s?.packaged === Boolean(installed) && s?.version === expectedVersion)],
   ["托盘入口已替换", state?.before?.labels.includes("重启 DashBear") && !state.before.labels.includes("重启内核")],
@@ -200,9 +217,9 @@ const assertions = restartOnly ? [
   ["课题会话、终端和供应商入口", state?.workspaceAudit?.ok === true],
   ["文件、README 和 AGENTS 双栏双向同步滚动", state?.filesUi?.fileScroll && state.filesUi.agentsScroll && state.filesUi.readmeScroll],
   ["集中工具目录显示全部主干 MCP", state?.catalog?.total === expectedToolTotal && state.catalog.coreRows === 15 && state.catalog.noProfiles],
-  ["集中 CLI 目录、归档示例与说明", state?.catalog?.preview && state.catalog.guide && state.catalog.reference && state.catalog.commands === 13
-    && state.catalog.cliRows === 13 && state.catalog.totalCommands === state.catalog.advertised],
-  ["插件 CLI 示例、选项与启停", state?.catalog?.pluginExample !== false && state?.catalog?.disabledRows === 13
+  ["集中 CLI 目录、对账示例与说明", state?.catalog?.preview && state.catalog.guide && state.catalog.reference && state.catalog.commands === 12
+    && state.catalog.cliRows === 12 && state.catalog.totalCommands === state.catalog.advertised],
+  ["插件 CLI 示例、选项与启停", state?.catalog?.pluginExample !== false && state?.catalog?.disabledRows === 12
     && state.catalog.restoredRows === state.catalog.advertised],
   ["退出 Electron 后独立后台内核仍可用", aliveAfterManagerExit],
   ["桌面图标与全套页面截图正常生成", screenshotExists && state?.desktopIconLoaded === true
@@ -218,20 +235,21 @@ const assertions = restartOnly ? [
     && JSON.stringify(state.designAudit.globalGroups) === JSON.stringify([
       ["内核服务"], ["AI 客户端接入", "AI 工具管理", "插件管理"], ["AI 指导中心", "命令与接口"], ["诊断与日志"],
     ])
-    && ["tasks", "files", "git", "overview"].every(m => state?.designAudit?.navModules?.includes(m))
+    && state?.designAudit?.navModules?.includes("sessions")
+    && state.designAudit.navModules.every(m => m === "sessions" || m.startsWith("plugin:"))
     && (expectedPluginModule === null
       ? !state?.designAudit?.navModules?.some(m => String(m).startsWith("plugin:"))
       : state?.designAudit?.navModules?.includes(expectedPluginModule))
     && !state?.designAudit?.navModules?.includes("archive"),
   ],
   [
-    "新开概览、课题文件、Patch 首屏计数、文件统一阅读与筛选、双区侧栏拖动与恢复、滚动恢复、PDF 和已归档队列",
+    "右栏默认收起、新标签页、加页、恢复与关页、课题文件、Patch 首屏计数、文件统一阅读与筛选、双区侧栏拖动与恢复、滚动恢复、PDF 和任务导航双页签",
     state?.tasksUi?.rows >= 1
     && state?.tasksUi?.hasFilesTree === true
     && state?.tasksUi?.subDocLoaded === true
     && state?.tasksUi?.outlineCount >= 2
-    && state?.tasksUi?.hasArchivedTab === true
-    && state?.tasksUi?.startsOnOverview === true
+    && state?.tasksUi?.dualRail === true
+    && state?.tasksUi?.workspaceTabs === true
     && state?.tasksUi?.unified && state.tasksUi.filtered && state.tasksUi.slowRead
     && state.tasksUi.initialPatchLabel === "Patch 0"
     && state?.tasksUi?.folded === true
@@ -436,5 +454,5 @@ if (failed.length > 0) {
 }
 
 if (restartOnly) console.log("Desktop", installed ? "installed" : "source", expectedVersion, "started and restarted with separate kernel on the same endpoint.");
-if (!chatOnly && !restartOnly) console.log("All topics entry refresh (ms)", state.tabsAudit.entryRefreshMs);
+if (!chatOnly && !restartOnly && !paneOnly) console.log("All topics entry refresh (ms)", state.tabsAudit.entryRefreshMs);
 console.log(`Desktop smoke passed (${assertions.length}/${assertions.length} assertions). Evidence at: ${path.dirname(screenshotPath)}`);

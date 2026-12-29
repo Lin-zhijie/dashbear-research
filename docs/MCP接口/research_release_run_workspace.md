@@ -1,6 +1,6 @@
 # research_release_run_workspace
 
-先保存独享 worktree 的完整净变化，再移除 Git worktree 并释放 Run 的登记。归档迁移前内核会自动释放；本接口用于提前释放。
+先保存独享 worktree 的完整净变化，再移除 Git worktree 并解除候选工作区登记。保留 Run 和进展。生成补丁时已释放的工作区无需重复释放。
 
 ## 输入
 

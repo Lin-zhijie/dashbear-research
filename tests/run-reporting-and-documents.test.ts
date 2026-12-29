@@ -198,28 +198,6 @@ describe("任务报告（README 化）与第四层 reportingGuidance 即时引�
       arguments: { runId: created.run.id, note: "常规继续" },
     }));
     expect(resumedActive.reportingGuidance).toBeUndefined();
-
-    await k.client.invoke({
-      name: "research_archive_run",
-      arguments: { runId: created.run.id, category: "adopted", summary: "归档测试" },
-    });
-    const archivedGet = structuredContent<{
-      reportingGuidance?: ReportingGuidanceView;
-    }>(await k.client.invoke({
-      name: "research_get_run",
-      arguments: { runId: created.run.id },
-    }));
-    expect(archivedGet.reportingGuidance).toBeUndefined();
-
-    const resumedFromArchive = structuredContent<{
-      restoredFromArchive: boolean;
-      reportingGuidance?: ReportingGuidanceView;
-    }>(await k.client.invoke({
-      name: "research_resume_run",
-      arguments: { runId: created.run.id, note: "从归档拉起续写" },
-    }));
-    expect(resumedFromArchive.restoredFromArchive).toBe(true);
-    expect(resumedFromArchive.reportingGuidance).toBeDefined();
   });
 
   it("已有 Run 上继续改时只要求一次写作，并给出直改与追加规则", async () => {

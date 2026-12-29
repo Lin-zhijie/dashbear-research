@@ -11,7 +11,6 @@ export type HistoryTriggerSource =
   | "button";
 
 export interface TasksSubRoute {
-  queue?: string;
   runId?: string | null;
   docPath?: string;
   detailTab?: "files" | "patches";

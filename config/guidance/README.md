@@ -11,7 +11,7 @@
 | [usage/narrative-reporting.md](usage/narrative-reporting.md) | `dashbear_usage` | Run 自由叙事汇报指南（含 GOOD vs BAD 对照与反模式）。 |
 | [usage/quality-standards.md](usage/quality-standards.md) | `dashbear_usage` | 产物解释质量与防敷衍标准（5 项硬自查 + 三版本对照）。 |
 | [usage/patch-and-worktree.md](usage/patch-and-worktree.md) | `dashbear_usage` | Patch、H/B/F 基线、worktree 隔离、叠加/逆序回退与原生 Git 细则。 |
-| [usage/lifecycle-and-handoff.md](usage/lifecycle-and-handoff.md) | `dashbear_usage` | Run 生命周期、队列治理、可逆归档、跨端同步与整课题交接细则。 |
+| [usage/lifecycle-and-handoff.md](usage/lifecycle-and-handoff.md) | `dashbear_usage` | Run 接续、闲置清理、目录核对、跨端同步与整课题交接。 |
 | [workflows/research-resume.md](workflows/research-resume.md) | `workflow` | Playbook：接手续做与长期研究改向。 |
 | [workflows/research-ideation.md](workflows/research-ideation.md) | `workflow` | Playbook：科研构思、想法核验与新颖性查重。 |
 | [workflows/experiment-study.md](workflows/experiment-study.md) | `workflow` | Playbook：实验设计、对照消融与数据分析。 |

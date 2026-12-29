@@ -1,0 +1,128 @@
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { memoryDays, memorySummary, validMemoryLimits, type MemoryItem, type MemoryView } from "../desktop/renderer-src/topic-memory.js";
+import { ModelSelect } from "../desktop/renderer-src/views/ModelPicker.js";
+import { MemoryControls, MemoryPrompts, readMemoryModels } from "../desktop/renderer-src/views/MemorySettings.js";
+import TopicMemory from "../desktop/renderer-src/views/TopicMemory.js";
+
+const makeItem = (i: number): MemoryItem => ({
+  id: "M" + i, day: "2026-12-29", text: "研究决定 " + i, revision: 1, scope: "topic",
+  starred: false, archived: false,
+});
+const view: MemoryView = {
+  items: [], history: [], status: {}, preview: "", version: "1", settingsVersion: "2",
+  settings: {
+    enabled: true, autoExtract: true, autoTidy: true, warning: 160, immediate: 200,
+    provider: "claude", model: "test-model", effort: "medium",
+    extractAddition: "保留条件", tidyAddition: "保留例外",
+  },
+  prompts: { extract: "生成短句 <内置>", tidy: "只合并等价内容" }, providers: ["claude"],
+};
+
+describe("课题记忆前台", () => {
+  it.each([[160, "未超过警戒线"], [161, "凌晨 3 点整理"], [200, "凌晨 3 点整理"], [201, "已超过立即整理线"]] as const)(
+    "%i 条普通记忆，收藏和归档不占额度", (ordinary, action) => {
+      const items = [
+        ...Array.from({ length: ordinary }, (_, i) => makeItem(i)),
+        ...Array.from({ length: 300 }, (_, i) => ({ ...makeItem(300 + i), starred: true })),
+        { ...makeItem(650), archived: true },
+        { ...makeItem(651), starred: true, archived: true },
+      ];
+      expect(memorySummary({ ...view, items })).toEqual({ total: ordinary + 300, stars: 300, ordinary, action });
+      expect(memorySummary({ ...view, items, settings: { ...view.settings, autoTidy: false } }).action).toBe("自动整理已关");
+    },
+  );
+  it("尊重自定义条数，拒绝相同、越界和小数阈值", () => {
+    const settings = { ...view.settings, warning: 1, immediate: 2 };
+    expect(validMemoryLimits(settings)).toBe(true);
+    expect(memorySummary({ ...view, settings, items: [makeItem(1), makeItem(2), makeItem(3)] }).action).toBe("已超过立即整理线");
+    for (const [warning, immediate] of [[0, 1], [4, 4], [1.5, 2], [3, 10001]]) {
+      expect(validMemoryLimits({ ...settings, warning, immediate })).toBe(false);
+    }
+  });
+  it("按首次保存日期倒序展示，支持编号、全文、收藏和归档过滤", () => {
+    const first = { ...makeItem(1), day: "2026-12-01", starred: true };
+    const second = { ...makeItem(2), scope: "local" as const };
+    const third = { ...makeItem(3), starred: true, archived: true };
+    const items = [first, second, third];
+    expect(memoryDays(items, "active", "", "")).toEqual([[second.day, [second]], [first.day, [first]]]);
+    expect(memoryDays(items, "stars", " m1 ", first.day)).toEqual([[first.day, [first]]]);
+    expect(memoryDays(items, "active", "决定 2", first.day)).toEqual([]);
+    expect(memoryDays(items, "archived", "决定", "")).toEqual([[third.day, [third]]]);
+  });
+  it("展示两份只读内置提示词与独立的可编辑追加项，渲染不启动 CLI", () => {
+    const props = { view, settings: view.settings, update() {} };
+    const prompts = renderToStaticMarkup(React.createElement(MemoryPrompts, props));
+    expect(prompts).toContain("<pre>生成短句 &lt;内置&gt;</pre>");
+    expect(prompts).toContain("<pre>只合并等价内容</pre>");
+    expect(prompts).toMatch(/<textarea id="extractAddition"[^>]*>保留条件<\/textarea>/);
+    expect(prompts).toMatch(/<textarea id="tidyAddition"[^>]*>保留例外<\/textarea>/);
+    expect(prompts).toContain("清空提炼记忆补充");
+    expect(prompts).toContain("清空整理记忆补充");
+    const controls = renderToStaticMarkup(React.createElement(MemoryControls, props));
+    expect(controls.match(/type="checkbox"/g)).toHaveLength(4);
+    expect(controls).toContain("test-model");
+    expect(controls).toContain("medium");
+    expect(controls).toContain("Claude Code");
+    expect(controls).toContain('value="max"');
+  });
+  it("共用配置只显示一组选项，独立整理不要求开启提炼", () => {
+    const full = { ...view, providers: ["claude", "codex", "dsh", "agy", "mcode", "opencode"] };
+    const controls = (settings: MemoryView["settings"]) => renderToStaticMarkup(
+      React.createElement(MemoryControls, { view: full, settings, update() {} }),
+    );
+    const shared = controls(view.settings);
+    expect(shared).toContain("提炼与整理共用");
+    expect(shared.match(/mp-rule-agent-sel/g)).toHaveLength(1);
+    for (const id of full.providers) expect(shared).toContain('value="' + id + '"');
+    const tidyTarget = { provider: "opencode", model: "team/test", effort: "" };
+    const split = controls({ ...view.settings, tidyTarget });
+    expect(split.match(/mp-rule-agent-sel/g)).toHaveLength(2);
+    expect(split).toContain("team/test");
+    expect(split).toContain("拒绝后台授权请求");
+    const settings = { ...view.settings, provider: "", model: "", effort: "", autoExtract: false, tidyTarget };
+    expect(memorySummary({ ...full, settings }).action).toBe("未超过警戒线");
+    expect(memorySummary({ ...full, settings: { ...settings, tidyTarget: null } }).action).toBe("待选择整理 Agent");
+    expect(controls(settings)).not.toContain('value="high"');
+  });
+  it("仅补查选定 Agent，保留同名 DSH 模型的原始路由和强度", async () => {
+    const ids = ["a", "b"].map(route => JSON.stringify([route, "same"]));
+    const rows = ids.map(id => ({ id, label: "same", efforts: ["off", "max"] }));
+    const calls: unknown[] = [];
+    const { models } = await readMemoryModels("dsh", false, async input => {
+      calls.push(input);
+      return { byProvider: { dsh: input.refresh ? rows : [], claude: rows } };
+    });
+    expect(calls).toEqual([{ provider: "dsh", refresh: false }, { provider: "dsh", refresh: true }]);
+    expect(models.map(row => row.id)).toEqual(ids);
+    const render = (catalogOnly: boolean, model?: string) => renderToStaticMarkup(
+      React.createElement(ModelSelect, { provider: "dsh", ariaLabel: "整理", catalogOnly, model, models, onChange() {} }),
+    );
+    const html = render(true, ids[1]);
+    expect(html).toContain('value="[&quot;b&quot;,&quot;same&quot;]" selected');
+    expect(html).toContain('value="off"');
+    expect(html).not.toContain('value="medium"');
+    expect(render(true)).not.toContain('value="medium"');
+    expect(render(false)).toContain('value="medium"');
+    expect(render(true, "custom")).toContain('value="custom"');
+  });
+  it("命中目录或出现错误时不重复探测", async () => {
+    const calls: unknown[] = [];
+    const read = async (input: { refresh: boolean }) => {
+      calls.push(input);
+      return input.refresh ? { byProvider: {}, error: "未登录" } : { byProvider: { codex: [{ id: "demo", label: "demo" }] } };
+    };
+    expect((await readMemoryModels("codex", false, read)).models[0].id).toBe("demo");
+    expect((await readMemoryModels("codex", true, read)).error).toBe("未登录");
+    expect(calls).toEqual([{ provider: "codex", refresh: false }, { provider: "codex", refresh: true }]);
+  });
+  it("全局入口未选课题时显式选择，避免误写其他课题", () => {
+    const html = renderToStaticMarkup(React.createElement(TopicMemory, {
+      initialTab: "prompts", topicId: "", topics: [{ id: "a", title: "一号课题" }], close() {}, selectTopic() {},
+    }));
+    expect(html).toContain("请选择课题");
+    expect(html).toContain("一号课题");
+    expect(html).not.toContain("保存更改");
+  });
+});

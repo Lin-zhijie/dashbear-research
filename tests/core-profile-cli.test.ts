@@ -58,26 +58,25 @@ describe("single MCP surface and distinct CLI", { timeout: 60000 }, () => {
       const full = await call("list_runs", { view: "full" });
       expect(brief.items[0].run.goalTruncated).toBe(true);
       expect(brief.items[0].nextAction).toBeTruthy();
-      expect(brief.items[0].queue).toBe(full.items[0].queue);
+      expect(brief.items[0].run.lastActivityAt).toBe(full.items[0].run.lastActivityAt);
       expect(full.items[0].run.goal.length).toBe(500);
       expect(JSON.stringify(brief).length).toBeLessThan(JSON.stringify(full).length);
       expect((await call("list_runs", { view: "counts" })).items).toEqual([]);
       expect((await call("list_runs", { view: "navigation" })).items[0].run.id).toBe(runId);
       const detail = await call("get_run", { runId });
       expect(detail.reportingGuidance).toBeDefined();
-      expect(detail.cliActions).toContain("run archive");
+      expect(detail.cliActions).not.toContain("run archive");
       expect(detail.allowedActions).not.toContain("research_archive_run");
       expect((await call("get_run", { runId, detail: "full" })).summary.checklist).toBeDefined();
       const ref = join(run.directoryPath, "README.md");
       await call("update_run_progress", { ...reportingGuidance.updateProgressTemplate.arguments, artifacts: [{ path: ref }] });
-      await call("archive_run", { runId, category: "adopted" }, k.client);
-      const restored = await call("resume_run", { runId });
+      const resumed = await call("resume_run", { runId });
       const { progress } = await call("get_run_progress", { runId });
-      const mirror = JSON.parse(await readFile(join(restored.run.directoryPath, "progress.json"), "utf8"));
-      expect(progress.version).toBe(restored.progress.version);
-      expect(progress.version).toBe(restored.reportingGuidance.progressVersion);
+      const mirror = JSON.parse(await readFile(join(resumed.run.directoryPath, "progress.json"), "utf8"));
+      expect(progress.version).toBe(resumed.progress.version);
+      expect(progress.version).toBe(resumed.reportingGuidance.progressVersion);
       expect(mirror.version).toBe(progress.version);
-      expect(normalize(progress.artifacts[0].path)).toBe(join(restored.run.directoryPath, "README.md"));
+      expect(normalize(progress.artifacts[0].path)).toBe(join(resumed.run.directoryPath, "README.md"));
     } finally { await core.close(); await manager.close(); await k.close(); }
   });
 
@@ -110,11 +109,11 @@ describe("single MCP surface and distinct CLI", { timeout: 60000 }, () => {
         expect(result.stdout).not.toContain(TOKEN_A);
         return JSON.parse(result.stdout);
       }
-      expect((await command(["doctor"])).commands).toBe(13);
+      expect((await command(["doctor"])).commands).toBe(12);
       await command(["run", "get"], 2);
       const help = await command(["--help"]);
       const catalog = JSON.parse(await readFile(join(k.tempRoot, "catalog.json"), "utf8"));
-      expect(catalog.commands).toHaveLength(13);
+      expect(catalog.commands).toHaveLength(12);
       const agent = JSON.parse(await readFile(join(k.tempRoot, "agent-tools.json"), "utf8"));
       expect(agent.version).toBe(1);
       expect(agent.tools.map((t: {name: string}) => t.name).sort()).toEqual([...mcpNames].sort());
@@ -146,17 +145,15 @@ describe("single MCP surface and distinct CLI", { timeout: 60000 }, () => {
       expect((await command(update)).receipt.version).toBe(version + 1);
       expect((await command(update, 4)).error.code).toBe("RUN_VERSION_CONFLICT");
       await writeFile(join(k.workspaceA, "README.md"), "[入口](" + relative + "/README.md)");
-      const draft = ["run", "archive", "--run-id", id, "--category", "adopted", "--dry-run", "--out", join(k.tempRoot, "result.json")];
+      const draft = ["run", "reconcile", "--topic-id", topic.id, "--out", join(k.tempRoot, "result.json")];
       const preview = await command(draft);
-      expect(preview).toMatchObject({ dryRun: true, warnings: expect.any(Array), traceId: expect.any(String),
-        linkImpact: { incoming: [{ source: "README.md", line: 1 }], outgoing: [] } });
-      expect(JSON.parse(await readFile(join(k.tempRoot, "result.json"), "utf8")).linkImpact).toEqual(preview.linkImpact);
+      expect(preview.dryRun).toBe(true);
+      const written = JSON.parse(await readFile(join(k.tempRoot, "result.json"), "utf8"));
+      expect(written).toMatchObject({ dryRun: true, counts: { registeredRuns: 1 } });
       expect(await command(draft, 5)).toMatchObject({ kernelSucceeded: true });
-      expect(((await k.client.callTool({name: "research_get_run", arguments:{runId:id}})).structuredContent as any).run.status).toBe("active");
-      const archived = await command(["run", "archive", "--run-id", id, "--category", "adopted"]);
-      expect(archived.linkImpact).toEqual(preview.linkImpact);
-      expect(preview.acceptanceHistory).toMatchObject({ state: "supplemented", additions: [addition] });
-      expect(archived.acceptanceHistory).toEqual(preview.acceptanceHistory);
+      const detail = await k.client.callTool({name: "research_get_run", arguments:{runId:id}});
+      expect((detail.structuredContent as any).summary.acceptanceHistory)
+        .toMatchObject({ state: "supplemented", additions: [addition] });
       expect((await command(["run", "reconcile", "--topic-id", topic.id])).dryRun).toBe(true);
       const missing = await command(["run", "reconcile", "--topic-id", "top_00000000-0000-4000-8000-000000000000"], 4);
       expect(missing.error.code).toBe("TOPIC_NOT_FOUND");

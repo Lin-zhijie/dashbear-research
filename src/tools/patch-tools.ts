@@ -238,7 +238,7 @@ export function registerPatchTools(
     "research_reverse_patch",
     {
       title: "反向应用 Patch",
-      description: "将已应用 patch 从正式工作区反向撤销；不自动 commit 或 merge。回退必须按相反顺序：仍有更晚落地且路径重叠的 patch 时，先回退它们。已回退的 patch 计入未落地。",
+      description: "将已应用 patch 从正式工作区反向撤销；不自动 commit 或 merge。回退必须按相反顺序：仍有更晚落地且路径重叠的 patch 时，先回退它们。",
       inputSchema: runPatchInputSchema,
       outputSchema: z.object({ traceId: z.string(), patch: patchSchema }),
       annotations: {

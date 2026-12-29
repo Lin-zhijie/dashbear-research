@@ -7,8 +7,8 @@ import "./pdf.css";
 const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 3;
 const ZOOM_STEP = 0.15;
-const OUTLINE_AUTO_OPEN_WIDTH = 780;
-const OUTLINE_OVERLAY_WIDTH = 560;
+// Base the drawer on the space left to the reader, after any host sidebars.
+const OUTLINE_OVERLAY_WIDTH = 780;
 const MAX_PRELOAD_OUTLINE_PAGES = 400;
 
 type View = { doc: PDFDocumentProxy; ratio: number };
@@ -176,6 +176,16 @@ function Page({ view, number, width, renderWidth, active }: {
   </div>;
 }
 
+function pageIndexAt(container: HTMLElement, y: number) {
+  let first = 0, last = container.children.length - 1;
+  while (first < last) {
+    const mid = Math.ceil((first + last) / 2);
+    if ((container.children[mid] as HTMLElement).offsetTop <= y) first = mid;
+    else last = mid - 1;
+  }
+  return first;
+}
+
 function OutlineTree({
   nodes,
   depth,
@@ -290,7 +300,9 @@ export default function PdfView({
   const hoveredRef = useRef(false);
   const zoomRef = useRef(zoom);
   const zoomAnchorRef = useRef<ZoomAnchor | null>(null);
-  const userToggledOutlineRef = useRef(false);
+  const outlineId = React.useId();
+  const outlineButton = useRef<HTMLButtonElement>(null);
+  const resizeAnchor = useRef<{ page: HTMLElement; fraction: number } | null>(null);
   const lastScrollTopRef = useRef(typeof initialScrollTop === "number" && initialScrollTop > 0 ? initialScrollTop : 0);
   const scrollCbRef = useRef(onScrollChange);
   scrollCbRef.current = onScrollChange;
@@ -321,7 +333,19 @@ export default function PdfView({
     const body = bodyRef.current;
     if (!el || !body) return;
     const measure = () => {
-      if (el.clientWidth) setFit(Math.max(150, el.clientWidth - 24));
+      const width = el.clientWidth;
+      if (width) {
+        const nextFit = Math.max(150, width - 24);
+        // Pages have fixed vertical gaps. Remember a point inside a particular
+        // page so a change in column width cannot move a long article by pages.
+        if (nextFit !== fit && fit && el.scrollTop > 0 && !zoomAnchorRef.current) {
+          const page = el.children[pageIndexAt(el, el.scrollTop + 10)] as HTMLElement | undefined;
+          if (page?.offsetHeight) resizeAnchor.current = {
+            page, fraction: (el.scrollTop + 10 - page.offsetTop) / page.offsetHeight,
+          };
+        }
+        setFit(nextFit);
+      }
       if (body.clientWidth) setBodyWidth(body.clientWidth);
     };
     measure();
@@ -329,7 +353,16 @@ export default function PdfView({
     resize.observe(el);
     resize.observe(body);
     return () => resize.disconnect();
-  }, [native, error, outlineOpen]);
+  }, [native, error, fit]);
+
+  useLayoutEffect(() => {
+    const anchor = resizeAnchor.current;
+    resizeAnchor.current = null;
+    const el = scroll.current;
+    if (!el || !anchor || anchor.page.parentElement !== el || zoomAnchorRef.current) return;
+    el.scrollTop = anchor.page.offsetTop + anchor.page.offsetHeight * anchor.fraction - 10;
+    lastScrollTopRef.current = el.scrollTop;
+  }, [fit]);
 
   useEffect(() => {
     if (native || error) return;
@@ -343,7 +376,6 @@ export default function PdfView({
     setOutlinePages({});
     setOutlineOpen(false);
     setCollapsedNodes(new Set());
-    userToggledOutlineRef.current = false;
     async function open() {
       const response = await fetch(src, { signal: stop.signal });
       if (!response.ok) throw Error("PDF " + response.status);
@@ -373,9 +405,6 @@ export default function PdfView({
         };
         walkDepth(normalized, 0);
         setCollapsedNodes(defaultCollapsed);
-        if (!userToggledOutlineRef.current && (bodyRef.current?.clientWidth ?? 0) >= OUTLINE_AUTO_OPEN_WIDTH) {
-          setOutlineOpen(true);
-        }
         // 后台温和解析目录项页码
         const flat = flattenOutline(normalized).slice(0, MAX_PRELOAD_OUTLINE_PAGES);
         const resolved: Record<string, number> = {};
@@ -436,13 +465,7 @@ export default function PdfView({
     if (typeof initialScrollTop === "number" && initialScrollTop > 0 && el) {
       el.scrollTop = initialScrollTop;
       lastScrollTopRef.current = initialScrollTop;
-      let left = 0, right = el.children.length - 1;
-      while (left < right) {
-        const mid = Math.ceil((left + right) / 2);
-        if ((el.children[mid] as HTMLElement).offsetTop <= el.scrollTop + el.clientHeight * .35) left = mid;
-        else right = mid - 1;
-      }
-      const nextPage = Math.max(1, Math.min(view.doc.numPages, left + 1));
+      const nextPage = pageIndexAt(el, el.scrollTop + el.clientHeight * .35) + 1;
       setPage(nextPage);
       setInput(String(nextPage));
     } else if (initialPage && initialPage > 1) {
@@ -547,9 +570,25 @@ export default function PdfView({
     outlineRef.current.querySelector(".db-pdf-outline-row.is-active")?.scrollIntoView({ block: "nearest" });
   }, [outlineOpen, activeOutlineId]);
 
-  const handleToggleOutline = () => {
-    userToggledOutlineRef.current = true;
-    setOutlineOpen((prev) => !prev);
+  const hasOutline = outline.length > 0;
+  const overlayOutline = bodyWidth < OUTLINE_OVERLAY_WIDTH;
+  const closeOutline = useCallback(() => {
+    setOutlineOpen(false);
+    outlineButton.current?.focus({ preventScroll: true });
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!outlineOpen) return;
+    const rail = outlineRef.current;
+    const current = rail?.querySelector<HTMLButtonElement>(".is-active .db-pdf-outline-item");
+    (current ?? rail?.querySelector<HTMLButtonElement>(".db-pdf-outline-item"))?.focus({ preventScroll: true });
+  }, [outlineOpen]);
+
+  const onEscape = (event: React.KeyboardEvent) => {
+    if (outlineOpen && event.key === "Escape" && !event.nativeEvent.isComposing) {
+      event.stopPropagation();
+      closeOutline();
+    }
   };
 
   const handleToggleNode = useCallback((id: string) => {
@@ -567,12 +606,9 @@ export default function PdfView({
     if (target) {
       setOutlinePages((prev) => (prev[node.id] === target.page ? prev : { ...prev, [node.id]: target.page }));
       jump(target.page, target.topRatio);
-      if (bodyWidth > 0 && bodyWidth < OUTLINE_AUTO_OPEN_WIDTH) {
-        userToggledOutlineRef.current = true;
-        setOutlineOpen(false);
-      }
+      if (overlayOutline) closeOutline();
     }
-  }, [view, jump, bodyWidth]);
+  }, [view, jump, overlayOutline, closeOutline]);
 
   if (error) return <div className="db-pdf-recovery" role="alert" data-no-annotation="">
     <span>PDF 无法读取，请检查文件是否可用。</span>
@@ -587,22 +623,8 @@ export default function PdfView({
     </div>}
     <iframe src={src} title={title} />
   </>;
-  const hasOutline = outline.length > 0;
-  const overlayOutline = bodyWidth > 0 && bodyWidth < OUTLINE_OVERLAY_WIDTH;
   return <>
-    <div className="db-pdf-tools" data-no-annotation="">
-      <button
-        type="button"
-        className={outlineOpen ? "is-active" : undefined}
-        data-pdf-outline-toggle=""
-        aria-pressed={outlineOpen}
-        disabled={!hasOutline}
-        title={hasOutline ? (outlineOpen ? "收起文档目录" : "展开文档目录") : "此 PDF 无内置目录"}
-        onClick={handleToggleOutline}
-      >
-        目录
-      </button>
-      <span className="db-pdf-sep" aria-hidden="true" />
+    <div className="db-pdf-tools" data-no-annotation="" onKeyDown={onEscape}>
       <button disabled={page <= 1} onClick={() => jump(page - 1)} title="上一页">‹</button>
       <input aria-label="PDF 页码" inputMode="numeric" value={input} onFocus={() => { editing.current = true; }}
         onChange={event => setInput(event.target.value)} onBlur={() => { editing.current = false; jump(Number(input)); }}
@@ -613,16 +635,51 @@ export default function PdfView({
       <button onClick={() => applyZoom(zoomRef.current - ZOOM_STEP)} title="缩小 (Ctrl + - / Ctrl + 滚轮)">−</button>
       <button onClick={() => applyZoom(1)} title="适应宽度 (Ctrl + 0)">{zoom === 1 ? "适宽" : Math.round(zoom * 100) + "%"}</button>
       <button onClick={() => applyZoom(zoomRef.current + ZOOM_STEP)} title="放大 (Ctrl + + / Ctrl + 滚轮)">+</button>
-      <button title="使用原生阅读器查看、打印或下载" onClick={() => setNative(true)}>原生</button>
+      <span className="db-pdf-reader-actions">
+        <button title="使用原生阅读器查看、打印或下载" onClick={() => setNative(true)}>原生</button>
+        <span className="db-pdf-sep" aria-hidden="true" />
+        <button
+          ref={outlineButton}
+          type="button"
+          className={outlineOpen ? "is-active" : undefined}
+          data-pdf-outline-toggle=""
+          aria-expanded={outlineOpen}
+          aria-controls={outlineOpen ? outlineId : undefined}
+          disabled={!hasOutline}
+          title={hasOutline ? (outlineOpen ? "收起文档目录" : "展开文档目录") : "此 PDF 无内置目录"}
+          onClick={() => setOutlineOpen(open => !open)}
+        >
+          目录
+        </button>
+      </span>
     </div>
     <div
       className={`db-pdf-body${overlayOutline ? " is-outline-overlay" : ""}`}
       ref={bodyRef}
+      onKeyDown={onEscape}
       onPointerEnter={() => { hoveredRef.current = true; }}
       onPointerLeave={() => { hoveredRef.current = false; }}
     >
+      <div className="db-pdf-pages" ref={scroll} tabIndex={-1}
+        onPointerDown={() => { if (outlineOpen && overlayOutline) setOutlineOpen(false); }}
+        onScroll={e => {
+          const el = e.currentTarget;
+          if (!view || !restored || el.clientHeight === 0) return;
+          lastScrollTopRef.current = el.scrollTop;
+          scrollCbRef.current?.(el.scrollTop);
+          const nextPage = pageIndexAt(el, el.scrollTop + el.clientHeight * .35) + 1;
+          if (nextPage !== page) {
+            setPage(nextPage);
+            if (!editing.current) setInput(String(nextPage));
+          }
+        }}>
+        {view && pageWidth ? Array.from({ length: view.doc.numPages }, (_, i) =>
+          <Page key={i} view={view} number={i + 1} width={pageWidth} renderWidth={renderWidth || pageWidth} active={active} />)
+          : <div className="db-pdf-wait">正在读取 PDF…</div>}
+      </div>
       {outlineOpen && hasOutline && (
         <aside
+          id={outlineId}
           ref={outlineRef}
           className="db-pdf-outline"
           data-no-annotation=""
@@ -631,7 +688,7 @@ export default function PdfView({
         >
           <div className="db-pdf-outline-head">
             <span>目录</span>
-            <button type="button" aria-label="关闭目录" title="收起目录" onClick={handleToggleOutline}>×</button>
+            <button type="button" aria-label="关闭目录" title="收起目录" onClick={closeOutline}>×</button>
           </div>
           <nav className="db-pdf-outline-scroll">
             <OutlineTree
@@ -646,26 +703,6 @@ export default function PdfView({
           </nav>
         </aside>
       )}
-      <div className="db-pdf-pages" ref={scroll} tabIndex={-1} onScroll={e => {
-        const el = e.currentTarget;
-        if (!view || !restored || el.clientHeight === 0) return;
-        lastScrollTopRef.current = el.scrollTop;
-        scrollCbRef.current?.(el.scrollTop);
-        let left = 0, right = el.children.length - 1;
-        while (left < right) {
-          const mid = Math.ceil((left + right) / 2);
-          if ((el.children[mid] as HTMLElement).offsetTop <= el.scrollTop + el.clientHeight * .35) left = mid;
-          else right = mid - 1;
-        }
-        if (left + 1 !== page) {
-          setPage(left + 1);
-          if (!editing.current) setInput(String(left + 1));
-        }
-      }}>
-        {view && pageWidth ? Array.from({ length: view.doc.numPages }, (_, i) =>
-          <Page key={i} view={view} number={i + 1} width={pageWidth} renderWidth={renderWidth || pageWidth} active={active} />)
-          : <div className="db-pdf-wait">正在读取 PDF…</div>}
-      </div>
     </div>
   </>;
 }

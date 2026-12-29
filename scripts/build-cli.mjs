@@ -32,7 +32,6 @@ await chmod(outfile, 0o755);
 
 const samples = {
   "topic create": "--input topic.json --json",
-  "run archive": "--run-id R --category adopted --dry-run --json",
   "run reconcile": "--topic-id T --json",
   "handoff in": "--topic-id T --no-claim --json",
   "git log": "--topic-id T --json",

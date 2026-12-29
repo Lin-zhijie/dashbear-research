@@ -25,7 +25,7 @@ export default function CodeEditor({ tab, markdown, revision, visible = true, on
   revision?: string;
   visible?: boolean;
   onChange: (text: string) => void;
-  onScroller: (node: HTMLElement | null) => void;
+  onScroller?: (node: HTMLElement | null) => void;
   onScrollChange?: (scrollTop: number, scrollLeft: number) => void;
 }) {
   const parent = useRef<HTMLDivElement>(null);
@@ -106,7 +106,7 @@ export default function CodeEditor({ tab, markdown, revision, visible = true, on
     scroller.addEventListener("scroll", handleScroll, { passive: true });
     scroller.addEventListener("wheel", cancelRestore, { passive: true });
     scroller.addEventListener("pointerdown", cancelRestore, { passive: true });
-    onScroller(scroller);
+    onScroller?.(scroller);
     view.contentDOM.focus({ preventScroll: true });
     return () => {
       live = false;
@@ -122,7 +122,7 @@ export default function CodeEditor({ tab, markdown, revision, visible = true, on
         tab.scrollLeft = scroller.scrollLeft;
         scrollCb.current?.(scroller.scrollTop, scroller.scrollLeft);
       }
-      onScroller(null);
+      onScroller?.(null);
       viewRef.current = null;
       view.destroy();
     };

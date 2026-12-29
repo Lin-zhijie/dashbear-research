@@ -5,11 +5,13 @@ const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { delay, runtimePaths, readJson, writeJson, exists, processAlive, portIsOpen } = require("../desktop/lib/kernel-runtime.cjs");
 const { runtimeSettings } = require("../desktop/lib/config.cjs");
+const { assertHomeReady, migratedAlias } = require("../shared/dashbear-home.cjs");
 
 async function run() {
   const projectRoot = path.resolve(__dirname, "..");
-  const configPath = path.resolve(process.env.DASHBEAR_KERNEL_CONFIG ?? process.argv[2] ?? "");
+  const configPath = migratedAlias(path.resolve(process.env.DASHBEAR_KERNEL_CONFIG ?? process.argv[2] ?? ""));
   if (!process.env.DASHBEAR_KERNEL_CONFIG && !process.argv[2]) throw new Error("后台内核需要明确的配置路径");
+  assertHomeReady(process.env, { config: configPath });
   const files = runtimePaths(configPath);
   await fs.mkdir(files.directory, { recursive: true });
   if (await exists(files.stopped)) return;

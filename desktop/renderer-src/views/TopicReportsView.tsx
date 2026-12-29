@@ -1,12 +1,11 @@
 import { isImeKey } from "../ime.js";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { PdfReader, prepareMarkdown, TextReader } from "@dashbear/document-kit";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { DocumentModes, MarkdownEditor, PdfReader, prepareMarkdown, TextReader, type DocumentMode } from "@dashbear/document-kit";
 import { clickedMarkdownHref } from "@dashbear/document-kit/markdown";
 import {
   ArrowLeftIcon,
   BotIcon,
   ExternalLinkIcon,
-  FileTextIcon,
   FolderIcon,
   RefreshIcon,
   ReportIcon,
@@ -14,7 +13,7 @@ import {
 } from "../icons.js";
 import { requestLink } from "../links.js";
 import { copyObjectLink, revealAnchor } from "../document-link.js";
-import { TopicMarkdown } from "./TopicMarkdown.js";
+import { useTopicImages } from "./TopicMarkdown.js";
 import type {
   TopicRecord,
   TopicReportAsset,
@@ -84,18 +83,15 @@ function stripHeadingMarkdown(raw: string): string {
     .trim();
 }
 
-function extractRunHint(href: string): string | null {
-  const m = /(runs\/(?:explore|change|daily|archive)\/([^/#?]+))/i.exec(href);
-  return m ? m[2] : null;
+function referencedRunDirectory(href: string) {
+  const match = /(?:^|\/)(runs\/(?:explore|change|daily|archive\/[^/#?]+)\/[^/#?]+)\/?$/i.exec(href);
+  if (!match) return;
+  const relativeDirectory = decodeURIComponent(match[1]);
+  if (!relativeDirectory.split("/").some(part => !part || part.startsWith(".") || part.includes("\\"))) return relativeDirectory;
 }
 
 function draftPromptForNewReport(topicTitle: string): string {
   return `请帮我基于课题「${topicTitle}」近期关键 Run 与结论，起草一份正式的阶段重大报告并放入 reports/（命名按 YYYY-MM-DD-主题.md）。写之前请先读取 AI 指导中心的重大报告规范（gent_usage_major_report）。`;
-}
-
-function draftPromptForReport(item: TopicReportItem): string {
-  const loc = item.primaryPath || item.containerPath;
-  return `请阅读重大报告《${item.title}》（${loc}），结合课题最新进展回答我的问题或提出修订建议：`;
 }
 
 const EMPTY_PAYLOAD: TopicReportsPayload = {
@@ -135,15 +131,21 @@ export const TopicReportsView: React.FC<Props> = ({
   const [query, setQuery] = useState("");
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
 
-  // Reader state
+  // Reader & inline Markdown editor state
   const [docLoading, setDocLoading] = useState(false);
   const [docText, setDocText] = useState("");
+  const [docDraft, setDocDraft] = useState("");
+  const [docHash, setDocHash] = useState("");
+  const [docMode, setDocMode] = useState<DocumentMode>("preview");
+  const [docSaving, setDocSaving] = useState(false);
   const [docError, setDocError] = useState("");
   const [docTruncated, setDocTruncated] = useState(false);
   const [readProgress, setReadProgress] = useState(0);
   const [activeHeadingId, setActiveHeadingId] = useState("");
   const stageRef = useRef<HTMLDivElement>(null);
   const paperRef = useRef<HTMLDivElement>(null);
+  const reportLoadImage = useTopicImages(topic.id, refreshToken + localRefresh);
+  const docDirty = Boolean(docHash && docDraft !== docText);
 
   const loadSeqRef = useRef(0);
   const docSeqRef = useRef(0);
@@ -177,6 +179,9 @@ export const TopicReportsView: React.FC<Props> = ({
     setLoaded(false);
     setData(EMPTY_PAYLOAD);
     setDocText("");
+    setDocDraft("");
+    setDocHash("");
+    setDocMode("preview");
     setDocError("");
     setReadProgress(0);
     setActiveHeadingId("");
@@ -194,6 +199,35 @@ export const TopicReportsView: React.FC<Props> = ({
     [data.items, selectedKey],
   );
 
+  const reader = useRef<HTMLDivElement>(null);
+  const rail = useRef<HTMLElement>(null);
+  const railToggle = useRef<HTMLButtonElement>(null);
+  const railId = React.useId();
+  const [compact, setCompact] = useState(true);
+  const [pinned, setPinned] = useState(true);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const railOpen = compact ? drawerOpen : pinned;
+  const setRailOpen = compact ? setDrawerOpen : setPinned;
+  useLayoutEffect(() => {
+    const node = reader.current;
+    if (!node) return;
+    const measure = () => {
+      if (node.clientWidth) setCompact(node.clientWidth <= 820);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [selectedItem?.key]);
+  useLayoutEffect(() => { setDrawerOpen(false); }, [compact, selectedItem?.key, docMode]);
+  useLayoutEffect(() => {
+    if (railOpen && document.activeElement === railToggle.current) rail.current?.focus({ preventScroll: true });
+  }, [railOpen]);
+  const closeRail = () => {
+    setRailOpen(false);
+    railToggle.current?.focus({ preventScroll: true });
+  };
+
   // If the previously selected report vanished after refresh, fall back smoothly
   useEffect(() => {
     if (loaded && selectedKey && !loading && !data.items.some((i) => i.key === selectedKey)) {
@@ -207,12 +241,15 @@ export const TopicReportsView: React.FC<Props> = ({
     if (!visible || !selectedItem) return;
     setReadProgress(0);
     setActiveHeadingId(selectedItem.outline[0]?.id || "");
+    setDocMode("preview");
     if (stageRef.current) stageRef.current.scrollTop = 0;
 
     if (!selectedItem.primaryPath || (selectedItem.kind !== "markdown" && selectedItem.kind !== "text")) {
       docSeqRef.current++;
       setDocLoading(false);
       setDocText("");
+      setDocDraft("");
+      setDocHash("");
       setDocError("");
       setDocTruncated(false);
       return;
@@ -226,25 +263,30 @@ export const TopicReportsView: React.FC<Props> = ({
       .readTopicFile({ topicId: topic.id, relativePath: selectedItem.primaryPath, full: true })
       .then((res) => {
         if (seq !== docSeqRef.current) return;
-        setDocText(res?.content ?? "");
+        const content = res?.content ?? "";
+        setDocText(content);
+        setDocDraft(content);
+        setDocHash(res?.hash ?? "");
         setDocTruncated(Boolean(res?.truncated));
       })
       .catch((err) => {
         if (seq !== docSeqRef.current) return;
         setDocText("");
+        setDocDraft("");
+        setDocHash("");
         setDocError(err instanceof Error ? err.message : String(err));
       })
       .finally(() => {
         if (seq === docSeqRef.current) setDocLoading(false);
       });
-  }, [visible, selectedItem, topic.id, refreshToken, localRefresh]);
+  }, [visible, selectedItem?.key, selectedItem?.primaryPath, selectedItem?.kind, topic.id, refreshToken, localRefresh]);
 
   const preparedMarkdown = useMemo(() => {
-    if (!selectedItem || selectedItem.kind !== "markdown" || !selectedItem.primaryPath || !docText) {
+    if (!selectedItem || selectedItem.kind !== "markdown" || !selectedItem.primaryPath || !docDraft) {
       return null;
     }
-    return prepareMarkdown(docText, selectedItem.primaryPath, topic.workspaceRoot);
-  }, [selectedItem, docText, topic.workspaceRoot]);
+    return prepareMarkdown(docDraft, selectedItem.primaryPath, topic.workspaceRoot);
+  }, [selectedItem, docDraft, topic.workspaceRoot]);
 
   const readerOutline = useMemo(() => {
     if (preparedMarkdown) {
@@ -297,11 +339,35 @@ export const TopicReportsView: React.FC<Props> = ({
 
   const selectReport = useCallback(
     (key: string | null) => {
+      if (key !== selectedKey && docDirty && !window.confirm("当前报告有未保存修改，确定离开并丢弃草稿吗？")) {
+        return;
+      }
       setSelectedKey(key);
       onNavChange?.(key ?? undefined, "push");
     },
-    [onNavChange],
+    [selectedKey, docDirty, onNavChange],
   );
+
+  const handleSaveReport = useCallback(async () => {
+    if (!selectedItem?.primaryPath || !docHash || docSaving || !docDirty) return;
+    setDocSaving(true);
+    try {
+      const saved = await window.dashbear.saveTopicFile({
+        topicId: topic.id,
+        relativePath: selectedItem.primaryPath,
+        expectedHash: docHash,
+        content: docDraft,
+      });
+      setDocText(docDraft);
+      setDocHash(saved.hash);
+      onToast("报告已保存");
+      void loadReports();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setDocSaving(false);
+    }
+  }, [selectedItem, docHash, docSaving, docDirty, topic.id, docDraft, onToast, loadReports]);
 
   const revealPath = useCallback(
     (relPath: string) => {
@@ -364,17 +430,23 @@ export const TopicReportsView: React.FC<Props> = ({
   );
 
   const handleReferenceClick = useCallback(
-    (ref: TopicReportReference) => {
-      if (ref.kind === "external") {
-        void window.dashbear
-          .openExternalUrl(ref.href)
-          .catch((err) => onToast(err instanceof Error ? err.message : String(err), true));
-        return;
-      }
-      if (ref.kind === "run") {
-        const hint = extractRunHint(ref.href);
-        if (hint && onOpenRun && !/\.(md|png|jpg|jpeg|pdf|json|txt)$/i.test(ref.href)) {
-          onOpenRun(hint);
+    async (ref: TopicReportReference) => {
+      if (ref.kind === "run" && onOpenRun) {
+        try {
+          const directory = referencedRunDirectory(ref.href);
+          if (directory) {
+            const file = await window.dashbear.readTopicFile({topicId:topic.id,relativePath:directory + "/run.json"});
+            const marker = JSON.parse(file.content || "{}");
+            if (!marker.id || marker.topicId !== topic.id) throw Error("任务标记与课题不符");
+            const {run} = await window.dashbear.getRun(marker.id);
+            if (run?.id !== marker.id || run.topicId !== topic.id || run.relativeDirectory !== directory) {
+              throw Error("任务目录与当前登记不符");
+            }
+            onOpenRun(run.id);
+            return;
+          }
+        } catch (error) {
+          onToast(error instanceof Error ? error.message : String(error),true);
           return;
         }
       }
@@ -435,22 +507,10 @@ export const TopicReportsView: React.FC<Props> = ({
     const isPdf = selectedItem.kind === "pdf" && Boolean(selectedItem.primaryPath);
     const isReadableText =
       (selectedItem.kind === "markdown" || selectedItem.kind === "text") && Boolean(selectedItem.primaryPath);
-    const hasOutline = isReadableText && readerOutline.length > 0;
-    const hasRail = selectedItem.references.length > 0 || selectedItem.assets.length > 0;
-    const bodyClass = [
-      "db-rpt-reader-body",
-      isPdf
-        ? "is-pdf"
-        : !hasOutline && !hasRail
-          ? "is-solo"
-          : !hasOutline
-            ? "is-no-outline"
-            : !hasRail
-              ? "is-no-rail"
-              : "",
-    ]
-      .filter(Boolean)
-      .join(" ");
+    const canEditReport =
+      selectedItem.kind === "markdown" && Boolean(selectedItem.primaryPath) && Boolean(docHash) && !docTruncated && !docError;
+    const hasOutline = isReadableText && docMode === "preview" && readerOutline.length > 0;
+    const hasRail = !isPdf && (hasOutline || selectedItem.references.length > 0 || selectedItem.assets.length > 0);
 
     const groupedRefs = (["run", "plugin", "file", "external"] as const)
       .map((kind) => ({
@@ -461,7 +521,7 @@ export const TopicReportsView: React.FC<Props> = ({
 
     return (
       <div className="db-reports" data-testid="view-reports-reader">
-        <div className="db-rpt-reader">
+        <div className="db-rpt-reader" ref={reader}>
           <header className="db-rpt-reader-bar">
             <div className="db-rpt-reader-left">
               <button
@@ -487,28 +547,27 @@ export const TopicReportsView: React.FC<Props> = ({
               </div>
             </div>
             <div className="db-rpt-reader-actions">
-              <button
-                type="button"
-                className="db-btn"
-                onClick={() => onAskBot(draftPromptForReport(selectedItem))}
-              >
-                <BotIcon size={14} />
-                问课题 Bot
-              </button>
+              {canEditReport && (
+                <>
+                  <DocumentModes mode={docMode} change={setDocMode} prefix="report" disabled={docLoading} />
+                  {(docMode === "edit" || docDirty) && (
+                    <button
+                      type="button"
+                      className="db-btn db-btn-primary"
+                      data-testid="report-save-btn"
+                      title="保存 (Ctrl+S)"
+                      disabled={docSaving || !docDirty}
+                      onClick={() => void handleSaveReport()}
+                    >
+                      {docSaving ? "保存中…" : "保存"}
+                    </button>
+                  )}
+                </>
+              )}
               <button type="button" className="db-btn db-btn-ghost"
                 onClick={() => void copyObjectLink({ type: "report", topicId: topic.id, path: selectedItem.key }, onToast)}>
                 复制报告链接
               </button>
-              {selectedItem.primaryPath && (
-                <button
-                  type="button"
-                  className="db-btn"
-                  onClick={() => onOpenFile(selectedItem.primaryPath!)}
-                >
-                  <FileTextIcon size={14} />
-                  在文件台编辑
-                </button>
-              )}
               {selectedItem.primaryPath && !isReadableText && (
                 <button
                   type="button"
@@ -527,6 +586,14 @@ export const TopicReportsView: React.FC<Props> = ({
               >
                 <FolderIcon size={14} />
               </button>
+              {hasRail && (
+                <button type="button" ref={railToggle} className="db-btn db-btn-ghost"
+                  aria-expanded={railOpen} aria-controls={railId}
+                  title={railOpen ? "收起报告导航" : "展开报告导航"}
+                  onClick={() => setRailOpen(!railOpen)}>
+                  {hasOutline ? "目录" : "相关资料"}
+                </button>
+              )}
             </div>
             {isReadableText && (
               <div className="db-rpt-progress-track" aria-hidden="true">
@@ -535,32 +602,7 @@ export const TopicReportsView: React.FC<Props> = ({
             )}
           </header>
 
-          <div className={bodyClass}>
-            {!isPdf && hasOutline && (
-              <aside className="db-rpt-rail-left" aria-label="章节导读">
-                <h3 className="db-rpt-rail-title">章节导读</h3>
-                <nav className="db-rpt-toc">
-                  {readerOutline.map((item, idx) => {
-                    const active = activeHeadingId === item.id;
-                    return (
-                      <button
-                        key={`${item.id}-${idx}`}
-                        type="button"
-                        className={`db-rpt-toc-item ${item.level >= 3 ? "is-h3" : ""} ${active ? "is-active" : ""}`}
-                        onClick={() => {
-                          if (revealAnchor(paperRef.current, item.id || item.text, onToast)) {
-                            setActiveHeadingId(item.id);
-                          }
-                        }}
-                      >
-                        {item.text}
-                      </button>
-                    );
-                  })}
-                </nav>
-              </aside>
-            )}
-
+          <div className={`db-rpt-reader-body${compact ? " is-compact" : ""}`}>
             {isPdf ? (
               <div className="db-rpt-pdf-wrap">
                 <PdfReader
@@ -627,25 +669,22 @@ export const TopicReportsView: React.FC<Props> = ({
                           </div>
                         )}
                         {selectedItem.kind === "markdown" ? (
-                          preparedMarkdown ? (
-                            <TopicMarkdown
-                              path={selectedItem.primaryPath!}
-                              topicId={topic.id}
-                              workspaceRoot={topic.workspaceRoot}
-                              prepared={preparedMarkdown}
-                              visible={visible}
-                              follow={handleMarkdownClick}
-                            />
-                          ) : (
-                            <TopicMarkdown
-                              path={selectedItem.primaryPath!}
-                              topicId={topic.id}
-                              workspaceRoot={topic.workspaceRoot}
-                              text={docText}
-                              visible={visible}
-                              follow={handleMarkdownClick}
-                            />
-                          )
+                          <MarkdownEditor
+                            path={selectedItem.primaryPath!}
+                            workspaceRoot={topic.workspaceRoot}
+                            mode={canEditReport ? docMode : "preview"}
+                            text={docDraft}
+                            prepared={docMode === "preview" ? preparedMarkdown ?? undefined : undefined}
+                            loadImage={reportLoadImage}
+                            active={visible}
+                            prefix="report"
+                            className="db-rpt-md-editor"
+                            textareaClass="db-textarea db-rpt-editor-textarea"
+                            onChange={setDocDraft}
+                            onSave={() => void handleSaveReport()}
+                            onClick={handleMarkdownClick}
+                            placeholder="在这里编写报告正文…（Ctrl+S 保存）"
+                          />
                         ) : (
                           <TextReader text={docText} />
                         )}
@@ -688,8 +727,39 @@ export const TopicReportsView: React.FC<Props> = ({
               </main>
             )}
 
-            {!isPdf && hasRail && (
-              <aside className="db-rpt-rail-right" aria-label="事实脉络与交付件">
+            {hasRail && (
+              <aside className="db-rpt-rail-right" aria-label="报告导航" id={railId}
+                ref={rail} tabIndex={-1} hidden={!railOpen}
+                onKeyDown={e => {
+                  if (e.key !== "Escape" || isImeKey(e)) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  closeRail();
+                }}>
+                {hasOutline && <section>
+                  <h3 className="db-rpt-rail-title">章节导读</h3>
+                  <nav className="db-rpt-toc" aria-label="章节导读">
+                    {readerOutline.map((item, idx) => {
+                      const active = activeHeadingId === item.id;
+                      return (
+                        <button
+                          key={`${item.id}-${idx}`}
+                          type="button"
+                          aria-current={active ? "location" : undefined}
+                          className={`db-rpt-toc-item ${item.level >= 3 ? "is-h3" : ""} ${active ? "is-active" : ""}`}
+                          onClick={() => {
+                            if (revealAnchor(paperRef.current, item.id || item.text, onToast)) {
+                              setActiveHeadingId(item.id);
+                              if (compact) closeRail();
+                            }
+                          }}
+                        >
+                          {item.text}
+                        </button>
+                      );
+                    })}
+                  </nav>
+                </section>}
                 {selectedItem.assets.length > 0 && (
                   <section className="db-rpt-ref-group">
                     <h3 className="db-rpt-rail-title">交付套件 ({selectedItem.assets.length})</h3>
@@ -976,23 +1046,6 @@ export const TopicReportsView: React.FC<Props> = ({
                           >
                             阅读报告
                           </button>
-                          <button
-                            type="button"
-                            className="db-btn"
-                            onClick={() => onAskBot(draftPromptForReport(item))}
-                          >
-                            <BotIcon size={13} />
-                            问课题 Bot
-                          </button>
-                          {item.primaryPath && (
-                            <button
-                              type="button"
-                              className="db-btn db-btn-ghost"
-                              onClick={() => onOpenFile(item.primaryPath!)}
-                            >
-                              编辑原文
-                            </button>
-                          )}
                           <button
                             type="button"
                             className="db-btn db-btn-ghost"

@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { promises as fs } from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
+import { configPath, kernelDir } from "../shared/dashbear-home.cjs";
 import { callerKindSchema, type CallerWithTokenHash } from "./domain/types.js";
 
 const callerConfigSchema = z.object({
@@ -44,13 +44,12 @@ export interface KernelConfig {
 }
 
 export function defaultConfigPath(): string {
-  const base = process.env.LOCALAPPDATA ?? path.join(os.homedir(), ".local", "share");
-  return path.join(base, "DashBear", "research-kernel", "config.json");
+  return path.join(kernelDir(), "config.json");
 }
 
 /** 内核配置文件路径：环境变量优先，其次本机默认目录（与桌面端同一优先级）。 */
 export function resolveKernelConfigPath(): string {
-  return process.env.DASHBEAR_KERNEL_CONFIG ?? defaultConfigPath();
+  return configPath();
 }
 
 /**
@@ -71,11 +70,7 @@ export async function resolveKernelConfig(
   baseDirectory: string,
 ): Promise<KernelConfig> {
   const parsed = kernelConfigFileSchema.parse(raw);
-  const dataDirectory = path.join(
-    process.env.LOCALAPPDATA ?? path.join(os.homedir(), ".local", "share"),
-    "DashBear",
-    "research-kernel",
-  );
+  const dataDirectory = kernelDir();
   const databasePath = path.resolve(
     baseDirectory,
     parsed.databasePath || path.join(dataDirectory, "kernel.sqlite3"),

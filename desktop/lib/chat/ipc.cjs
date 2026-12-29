@@ -2,9 +2,18 @@
 const path = require("node:path"),
   fs = require("node:fs/promises");
 const { fork } = require("node:child_process");
+const { workbenchDir } = require("../../../shared/dashbear-home.cjs");
 const { isCreatorTopicId } = require("./topic-creator.cjs");
+const { createTaskbarBadge } = require("../taskbar-badge.cjs");
+function loadNativeImage() {
+  try {
+    return require("electron")?.nativeImage;
+  } catch {
+    return undefined;
+  }
+}
 const operations = new Set(
-    "listRoles saveRole readSouls saveSoul previewRole openOutput prepareRun setSessionRuns refreshSessionRuns listProviders listModelCatalog getModelPolicy saveModelPolicy openTopicCreator updateTopicCreatorContext discardTopicCreator listTopicActivity listBotSessions openResident pageChat searchSessions configureBot createSession selectSession renameSession archiveSession restoreSession resumeInterruptedWorkers getSnapshot readHistory listTurnOutline listChildTasks readChildHistory findMessages getBranchOffer branchSession markRead getReceipt dismissDelivery saveDraft queueMessage steerMessage sendMessage stopTurn respond getOptions stopAgent serviceStatus setOption getContextUsage uploadAttachment readAttachment removeAttachment".split(
+    "listRoles saveRole readSouls saveSoul previewRole readTopicMemory editTopicMemory configureTopicMemory openOutput prepareRun setSessionRuns refreshSessionRuns listProviders listModelCatalog getModelPolicy saveModelPolicy openTopicCreator updateTopicCreatorContext discardTopicCreator listTopicActivity listBotSessions openResident pageChat searchSessions configureBot createSession selectSession renameSession archiveSession restoreSession resumeInterruptedWorkers getSnapshot readHistory listTurnOutline listChildTasks readChildHistory findMessages getBranchOffer branchSession markRead getReceipt dismissDelivery saveDraft queueMessage steerMessage sendMessage stopTurn respond getOptions stopAgent serviceStatus setOption getContextUsage uploadAttachment readAttachment removeAttachment".split(
     " ",
   ),
 );
@@ -31,11 +40,21 @@ async function chatScope(lookup, id) {
 async function scopeRoot(lookup, id) {
   return (await chatScope(lookup, id)).cwd;
 }
-function registerChat({ app, ipcMain, shell }, window, lookup, { sources = async () => [], runTool, createTopic, lookupArtifact } = {}) {
+function registerChat({ app, ipcMain, shell }, window, lookup, { sources = async () => [], runTool, createTopic, lookupArtifact, protectRuns } = {}) {
+  const { track, reset, close } = require("./run-protection.cjs").protectSessionRuns(protectRuns);
   let child,
     next = 0,
     closing = false;
   const pending = new Map();
+  const taskbarBadge = createTaskbarBadge({ app, nativeImage: loadNativeImage(), getWindow: window });
+  const initialWindow = window?.();
+  if (initialWindow) taskbarBadge.attachWindow(initialWindow);
+  app?.on?.("browser-window-created", (_event, createdWindow) => {
+    // browser-window-created 在 new BrowserWindow() 返回前同步触发，微任务后再比对主窗口引用。
+    queueMicrotask(() => {
+      if (createdWindow && createdWindow === window?.()) taskbarBadge.attachWindow(createdWindow);
+    });
+  });
   // 只合并同时到达的只读请求。切换路径、身份变化、失败重试和真正的写入都重新核对登记。
   const readingScopes = new Map();
   function readScope(topicId) {
@@ -46,7 +65,7 @@ function registerChat({ app, ipcMain, shell }, window, lookup, { sources = async
     return task;
   }
   function start() {
-    const worker = fork(path.join(__dirname, "worker.cjs"), [path.join(app.getPath("userData"), "workbench")], {
+    const worker = fork(path.join(__dirname, "worker.cjs"), [workbenchDir(app.getPath("userData"))], {
       env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
       serialization: "advanced",
       windowsHide: true,
@@ -55,14 +74,18 @@ function registerChat({ app, ipcMain, shell }, window, lookup, { sources = async
     function gone() {
       if (child !== worker) return;
       child = null;
+      reset();
       for (const { reject } of pending.values()) reject(Error("聊天宿主退出，操作结果未知，请刷新后核对"));
       pending.clear();
       const wc = window()?.webContents;
       if (wc && !wc.isDestroyed()) wc.send("chat:offline");
+      try {
+        taskbarBadge.handleEvent({ type: "offline" });
+      } catch { /* 任务栏角标更新失败不得影响聊天宿主。 */ }
     }
     worker.once("exit", gone);
     worker.once("error", gone);
-    worker.on("message", async ({ id, value, error, frame, lookupRun, lookupArtifact: artifactReq, createTopic: createReq }) => {
+    worker.on("message", async ({ id, value, error, frame, lookupRun, memoryTopic, lookupArtifact: artifactReq, createTopic: createReq }) => {
       if (worker !== child) return;
       if (artifactReq) {
         let record;
@@ -91,6 +114,11 @@ function registerChat({ app, ipcMain, shell }, window, lookup, { sources = async
         }
         return;
       }
+      if (memoryTopic) {
+        const record = await scopeRoot(lookup, memoryTopic).catch(() => undefined);
+        if (child === worker && worker.connected) worker.send({ lookupId: id, record }, () => {});
+        return;
+      }
       if (lookupRun) {
         // 内核凭据留在主进程。目录只从当前课题内的登记记录取得。
         const { topicId, runId } = lookupRun;
@@ -98,7 +126,7 @@ function registerChat({ app, ipcMain, shell }, window, lookup, { sources = async
         try {
           const { run } = await runTool("research_get_run", { runId });
           if (run?.id === runId && run.topicId === topicId)
-            record = { id: run.id, title: run.title, topicId, status: run.status, directoryPath: run.directoryPath };
+            record = { id: run.id, title: run.title, topicId, directoryPath: run.directoryPath };
         } catch {
           // 读取失败的已有关联保留，交由会话标明当前不可用。
         }
@@ -106,6 +134,12 @@ function registerChat({ app, ipcMain, shell }, window, lookup, { sources = async
         return;
       }
       if (frame) {
+        if (frame.type === "updated" && frame.session) {
+          track(frame.session);
+          try {
+            taskbarBadge.handleEvent({ type: "update", session: frame.session });
+          } catch { /* 任务栏角标更新失败不得阻塞事件推送。 */ }
+        }
         const wc = window()?.webContents;
         if (wc && !wc.isDestroyed()) wc.send("chat:frame", frame);
         return;
@@ -133,6 +167,7 @@ function registerChat({ app, ipcMain, shell }, window, lookup, { sources = async
     if (!valid() || !operations.has(op)) throw Error("无效聊天入口");
     const roleConfig = ["readSouls", "saveSoul", "previewRole"].includes(op);
     const needsTopic = roleConfig ? input?.topicId !== undefined : [
+      "readTopicMemory", "editTopicMemory", "configureTopicMemory",
       "prepareRun",
       "setSessionRuns",
       "refreshSessionRuns",
@@ -212,6 +247,17 @@ function registerChat({ app, ipcMain, shell }, window, lookup, { sources = async
         }
       });
     });
+    if (op === "listTopicActivity" && Array.isArray(result)) {
+      try {
+        result.forEach(track);
+        taskbarBadge.handleEvent({ type: "snapshot", rows: result });
+      } catch { /* 任务栏角标更新失败不得影响列表返回。 */ }
+    } else if (op === "getSnapshot" && result?.session) {
+      try {
+        track(result.session);
+        taskbarBadge.handleEvent({ type: "update", session: result.session });
+      } catch { /* 任务栏角标更新失败不得影响快照返回。 */ }
+    }
     if (op !== "openOutput") return result;
     if (!valid()) throw Error("窗口已切换");
     const error = await shell.openPath(result);
@@ -220,6 +266,7 @@ function registerChat({ app, ipcMain, shell }, window, lookup, { sources = async
   // 等编辑器同意退出后再终止连接，取消关闭窗口不会中断聊天。
   const shutdown = () => {
     closing = true;
+    close();
     if (!child) return null;
     const worker = child;
     return new Promise((resolve) => {

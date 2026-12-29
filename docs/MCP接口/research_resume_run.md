@@ -1,6 +1,6 @@
 # research_resume_run
 
-拉起已有 Run：一次调用、零版本号。已关闭的 Run 重新打开；已归档的 Run 由内核移回工作区并换成本日期的新编号。复用默认来自活跃池：已归档的 Run 只有在用户显式指定时才拉起（这是引导约定，不是内核限制）。
+按 ID 在原目录接续 Run，不要求传入版本号。任务可以跨会话反复接续。若仅需查看，直接用 [research_get_run](research_get_run.md)。
 
 ## 输入
 
@@ -10,19 +10,17 @@
 | `note` | string | 否 | | 追加到进展 `decisions` 的一笔记录；不覆盖既有进展 |
 | `claim` | boolean | 否 | `true` | 认领负责人；已有负责人时不覆盖 |
 
-不需要 `expectedVersion`：内核在事务内读取当前版本并做乐观锁，并发冲突返回 `RUN_VERSION_CONFLICT`，重试即可。
+遇到版本冲突先核对最新记录。`note` 会写入决策，收到不确定的回执时不要盲目重发。
 
 ## 输出
 
-- `run`：拉起后的 Run；
-- `progress`：拉起后的进展报告；
-- `reopened`：是否从 `completed`、`cancelled` 或 `archived` 重新打开；
-- `restoredFromArchive`：是否从归档移回工作区；
+- `run`：接续后的 Run；
+- `progress`：接续后的进展报告；
+- [`cleanupPolicy`](research_list_runs.md#清理策略) 给出本机有效开关和时限。先核实原证据与成果位置。Run 根 `tmp/` 不能保存唯一副本。
 - `claimed`：本次是否认领了负责人；
-- `resumedFromSuspend`：本次是否解除了内核写入的挂起标记；
 - `note`：写入的备注；
-- `allowedActions`：拉起后允许的动作；
-- `summary`：治理摘要（队列、关闭清单、`nextAction`）；
+- `allowedActions` 给出可用操作。
+- `summary` 提供检查项和 `nextAction` 等建议。
 - `warnings`（可选）：治理提示；
 - `workflowGuidance`：同 `research_create_run`，含 `runTypeChoice`、`patchFirst`、`lightPatch`（模板里是最新的 `expectedVersion`）与 `dailyReport`（纯建议，不构成门禁）。
 - `reportingGuidance` 按需给出写作建议与 `nextRead`，详见 [创建 Run](research_create_run.md)。路径重叠见 `summary.signals.overlappingPaths` 和 `warnings`。
@@ -39,9 +37,9 @@
 
 ```json
 {
-  "run": { "id": "run_22222222-2222-4222-8222-222222222222", "status": "active", "version": 3 },
-  "resumedFromSuspend": false,
-  "restoredFromArchive": false,
+  "run": { "id": "run_22222222-2222-4222-8222-222222222222", "version": 3 },
+  "claimed": false,
+  "cleanupPolicy": { "tmpCleanupEnabled": true, "tmpIdleHours": 24, "cleanupEnabled": false, "retentionDays": 30 },
   "reportingGuidance": {
     "scenario": "existing-run",
     "writeCount": 1,
@@ -53,21 +51,12 @@
 }
 ```
 
-## 内部规则
+## 接续规则
 
-- 归档可逆由内核负责到底：把归档目录移回 `runs/<runType>/`，退役 `manifest.json` 到 `manifest-history/`（保留痕迹，不再冒充归档状态），重建父级索引；
-- 塞回时换成本日期的新编号（`runs/<runType>/YYYY-MM-DD-NN-slug`），避免后续改动继续落在很久以前的那条记录里；同名目录冲突时顺延编号，不阻塞拉起；
-- 目录改名后重新指向已登记的绝对路径：patch、释放快照和进展里的证据/产物路径只在目标文件确实存在时改写，不伪造；
-- `note` 追加到进展 `decisions`；`inProgress` 为空时用 `note` 或原 `nextSteps` 的第一项顶上；已有进展内容不覆盖；
-- 进展状态在从归档恢复时重置为 `active`；活跃态拉起时保持原有 `active` 或 `blocked` 不变；
-- 默认认领：Run 尚无负责人时写入调用方；已有负责人时不覆盖，并在 `claimed` 中如实返回；
-- 被内核挂起的 Run（`suspendedAt` 有值）在这里解除标记：`resumedFromSuspend` 如实返回；
-- 每次拉起写入内核运行日志（`run.resumed`），与新建、归档一样出现在管理台首页的内核日志里。
-
-## 限制
-
-- 归档目录缺失时返回 `RUN_STATUS_CONFLICT`，需要先恢复目录；
-- 拉起不会自动重建独享 worktree：需要时再调用 `research_prepare_run_workspace`。挂起时已被内核释放的 worktree 不会自动重建，挂起前自动生成的 patch 仍留在 Run 里可校验和应用。
+- 沿用原 ID、目录、编号和进展。既有位置不改变写入范围。目录异常时先[检查任务目录](../操作参考/research_reconcile_runs.md)。
+- 默认仅在无人负责时认领。只认领不改变最近活动时间。传 `claim=false` 且不写 `note` 时不会追加进展。
+- `note` 会作为一条带时间的决策追加，更新进展与最近活动时间。没有新增判断时省略，不用它保活。
+- 需要独享 worktree 时另用 [research_prepare_run_workspace](research_prepare_run_workspace.md)。
 
 ## 错误
 

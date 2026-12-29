@@ -83,7 +83,7 @@
 }
 .tc-panel {
   display: grid;
-  grid-template-columns: clamp(245px, 29%, 320px) minmax(0,1fr);
+  grid-template-columns: minmax(0,1fr) clamp(245px, 29%, 320px);
   min-height: 0;
   flex: 1;
   border: 1px solid var(--line);
@@ -96,7 +96,7 @@
   flex-direction: column;
   gap: 10px;
   min-height: 0;
-  border-right: 1px solid var(--line);
+  border-left: 1px solid var(--line);
   background: color-mix(in srgb, var(--sidebar-bg) 55%, var(--card));
 }
 .tc-search {
@@ -159,8 +159,12 @@
 .tc article > table td div { margin-top: 3px; }
 .tc .db-prose :is(table, pre:not(.db-md-code)) { display: block; overflow: auto; }
 @container (max-width: 780px) {
-  .tc-panel { grid-template-columns: 205px minmax(0, 1fr); }
+  .tc-panel { grid-template-columns: minmax(0, 1fr) 205px; }
   .tc-tabs, .tc-toolbar { gap: 7px; }
   .tc article { padding: 18px; }
   .tc article > table :is(th,td) { padding: 8px 5px; }
+}
+@container (width < 600px) {
+  .tc-panel { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 34%; }
+  .tc aside { border-left: 0; border-top: 1px solid var(--line); }
 }

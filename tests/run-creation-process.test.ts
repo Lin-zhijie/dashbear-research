@@ -114,13 +114,16 @@ it("同时到达的同键异参只成功一个，其他交付不受影响", asyn
   expect(facts().rows).toHaveLength(2);
 });
 
-it("同课题的并发列表只扫描一轮目录，下一次访问仍独立核对磁盘", async () => {
+it("导航和计数不扫描目录，同课题并发完整查询共用一轮核对", async () => {
   const scan = vi.spyOn(kernel.runGovernanceService.sync, "syncTopic");
-  const read = (search: string) => kernel.runService.list({ kind: "user-ui", id: "ui" },
-    { topicId, search, limit: 80, view: "navigation" }, { traceId: "list", step: () => {} });
+  const read = (search: string, view: "navigation" | "counts" | "full" = "navigation") => kernel.runService.list({ kind: "user-ui", id: "ui" },
+    { topicId, search, limit: 80, view }, { traceId: "list", step: () => {} });
   await Promise.all(Array.from({ length: 10 }, (_, i) => read(String(i))));
+  await read("统计", "counts");
+  expect(scan).not.toHaveBeenCalled();
+  await Promise.all(Array.from({ length: 10 }, (_, i) => read(String(i), "full")));
   expect(scan).toHaveBeenCalledTimes(1);
-  await read("再查");
+  await read("再查", "full");
   expect(scan).toHaveBeenCalledTimes(2);
 });
 

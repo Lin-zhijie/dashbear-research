@@ -26,16 +26,38 @@ function luminance(hex: string) {
   return rgb[0]! * 0.2126 + rgb[1]! * 0.7152 + rgb[2]! * 0.0722;
 }
 
-it("keeps quiet text legible on shared surfaces in both themes and system dark mode", () => {
+it("keeps primary and quiet text legible on shared surfaces in both themes and system dark mode", () => {
   const css = readFileSync("packages/ui-tokens/tokens.css", "utf8");
   const blocks = css.split("}").filter(block => block.includes("--faint:"));
   expect(blocks).toHaveLength(3);
   for (const block of blocks) {
     const colors = Object.fromEntries(Array.from(block.matchAll(/--([\w-]+): #([a-f\d]{6});/gi),
       ([, key, value]) => [key, luminance(value!)]));
-    for (const fg of ["muted", "faint"]) for (const bg of ["bg", "card", "card-2", "sidebar-bg"]) {
+    for (const fg of ["fg", "muted", "faint"]) for (const bg of ["bg", "card", "card-2", "sidebar-bg"]) {
       const a = colors[fg]!, b = colors[bg]!;
       expect((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)).toBeGreaterThanOrEqual(4.5);
     }
+  }
+});
+
+it("distinguishes the current topic from background work in every accent and theme", () => {
+  const shell = readFileSync("desktop/renderer-src/shell.css", "utf8");
+  const workspace = readFileSync("desktop/renderer-src/workspace.css", "utf8");
+  const active = shell.match(/\.db-tab\.is-active\s*\{([^}]+)\}/)?.[1];
+  expect(active).toContain("background: var(--db-bg-elevated)");
+  expect(active).toContain("color: var(--db-ink)");
+  const marker = shell.match(/\.db-tab\.is-active::after\s*\{([^}]+)\}/)?.[1];
+  expect(marker).toContain("height: 2px");
+  expect(marker).toContain("background: var(--db-accent)");
+  expect(marker).toContain("pointer-events: none");
+  expect(shell + workspace).not.toMatch(/\.db-tab[^{]*\[data-(?:working|completed)[^\]]*\]/);
+
+  const tokens = readFileSync("packages/ui-tokens/tokens.css", "utf8");
+  const themes = tokens.split("}").filter(block => block.includes("--accent-fg:"));
+  expect(themes.length).toBeGreaterThanOrEqual(6);
+  for (const block of themes) {
+    const ink = luminance(block.match(/--accent-fg: #([a-f\d]{6})/i)![1]!);
+    const fill = luminance(block.match(/--accent: #([a-f\d]{6})/i)![1]!);
+    expect((Math.max(ink, fill) + 0.05) / (Math.min(ink, fill) + 0.05)).toBeGreaterThanOrEqual(4.5);
   }
 });

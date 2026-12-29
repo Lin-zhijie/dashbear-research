@@ -69,7 +69,7 @@ it("会话右侧栏的可编辑文件状态按会话独立隔离，不与文件�
       filePath: "AGENTS.md",
       fileTreeOpen: true,
     });
-    expect(getSessionPaneSnapshot(topicId, "sess_b").tab).toBe("board");
+    expect(getSessionPaneSnapshot(topicId, "sess_b")).toMatchObject({ openTabs: [], tab: null, bottomTab: null });
 
     topicEditors.open("paper.tex", true);
     expect(topicEditors.tabs.map((t) => t.path)).toEqual(["paper.tex"]);
@@ -80,27 +80,23 @@ it("会话右侧栏的可编辑文件状态按会话独立隔离，不与文件�
   }
 });
 
-it("normalizeBoardRunItem 正确解包 listRuns 返回的 { run, queue, progress, patches } 结构", () => {
+it("normalizeBoardRunItem 正确解包 listRuns 返回的 { run, progress } 结构", () => {
   const item = normalizeBoardRunItem({
     run: {
       id: "run_abc",
       title: "博士成果库盘点与规划",
       goal: "盘点 17 个候选文件",
       runType: "explore",
-      status: "active",
-      updatedAt: "2026-12-23T13:00:00.000Z",
+      lastActivityAt: "2026-12-23T13:00:00.000Z", patchCount: 2,
     },
-    queue: "unlanded",
     progress: { summary: "已完成第一批候选核验" },
-    patches: { unlanded: 2 },
   });
   expect(item).toMatchObject({
     id: "run_abc",
     title: "博士成果库盘点与规划",
     runType: "explore",
-    queue: "unlanded",
     progressSummary: "已完成第一批候选核验",
-    unlandedPatches: 2,
+    totalPatches: 2, updatedAt: "2026-12-23T13:00:00.000Z",
   });
 });
 
@@ -184,9 +180,9 @@ it("五个课题页面与终端均可恢复为右栏上下分栏，保留旧看�
     expect(builtInTabs).toEqual(["board", "tasks", "reports", "files", "git", "terminal"]);
     for (const [index, tab] of builtInTabs.entries()) {
       const bottomTab = builtInTabs[(index + 1) % builtInTabs.length]!;
-      patchSessionPaneSnapshot("test", "chat", { tab, bottomTab });
+      patchSessionPaneSnapshot("test", "chat", { openTabs: [tab, bottomTab], tab, bottomTab });
       _resetSessionPaneCacheForTests();
-      expect(getSessionPaneSnapshot("test", "chat")).toMatchObject({ tab, bottomTab });
+      expect(getSessionPaneSnapshot("test", "chat")).toMatchObject({ openTabs: [tab, bottomTab], tab, bottomTab });
     }
   } finally {
     _resetSessionPaneCacheForTests();

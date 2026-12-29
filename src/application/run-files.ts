@@ -9,7 +9,7 @@ import { writeJsonAtomic } from "../infrastructure/filesystem.js";
 import { ensureDirectoryWithReadme } from "../infrastructure/directory-readme.js";
 import type { CustomL4Hint } from "./workflow-guidance.js";
 
-/** 根级临时目录由归档清理，预演与引用检查使用同一个名称和目录边界。 */
+/** 根级临时目录独立清理，预演与引用检查使用同一个名称和目录边界。 */
 export const RUN_TEMPORARY_DIRECTORY = "tmp";
 export function isRunTemporary(relative: string): boolean {
   const first = relative.split("/", 1)[0]!;
@@ -67,7 +67,7 @@ export const RUN_DIRECTORY_CONVENTIONS: readonly RunDirectoryConvention[] = [
   {
     name: RUN_TEMPORARY_DIRECTORY,
     title: "Run 临时目录",
-    purpose: "保存可删除的 worktree、缓存和一次性文件；归档时清理。",
+    purpose: "仅存放可重建的临时材料，闲置后自动清理。候选 worktree 由内核单独释放。",
     requireAgentContent: false,
   },
 ] as const;
@@ -81,11 +81,11 @@ export function runProgressJsonPath(run: Pick<RunRecord, "directoryPath">): stri
 }
 
 export async function writeRunMirror(run: RunRecord): Promise<void> {
-  // 收藏是本机查看标记，不随 run.json 流转：写入前显式剔除，避免改脏工作区文件。
+  // 收藏是本机保留标记，不随 run.json 流转：写入前显式剔除，避免改脏工作区文件。
   const portable: Record<string, unknown> = { ...visibleRun(run) };
   delete portable.favorite;
   await writeJsonAtomic(runJsonPath(run), {
-    schemaVersion: 2,
+    schemaVersion: 3,
     ...portable,
     runDate: run.runDate,
     sequenceNumber: run.sequenceNumber,
@@ -122,7 +122,7 @@ export async function writeProgressMirror(
     createdAt: progress.createdAt,
     updatedAt: progress.updatedAt,
   };
-  // 归档只迁移，语义相同的旧镜像保留原缩进、行尾和键顺序。缺失或过期仍按数据库修复。
+  // 语义相同的旧镜像保留原缩进、行尾和键顺序。缺失或过期仍按数据库修复。
   if (preserveMatchingBytes) {
     try {
       if ((await fs.lstat(file)).isFile() && isDeepStrictEqual(JSON.parse(await fs.readFile(file, "utf8")), mirror)) return;
@@ -161,12 +161,18 @@ export async function removeRunTemporaryDirectoryIfEmpty(run: RunRecord): Promis
   const tmpDir = path.join(run.directoryPath, "tmp");
   let entries;
   try {
+    if (!(await fs.lstat(tmpDir)).isDirectory()) return;
     entries = await fs.readdir(tmpDir, { withFileTypes: true });
   } catch {
     return;
   }
   if (entries.length === 1 && entries[0]!.isFile() && entries[0]!.name === "README.md") {
-    await fs.unlink(path.join(tmpDir, "README.md")).catch(() => undefined);
+    const readme = path.join(tmpDir, "README.md");
+    const text = await fs.readFile(readme, "utf8").catch(() => "");
+    const generated = ["保存可删除的 worktree、缓存和一次性文件；归档时清理。",
+      RUN_DIRECTORY_CONVENTIONS.find(dir => dir.name === "tmp")!.purpose];
+    if (!generated.some(line => text === `# Run 临时目录\n\n${line}\n`)) return;
+    await fs.unlink(readme).catch(() => undefined);
   }
   await fs.rmdir(tmpDir).catch(() => undefined);
 }
@@ -181,7 +187,7 @@ export async function createRunScaffold(input: {
 }): Promise<void> {
   await ensureDirectoryWithReadme(path.join(input.topic.workspaceRoot, "runs"), {
     title: "Run 任务记录",
-    purpose: "按 explore、change 和 daily 类型保存项目任务；已归档 Run 位于 archive。",
+    purpose: "按 explore、change 和 daily 类型保存项目任务，历史目录保留原位。",
     requireAgentContent: true,
   });
   await ensureDirectoryWithReadme(path.join(input.topic.workspaceRoot, "runs", input.run.runType), {

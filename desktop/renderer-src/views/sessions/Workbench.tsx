@@ -11,7 +11,7 @@ import { SessionMenu } from "../SessionMenu.js";
 import { ChatWorkspace } from "../page-chat/MessageContent.js";
 import { stillOpen, useSidebar } from "../page-chat/sidebar.js";
 import { SessionCaption } from "./SessionCaption.js";
-import { usePaneMaximization } from "./TopicPane.js";
+import { TopicPane, usePaneMaximization } from "./TopicPane.js";
 import { SessionRightPane } from "./SessionRightPane.js";
 import type { ArtifactTabItem } from "./session-pane-bus.js";
 import "./chat.css";
@@ -97,40 +97,30 @@ export default function Workbench({
   const [menu, show] = useState<HTMLButtonElement>();
   const reading = useReading();
   const [maximized, setMaximized] = usePaneMaximization(reading.composerFocusSeq);
-  const [paneOpen, setPaneOpen] = useState<boolean>(() => {
-    try {
-      const saved = localStorage.getItem("dashbear.sessionPane.open");
-      if (saved === "true") return true;
-      if (saved === "false") return false;
-    } catch {}
-    return typeof window !== "undefined" ? window.innerWidth >= 1200 : false;
-  });
-  const [boardCounts, setBoardCounts] = useState({ attention: 0, active: 0 });
-  const togglePane = useCallback((next: boolean, persist = true) => {
-    if (!next) setMaximized(false);
-    setPaneOpen(next);
-    if (persist) {
-      try { localStorage.setItem("dashbear.sessionPane.open", String(next)); } catch {}
+  const { cancelPending, expanded, setExpanded } = React.useContext(TopicPane);
+  const visible = active && !legacy;
+  const paneOpen = visible && expanded;
+  const paneButton = useRef<HTMLButtonElement>(null);
+  const togglePane = useCallback((next: boolean) => {
+    if (!next) {
+      cancelPending();
+      setMaximized(false);
+      paneButton.current?.focus({ preventScroll: true });
     }
-  }, [setMaximized]);
-  useEffect(() => {
-    const onResize = () => {
-      try {
-        if (localStorage.getItem("dashbear.sessionPane.open") !== null) return;
-      } catch {}
-      if (!maximized) setPaneOpen(window.innerWidth >= 1200);
-    };
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, [maximized]);
+    setExpanded(next);
+  }, [setMaximized, cancelPending, setExpanded]);
   const dismiss = useCallback(() => show(undefined), []);
   const version = useRef(0);
-  const visible = active && !legacy;
+  const lastChat = useRef(id);
+  useLayoutEffect(() => {
+    if (visible && lastChat.current !== id) cancelPending();
+    lastChat.current = id;
+  }, [id, visible, cancelPending]);
   // 首次直接进入会话页时，正文模块和摘要并行加载。隐藏页不预取聊天。
   useEffect(() => {
     if (!bot && (visible || slot)) void loadConversation().catch(() => {});
   }, [bot, visible, !!slot]);
-  useLayoutEffect(() => { setMaximized(false); }, [openHomeRequest, target, id, setMaximized]);
+  useLayoutEffect(() => { setMaximized(false); }, [openHomeRequest, target, id, visible, setMaximized]);
   const fail = (e: unknown) => {
     const text = e === "" ? "" : e instanceof Error ? e.message : String(e);
     if (!text) {
@@ -528,8 +518,10 @@ export default function Workbench({
             {!slot && (selected || error || bot) && (
               <>
                 <SessionRightPane
+                  key={id}
+                  active={visible}
                   topic={topic}
-                  session={selected ?? { sessionId: bot?.homeChatId ?? "topic" }}
+                  session={selected ?? { sessionId: id || bot?.homeChatId || "topic" }}
                   maximized={maximized}
                   onMaximize={setMaximized}
                   sessions={rows}
@@ -540,22 +532,20 @@ export default function Workbench({
                   onOpenRunPage={(runId, docPath) => openRun(runId, docPath)}
                   onOpenPluginPage={(item) => openPlugin?.(item, selected?.sessionId)}
                   onNotify={notify}
-                  onBoardCount={setBoardCounts}
                 />
                 <div className="bc-pane-pin">
                   <button
                     type="button"
                     className={`bc-pane-pin-btn ${paneOpen ? "is-open" : ""}`}
+                    ref={paneButton}
                     data-testid="session-pane-toggle"
                     aria-label={paneOpen ? "收起右侧栏" : "展开右侧栏"}
                     aria-expanded={paneOpen}
                     title={paneOpen ? "收起右侧栏" : "展开右侧栏"}
-                    onClick={() => togglePane(!paneOpen)}
+                    onClick={() => { if (!paneOpen) cancelPending(); togglePane(!paneOpen); }}
                   >
                     <SidebarToggleIcon />
-                    {!paneOpen && (boardCounts.attention > 0 || boardCounts.active > 0) && (
-                      <span className={`bc-pane-pin-dot ${boardCounts.attention > 0 ? "is-warn" : ""}`} />
-                    )}
+                    {!paneOpen && <span>打开右栏</span>}
                   </button>
                 </div>
               </>

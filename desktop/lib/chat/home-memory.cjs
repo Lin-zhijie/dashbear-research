@@ -81,7 +81,6 @@ async function readTopic(session) {
     runs: continuity?.runs?.slice(0, 3).map((r) => ({
       id: r.id,
       title: clean(r.title, 100),
-      status: r.status,
       at: r.updatedAt,
       summary: clean(r.summary, 640),
       decision: clean(r.decision, 300),

@@ -22,18 +22,3 @@ export function requireRun(
   const topic = requireTopic(topics, run.topicId);
   return { run, topic };
 }
-
-export function requireActiveRun(
-  runs: RunRepository,
-  topics: TopicRepository,
-  runId: string,
-): RunWithTopic {
-  const result = requireRun(runs, topics, runId);
-  if (result.run.status !== "active") {
-    throw new ResearchError("RUN_STATUS_CONFLICT", "Run is not active", {
-      runId,
-      status: result.run.status,
-    });
-  }
-  return result;
-}

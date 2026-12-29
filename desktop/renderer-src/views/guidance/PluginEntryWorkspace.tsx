@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import type { PluginGuidanceEntryFull, PluginGuidanceSnapshot } from "@dashbear/plugin-sdk";
-import { MarkdownView, TextEditor } from "@dashbear/document-kit";
+import { DocumentModes, MarkdownEditor, type DocumentMode } from "@dashbear/document-kit";
 import type { PluginGuidanceSavePayload } from "../../types.js";
 import { BuiltinDiffView } from "./BuiltinDiffView.js";
 import { TagInput } from "./TagInput.js";
@@ -10,7 +10,7 @@ import {
   formatBytes,
 } from "./model.js";
 
-type PluginPaneMode = "read" | "edit" | "split" | "diff";
+type PluginPaneMode = DocumentMode | "diff";
 
 export interface PluginNewDraft {
   categoryId: string;
@@ -49,7 +49,7 @@ export const PluginEntryWorkspace: React.FC<PluginEntryWorkspaceProps> = ({
   const entryExt = entry ? extractPluginEntryExtended(entry) : null;
   const snapExt = extractPluginSnapshotExtended(snapshot);
 
-  const [paneMode, setPaneMode] = useState<PluginPaneMode>(isNew ? "edit" : "read");
+  const [paneMode, setPaneMode] = useState<PluginPaneMode>(isNew ? "edit" : "preview");
   const [title, setTitle] = useState("");
   const [summary, setSummary] = useState("");
   const [content, setContent] = useState("");
@@ -60,8 +60,6 @@ export const PluginEntryWorkspace: React.FC<PluginEntryWorkspaceProps> = ({
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [unsupportedNote, setUnsupportedNote] = useState("");
-
-  const contentDeferred = React.useDeferredValue(content);
 
   useEffect(() => {
     setUnsupportedNote("");
@@ -84,7 +82,7 @@ export const PluginEntryWorkspace: React.FC<PluginEntryWorkspaceProps> = ({
       setTaskTypes([]);
       setCategoryId("");
       setDirty(false);
-      setPaneMode("read");
+      setPaneMode("preview");
       return;
     }
     if (entry) {
@@ -95,7 +93,7 @@ export const PluginEntryWorkspace: React.FC<PluginEntryWorkspaceProps> = ({
       setTaskTypes([...(entry.taskTypes ?? [])]);
       setCategoryId(entry.categoryId || "");
       setDirty(false);
-      setPaneMode("read");
+      setPaneMode("preview");
     }
   }, [snapshot.pluginId, selectedItem, entry?.id, entry?.content, snapshot.philosophy, isNew, newDraft]);
 
@@ -135,7 +133,7 @@ export const PluginEntryWorkspace: React.FC<PluginEntryWorkspaceProps> = ({
       if (isNew) {
         onCancelNewDraft?.();
       }
-      setPaneMode("read");
+      setPaneMode("preview");
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (/unknown|unsupported|不支持|未实现|not found/i.test(msg)) {
@@ -157,7 +155,7 @@ export const PluginEntryWorkspace: React.FC<PluginEntryWorkspaceProps> = ({
         ...(isBootstrap ? { isBootstrapPhilosophy: true } : { entryId: entry?.id }),
       });
       setDirty(false);
-      setPaneMode("read");
+      setPaneMode("preview");
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (/unknown|unsupported|不支持|未实现|not found/i.test(msg)) {
@@ -173,7 +171,7 @@ export const PluginEntryWorkspace: React.FC<PluginEntryWorkspaceProps> = ({
   if (!isBootstrap && !isNew && !entry) {
     return (
       <div className="db-empty">
-        <strong>请选择左侧插件指导条目</strong>
+        <strong>请选择插件指导条目</strong>
         <span>你可以阅读或直接覆写该插件的领域指导与 Playbook。</span>
       </div>
     );
@@ -182,7 +180,7 @@ export const PluginEntryWorkspace: React.FC<PluginEntryWorkspaceProps> = ({
   const isOverridden = isBootstrap ? snapExt.overriddenPhilosophy : Boolean(entryExt?.overridden);
   const builtinContent = isBootstrap ? snapExt.builtinPhilosophy : entryExt?.builtinContent;
   const canDiff = Boolean(isOverridden && builtinContent);
-  const isEditing = paneMode === "edit" || paneMode === "split";
+  const isEditing = paneMode === "edit";
 
   const bootstrapFullView = isBootstrap
     ? (() => {
@@ -226,30 +224,12 @@ export const PluginEntryWorkspace: React.FC<PluginEntryWorkspaceProps> = ({
           </div>
 
           <div className="db-g-header-actions">
-            <div className="db-seg" role="tablist">
-              <button
-                type="button"
-                className={paneMode === "read" ? "is-active" : ""}
-                disabled={isNew}
-                onClick={() => setPaneMode("read")}
-              >
-                阅读
-              </button>
-              <button
-                type="button"
-                className={paneMode === "edit" ? "is-active" : ""}
-                onClick={() => setPaneMode("edit")}
-              >
-                编辑
-              </button>
-              <button
-                type="button"
-                className={paneMode === "split" ? "is-active" : ""}
-                onClick={() => setPaneMode("split")}
-              >
-                分屏
-              </button>
-            </div>
+            <DocumentModes
+              mode={paneMode === "edit" ? "edit" : "preview"}
+              change={next => setPaneMode(next)}
+              disabled={isNew && paneMode === "edit"}
+              prefix="plugin-guidance"
+            />
 
             {(isEditing || dirty) && (
               <button
@@ -272,7 +252,7 @@ export const PluginEntryWorkspace: React.FC<PluginEntryWorkspaceProps> = ({
               <button
                 type="button"
                 className={`db-btn ${paneMode === "diff" ? "is-active" : ""}`}
-                onClick={() => setPaneMode(paneMode === "diff" ? "read" : "diff")}
+                onClick={() => setPaneMode(paneMode === "diff" ? "preview" : "diff")}
               >
                 对比出厂版
               </button>
@@ -393,48 +373,20 @@ export const PluginEntryWorkspace: React.FC<PluginEntryWorkspaceProps> = ({
           currentContent={content}
           resetting={resetting}
           onReset={() => void handleReset()}
-          onClose={() => setPaneMode("read")}
+          onClose={() => setPaneMode("preview")}
         />
-      ) : paneMode === "read" ? (
-        <div className="db-g-reader-scroll">
-          <MarkdownView
-            className="db-prose db-g-prose"
-            data-testid="plugin-guidance-prose"
-            text={bootstrapFullView}
-          />
-        </div>
-      ) : paneMode === "edit" ? (
-        <div className="db-g-editor-full">
-          <TextEditor
-            className="db-textarea db-g-markdown-textarea"
-            aria-label="编辑插件指导正文"
-            value={content}
-            onChange={val => { setContent(val); setDirty(true); }}
-            onSave={() => void handleSave()}
-          />
-        </div>
       ) : (
-        <div className="db-g-split-editor">
-          <div className="db-g-split-pane is-editor">
-            <div className="db-g-pane-label">Markdown 编辑（Ctrl+S 保存）</div>
-            <TextEditor
-              className="db-textarea db-g-markdown-textarea"
-              aria-label="分屏编辑插件指导正文"
-              value={content}
-              onChange={val => { setContent(val); setDirty(true); }}
-              onSave={() => void handleSave()}
-            />
-          </div>
-          <div className="db-g-split-pane is-preview">
-            <div className="db-g-pane-label">实时预览</div>
-            <div className="db-g-preview-scroll">
-              <MarkdownView
-                className="db-prose db-g-prose"
-                text={contentDeferred}
-              />
-            </div>
-          </div>
-        </div>
+        <MarkdownEditor
+          path={entry?.slug || `${snapshot.pluginId}-guidance.md`}
+          mode={paneMode === "edit" ? "edit" : "preview"}
+          text={paneMode === "edit" ? content : bootstrapFullView}
+          className={paneMode === "edit" ? "db-g-editor-full" : "db-g-reader-scroll"}
+          textareaClass="db-textarea db-g-markdown-textarea"
+          proseClass="db-prose db-g-prose"
+          previewTestId="plugin-guidance-prose"
+          onChange={val => { setContent(val); setDirty(true); }}
+          onSave={() => void handleSave()}
+        />
       )}
     </div>
   );

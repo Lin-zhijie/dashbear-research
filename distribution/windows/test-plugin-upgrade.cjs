@@ -37,6 +37,7 @@ async function test() {
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
     const channel = { publicKey, preview: true, base: "http://127.0.0.1:" + server.address().port + "/" };
     Object.assign(process.env, { HOME: dir, USERPROFILE: dir, LOCALAPPDATA: dir, APPDATA: dir,
+      DASHBEAR_HOME: path.join(dir, ".dashbear"),
       DASHBEAR_KERNEL_CONFIG: path.join(dir, "config.json"), DASHBEAR_NODE_EXE: process.execPath });
     process.env.PATH = [path.join(dir, ".local", "bin"), path.dirname(process.execPath),
       process.platform === "win32" ? path.join(process.env.SystemRoot, "System32") : "/usr/bin"].join(path.delimiter);

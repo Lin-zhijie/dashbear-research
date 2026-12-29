@@ -53,7 +53,22 @@ class Journal {
           return;
         }
         this.expire(s);
-        const stored = this.interrupt(s);
+        let recoveredDurationMs;
+        if (s.turnId) {
+          const span = this.db
+            .prepare(
+              "SELECT MIN(json_extract(data,'$.createdAt')) AS firstAt, MAX(json_extract(data,'$.createdAt')) AS lastAt FROM messages WHERE session=? AND json_extract(data,'$.turnId')=?",
+            )
+            .get(s.sessionId, s.turnId);
+          if (Number.isFinite(span?.firstAt)) {
+            const endAt = Math.max(
+              Number.isFinite(span.lastAt) ? span.lastAt : 0,
+              Number.isFinite(s.updatedAt) ? s.updatedAt : 0,
+            );
+            if (endAt >= span.firstAt) recoveredDurationMs = Math.max(0, endAt - span.firstAt);
+          }
+        }
+        const stored = this.interrupt(s, "unknown", undefined, recoveredDurationMs);
         s.status = "idle";
         s.pendingCount = 0;
         const managedWorker = Boolean(s.parentSessionId && s.reportToParent && !s.userOwned);
@@ -198,7 +213,7 @@ class Journal {
     const { outbox, reportQueue, steerOp, cwd, draft, usage, turnId, seed, checkpoint, nativeFork, nativeTools, boundRun,
       libraryPrepared, inputsPrepared, libraryMode, libraryFolder, iconKey, roleSource, codexBinding, needsMemory,
       previousRoute, pendingHandoff, lastReportedTurnId, deliveredSoulKey, deliveredPolicyKey, nativePrefixVersion,
-      deliveredSystemVersion, pendingPrefixRefresh, approvalEscalated, userOwned, promotedFromCreator, creatorContext,
+      deliveredMemory, deliveredSystemVersion, pendingPrefixRefresh, approvalEscalated, userOwned, promotedFromCreator, creatorContext,
       previousCreatorTopicId,
       ...session } = s;
     const roleId = s.role === "home" ? "core" : s.roleId || "general";
@@ -593,12 +608,12 @@ class Journal {
       return result;
     });
   }
-  interrupt(s, status = "unknown", extraPatch) {
+  interrupt(s, status = "unknown", extraPatch, turnDurationMs) {
     delete s.canSteer;
-    if (s.steerOp) this.delivery(s, "dispatching", status, "steerOp", undefined, extraPatch);
+    if (s.steerOp) this.delivery(s, "dispatching", status, "steerOp", turnDurationMs, extraPatch);
     if (!s.deliveryOp) return false;
     if (this.receipt(s, s.deliveryOp)?.delivery === "stored") return true;
-    this.delivery(s, "dispatching", status, "deliveryOp", undefined, extraPatch);
+    this.delivery(s, "dispatching", status, "deliveryOp", turnDurationMs, extraPatch);
     return false;
   }
   receipt(s, id) {

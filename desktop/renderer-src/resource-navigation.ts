@@ -135,6 +135,11 @@ export function useResourceNavigation(options:Options) {
     try {
       const address = parseLink(request,plugins);
       if (address.type === "web") {
+        if (module === "sessions" && window.dashbear.browser) {
+          let accepted = false;
+          dispatchSessionPane({ topicId, kind: "web", url: address.url, accepted: () => { accepted = true; } });
+          if (accepted) return;
+        }
         await window.dashbear.openExternalUrl(address.url);
         return;
       }
@@ -168,7 +173,6 @@ export function useResourceNavigation(options:Options) {
             return;
           }
           loc=linkedLocation(dest,"tasks",{key:run.id,path:target.path || "README.md",anchor:target.anchor});
-          if (run.status==="archived") loc.tasks!.queue="archived";
           break;
         }
         case "plugin":

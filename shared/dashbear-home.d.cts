@@ -1,0 +1,11 @@
+export function defaultHomeDir(env?: NodeJS.ProcessEnv): string;
+export function legacyHomeDir(env?: NodeJS.ProcessEnv): string;
+export function legacyDesktopDir(env?: NodeJS.ProcessEnv): string;
+export function useLegacyHome(env?: NodeJS.ProcessEnv): boolean;
+export function homeDir(env?: NodeJS.ProcessEnv): string;
+export function kernelDir(env?: NodeJS.ProcessEnv): string;
+export function configPath(env?: NodeJS.ProcessEnv): string;
+export function desktopDir(env?: NodeJS.ProcessEnv): string;
+export function workbenchDir(userData: string, env?: NodeJS.ProcessEnv): string;
+export function assertHomeReady(env?: NodeJS.ProcessEnv, options?: { desktop?: boolean; config?: string }): void;
+export function migratedAlias(file: string, env?: NodeJS.ProcessEnv): string;

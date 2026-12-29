@@ -47,13 +47,14 @@ interface Props {
   sidebar?: HTMLElement | null;
   topics?: { id: string; title: string }[];
   initialTopicId?: string;
+  openMemory?: (topicId: string) => void;
   initialRoute?: GuidanceSubRoute;
   navRequest?: { seq: number; sub?: GuidanceSubRoute } | null;
   onNavChange?: (sub: GuidanceSubRoute, mode: "push" | "replace") => void;
   onToast: (message: string, isError?: boolean) => void;
 }
 
-export const GuidanceView: React.FC<Props> = ({ sidebar, topics = [], initialTopicId = "", initialRoute, navRequest, onNavChange, onToast }) => {
+export const GuidanceView: React.FC<Props> = ({ sidebar, openMemory, topics = [], initialTopicId = "", initialRoute, navRequest, onNavChange, onToast }) => {
   const initial = navRequest?.sub ?? initialRoute;
   // 旧版「通用助手」路由只提供角色设置，迁到 Bot 定制。
   const [bots, setBots] = useState(initial?.scopeTab !== "core" && initial?.scopeTab !== "plugins");
@@ -590,6 +591,8 @@ export const GuidanceView: React.FC<Props> = ({ sidebar, topics = [], initialTop
       <header className="db-g-hero-banner">
         <div className="db-g-hero-title-row">
           <h1>AI 指导中心</h1>
+          {openMemory && <button type="button" className="db-btn db-btn-ghost"
+            onClick={() => openMemory(topicId)}>记忆提示词</button>}
           <div className="db-center-modes" role="group" aria-label="定制范围">
             <button type="button" data-testid="guidance-bots" aria-pressed={bots} onClick={() => chooseBot(botId)}>
               <BotIcon size={16} />Bot 定制

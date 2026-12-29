@@ -43,7 +43,8 @@ function routeKey(s, spec, config = {}) {
   const model = args.indexOf("--model");
   const provider = config.model_provider;
   return hash([
-    path.resolve(env.CODEX_HOME || path.join(os.homedir(), ".codex")),
+    // 保持旧绑定语义，独立运行目录不会改变日常登录来源。
+    path.resolve(spec.codexProfile?.sourceHome || env.CODEX_HOME || path.join(os.homedir(), ".codex")),
     env.OPENAI_BASE_URL || "",
     config.openai_base_url,
     provider,

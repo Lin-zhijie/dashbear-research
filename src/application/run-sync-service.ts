@@ -3,16 +3,10 @@ import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { logKernelEvent } from "../audit/kernel-log.js";
 import {
-  archiveCategorySchema,
-  normalizeLegacyRunStatus,
   patchStatusSchema,
-  runDispositionSchema,
   runTypeSchema,
-  type ArchiveCategory,
   type PatchRecord,
-  type RunDisposition,
   type RunRecord,
-  type RunStatus,
   type RunType,
 } from "../domain/run.js";
 import {
@@ -34,27 +28,22 @@ const OWNER_KINDS = new Set(["external-agent", "dsh-session", "user-ui"]);
 
 export interface StandardRunRoot {
   segments: readonly string[];
-  archived: boolean;
   defaultRunType?: RunType;
-  archiveCategory?: ArchiveCategory;
 }
 
 export const STANDARD_RUN_ROOTS: readonly StandardRunRoot[] = [
-  { segments: ["runs", "change"], archived: false, defaultRunType: "change" },
-  { segments: ["runs", "explore"], archived: false, defaultRunType: "explore" },
-  { segments: ["runs", "daily"], archived: false, defaultRunType: "daily" },
-  { segments: ["runs", "archive", "adopted"], archived: true, archiveCategory: "adopted" },
-  { segments: ["runs", "archive", "lessons"], archived: true, archiveCategory: "lessons" },
-  { segments: ["runs", "archive", "daily"], archived: true, archiveCategory: "daily" },
+  { segments: ["runs", "change"], defaultRunType: "change" },
+  { segments: ["runs", "explore"], defaultRunType: "explore" },
+  { segments: ["runs", "daily"], defaultRunType: "daily" },
+  { segments: ["runs", "archive", "adopted"] },
+  { segments: ["runs", "archive", "lessons"] },
+  { segments: ["runs", "archive", "daily"] },
 ] as const;
 
 export interface ParsedDiskRun {
-  /** 只供对账保留原始声明，不改变同步按归档根确定的投影状态。 */
-  declaredStatus?: unknown;
   relativeDirectory?: string;
   id: string;
   runType: RunType;
-  status: RunStatus;
   title: string;
   goal: string;
   slug: string;
@@ -68,22 +57,15 @@ export interface ParsedDiskRun {
   baseCommit?: string;
   candidatePath?: string;
   candidateStatus: RunRecord["candidateStatus"];
-  archiveCategory?: ArchiveCategory;
   deliveryKey?: string;
   parentRunId?: string;
-  disposition: RunDisposition;
   acceptance: string[];
   nonGoals: string[];
   lastActivityAt: string;
-  keepOpen: boolean;
-  nextCheckAt?: string;
   assigneeId?: string;
-  reopenedAt?: string;
   legacy: boolean;
   createdAt: string;
   updatedAt: string;
-  archivedAt?: string;
-  suspendedAt?: string;
 }
 
 export type RunDirectoryInspection =
@@ -207,7 +189,7 @@ function parseDateAndSequence(directoryPath: string, raw: Record<string, unknown
  */
 export async function inspectRunDirectory(
   directoryPath: string,
-  context?: { archived?: boolean; archiveCategory?: ArchiveCategory; defaultRunType?: RunType },
+  context?: { defaultRunType?: RunType },
 ): Promise<RunDirectoryInspection> {
   const runJson = path.join(directoryPath, "run.json");
   let rawText: string;
@@ -248,14 +230,13 @@ export async function inspectRunDirectory(
   if (!runTypeParsed.success) {
     return { kind: "invalid-run-json", reason: "run.json 缺少合法的 runType" };
   }
-  const normalizedStatus = context?.archived ? "archived" : normalizeLegacyRunStatus(raw.status);
-  if (normalizedStatus === undefined) {
-    return { kind: "invalid-run-json", reason: "run.json 缺少合法的 status" };
-  }
   const goal = typeof raw.goal === "string" ? raw.goal : title;
-  const createdAt = optionalString(raw.createdAt) ?? optionalString(raw.updatedAt) ?? new Date(0).toISOString();
+  const timestamp = (value: unknown) => typeof value === "string" && Number.isFinite(Date.parse(value))
+    ? new Date(value).toISOString() : undefined;
+  const createdAt = timestamp(raw.createdAt) ?? new Date(0).toISOString();
   const updatedAt = optionalString(raw.updatedAt) ?? createdAt;
-  const lastActivityAt = optionalString(raw.lastActivityAt) ?? updatedAt;
+  const activityClock = typeof raw.schemaVersion === "number" && raw.schemaVersion >= 3;
+  const lastActivityAt = (activityClock ? timestamp(raw.lastActivityAt) : undefined) ?? createdAt;
   const slug = optionalString(raw.slug) ?? (path.basename(directoryPath).replace(DIRECTORY_DATE_SEQUENCE_REGEX, "") || "run");
   const { runDate, sequenceNumber } = parseDateAndSequence(directoryPath, raw, createdAt);
   const rawOwner = typeof raw.owner === "object" && raw.owner !== null
@@ -265,12 +246,6 @@ export async function inspectRunDirectory(
     ? (rawOwner.kind as RunRecord["owner"]["kind"])
     : "external-agent";
   const ownerId = optionalString(rawOwner?.id) ?? "external-sync";
-  const archiveCategoryParsed = archiveCategorySchema.safeParse(
-    context?.archived ? (raw.archiveCategory ?? context.archiveCategory) : raw.archiveCategory,
-  );
-  const dispositionParsed = runDispositionSchema.safeParse(
-    raw.disposition ?? (archiveCategoryParsed.success ? archiveCategoryParsed.data : "undecided"),
-  );
   const candidateStatusRaw = raw.candidateStatus === "direct" || raw.candidateStatus === "prepared" || raw.candidateStatus === "none"
     ? raw.candidateStatus
     : "none";
@@ -285,12 +260,7 @@ export async function inspectRunDirectory(
   const parentRunId = typeof raw.parentRunId === "string" && RUN_ID_REGEX.test(raw.parentRunId)
     ? raw.parentRunId
     : undefined;
-  const nextCheckAt = optionalString(raw.nextCheckAt);
   const assigneeId = optionalString(raw.assigneeId);
-  const reopenedAt = optionalString(raw.reopenedAt);
-  const archivedAt = optionalString(raw.archivedAt) ?? (normalizedStatus === "archived" ? updatedAt : undefined);
-  const keepOpen = normalizedStatus === "active" && raw.keepOpen === true;
-  const suspendedAt = keepOpen ? undefined : optionalString(raw.suspendedAt);
 
   return {
     kind: "valid",
@@ -298,8 +268,6 @@ export async function inspectRunDirectory(
       id,
       ...(typeof raw.relativeDirectory === "string" ? { relativeDirectory: raw.relativeDirectory } : {}),
       runType: runTypeParsed.data,
-      status: normalizedStatus,
-      declaredStatus: raw.status,
       title,
       goal,
       slug,
@@ -313,22 +281,15 @@ export async function inspectRunDirectory(
       ...(baseCommit === undefined ? {} : { baseCommit }),
       ...(candidatePath === undefined ? {} : { candidatePath }),
       candidateStatus: candidateStatusRaw,
-      ...(archiveCategoryParsed.success ? { archiveCategory: archiveCategoryParsed.data } : {}),
       ...(deliveryKey === undefined ? {} : { deliveryKey }),
       ...(parentRunId === undefined ? {} : { parentRunId }),
-      disposition: dispositionParsed.success ? dispositionParsed.data : "undecided",
       acceptance: stringList(raw.acceptance),
       nonGoals: stringList(raw.nonGoals),
       lastActivityAt,
-      keepOpen,
-      ...(nextCheckAt === undefined ? {} : { nextCheckAt }),
       ...(assigneeId === undefined ? {} : { assigneeId }),
-      ...(reopenedAt === undefined ? {} : { reopenedAt }),
       legacy: raw.legacy === true,
       createdAt,
       updatedAt,
-      ...(archivedAt === undefined ? {} : { archivedAt }),
-      ...(suspendedAt === undefined ? {} : { suspendedAt }),
     },
   };
 }
@@ -402,7 +363,7 @@ export async function stampRunDiskFingerprint(
  * 严格单向只读投影（磁盘结构化元数据 → 本机 SQLite）：
  * - 绝不改写工作区中的 run.json、progress.json、manifest.json 或 README.md；
  * - 仅导入携带合法 run.json（含 run_<uuid>）的内核签发目录，不把任意目录当作 Run；
- * - 尊重本机 tombstone；支持同 run.id 跨目录迁移（活跃 ↔ 归档）；
+ * - 尊重本机 tombstone；支持同 run.id 跨目录迁移；
  * - 磁盘目录消失时不删本机记录，仅标记 directory_missing。
  */
 export class RunSyncService {
@@ -471,7 +432,10 @@ export class RunSyncService {
     const existingRuns = this.runs.listByTopic(topic.id);
     const candidates = await this.scanCandidates(topic);
     const tombstones = this.governance.listTombstones(topic.id);
-    const tombstonedIds = new Set(tombstones.map(item => item.runId));
+    const removed = this.database.connection.prepare(
+      "SELECT run_id FROM run_cleanup_events WHERE topic_id=? AND action IN ('removed','purged') AND restored_at IS NULL",
+    ).all(topic.id) as {run_id:string}[];
+    const tombstonedIds = new Set([...tombstones.map(item => item.runId), ...removed.map(row => row.run_id)]);
     const topicSignature = sha256Text(JSON.stringify({
       includeTombstoned: options.includeTombstoned === true,
       tombstones: [...tombstonedIds].sort(),
@@ -511,8 +475,6 @@ export class RunSyncService {
         continue;
       }
       const inspection = await inspectRunDirectory(candidate.directoryPath, {
-        archived: candidate.root.archived,
-        ...(candidate.root.archiveCategory === undefined ? {} : { archiveCategory: candidate.root.archiveCategory }),
         ...(candidate.root.defaultRunType === undefined ? {} : { defaultRunType: candidate.root.defaultRunType }),
       });
       if (inspection.kind !== "valid") continue;
@@ -613,10 +575,9 @@ export class RunSyncService {
       if (existing !== undefined && !moved) {
         const existingProgress = this.progress.findByRunId(existing.id);
         const existingPatches = new Map(this.runs.listPatches(existing.id).map(patch => [patch.id, patch]));
-        const diskRunNewer = entry.run.updatedAt > existing.updatedAt
-          || (entry.run.updatedAt === existing.updatedAt && entry.run.version > existing.version)
-          || entry.run.status !== existing.status
-          || entry.run.archiveCategory !== existing.archiveCategory;
+        const diskRunNewer = entry.run.lastActivityAt > existing.lastActivityAt
+          || entry.run.updatedAt > existing.updatedAt
+          || (entry.run.updatedAt === existing.updatedAt && entry.run.version > existing.version);
         const diskProgressNewer = diskProgress.fromFile && (
           existingProgress === undefined
           || diskProgress.record.updatedAt > existingProgress.updatedAt
@@ -676,7 +637,6 @@ export class RunSyncService {
         id: entry.run.id,
         topicId: topic.id,
         runType: entry.run.runType,
-        status: entry.run.status,
         title: entry.run.title,
         goal: entry.run.goal,
         slug: entry.run.slug,
@@ -693,22 +653,15 @@ export class RunSyncService {
         ...(entry.run.baseCommit === undefined ? {} : { baseCommit: entry.run.baseCommit }),
         ...(resolvedCandidate.candidatePath === undefined ? {} : { candidatePath: resolvedCandidate.candidatePath }),
         candidateStatus: resolvedCandidate.candidateStatus,
-        ...(entry.run.archiveCategory === undefined ? {} : { archiveCategory: entry.run.archiveCategory }),
         ...(entry.run.deliveryKey === undefined ? {} : { deliveryKey: entry.run.deliveryKey }),
         ...(validParentRunId === undefined ? {} : { parentRunId: validParentRunId }),
-        disposition: entry.run.disposition,
         acceptance: entry.run.acceptance,
         nonGoals: entry.run.nonGoals,
         lastActivityAt: effectiveLastActivityAt,
-        keepOpen: entry.run.keepOpen,
-        ...(entry.run.nextCheckAt === undefined ? {} : { nextCheckAt: entry.run.nextCheckAt }),
         ...(entry.run.assigneeId === undefined ? {} : { assigneeId: entry.run.assigneeId }),
-        ...(entry.run.reopenedAt === undefined ? {} : { reopenedAt: entry.run.reopenedAt }),
         legacy: entry.run.legacy,
         createdAt: entry.run.createdAt,
         updatedAt: entry.run.updatedAt,
-        ...(entry.run.archivedAt === undefined ? {} : { archivedAt: entry.run.archivedAt }),
-        ...(entry.run.suspendedAt === undefined ? {} : { suspendedAt: entry.run.suspendedAt }),
         diskFingerprint: entry.candidate.fingerprint,
       };
 
@@ -841,9 +794,6 @@ export class RunSyncService {
     diskRun: ParsedDiskRun,
     localWorktrees: ReadonlySet<string>,
   ): { candidateStatus: RunRecord["candidateStatus"]; candidatePath?: string } {
-    if (diskRun.status === "archived") {
-      return { candidateStatus: "none" };
-    }
     if (diskRun.candidateStatus === "direct") {
       return { candidateStatus: "direct" };
     }
@@ -877,7 +827,7 @@ export class RunSyncService {
           ? raw.version
           : 1;
         const createdAt = optionalString(raw.createdAt) ?? diskRun.createdAt;
-        const updatedAt = optionalString(raw.updatedAt) ?? diskRun.updatedAt;
+        const updatedAt = optionalString(raw.updatedAt) ?? diskRun.createdAt;
         return {
           fromFile: true,
           record: {

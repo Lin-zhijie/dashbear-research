@@ -57,7 +57,7 @@ async function fixture(ipcMain, plugins, counts) {
   const topic = { id, workspaceRoot, title: "页面对话测试", status: "active", goal: "核对证据", version: 1 };
   const relativeDirectory = "runs/explore/fixture";
   const run = { id: "run_" + randomUUID(), topicId: id, title: "样本筛选", runType: "explore",
-    relativeDirectory, directoryPath: path.join(workspaceRoot, relativeDirectory), goal: "筛选", status: "active",
+    relativeDirectory, directoryPath: path.join(workspaceRoot, relativeDirectory), goal: "筛选", createdAt: new Date().toISOString(), lastActivityAt: new Date().toISOString(),
     version: 1, updatedAt: new Date().toISOString(), patchCount: 0, tags: [] };
   const file = { relativePath: "README.md", content: "# 课题文件\n\n本地复核", kind: "markdown", exists: true };
   const report = { ...file, content: "# 样本筛选\n\n合计 24 条记录" };
@@ -78,7 +78,7 @@ async function fixture(ipcMain, plugins, counts) {
     "list-topics": { items: [topic] }, "list-plugins": plugins, "list-commits": { items: [] },
     "get-topic-readme": file, "get-topic-handoff": {}, "get-topic-agents": { userContent: "" },
     "list-topic-files": [{ name: file.relativePath, directory: false, link: false }], "read-topic-file": file,
-    "list-runs": { items: [{ run }], queueCounts: { active: 1 } }, "get-run": { run, patches: [] },
+    "list-runs": { items: [{ run }], total: 1, stats: { total: 1, recent: 1 } }, "get-run": { run, patches: [] },
     "list-run-files": [{ title: report.relativePath, relativePath: report.relativePath, directory: false }],
     "read-run-document": report, "set-titlebar-theme": true,
   })) ipcMain.handle("manager:" + op, () => {
@@ -228,7 +228,7 @@ async function exercise(step, topicId, pluginId) {
   if (step === "receipt") {
     await click(".bc-feed .ct-activities > .ct-call > summary");
     const detail = await wait(".bc-feed .ct-call[open]", el => el.innerText.includes("无法读取该课题的任务清单"));
-    for (const value of ["research_list_runs", "17 毫秒", "topicId = topic_sample", "limit = 5", "includeArchived = false", "失败回执", "TOPIC_UNAVAILABLE"])
+    for (const value of ["research_list_runs", "17 毫秒", "topicId = topic_sample", "limit = 5", "sortBy = activity", "失败回执", "TOPIC_UNAVAILABLE"])
       check(detail.innerText.includes(value), "缺少调用详情 " + value);
     check(!detail.innerText.includes("fixture-private"), "内部凭据不应出现在调用详情");
     return true;

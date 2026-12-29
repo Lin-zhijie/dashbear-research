@@ -14,7 +14,7 @@
 ## 2. 分步推进与执行约束
 
 ### 第一步：复用检查、建 Run 与选定隔离方式
-- **工具**：先按已有任务目标核对是否需要独立交付；若活跃池已有匹配任务，直接 `research_resume_run` 接手。
+- **工具**：先按已有任务目标核对是否需要独立交付；若已有同一交付的任务，直接 `research_resume_run` 接手。
 - **隔离选择**（复杂场景补读 `gent_usage_patch_worktree`）：
   - **小范围清晰改动**：直接在正式工作区修改，完成后用 `research_create_patch(source="official-dirty")` 生成 patch；
   - **跨多文件、高风险或需干净基线验证的改动**：先用 `research_prepare_run_workspace`（需纳入未提交改动时传 `baselineMode="working"`）准备独享 worktree，改完验证后再生成 patch（生成后 worktree 自动销毁）。
@@ -40,7 +40,7 @@
 - **Git 提交红线**：
   - **未经用户明确要求，绝不自行执行 `git commit` 或 `git push`**；
   - 仅在用户明确指示提交时，用原生 `git add` / `git commit` 按完整交付一次提交（说明范围，若有夹带他人未提交改动须先声明）；
-  - 汇报时严格区分「patch 已应用」「Run 已归档」「已 Git 提交」，绝不混淆。
+  - 汇报时严格区分「patch 已应用」与「已 Git 提交」，绝不混淆。
 
 ## 3. 交付前核心自查 3 问
 

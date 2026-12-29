@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { requestLink } from "../links.js";
 import { revealAnchor } from "../document-link.js";
-import { clickedMarkdownHref, DocumentModes, MarkdownEditor, MarkdownView } from "@dashbear/document-kit";
+import { clickedMarkdownHref, DocumentModes, MarkdownEditor, MarkdownView, type DocumentMode } from "@dashbear/document-kit";
 import { useTopicImages } from "./TopicMarkdown.js";
 
 function parseManagedBlockMeta(raw: string): {
@@ -52,7 +52,7 @@ interface Props {
   onSave: () => void;
 }
 
-/** 课题级 Markdown 文档的查看、编辑与保存（双栏 / 编辑 / 预览）。 */
+/** 课题级 Markdown 文档的查看、编辑与保存（预览 / 编辑单按钮切换）。 */
 export const TopicDocEditor: React.FC<Props> = ({
   topicId, workspaceRoot, onToast,
   visible,
@@ -72,8 +72,8 @@ export const TopicDocEditor: React.FC<Props> = ({
   onReload,
   onSave,
 }) => {
-  // 默认先给预览：打开文档即读到排版后的正文，需要改动再切到编辑或双栏。
-  const [mode, setMode] = useState<"split" | "edit" | "preview">("preview");
+  // 默认先给预览：打开文档即读到排版后的正文，点一下切到编辑，再点一下切回预览。
+  const [mode, setMode] = useState<DocumentMode>("preview");
   const [managedOpen, setManagedOpen] = useState(false);
   const [managedView, setManagedView] = useState<"rendered" | "raw">("rendered");
   const loadImage = useTopicImages(topicId, refreshToken);
@@ -203,7 +203,7 @@ export const TopicDocEditor: React.FC<Props> = ({
         </div>
       ) : null}
 
-      <div style={{ display: "flex", height: mode === "split" ? 480 : 400 }}>
+      <div style={{ display: "flex", height: 400 }}>
         <MarkdownEditor workspaceRoot={workspaceRoot} onClick={follow} mode={mode} path={label} text={content} prefix={testIdPrefix} active={visible}
           placeholder={emptyHint} previewClass="db-section-card" loadImage={loadImage} onChange={onChange}
           onSave={() => { if (dirty && !saving && !loading) onSave(); }} />

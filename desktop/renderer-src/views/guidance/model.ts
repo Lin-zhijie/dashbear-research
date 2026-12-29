@@ -32,7 +32,7 @@ export const L4_TRIGGERS: readonly L4TriggerMeta[] = [
     id: "resume_run",
     title: "resume_run",
     tag: "接手续做",
-    subtitle: "恢复挂起或归档 Run 时提示接续 Playbook 与自定义提醒",
+    subtitle: "继续已有 Run 时提示接续 Playbook 与自定义提醒",
     detail:
       "AI 调用 `research_resume_run` 接续旧任务时，回执即时提醒先读原 README / 进展并推荐接续 Playbook（`gent_wf_research_resume`），同时注入匹配的自定义 L4 提醒。",
   },

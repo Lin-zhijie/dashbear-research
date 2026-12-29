@@ -423,7 +423,6 @@ describe("第四层改动引导与 Playbook 推荐", () => {
     await handlers.get("research_list_runs")!({
       view: "full",
       topicId: topic.id,
-      includeArchived: true,
       limit: 20,
     });
     expect(onCallerTopic).toHaveBeenLastCalledWith("agent-trace-test", topic.id);
@@ -496,7 +495,7 @@ describe("第四层改动引导与 Playbook 推荐", () => {
       arguments: { runId: created.run.id },
     }));
     expect(bloatedGet.splitReminder).toContain("rootLooseEntries=22");
-    expect(bloatedGet.splitReminder).toContain("dashbear run archive");
+    expect(bloatedGet.splitReminder).toContain("独立目标");
 
     const bloatedResume = structuredContent<{
       workflowGuidance?: { researchReminder?: string; splitReminder?: string };

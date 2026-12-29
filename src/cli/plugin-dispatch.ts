@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
+import { configPath } from "../../shared/dashbear-home.cjs";
 
 export interface DiscoveredPluginCli {
   id: string;
@@ -13,20 +13,8 @@ export interface DiscoveredPluginCli {
   enabled: boolean;
 }
 
-function defaultConfigPath(): string {
-  if (process.env.DASHBEAR_KERNEL_CONFIG) {
-    return path.resolve(process.env.DASHBEAR_KERNEL_CONFIG);
-  }
-  const base = path.join(
-    process.env.LOCALAPPDATA ?? path.join(os.homedir(), ".local", "share"),
-    "DashBear",
-    "research-kernel",
-  );
-  return path.join(base, "config.json");
-}
-
 function readLocalPluginConfig(): { pluginPaths: string[]; enabled?: string[] } {
-  const cfgPath = defaultConfigPath();
+  const cfgPath = configPath();
   const candidates: string[] = [];
   let enabled: string[] | undefined;
   if (fs.existsSync(cfgPath)) {

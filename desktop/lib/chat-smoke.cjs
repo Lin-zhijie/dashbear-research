@@ -52,7 +52,7 @@ function fixture(s, dir, emit, ask) {
         emit({ type: "text", key: "first", phase: "commentary", delta: "我先查看当前课题的任务记录。" });
         const list = { type: "dynamicToolCall", id: "list", tool: "research_list_runs" };
         emit(codexTool({ ...list, arguments: {
-          topicId: "topic_sample", limit: 5, includeArchived: false, token: "fixture-private",
+          topicId: "topic_sample", limit: 5, sortBy: "activity", token: "fixture-private",
         } }, false));
         emit(codexTool({ ...list, durationMs: 17, success: false, contentItems: [
           { type: "inputText", text: JSON.stringify({ error: {
@@ -692,7 +692,11 @@ async function gesture(step) {
       )
         throw Error("待答内容被遮挡 " + el.textContent);
     }
-    if (query(".bc-bottom") && rect(".bc-bottom").top < viewport.bottom) throw Error("回底按钮覆盖正文");
+    if (query(".bc-bottom")) {
+      const b = rect(".bc-bottom");
+      if (b.left < viewport.left || b.right > viewport.right || b.top < viewport.top || b.bottom > viewport.bottom + 1)
+        throw Error("回底按钮越出对话视口");
+    }
     const main = rect(".bc-main .bc-head");
     if (rect(".bc-stream").bottom > rect(".bc-compose").top + 1)
       throw Error("输入框遮挡正文");

@@ -41,7 +41,7 @@ export function chooseRuns(
   artifacts: ChatArtifact[] = [],
   currentArtifactKey?: string,
 ): RunChoice {
-  const activeRun = runs.filter((r) => r.status === "active");
+  const activeRun = runs.filter((r) => !r.unavailable);
   const activeArt = artifacts.filter((a) => a.status === "active");
   return {
     runs,
@@ -68,7 +68,7 @@ export function sessionRuns(session: Workspace) {
   const legacy = session.runId || session.linkedRunId;
   const runIds = session.runIds ?? (legacy ? [legacy] : []);
   const details = new Map(session.linkedRuns?.map((r) => [r.id, r]));
-  const runs = runIds.map((id) => details.get(id) || { id, title: id, status: "active" });
+  const runs = runIds.map((id) => details.get(id) || { id, title: id });
 
   const artDetails = new Map(session.linkedArtifacts?.map((a) => [a.id, a]));
   const artIds = session.artifactRefs ?? session.linkedArtifacts?.map((a) => a.id) ?? [];
@@ -91,7 +91,7 @@ export function workspaceLabel(session: Workspace) {
     currentArt && `产物工作区 · ${currentArt.title}`,
     ...artifacts.filter((a) => a.status === "active" && a !== currentArt).map((a) => `产物 · ${a.title}`),
     current && "通用任务 · " + current.title,
-    ...runs.filter((run) => run.status === "active" && run !== current).map((run) => "关联 · " + run.title),
+    ...runs.filter((run) => !run.unavailable && run !== current).map((run) => "关联 · " + run.title),
     session.residentDir && session.residentDir + "/",
     "会话目录",
   ]

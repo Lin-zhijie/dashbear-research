@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { treeFiles, selectFiles, treeAfterPatch, matchingFiles, withRepositoryLock, safePath, currentFile, gitBuffer } from "../infrastructure/repository-state.js";
 import { threeWayMerge, type MergeConflict, type MergedFile } from "../infrastructure/merge.js";
 import { GitJournal } from "./git-journal.js";
@@ -82,6 +83,14 @@ export class PatchService {
   ) {
     this.topics = new TopicRepository(database.connection);
     this.runs = new RunRepository(database.connection);
+  }
+
+  private recordChange(write: () => PatchRecord): PatchRecord {
+    return this.database.immediate(() => {
+      const patch = write();
+      this.runs.touch(patch.runId, patch.updatedAt);
+      return patch;
+    });
   }
 
   async create(
@@ -178,7 +187,7 @@ export class PatchService {
         await fs.writeFile(patchPath, diff.stdout, "utf8");
         patchFileWritten = true;
         const now = new Date().toISOString();
-        const patch = this.runs.insertPatch({
+        const patch = this.recordChange(() => this.runs.insertPatch({
           id: `pat_${randomUUID()}`,
           runId: run.id,
           title: command.title.trim(),
@@ -193,9 +202,8 @@ export class PatchService {
           validation: {},
           createdAt: now,
           updatedAt: now,
-        });
+        }));
         insertedPatch = patch;
-        this.runs.touch(run.id, now);
         trace.step("create_patch", {
           patchId: patch.id,
           affectedPaths,
@@ -272,13 +280,17 @@ export class PatchService {
       hashMatches,
       applyCheck: true,
     };
-    const updated = this.runs.updatePatch({
+    const status = patch.status === "applied" ? "applied" : "validated";
+    const changed = status !== patch.status
+      || !isDeepStrictEqual(patch.validation.targetConflicts, validation.targetConflicts)
+      || !isDeepStrictEqual(patch.validation.targetUnmergeable, validation.targetUnmergeable)
+      || patch.validation.targetApplicable !== validation.targetApplicable;
+    const updated = this.recordChange(() => this.runs.updatePatch({
       patchId: patch.id,
-      status: patch.status === "applied" ? "applied" : "validated",
+      status,
       validation: validation as unknown as Record<string, unknown>,
-      updatedAt: validation.checkedAt,
-    });
-    this.runs.touch(run.id, validation.checkedAt);
+      updatedAt: changed ? validation.checkedAt : patch.updatedAt,
+    }));
     await this.writeManifest(updated);
     return updated;
   }
@@ -394,12 +406,11 @@ export class PatchService {
       const incomplete = await matchingFiles(topic.workspaceRoot, withoutMerged(result));
       if (incomplete.length) throw new ResearchError("PATCH_APPLY_FAILED", "Postimage verification failed; inspect journal before retry", { conflicts: incomplete });
       const now = new Date().toISOString();
-      const updated = this.runs.updatePatch({
+      const updated = this.recordChange(() => this.runs.updatePatch({
         patchId: patch.id, status: targetStatus,
         ...(reverse ? { reversedAt: now } : { appliedAt: now }), updatedAt: now,
         validation: { ...patch.validation, contentContract: contract, receipt: { ...payload, recovered, origin: "kernel", completedAt: now } },
-      });
-      this.runs.touch(run.id, now);
+      }));
       journal.save(topic.id, run.id, kind, operationKey, "completed", { ...payload, recovered, completedAt: now });
       await this.writeManifest(updated);
       trace.step(reverse ? "reverse_patch_files" : "apply_patch_files", { patchId: patch.id, recovered });
@@ -420,8 +431,11 @@ export class PatchService {
       const evidence = await fs.readFile(evidencePath);
       const now = new Date().toISOString();
       const receipt = { origin: "authorized-external", authorizedBy: caller.id, reason: command.reason, evidencePath: command.evidencePath, evidenceSha256: sha256(evidence), checkedAt: now };
-      const updated = this.runs.updatePatch({ patchId: patch.id, status: "applied", appliedAt: patch.appliedAt ?? now, updatedAt: now, validation: { ...patch.validation, contentContract: contract, receipt } });
-      this.runs.touch(run.id, now);
+      const updated = this.recordChange(() => this.runs.updatePatch({
+        patchId: patch.id, status: "applied", appliedAt: patch.appliedAt ?? now,
+        updatedAt: patch.status === "applied" ? patch.updatedAt : now,
+        validation: { ...patch.validation, contentContract: contract, receipt },
+      }));
       new GitJournal(this.database).save(topic.id, run.id, "patch-reconcile", patch.id, "completed", receipt);
       await this.writeManifest(updated);
       trace.step("reconcile_external_patch", { patchId: patch.id });

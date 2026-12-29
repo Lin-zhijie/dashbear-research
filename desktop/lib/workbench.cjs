@@ -1,9 +1,9 @@
-const path = require("node:path");
+const { workbenchDir } = require("../../shared/dashbear-home.cjs");
 const { createHost } = require("./herdr.cjs");
 const { makeTools } = require("./workbench-tools.cjs");
 
 function registerWorkbench({ app, ipcMain }, window, lookup) {
-  const dir = path.join(app.getPath("userData"), "workbench");
+  const dir = workbenchDir(app.getPath("userData"));
   const tools = makeTools(dir);
   const catalogs = new Map();
   const hosts = new Map(),

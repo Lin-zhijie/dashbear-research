@@ -1,4 +1,5 @@
 /** 课题聊天 IPC。主窗口持有订阅，CLI 和原生会话 ID 均由本机宿主管理。 */
+import type { TopicMemoryBridge } from "./topic-memory.js";
 export type ChatProvider = "codex" | "claude" | "agy" | "mcode" | "dsh" | "opencode";
 export interface ChatScope {
   topicId: string;
@@ -87,7 +88,7 @@ export interface ChatRun {
   id: string;
   title: string;
   directoryPath?: string;
-  status: string;
+  unavailable?: boolean;
 }
 export interface ChatArtifact {
   id: string;
@@ -477,7 +478,7 @@ export interface TopicCreatedFrame {
   existingHomeChatId?: string;
 }
 
-export interface ChatBridge {
+export interface ChatBridge extends TopicMemoryBridge {
   pageChat(input: import("./page-chat-types.js").PageAction): Promise<import("./page-chat-types.js").PageState>;
   listRoles(input: { topicId?: string }): Promise<ChatRole[]>;
   readSouls(input: RoleScope & { sharedOnly?: boolean }): Promise<RoleSouls>;

@@ -80,10 +80,19 @@ describe("shared document components", () => {
     expect(html).toContain('<strong><a href="https://doi.org/10.1109/tnet.2024.3452780" data-external-href="https://doi.org/10.1109/tnet.2024.3452780" data-link-kind="external">https://doi.org/10.1109/tnet.2024.3452780</a></strong>');
     expect(html).toContain('data-rel-href="dashbear://plugin/literature/item/k1?topic=top_1" data-link-kind="pdf"');
 
-    // 代码、嵌套链接、非法地址与 passive 模式不误转或嵌套 <a>
-    expect(renderMarkdown("行内 `https://code.example.com` 不转换")).toBe(
-      "<p>行内 <code>https://code.example.com</code> 不转换</p>",
+    // 独立行内代码 URL（常见于模型输出登录/授权链接）保留代码胶囊并可点击；命令/模板/嵌套链接/非法地址/passive 不误转
+    expect(renderMarkdown("点此授权：`https://login.tailscale.com/a/g7a80c02fa3a2c5ac`")).toBe(
+      '<p>点此授权：<a href="https://login.tailscale.com/a/g7a80c02fa3a2c5ac" data-external-href="https://login.tailscale.com/a/g7a80c02fa3a2c5ac" data-link-kind="external"><code>https://login.tailscale.com/a/g7a80c02fa3a2c5ac</code></a></p>',
     );
+    expect(renderMarkdown("命令 `curl https://code.example.com` 与模板 `https://api.example.com/{id}` 不转换")).toBe(
+      "<p>命令 <code>curl https://code.example.com</code> 与模板 <code>https://api.example.com/{id}</code> 不转换</p>",
+    );
+    expect(renderMarkdown("`https://login.tailscale.com/a/1`", { passive: true })).toBe(
+      "<p><code>https://login.tailscale.com/a/1</code></p>",
+    );
+    const nestedCode = renderMarkdown("[`https://label.example.com`](https://target.example.com)");
+    expect(nestedCode.match(/<a\b/g)).toHaveLength(1);
+    expect(nestedCode).toContain('data-external-href="https://target.example.com" data-link-kind="external"><code>https://label.example.com</code></a>');
     const nested = renderMarkdown("[https://label.example.com](https://target.example.com)");
     expect(nested.match(/<a\b/g)).toHaveLength(1);
     expect(nested).toContain('data-external-href="https://target.example.com"');
@@ -129,13 +138,24 @@ describe("shared document components", () => {
     expect(await read("new")).toBe("A/new");
   });
 
-  it("keeps overview controls distinct from the file editor in retained tabs", () => {
-    const modes = (prefix?: string) => renderToStaticMarkup(React.createElement(DocumentModes, {
-      mode: "preview", change: () => {}, ...(prefix ? { prefix } : {}),
+  it("renders a single preview/edit toggle button with no split mode", () => {
+    const modes = (mode: "preview" | "edit", prefix?: string) => renderToStaticMarkup(React.createElement(DocumentModes, {
+      mode, change: () => {}, ...(prefix ? { prefix } : {}),
     }));
-    expect(modes()).toContain('data-file-mode="split"');
-    expect(modes("topic-agents")).toContain('data-testid="topic-agents-mode-split"');
-    expect(modes("topic-agents")).not.toContain("data-file-mode");
+    const previewHtml = modes("preview");
+    expect(previewHtml.match(/<button\b/g)).toHaveLength(1);
+    expect(previewHtml).toContain('data-file-mode="edit"');
+    expect(previewHtml).toContain('data-doc-mode="preview"');
+    expect(previewHtml).toContain(">编辑<");
+    expect(previewHtml).not.toContain("双栏");
+    expect(previewHtml).not.toContain("split");
+
+    const editHtml = modes("edit", "topic-agents");
+    expect(editHtml.match(/<button\b/g)).toHaveLength(1);
+    expect(editHtml).toContain('data-testid="topic-agents-mode-toggle"');
+    expect(editHtml).toContain('data-doc-mode="edit"');
+    expect(editHtml).toContain(">预览<");
+    expect(editHtml).not.toContain("data-file-mode");
   });
 
   it("reveals headings by generated md-h id, raw text, and punctuation-stripped markdown slugs", () => {

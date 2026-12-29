@@ -77,15 +77,6 @@ export function InstructionList({ data, selected, select, ...editor }: Editor & 
   }
   const number = (i: number) => String(i + 1).padStart(2, "0");
   return <div className="db-injection-grid">
-    <nav aria-label="助手指令目录">
-      <small>{role.available ? "发送顺序" : "角色文档"}</small>
-      {data.sections.map((s, i) => <button type="button" key={s.id} data-source={s.id}
-        aria-current={active === s.id ? "location" : undefined} onClick={() => open(s.id)}>
-        <span>{number(i)}</span>{s.title}
-      </button>)}
-      {!!additions.length && <button data-instruction-additions="" type="button"
-        aria-current={examples ? "location" : undefined} onClick={() => open("additions")}>按需附加示例</button>}
-    </nav>
     <select aria-label="选择指令" value={active} onChange={e => open(e.target.value)}>
       {data.sections.map((s,i) => <option key={s.id} value={s.id}>{number(i)}　{s.title}</option>)}
       {!!additions.length && <option value="additions">按需附加示例</option>}
@@ -99,6 +90,15 @@ export function InstructionList({ data, selected, select, ...editor }: Editor & 
       </div>
       <pre data-example-text="">{extra.text}</pre>
     </section> : <InstructionSection key={part.id} part={part} note={data.clientNote} {...editor} />}
+    <nav aria-label="助手指令目录">
+      <small>{role.available ? "发送顺序" : "角色文档"}</small>
+      {data.sections.map((s, i) => <button type="button" key={s.id} data-source={s.id}
+        aria-current={active === s.id ? "location" : undefined} onClick={() => open(s.id)}>
+        <span>{number(i)}</span>{s.title}
+      </button>)}
+      {!!additions.length && <button data-instruction-additions="" type="button"
+        aria-current={examples ? "location" : undefined} onClick={() => open("additions")}>按需附加示例</button>}
+    </nav>
   </div>;
 }
 

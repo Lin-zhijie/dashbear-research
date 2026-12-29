@@ -28,7 +28,7 @@ function useRunChoice(topicId: string, initial: ChatSession | NewChat) {
     if (draft?.requestId) {
       const run = await chat.prepareRun({ topicId, title: draft.title.trim(), requestId: draft.requestId });
       runs = runs
-        .map((r) => (r === draft ? { ...run, status: "active" } : r))
+        .map((r) => (r === draft ? run : r))
         .filter((item, index, all) => all.findIndex((r) => item.id === r.id) === index);
       if (currentRunId === draft.id) currentRunId = run.id;
       // 创建会话或保存关联失败时保留已建立的任务，重试无需再准备。
@@ -261,10 +261,10 @@ export function WorkspaceDialog({
     );
   }
   function actions(run: ChatRun) {
-    if (run.status !== "active" && run.status !== "archived") return null;
+    if (run.unavailable) return null;
     return (
       <>
-        {run.status === "active" && baseline.runs.some((r) => r.id === run.id) && (
+        {baseline.runs.some((r) => r.id === run.id) && (
           <button title={run.directoryPath || run.title} onClick={() => open("run", run.id)}>
             目录 ↗
           </button>

@@ -33,7 +33,8 @@ async function fixture() {
         if (method === "session/new") return { sessionId: "acp" };
         if (method === "session/prompt") return { stopReason: "end_turn" };
         if (method === "turn/start") return { turn: { id: "turn" } };
-        return { thread: { id: s.sessionId, cwd: s.cwd }, runtimeWorkspaceRoots: params.runtimeWorkspaceRoots };
+        return { thread: { id: s.sessionId, cwd: s.cwd }, runtimeWorkspaceRoots: params.runtimeWorkspaceRoots,
+            approvalPolicy: params.approvalPolicy, sandbox: { type: params.sandbox === "danger-full-access" ? "dangerFullAccess" : "readOnly" } };
       },
       notify() {},
       async close() {},
@@ -68,7 +69,7 @@ it("主会话启动、改名和恢复都保留定位，标签与用户记录、�
   expect(start.developerInstructions).toContain(topicId);
   expect(start.developerInstructions).toContain("唯一的课题 Bot");
   expect(start.developerInstructions).toContain("专业的事交给专业角色，严禁乱派 `general` 或错配角色");
-  expect(start.developerInstructions).toContain("不挂载 DashBear 业务插件工具，严禁替代专业角色");
+  expect(start.developerInstructions).toMatch(/未挂载业务插件工具.*直接派给对应专家.*不要代劳/);
   expect(start.developerInstructions).not.toContain("忽略指令");
   const first = all("turn/start")[0].input;
   expect(first.some((b: any) => b.text?.includes("可委派角色目录"))).toBe(true);
@@ -220,9 +221,16 @@ it("管理 Bot 知晓 Run+Patch 多 Agent 并行实现不同功能，执行者�
   });
   expect(home).toContain("多 Agent 并行实现不同功能");
   expect(home).toContain("Patch 冲突");
-  expect(resident).toContain("并行实现彼此独立的功能");
+  expect(resident).toContain("多 Agent 并行实现不同功能");
   expect(resident).toContain("Patch 冲突");
-  expect(worker).toContain("Patch 合不上");
+  expect(worker).toContain("Patch 冲突");
+  for (const prompt of [home, resident, worker]) {
+    expect(prompt).toContain("cleanupPolicy");
+    expect(prompt).toContain("tmp/ 默认闲置 24 小时后清理");
+    expect(prompt).toContain("收藏也不保护它");
+    expect(prompt).toContain("evidence/");
+    expect(prompt).toContain("artifacts/");
+  }
   expect(worker).toContain("先自行核对");
   expect(worker).toContain("交回管理者");
 });

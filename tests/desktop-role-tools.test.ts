@@ -72,7 +72,8 @@ beforeEach(async () => {
           const names = (await client.listTools()).tools.map(t => t.name);
           sessions.set(s.sessionId, { client, names, cwd: p.cwd, instructions: p.developerInstructions,
             roots: p.runtimeWorkspaceRoots });
-          return { thread: { id: s.sessionId, cwd: p.cwd }, runtimeWorkspaceRoots: p.runtimeWorkspaceRoots };
+          return { thread: { id: s.sessionId, cwd: p.cwd }, runtimeWorkspaceRoots: p.runtimeWorkspaceRoots,
+            approvalPolicy: p.approvalPolicy, sandbox: { type: p.sandbox === "danger-full-access" ? "dangerFullAccess" : "readOnly" } };
         }
         if (method === "mcpServerStatus/list") {
           const names = sessions.get(s.sessionId)!.names;
@@ -161,12 +162,16 @@ it.each(["general", "fourth"])("%s 可直接完成 Run、进展、工作树和 P
     expect(result.isError).not.toBe(true);
   }
   // 直接执行，无需在第一次任务操作前调用主干 bootstrap 或先找课题 Bot。
-  const { run } = await invoke("research_create_run", {
+  const { run, cleanupPolicy } = await invoke("research_create_run", {
     topicId, runType: "change", title: "独立核验", goal: "验证正式化", workspaceMode: "none",
     acceptance: ["可应用和回退"], idempotencyKey: randomUUID(),
   });
   const runId = run.id;
-  expect((await invoke("research_list_runs", { topicId })).items[0].run.id).toBe(runId);
+  expect(cleanupPolicy).toMatchObject({ tmpCleanupEnabled: true, tmpIdleHours: 24, cleanupEnabled: false });
+  const list = await invoke("research_list_runs", { topicId, sortBy: "created" });
+  expect(list.items[0].run.id).toBe(runId);
+  expect(list.items[0].run).not.toHaveProperty("status");
+  expect(list.stats.total).toBeGreaterThan(0);
   await invoke("research_resume_run", { runId, note: "接手验证" });
   await invoke("research_update_run_progress", { runId, mode: "append", summary: "核对样本" });
   expect((await invoke("research_get_run_progress", { runId })).progress.summary).toBe("核对样本");
@@ -334,7 +339,8 @@ it.each(["codex", "agy", "opencode", "dsh"])("%s 保留私有 cwd 和权限，�
             return { data: [{ name: "dashbear_role", tools: { research_get_guidance: {}, fourth_get_guidance: {} } }] };
           if (method === "thread/start" || method === "session/new") {
             request = p;
-            return { thread: { id: "example", cwd }, sessionId: "example", runtimeWorkspaceRoots: p.runtimeWorkspaceRoots };
+            return { thread: { id: "example", cwd }, sessionId: "example", runtimeWorkspaceRoots: p.runtimeWorkspaceRoots,
+            approvalPolicy: p.approvalPolicy, sandbox: { type: p.sandbox === "danger-full-access" ? "dangerFullAccess" : "readOnly" } };
           }
           return {};
         },

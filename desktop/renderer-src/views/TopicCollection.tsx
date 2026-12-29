@@ -274,8 +274,7 @@ export function TopicCollection({
                   </span>
                   {(goal || !isList) && <span className="db-topic-card-goal">{goal}</span>}
                   {when && <span className="db-topic-activity">
-                    {!!activity?.active && <span>活跃 {activity.active}</span>}
-                    {!!activity?.unlanded && <span>未落地 {activity.unlanded}</span>}
+                    {activity && <span>任务 {activity.total} · 近 7 天有活动 {activity.recent}</span>}
                     <time dateTime={when} title={new Date(when).toLocaleString()}>{activity ? "任务" : "课题"}更新 {new Date(when).toLocaleDateString()}</time>
                   </span>}
                 </button>

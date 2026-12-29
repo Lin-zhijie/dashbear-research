@@ -20,6 +20,7 @@ async function main() {
     DASHBEAR_LITERATURE_GUIDANCE_OVERRIDES_PATH: path.join(home, "guide.json"),
   });
   delete process.env.DASHBEAR_KERNEL_CONFIG;
+  delete process.env.DASHBEAR_HOME;
   const config = load("./desktop/lib/config.cjs");
   const runtime = load("./desktop/lib/kernel-runtime.cjs");
   const { KernelProcess } = load("./desktop/lib/kernel-process.cjs");
@@ -39,7 +40,7 @@ async function main() {
     const port = tcp.address().port;
     await new Promise(resolve => tcp.close(resolve));
     const file = await config.ensureLocalConfig(root);
-    assert.ok(file.startsWith(home));
+    assert.equal(file, path.join(home, ".dashbear", "research-kernel", "config.json"));
     const raw = JSON.parse(await fs.readFile(file, "utf8"));
     raw.port = port;
     raw.plugins = { paths: [], enabled: [] };

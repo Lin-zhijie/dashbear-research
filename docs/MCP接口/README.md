@@ -8,15 +8,15 @@
 |---|---|---|---|---|
 | `research_get_topic` | 读取课题、按需生成工作台链接 | `topicId`、可选 `link` 和 `includeContinuity` | `traceId`、`topic`、`allowedActions`、可选 `continuity`、`linkCatalog` 或 `link` | [research_get_topic.md](research_get_topic.md) |
 | `research_list_topics` | 分页列出已登记课题 | `cursor?`、`limit?`、`status?` | `traceId`、`items`、`nextCursor?` | [research_list_topics.md](research_list_topics.md) |
-| `research_create_run` | 预览、创建或复用 Run | `topicId`、`runType`、目标、验收、交付键、工作区模式、课题内幂等键、`previewOnly?` | 预览返回 `preview`、`reused`、`warnings`，创建返回 `run`、`reused`、`workspace?`、`readmes`、`warnings`、`reuseCandidates`、`backlog`、`workflowGuidance`、`reportingGuidance?` | [research_create_run.md](research_create_run.md) |
-| `research_resume_run` | 拉起已有 Run（含归档回退） | `runId`、`note?`、`claim?` | `run`、`progress`、`reopened`、`restoredFromArchive`、`claimed`、`allowedActions`、`summary`、`warnings?`、`reportingGuidance?` | [research_resume_run.md](research_resume_run.md) |
+| `research_create_run` | 预览、创建或复用 Run | `topicId`、`runType`、目标、验收、交付键、工作区模式、课题内幂等键、`previewOnly?` | 预览返回 `preview`、`reused`、`warnings`，创建返回 `run`、`reused`、`workspace?`、`readmes`、`warnings`、`reuseCandidates`、`backlog`、`cleanupPolicy`、`workflowGuidance`、`reportingGuidance?` | [research_create_run.md](research_create_run.md) |
+| `research_resume_run` | 按 ID 原地接续 Run | `runId`、`note?`、`claim?` | `run`、`progress`、`cleanupPolicy`、`claimed`、`allowedActions`、`summary`、`warnings?`、`reportingGuidance?` | [research_resume_run.md](research_resume_run.md) |
 | `research_get_run` | 读取 Run 治理详情与验收登记来源 | `runId` | `run`、`patches`、`allowedActions`、`readmes`、`summary`、`reportingGuidance?` | [research_get_run.md](research_get_run.md) |
-| `research_list_runs` | 按治理队列分页列出 Run | 课题、类型、状态、队列、搜索、分页 | 摘要、`allowedActions`、`total`、`queueCounts`、`nextCursor?` | [research_list_runs.md](research_list_runs.md) |
+| `research_list_runs` | 检索全部历史，按时间分页 | 课题、类型、搜索、收藏、排序、分页 | 摘要、`allowedActions`、`total`、`stats`、`nextCursor?` | [research_list_runs.md](research_list_runs.md) |
 | `research_release_run_workspace` | 保存保全快照并释放候选 worktree | `runId`、`expectedVersion`、`reason` | `run`、`release` | [research_release_run_workspace.md](research_release_run_workspace.md) |
 | `research_get_guidance` | 主动读取通用科研经验 | bootstrap、类别、场景、entryId 或 entryIds，可附 topicId 归因 | 目录、哲学、单条或跨类批量正文及缺失原因 | [research_get_guidance.md](research_get_guidance.md) |
 | `research_get_run_progress` | 读取任务进展报告 | `runId` | `progress`、只读现址 `references` | [research_get_run_progress.md](research_get_run_progress.md) |
 | `research_update_run_progress` | 更新任务进展报告 | Run、进展版本、模式、进展字段、认领和验证声明 | `receipt.progress`、`mirror`、`verification`，按需返回 `reportingGuidance`、`temporaryReferences` | [research_update_run_progress.md](research_update_run_progress.md) |
-| `research_prepare_run_workspace` | 按需准备直接或候选工作区 | Run、模式、基线、刷新选项 | 工作区路径和基线 | [research_prepare_run_workspace.md](research_prepare_run_workspace.md) |
+| `research_prepare_run_workspace` | 按需准备直接或候选工作区 | Run、模式、基线、刷新选项 | 工作区路径、基线和 `cleanupPolicy` | [research_prepare_run_workspace.md](research_prepare_run_workspace.md) |
 | `research_create_patch` | 创建最终 patch | Run、来源、路径范围、`releaseWorkspaceAfterCreate?` | `patch`、`validation?`、`workspaceReleased?`、`warnings?` | [research_create_patch.md](research_create_patch.md) |
 | `research_validate_patch` | 验证 patch | `runId`、`patchId` | `patch` | [research_validate_patch.md](research_validate_patch.md) |
 | `research_apply_patch` | 应用 patch | `runId`、`patchId` | `patch` | [research_apply_patch.md](research_apply_patch.md) |
@@ -32,8 +32,8 @@
 ## 接口职责边界
 
 - 课题 MCP 查询登记，课题登记变更由 CLI 完成。Run MCP 管理任务组织、改动引导和 patch 正式化。
-- 治理队列由内核计算，AI 不声明任何状态：`unlanded`、`active`、`suspended`、`archived`、`unregistered`。
-- 归档是纯迁移：移动目录、生成清单、清理临时内容；不做交付、不产生提交，也不因交付冲突或验证失败而拒绝归档。
+- 通用 Run 在同一列表里按最近活动或创建时间排序。已知 ID 直接读取和接续，无需翻到所在页。
+- 创建、复用或接续时查看 [`cleanupPolicy`](research_list_runs.md#清理策略)。Run 根 `tmp/` 仅放可重建且无人依赖的内容。
 - 提交不由内核执行：内核不提供提交工具、不记录提交收据、不管理提交策略；`research_list_commits` 与 `research_get_commit` 只读展示仓库历史，提交由用户或 Agent 用原生 Git 完成。
 - 科研经验、项目事实、课题交接和任务进展是不同信息；经验按任务场景查询，课题交接表达研究的持续接续，任务进展表达 Run 当前做了什么和还差什么。
 - 科研经验只维护跨课题复用的通用经验；课题专属的约定、规则和边界由该课题工作区根目录的 `AGENTS.md` 承担。

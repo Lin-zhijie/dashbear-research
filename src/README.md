@@ -7,7 +7,7 @@
 | [cli/](cli/README.md) | 一次性命令行客户端。 |
 | [protocol/](protocol/README.md) | MCP Server 工厂与 Node Streamable HTTP 适配。 |
 | [tools/](tools/README.md) | MCP 工具 schema 与协议结果。 |
-| [application/](application/README.md) | 课题、Run、改动引导、经验、交接、工作区、patch 和归档用例。 |
+| [application/](application/README.md) | 课题、Run、改动引导、经验、交接、工作区、patch 与闲置清理用例。 |
 | [domain/](domain/README.md) | 课题、Run、Patch、经验、交接、相对路径与调用方类型。 |
 | [infrastructure/](infrastructure/README.md) | Git worktree、patch、文件清单和只读属性适配。 |
 | [policy/](policy/README.md) | Bearer 认证和调用方身份。 |

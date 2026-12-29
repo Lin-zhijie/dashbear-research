@@ -88,7 +88,7 @@ const getOutputSchema = z.object({
   continuity: z.object({
     handoff: z.object({ summary: z.string(), createdAt: z.string() }).optional(),
     runs: z.array(z.object({
-      id: z.string(), title: z.string(), status: z.string(), updatedAt: z.string(),
+      id: z.string(), title: z.string(), updatedAt: z.string(),
       summary: z.string(), decision: z.string().nullable(), nextStep: z.string().nullable(),
     })),
   }).optional(),
@@ -105,7 +105,7 @@ const getOutputSchema = z.object({
 });
 
 const listInputSchema = z.object({
-  includeActivity: z.boolean().optional().describe("附带最近任务时间与活跃、未落地任务数"),
+  includeActivity: z.boolean().optional().describe("返回最近任务时间、任务总数和近七个自然日有活动的任务数"),
   cursor: z.string().min(1).optional().describe("上一页返回的不透明游标"),
   limit: z.number().int().min(1).max(100).default(20).describe("每页数量"),
   status: topicStatusSchema.optional().describe("可选的课题状态过滤"),
@@ -114,7 +114,7 @@ const listInputSchema = z.object({
 const listOutputSchema = z.object({
   traceId: z.string(),
   items: z.array(topicSchema.extend({
-    activity: z.object({ latest: z.string(), active: z.number().int(), unlanded: z.number().int() }).optional(),
+    activity: z.object({ latest: z.string(), total: z.number().int(), recent: z.number().int() }).optional(),
   })),
   nextCursor: z.string().optional(),
 });

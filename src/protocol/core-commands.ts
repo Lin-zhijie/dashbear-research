@@ -19,7 +19,6 @@ export const cliOperations: Readonly<Record<string, string>> = {
   research_topic_handoff: "handoff",
   research_reconcile_runs: "run reconcile",
   research_reconcile_patch: "patch reconcile",
-  research_archive_run: "run archive",
   research_list_commits: "git log",
   research_get_commit: "git show",
 };

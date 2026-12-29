@@ -74,7 +74,7 @@ export function buildRunSplitReminder(metrics?: RunSplitMetrics): string | undef
     reasons.push(`rootLooseEntries=${metrics.rootLooseEntries}`);
   }
   if (reasons.length === 0) return undefined;
-  return `${reasons.join("，")}。若阶段已收口，补齐结果后用 dashbear run archive 归档并链接接续。`;
+  return `${reasons.join("，")}。若阶段已收口，补齐结果后按独立目标另建 Run 并链接接续。`;
 }
 
 export type L4Trigger = "create_run" | "resume_run" | "apply_patch" | "run_scaffold";
@@ -226,7 +226,7 @@ export function resolveRecommendedGuidanceIds(input: {
   return ids;
 }
 
-/** 同一份报告差额用于进展、归档与自动归档。只提醒可核实的缺口，不断言结论真伪。 */
+/** 只提醒可核实的缺口，不断言结论真伪。 */
 export function reportBreadcrumb(report?: ReadmeRequirement, lessons = false) {
   const reasons = [...(report?.report?.findings ?? [])];
   if (report?.danglingAssets.length) reasons.push("主报告存在失效链接");

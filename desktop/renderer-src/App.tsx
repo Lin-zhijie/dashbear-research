@@ -13,6 +13,7 @@ import {
   BotIcon,
   MoonIcon,
   PinIcon,
+  HistoryIcon,
   RefreshIcon,
   SearchIcon,
   SettingsIcon,
@@ -100,6 +101,7 @@ import { GuidanceView } from "./views/GuidanceView.js";
 import { SettingsModal, type SettingsSectionId } from "./views/SettingsModal.js";
 
 const MAX_ALIVE_TOPICS = 10;
+const TopicMemory = React.lazy(() => import("./views/TopicMemory.js"));
 const Sessions = React.lazy(() => import("./views/Sessions.js"));
 const Feedback = React.lazy(() => import("./views/Feedback.js"));
 /** 跨所有课题的插件 iframe LRU 上限：超出即卸载最久未访问的 iframe。 */
@@ -141,10 +143,15 @@ class RenderErrorBoundary extends React.Component<
   }
 }
 
+// Re-entering a chat never issues a material jump. Plugin workspaces keep their own entry.
+function entryModule(last?: TopicModuleId): TopicModuleId {
+  return last && !isTopicPage(last) ? last : "sessions";
+}
+
 function defaultSession(topicId: string): TopicWorkspaceSession {
   return {
     topicId,
-    activeModule: "overview",
+    activeModule: "sessions",
     focusRunId: null,
     refreshToken: 1,
     lastActiveAt: Date.now(),
@@ -360,6 +367,8 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
           onAskBot={handleAskBot}
           focusRunId={session.focusRunId}
           navRequest={tasksNavRequest}
+          directLink={visit?.module === "tasks" ? visit.link : undefined}
+          onLocated={located}
           onNavChange={(sub, mode) => onNavigateTopicLocation("tasks", { tasks: sub }, mode)}
           refreshToken={tokenFor("tasks")}
           onFocusConsumed={() => onUpdateSession({ focusRunId: null })}
@@ -450,6 +459,7 @@ export const App: React.FC = () => {
   const [pluginsRevision, setPluginsRevision] = useState(0);
   const [activeTopicId, setActiveTopicId] = useState<string | null>(null);
   const [globalView, setGlobalView] = useState<GlobalViewId | null>(null);
+  const [memory, setMemory] = useState<{ topicId: string; tab: "list" | "settings" | "prompts" } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>("appearance");
   const [agentTarget, setAgentTarget] = useState("");
@@ -467,7 +477,7 @@ export const App: React.FC = () => {
         const s = v as Partial<TopicWorkspaceSession>;
         out[id] = {
           topicId: id,
-          activeModule: typeof s.activeModule === "string" ? (s.activeModule as TopicModuleId) : "overview",
+          activeModule: entryModule(typeof s.activeModule === "string" ? s.activeModule : undefined),
           focusRunId: null,
           ...(typeof s.filePath === "string" ? { filePath: s.filePath } : {}),
           refreshToken: 1,
@@ -500,6 +510,12 @@ export const App: React.FC = () => {
   openTabIdsRef.current = openTabIds;
   const dragIndexRef = useRef<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+  // 只在页签成为当前页时定位，后台刷新、手动横滚与排序不重置滚动条。
+  const revealActiveTab = useCallback((tab: HTMLDivElement | null) => {
+    if (tab && dragIndexRef.current === null) {
+      tab.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  }, []);
 
   // 全局插件 iframe LRU 池（跨所有课题）+ 插件现场快照缓存（被淘汰后可恢复）
   const [alivePluginKeys, setAlivePluginKeys] = useState<string[]>([]);
@@ -535,6 +551,8 @@ export const App: React.FC = () => {
   const historyRef = useRef<HistoryState<NavLocation>>(historyState);
   const navDeduplicatorRef = useRef(new NavigationTriggerDeduplicator());
   const navApplySeqRef = useRef(0);
+  // A material jump may precede the chat mount. Consume it once, even across remounts.
+  const pendingPaneSeq = useRef<number | null>(null);
   const [navApply, setNavApply] = useState<{ seq: number; location: NavLocation } | null>(null);
   const lastSubRef = useRef<
     Map<
@@ -841,9 +859,13 @@ export const App: React.FC = () => {
   const openHomeRef = useRef<(() => void) | null>(null);
   const [chatJump, routeChat] = useState<{topicId:string;sessionId:string;messageId?:string}>();
   const applyLocation = useCallback((loc: NavLocation) => {
-    routeChat(loc.kind === "topic" && loc.module === "sessions" && loc.chat ? {topicId:loc.topicId,...loc.chat} : undefined);
+    const chatTarget = loc.kind === "topic" && loc.module === "sessions" && loc.chat
+      ? { topicId: loc.topicId, ...loc.chat } : undefined;
+    routeChat(chatTarget);
     setSwitcherOpen(false);
     const seq = ++navApplySeqRef.current;
+    // 定位到具体会话或消息只切换聊天。回退到纯聊天页面仍可收起右栏。
+    pendingPaneSeq.current = loc.kind === "topic" && isChatSurface(loc.module) && !chatTarget ? seq : null;
     setNavApply({ seq, location: loc });
 
     if (loc.kind === "global") {
@@ -1003,8 +1025,9 @@ export const App: React.FC = () => {
 
   const selectTopic = useCallback((topicId: string, moduleOverride?: TopicModuleId) => {
     dismissOrigin();
+    pendingPaneSeq.current = null;
     const existing = sessionsRef.current[topicId];
-    const targetModule: TopicModuleId = moduleOverride ?? existing?.activeModule ?? "overview";
+    const targetModule = moduleOverride ?? entryModule(existing?.activeModule);
     if (targetModule.startsWith("plugin:")) {
       touchPluginFrame(topicId, targetModule.slice("plugin:".length));
     }
@@ -1066,7 +1089,7 @@ export const App: React.FC = () => {
         dismissOrigin();
       }
       if (mode === "replace") {
-        const currentMod = sessionsRef.current[topicId]?.activeModule ?? "overview";
+        const currentMod = sessionsRef.current[topicId]?.activeModule ?? "sessions";
         if (currentMod !== module) return;
       }
       commitHistory(loc, mode);
@@ -1152,7 +1175,7 @@ export const App: React.FC = () => {
         setSessions(prev => (prev[target] ? prev : { ...prev, [target]: defaultSession(target) }));
         setAliveTopicIds(prev => [target, ...prev.filter(id => id !== target)].slice(0, MAX_ALIVE_TOPICS));
         if (historyRef.current.entries.length === 0 && !globalViewRef.current) {
-          const mod = sessionsRef.current[target]?.activeModule ?? "overview";
+          const mod = sessionsRef.current[target]?.activeModule ?? "sessions";
           commitHistory(buildTopicLocation(target, mod), "replace");
         }
       }
@@ -1238,6 +1261,16 @@ export const App: React.FC = () => {
       },
     }));
   }, []);
+
+  // 会话工作区随顶部课题切换而重新挂载。开合跟随页签，不写入启动时的持久化快照。
+  const setPaneExpanded = useCallback((expanded: boolean) => {
+    if (!activeTopicId) return;
+    setSessions(prev => {
+      const session = prev[activeTopicId];
+      if (!session || !!session.paneExpanded === expanded) return prev;
+      return { ...prev, [activeTopicId]: { ...session, paneExpanded: expanded } };
+    });
+  }, [activeTopicId]);
 
   const readingSource = globalView ? globalViewTitles[globalView]
     : plugins.find(p => activeSession?.activeModule === "plugin:" + p.manifest.id)?.manifest.displayName
@@ -1333,6 +1366,7 @@ export const App: React.FC = () => {
     routeChat({ topicId, sessionId: target.sessionId });
   }
   const openPage = (topicId: string, module: TopicModuleId, sub?: Parameters<typeof buildTopicLocation>[2]) => {
+    dismissOrigin();
     const loc = buildTopicLocation(topicId, module, sub);
     commitHistory(loc, "push");
     applyLocation(loc);
@@ -1505,10 +1539,11 @@ export const App: React.FC = () => {
       }
       const neighbor = next.active;
       setActiveTopicId(neighbor);
-      setSessions(prev => (prev[neighbor] ? prev : { ...prev, [neighbor]: defaultSession(neighbor) }));
+      const activeModule = entryModule(sessionsRef.current[neighbor]?.activeModule);
+      setSessions(prev => ({ ...prev, [neighbor]: { ...(prev[neighbor] ?? defaultSession(neighbor)), activeModule } }));
       setAliveTopicIds(prev => [neighbor, ...prev.filter(id => id !== neighbor)].slice(0, MAX_ALIVE_TOPICS));
       commitHistory(
-        buildTopicLocation(neighbor, sessionsRef.current[neighbor]?.activeModule ?? "overview"),
+        buildTopicLocation(neighbor, activeModule),
         "push",
       );
     },
@@ -1747,11 +1782,14 @@ export const App: React.FC = () => {
               const completed = activity.completedCount;
               const failedSessionId = activity.failedSessionId;
               const tabTip = topicTabTooltip(t.title, activity);
+              const compactBadges = [working, completed, failedSessionId, decisions, pending].filter(Boolean).length > 1;
               return (
                 <div
                   key={t.id}
                   className={`db-tab ${isActiveTab ? "is-active" : ""} ${dragOverIndex === index ? "is-drag-over" : ""}`}
+                  ref={isActiveTab ? revealActiveTab : undefined}
                   data-topic-tab={t.id}
+                  data-compact-activity={compactBadges || undefined}
                   data-working={working > 0 ? "true" : undefined}
                   data-completed={completed > 0 ? "true" : undefined}
                   data-decision={decisions > 0 ? "true" : undefined}
@@ -2059,9 +2097,20 @@ export const App: React.FC = () => {
                     <React.Suspense fallback={pendingBot}>
                       <TopicPane.Provider value={{
                         mount: mountPage,
+                        expanded: !!activeSession?.paneExpanded,
+                        setExpanded: setPaneExpanded,
                         module: globalView ? undefined : activeSession?.activeModule,
-                        request: paneLocation && isTopicPage(paneLocation.module)
-                          ? { page: paneLocation.module, seq: navApply!.seq, path: paneLocation.filePath } : undefined,
+                        cancelPending: dismissOrigin,
+                        request: paneLocation && navApply && (isTopicPage(paneLocation.module) || paneLocation.module === "sessions")
+                          ? {
+                              page: paneLocation.module, seq: navApply.seq, path: paneLocation.filePath,
+                              anchor: paneLocation.object?.anchor,
+                              take: () => {
+                                if (pendingPaneSeq.current !== navApply.seq) return false;
+                                pendingPaneSeq.current = null;
+                                return true;
+                              },
+                            } : undefined,
                         select: (module, filePath) => {
                           dismissOrigin();
                           const sub = filePath === undefined ? undefined : { filePath };
@@ -2072,7 +2121,6 @@ export const App: React.FC = () => {
                           updateTopicSession(activeTopic.id, { filePath, activeModule: "files" });
                           recordTopicLocation(activeTopic.id, "files", { filePath }, mode);
                         },
-                        queue: queue => openPage(activeTopic.id, "tasks", { tasks: { queue, runId: null } }),
                       }}>
                       <Sessions
                         openHomeRef={openHomeRef}
@@ -2090,7 +2138,7 @@ export const App: React.FC = () => {
                             updateTopicSession(activeTopic.id, { activeModule: "tasks", focusRunId: runId });
                             openPage(activeTopic.id, "tasks", { tasks: { runId, docPath: docPath || "README.md", detailTab: "files" } });
                           } else {
-                            handleSelectModule("tasks");
+                            openPage(activeTopic.id, "tasks", { tasks: { runId: null } });
                           }
                         }}
                         openFile={(filePath) => {
@@ -2153,6 +2201,14 @@ export const App: React.FC = () => {
               </div>
             )}
 
+            {activeTopic && !inGuidance && !sidebarCollapsed && (
+              <div className="db-sidebar-memory">
+                <button type="button" className="db-sidebar-settings-btn" data-testid="topic-memory-open"
+                  onClick={() => setMemory({ topicId: activeTopic.id, tab: "list" })}>
+                  <HistoryIcon size={15} />课题记忆
+                </button>
+              </div>
+            )}
             <div className="db-sidebar-footer" data-testid="sidebar-footer">
               <button
                 type="button"
@@ -2263,6 +2319,7 @@ export const App: React.FC = () => {
 
             {globalView === "guidance" && (
               <GuidanceView
+                openMemory={topicId => setMemory({ topicId, tab: "prompts" })}
                 sidebar={sidebarCollapsed ? null : guidanceSidebar}
                 topics={topics}
                 initialTopicId={activeTopic?.id ?? ""}
@@ -2280,7 +2337,15 @@ export const App: React.FC = () => {
         </div>
       </main>
 
+      {memory && (
+        <React.Suspense fallback={null}>
+          <TopicMemory key={memory.topicId} topics={topics} initialTab={memory.tab} topicId={memory.topicId}
+            selectTopic={topicId => setMemory({ ...memory, topicId })}
+            close={() => setMemory(null)} />
+        </React.Suspense>
+      )}
       <SettingsModal
+        openMemory={() => setMemory({ topicId: activeTopic?.id ?? "", tab: "settings" })}
         open={settingsOpen}
         section={settingsSection}
         agentTarget={agentTarget}

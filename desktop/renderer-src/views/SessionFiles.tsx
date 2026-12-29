@@ -20,6 +20,7 @@ export function SessionFilePane({ files, topic, refreshToken, notify }: {
 }) {
   useSyncExternalStore(files.subscribe, files.snapshot);
   const pane = useRef<HTMLElement>(null);
+  const treeButton = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     const node = pane.current;
     if (!node) return;
@@ -66,14 +67,17 @@ export function SessionFilePane({ files, topic, refreshToken, notify }: {
         <strong>会话文件</strong>
         <span>只读</span>
         {!!files.path && <button className="db-icon-btn" title={files.tree ? "收起文件树" : "展开文件树"}
-          aria-label="文件树" aria-expanded={files.tree} onClick={() => { files.tree = !files.tree; files.changed(); }}>
+          ref={treeButton} aria-label="文件树" aria-expanded={files.tree} onClick={() => {
+            files.tree = !files.tree;
+            files.changed();
+          }}>
           <SidebarToggleIcon />
         </button>}
         <button className="db-icon-btn" title="收起会话文件" aria-label="收起会话文件"
           onClick={() => files.toggle()}><CloseIcon /></button>
       </div>
       <Suspense fallback={<div className="db-empty">正在打开文件树…</div>}>
-        <Files side={files} path={files.path} topic={topic} visible refreshToken={refreshToken}
+        <Files side={files} sideTreeButton={treeButton} path={files.path} topic={topic} visible refreshToken={refreshToken}
           onNavigate={path => files.navigate(path)} onToast={notify} />
       </Suspense>
     </aside>

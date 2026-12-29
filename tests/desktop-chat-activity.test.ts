@@ -243,7 +243,7 @@ it("动态工具绑定当前线程与轮次，重复帧不重复执行，撤销�
 });
 
 it("真实内核结构按允许字段摘要，不展开课题目录、指导正文和未知返回值", async () => {
-  const run = { title: "摘要比对", id: "run_1", status: "active", directoryPath: "private-data" };
+  const run = { title: "摘要比对", id: "run_1", lastActivityAt: "2026-12-27", directoryPath: "private-data" };
   const fixtures = [
     { run },
     { topic: { title: "文献", id: "top_a", root: "private-data" } },
@@ -259,7 +259,7 @@ it("真实内核结构按允许字段摘要，不展开课题目录、指导正�
   await finish();
   const details = tools().map((t: any) => t.detail);
   expect(details).toEqual([
-    expect.stringMatching(/摘要比对.*run_1.*active/s), expect.stringMatching(/文献.*top_a/s),
+    expect.stringMatching(/摘要比对.*run_1.*2026-12-27/s), expect.stringMatching(/文献.*top_a/s),
     expect.stringContaining("核对完毕"), expect.stringMatching(/4.*run_1.*无法写入/s),
     expect.stringMatching(/bootstrap.*entryIndex.*1 项/s), expect.stringMatching(/1 项.*摘要比对/s),
   ]);
@@ -293,7 +293,7 @@ it("Claude 和 ACP 使用相同公开摘要，保留起始帧命令与结束帧�
 it("新查询的开始参数、结构化失败和补发耗时在同一行留存，重启后可查看", async () => {
   const item = { id: "runs", type: "dynamicToolCall", tool: "research_list_runs" };
   frame("item/started", { item: { ...item, arguments: JSON.stringify({
-    topicId: "topic_sample", limit: 5, includeArchived: false, token: "private-data",
+    topicId: "topic_sample", limit: 5, sortBy: "activity", token: "private-data",
   }) } });
   frame("item/completed", { item: { ...item, success: false, contentItems: [{ type: "inputText",
     text: JSON.stringify({ error: { code: "UNAVAILABLE", message: "无法列出任务", details: {
@@ -303,7 +303,7 @@ it("新查询的开始参数、结构化失败和补发耗时在同一行留存�
   frame("item/completed", { item: { ...item, status: "completed", durationMs: 17 } });
   const expected = expect.objectContaining({
     name: item.tool, durationMs: 17, status: "failed",
-    input: "topicId = topic_sample\nlimit = 5\nincludeArchived = false",
+    input: "topicId = topic_sample\nlimit = 5\nsortBy = activity",
     detail: expect.stringMatching(/无法列出任务.*UNAVAILABLE.*课题已关闭/s),
   });
   expect(tools()).toEqual([expected]);
@@ -330,4 +330,19 @@ it("兼容调用同时返回说明和结构化错误时保留两者，协议错�
   expect(tools()[0]).toMatchObject({ status: "failed", detail: expect.stringMatching(/调用未完成.*没有找到课题.*MISSING/s) });
   expect(tools()[1]).toMatchObject({ status: "failed", error: expect.stringMatching(/未连接.*-1/s) });
   expect(JSON.stringify(frames)).not.toContain("private-data");
+});
+
+it("手动停止或中断轮次时也会落盘 turnDurationMs，保证界面统一显示用时", async () => {
+  frame("item/completed", {
+    item: { type: "agentMessage", id: "partial", phase: "commentary", text: "中间汇报" },
+  });
+  live.startedAt = Date.now() - 12_500;
+  await live.close("stopped");
+  const rows = messages();
+  const userRow = rows.find((m: any) => m.type === "user");
+  const answerRow = rows.find((m: any) => m.type === "assistant");
+  const noticeRow = rows.find((m: any) => m.type === "notice");
+  expect(userRow?.turnDurationMs).toBeGreaterThanOrEqual(12_000);
+  expect(answerRow?.turnDurationMs).toBeGreaterThanOrEqual(12_000);
+  expect(noticeRow?.turnDurationMs).toBeGreaterThanOrEqual(12_000);
 });

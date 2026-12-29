@@ -36,16 +36,16 @@ describe("官方插件选装", () => {
     root = await mkdtemp(path.join(tmpdir(), "DashBear 选装 "));
     source = path.join(root, "source");
     config = path.join(root, "profile", "config.json");
-    installed = path.join(root, "DashBear/plugins", id, version);
+    installed = path.join(root, ".dashbear/plugins", id, version);
     env = {
-      ...process.env, LOCALAPPDATA: root, USERPROFILE: root, HOME: root,
+      ...process.env, LOCALAPPDATA: root, USERPROFILE: root, HOME: root, DASHBEAR_HOME: path.join(root, ".dashbear"),
       DASHBEAR_KERNEL_CONFIG: config, DASHBEAR_NODE_EXE: process.execPath,
     };
     for (const name of ["scripts", "desktop/lib", "distribution", "shared", "source/scripts", "profile"]) {
       await mkdir(path.join(root, name), { recursive: true });
     }
     for (const name of ["scripts/official-plugins.mjs", "scripts/install-plugin.mjs", "desktop/lib/config.cjs",
-      "desktop/lib/plugin-install.cjs", "shared/plugin-discovery.cjs"]) {
+      "desktop/lib/plugin-install.cjs", "shared/plugin-discovery.cjs", "shared/dashbear-home.cjs"]) {
       await copyFile(name, path.join(root, name));
     }
     await writeFile(config, JSON.stringify(original));

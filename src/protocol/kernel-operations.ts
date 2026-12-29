@@ -1,5 +1,6 @@
 import type { CoreRegistry } from "./core-registry.js";
-import type { ArchiveService } from "../application/archive-service.js";
+import type { RunCleanup } from "../application/run-cleanup.js";
+import { defaultRunSettings, type RunSettings } from "../application/run-settings.js";
 import type { GuidanceService } from "../application/guidance-service.js";
 import type { PatchService } from "../application/patch-service.js";
 import type { PluginHost } from "../application/plugin-host.js";
@@ -11,7 +12,6 @@ import type { TopicService } from "../application/topic-service.js";
 import type { WorkspaceService } from "../application/workspace-service.js";
 import type { TraceSink } from "../audit/trace.js";
 import type { CallerIdentity, TopicRecord } from "../domain/types.js";
-import { registerArchiveTools } from "../tools/archive-tools.js";
 import { registerGitTools } from "../tools/git-tools.js";
 import { registerGuidanceTools } from "../tools/guidance-tools.js";
 import { registerPatchTools } from "../tools/patch-tools.js";
@@ -32,7 +32,8 @@ export interface KernelOperations {
   runProgressService: RunProgressService;
   runGovernanceService: RunGovernanceService;
   patchService: PatchService;
-  archiveService: ArchiveService;
+  cleanup?: RunCleanup;
+  loadSettings?: () => Promise<RunSettings>;
   pluginHost?: PluginHost;
   l1?: import("../application/agent-attachment-sync.js").L1Service;
   traceSink: TraceSink;
@@ -40,7 +41,30 @@ export interface KernelOperations {
 }
 
 // The CLI build collects definitions without starting services or invoking any handlers.
-export function registerOperations(registry: CoreRegistry, options: KernelOperations): void {
+export function registerOperations(target: CoreRegistry, options: KernelOperations): void {
+  const registry: CoreRegistry = {
+    registerTool(name, definition, call) {
+      target.registerTool(name, definition, async args => {
+        const { runId } = args as Record<string, unknown>;
+        const release = typeof runId === "string" ? options.cleanup?.hold(runId) : undefined;
+        try {
+          const result = await call(args);
+          if (result.isError || !result.structuredContent ||
+            !["research_create_run", "research_resume_run", "research_prepare_run_workspace"].includes(name)) {
+            return result;
+          }
+          // Malformed settings stop maintenance. A completed write must still return its receipt.
+          const cleanupPolicy = await options.loadSettings?.().catch(() => ({
+            ...defaultRunSettings, tmpCleanupEnabled: false,
+          })) ?? defaultRunSettings;
+          const structuredContent = { ...result.structuredContent, cleanupPolicy };
+          return { ...result, structuredContent, content: [{ type: "text", text: JSON.stringify(structuredContent) }] };
+        } finally {
+          release?.();
+        }
+      });
+    },
+  };
   registerTopicTools(registry, {
     caller: options.caller,
     service: options.topicService,
@@ -92,11 +116,6 @@ export function registerOperations(registry: CoreRegistry, options: KernelOperat
       return run === undefined ? undefined : { runType: run.runType, categories: run.categories };
     },
     l4RuleMatcher: context => options.guidanceService?.matchL4Rules?.(context) ?? [],
-  });
-  registerArchiveTools(registry, {
-    caller: options.caller,
-    service: options.archiveService,
-    traceSink: options.traceSink,
   });
   registerGitTools(registry, {
     caller: options.caller,

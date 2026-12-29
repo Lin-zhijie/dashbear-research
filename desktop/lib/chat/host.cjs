@@ -20,7 +20,7 @@ const { ClaudeAdapter } = require("./claude.cjs");
 const { checkedNotes } = require("./notes.cjs");
 const { composeMessage } = require("./message-format.cjs");
 const outbox = require("./outbox.cjs");
-const { delegationRequest } = require("./bot-context.cjs");
+const { delegationRequest, clearDeliveredContext } = require("./bot-context.cjs");
 const { Roles } = require("./roles.cjs");
 const identity = require("./role-session.cjs");
 const assignment = require("./assignment.cjs");
@@ -81,7 +81,7 @@ function selection(old, input) {
   return { provider, model, effort, permission, workMode };
 }
 class Host {
-  constructor(dir, publish = () => {}, factory = adapter, lookupRun, readTopic, createTopic, lookupArtifact) {
+  constructor(dir, publish = () => {}, factory = adapter, lookupRun, readTopic, createTopic, lookupArtifact, checkMemoryRoot) {
     this.readTopic = readTopic;
     this.createTopic = createTopic;
     this.lookupArtifact = lookupArtifact;
@@ -105,6 +105,7 @@ class Host {
     this.reportingGuards = new Map();
     this.topicTitles = new Map();
     this.j = new Journal(path.join(dir, "chat"), publish);
+    this.memory = new (require("./topic-memory.cjs").TopicMemory)(this, checkMemoryRoot);
     this.pages = new (require("./page-discussions.cjs").Discussions)(this);
     this.roles = new Roles(this.j);
     this.roleRevision = 0;
@@ -1393,6 +1394,10 @@ class Host {
     if (typeof topicId !== "string" || !topicId) throw Error("缺少课题");
     const j = this.j;
     const isCreator = topicCreator.isCreatorTopicId(topicId);
+    if (["readTopicMemory", "editTopicMemory", "configureTopicMemory"].includes(op)) {
+      if (isCreator || !cwd) throw Error("请先登记课题目录");
+      return this.memory.call(op, d, cwd);
+    }
     if (op === "getOptions") {
       // 浏览无效范围时也不能经由 bot() 新建主聊天。
       const s = j.session(d);
@@ -1406,6 +1411,7 @@ class Host {
       if (d?.existingOnly === true && !j.db.prepare("SELECT 1 FROM bots WHERE topic=?").get(topicId))
         return { bot: null, sessions: [] };
       await this.roles.ready;
+      if (!isCreator && !d?.existingOnly) void this.memory.warm(topicId, cwd);
       return j.list(topicId,cwd);
     }
     // 纯只读 SQLite 轻查询：跳过多余的 bots 读取与长锁，切换课题/会话时毫秒级直出。
@@ -1602,6 +1608,7 @@ class Host {
           if (typeof d.confirmedReading !== "string" || !d.confirmedReading.startsWith(readingIntro + "\n\n## 批注 1\n"))
             throw Error("请核对课题批注并随普通消息发送");
         }
+        if (live) delete live.memoryCandidate;
         const steerResult = await outbox.steer(this, s, d, quote, bot);
         if (!d.internalDispatch && s.pendingDecision) {
           j.transaction(() => {
@@ -1772,6 +1779,7 @@ class Host {
             s.nativeId = s.previousRoute.nativeId;
             s.codexBinding = s.previousRoute.codexBinding;
             s.nativeTools = s.previousRoute.nativeTools;
+            s.deliveredMemory = s.previousRoute.deliveredMemory;
             s.deliveredSoulKey = s.previousRoute.deliveredSoulKey;
             s.deliveredPolicyKey = s.previousRoute.deliveredPolicyKey;
             s.deliveredExpertsHash = s.previousRoute.deliveredExpertsHash;
@@ -1789,6 +1797,7 @@ class Host {
                 nativeId: s.nativeId,
                 codexBinding: s.codexBinding,
                 nativeTools: s.nativeTools,
+                deliveredMemory: s.deliveredMemory,
                 deliveredSoulKey: s.deliveredSoulKey,
                 deliveredPolicyKey: s.deliveredPolicyKey,
                 deliveredExpertsHash: s.deliveredExpertsHash,
@@ -1803,6 +1812,7 @@ class Host {
             delete s.codexBinding;
             delete s.nativeTools;
             delete s.checkpoint;
+            delete s.deliveredMemory;
             delete s.deliveredSoulKey;
             delete s.deliveredPolicyKey;
             delete s.deliveredExpertsHash;
@@ -1983,7 +1993,8 @@ class Host {
     if (action && action !== "/compact") {
       if (action === "/clear") await live?.close();
       const roles = action === "/new" ? await this.roles.list(true) : undefined;
-      return j.transaction(() => {
+      let cleared;
+      const response = j.transaction(() => {
         if (action === "/new") result.sessionId = this.create(bot, {}, roles).sessionId;
         if (action === "/clear") {
           delete s.seed;
@@ -1992,8 +2003,7 @@ class Host {
           delete s.codexBinding;
           delete s.needsMemory;
           delete s.goal;
-          delete s.deliveredSoulKey;
-          delete s.deliveredPolicyKey;
+          clearDeliveredContext(s);
           delete s.nativePrefixVersion;
           delete s.deliveredSystemVersion;
           delete s.pendingPrefixRefresh;
@@ -2003,6 +2013,7 @@ class Host {
           s.usage = null;
           s.preview = "";
           j.message(s, { type: "notice", boundary: true, text: "已清空模型上下文，以上记录仅供查阅" });
+          cleared = this.memory.boundary(s);
           j.update(s);
         }
         result.action = action;
@@ -2013,6 +2024,8 @@ class Host {
         }
         return result;
       });
+      if (cleared) await this.memory.clear(cleared);
+      return response;
     }
     if (action === "/compact" && !s.nativeId) throw Error("尚无可压缩的原生会话");
     if (
@@ -2041,6 +2054,7 @@ class Host {
       await live.close();
       live = null;
     }
+    const warming = !command && !s.topicCreator && this.memory.warm(s.topicId, s.cwd);
     const connection = live && command ? live.connection : await identity.connection(this, s, live);
     if (repair) {
       // 仅在本次连接上遮蔽旧标识，等客户端确认新会话后才更新持久状态。
@@ -2056,12 +2070,14 @@ class Host {
     const home = !command && !s.topicCreator && bot ? homeBinding(this, live, s, bot) : undefined;
     let seed = s.seed;
     let sentHandoff = false;
+    let sentMemory = false;
     try {
-      const [, memSeed] = await Promise.all([
-        live.adapter.prepare?.(home),
-        home && s.needsMemory ? memory(this, s) : Promise.resolve(undefined),
-      ]);
-      if (memSeed !== undefined) seed = memSeed;
+      // 只有 prepare 核实原生线程确已更换，才可把已完成的问答带到该线程。
+      await live.adapter.prepare?.(home);
+      if (home && s.needsMemory) {
+        seed = await memory(this, s);
+        sentMemory = true;
+      }
       if (repair && connection.repairFrom) throw Error("未确认新的 Antigravity 会话，消息未投递。");
       if (!command && s.pendingHandoff) {
         const handoffText = buildHandoffContext(j, s, s.pendingHandoff);
@@ -2075,6 +2091,7 @@ class Host {
         checkedNotes(j, s, notes, ids, true);
         for (const file of marked) j.file(s, file.id, "read", file.sha256);
       }
+      if (warming) await warming;
       if (this.closed || live.closed) throw Error("连接中断，未投递");
     } catch (e) {
       await live.close();
@@ -2160,6 +2177,11 @@ class Host {
       j.update(s);
     });
     try {
+      if (!command) this.memory.attach(s, live.adapter);
+      else { delete live.adapter.memoryDelivery; delete live.adapter.pendingMemory; }
+      live.memoryCandidate = !command && !delegation && !isResume && !fromReportQueue && !d.internalDispatch &&
+        !d.replacingTurn && !d.decisionAnswer && !ids.length && !notes && !reading && !citation && !carryover && !receipt
+        ? this.memory.candidate(s, result.messageId) : undefined;
       live.adapter.labels = s.topicCreator
         ? { 角色: "AI 建课题助手" }
         : s.role === "subchat"
@@ -2188,7 +2210,7 @@ class Host {
         carryover ? finalPrompt : composeMessage({ seed, notes, citation, reading, delegation, text }),
         files,
         !!delegation,
-        !!(home && s.needsMemory),
+        sentMemory,
         sentHandoff,
         carryover,
       );
@@ -2200,6 +2222,7 @@ class Host {
   async close() {
     this.closed = true;
     clearTimeout(this.warmTimer);
+    await this.memory.close();
     await this.pages.close();
     await Promise.allSettled([
       ...[...this.live.values(), ...this.probes].map((x) => x.close()),

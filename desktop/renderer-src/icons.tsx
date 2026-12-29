@@ -77,6 +77,17 @@ export const WrenchIcon: React.FC<IconProps> = ({ size = 16, className }) => (
   </svg>
 );
 
+export const SlidersIcon: React.FC<IconProps> = ({ size = 16, className }) => (
+  <svg {...base(size, className)}>
+    <line x1="4" y1="6" x2="20" y2="6" />
+    <circle cx="9" cy="6" r="2" />
+    <line x1="4" y1="12" x2="20" y2="12" />
+    <circle cx="15" cy="12" r="2" />
+    <line x1="4" y1="18" x2="20" y2="18" />
+    <circle cx="10" cy="18" r="2" />
+  </svg>
+);
+
 export const BlocksIcon: React.FC<IconProps> = ({ size = 16, className }) => (
   <svg {...base(size, className)}>
     <rect x="3" y="3" width="7" height="7" rx="1.5" />
@@ -308,6 +319,13 @@ export const ArrowUpIcon: React.FC<IconProps> = ({ size = 15, className }) => (
   <svg {...base(size, className)}>
     <path d="M12 19V5" />
     <path d="m6 11 6-6 6 6" />
+  </svg>
+);
+
+export const ArrowDownIcon: React.FC<IconProps> = ({ size = 15, className }) => (
+  <svg {...base(size, className)}>
+    <path d="M12 5v14" />
+    <path d="m6 13 6 6 6-6" />
   </svg>
 );
 

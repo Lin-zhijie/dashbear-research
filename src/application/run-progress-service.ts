@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { inspectReferences } from "./progress-references.js";
 import { RunGovernanceRepository } from "../storage/run-governance-repository.js";
 import { ReadmeService } from "./readme-service.js";
@@ -134,7 +135,7 @@ export class RunProgressService {
   async references(progress: RunProgressRecord, temporaryOnly = false) {
     const { run, topic } = requireRun(this.runs, this.topics, progress.runId);
     const operations = new RunGovernanceRepository(this.database.connection).listArchiveOperations(run.id);
-    return inspectReferences(topic, run, progress, operations, temporaryOnly);
+    return inspectReferences(topic, run, progress, operations, temporaryOnly, this.database.connection);
   }
 
   async update(
@@ -143,13 +144,6 @@ export class RunProgressService {
     trace: TopicTrace,
   ): Promise<ProgressResult> {
     const { run, topic } = requireRun(this.runs, this.topics, command.runId);
-    if (run.status !== "active") {
-      throw new ResearchError(
-        "RUN_STATUS_CONFLICT",
-        "Archived runs cannot update their progress report",
-        { runId: run.id, status: run.status },
-      );
-    }
     const append = command.mode === "append";
     if (!append && command.expectedVersion === undefined) {
       throw new ResearchError("VALIDATION_ERROR", "replace mode requires expectedVersion", { runId: run.id });
@@ -171,6 +165,9 @@ export class RunProgressService {
         );
       }
       const values = append ? mergeProgress(current, command) : command;
+      const fields = ["completed", "inProgress", "nextSteps", "decisions", "evidence", "artifacts"] as const;
+      const changed = current.summary !== values.summary.trim()
+        || fields.some(field => !isDeepStrictEqual(current[field], values[field]));
       const next = this.progress.update({
         runId: run.id,
         expectedVersion: current.version,
@@ -183,7 +180,7 @@ export class RunProgressService {
         artifacts: values.artifacts,
         updatedBy: caller.id,
         updatedByKind: caller.kind,
-        updatedAt: now,
+        updatedAt: changed ? now : current.updatedAt,
       });
       if (next === undefined) {
         throw new ResearchError(
@@ -222,9 +219,9 @@ export class RunProgressService {
         },
         createdAt: now,
       });
+      if (changed) this.runs.touch(run.id, now);
       return next;
     });
-    this.runs.touch(run.id, now);
     const mirror: ProgressResult["mirror"] = await writeProgressMirror(run, updated)
       .then(() => ({ status: "recorded" as const }))
       .catch(error => {

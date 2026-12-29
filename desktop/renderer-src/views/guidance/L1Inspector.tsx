@@ -190,14 +190,6 @@ export function L1Inspector({ pluginId, onClose }: { pluginId?: string; onClose:
         {!readError && !preview && <p>正在读取内核模板…</p>}
         {preview && doc && <>
           <div className="db-l1-source">
-            <nav aria-label="区块定位">
-              {groups.map(s => <button key={s.id} data-segment={s.id}
-                aria-pressed={s.id === focus && view === "expected"}
-                onClick={() => { animate.current = true; setFocus(s.id); setView("expected"); setJump(n => n + 1); }}>
-                {s.title}{wide && <small>第 {s.startLine}–{s.endLine} 行</small>}
-              </button>)}
-              {!active && <p role="alert">当前内核未加载所选插件。</p>}
-            </nav>
             {view === "expected" ? <pre data-testid="l1-expected">{doc.segments.map(s => {
               // 标签由 CSS 生成，复制原文和 textContent 仍严格对应内核分段。
               const selected = s.id === focus;
@@ -208,6 +200,14 @@ export function L1Inspector({ pluginId, onClose }: { pluginId?: string; onClose:
             })}</pre> : preview.actual == null ?
               <p>{preview.reason || "磁盘没有可读取的受管区块。"}</p> : view === "actual" ?
               <pre>{preview.actual}</pre> : <BlockDiff actual={preview.actual} expected={doc.renderedText} />}
+            <nav aria-label="区块定位">
+              {groups.map(s => <button key={s.id} data-segment={s.id}
+                aria-pressed={s.id === focus && view === "expected"}
+                onClick={() => { animate.current = true; setFocus(s.id); setView("expected"); setJump(n => n + 1); }}>
+                {s.title}{wide && <small>第 {s.startLine}–{s.endLine} 行</small>}
+              </button>)}
+              {!active && <p role="alert">当前内核未加载所选插件。</p>}
+            </nav>
           </div>
           <small className="db-l1-meta" title={preview.policyPath + " · 运行中插件。代码或清单更新后须重启内核。"}>
             agent-policy.md · {preview.sourceVersion.slice(0, 8)} · {preview.pendingRestart.length ? "待重启" : "已加载版本"}

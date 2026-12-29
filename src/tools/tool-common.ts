@@ -44,7 +44,7 @@ export const guidanceNextReadSchema = z.object({
   reason: z.string(),
 });
 
-// 主报告体检在 Run 详情、进展与归档回执中使用同一个输出契约。
+// 主报告体检在 Run 详情和进展回执中使用同一个输出契约。
 export const reportFactsSchema = z.object({
   evolution: z.enum(["unobserved", "unchanged", "changed"]),
   sectionCount: z.number().int().nonnegative(),

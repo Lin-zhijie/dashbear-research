@@ -39,26 +39,26 @@
 
 ## 如何理解只读结果
 
-默认核对六类标准目录、登记路径、便携镜像和父级索引，不使用上次同步结果代替本次检查。CLI 不刷新缺失标记，不触发自动归档，不对目录内容或归档清单做哈希验收。
+默认核对新旧目录、登记路径、便携镜像和父级索引，不用上次同步结果代替本次检查。预演不刷新缺失标记，不清理文件，也不把历史清单当作当前资产验收依据。
 
 | 观察结果 | 依据及处理 |
 |---|---|
 | `pendingCreations` | 当前尚未确认创建的 Run ID 与路径，可能仍在写入或已经中断。核对不核销预留、不生成成功回执。 |
-| `missingDirectories` | 登记目录返回 ENOENT。列出状态、路径、交付键、缓存标志及同名登记 `sameTitle`。先核查挂载与备份。 |
+| `missingDirectories` | 登记目录返回 ENOENT。列出路径、交付键、缓存标志及同名登记 `sameTitle`。先核查挂载与备份。 |
 | `inaccessible` | 路径不可读、类型异常或 Git 不可核对，包含路径及原因。报告文件被拒绝访问时保留错误码，不据此认定正文不完整。先恢复访问再判断。 |
 | `indexIssues` | 父索引漏项或失效链接，含路径、缺失资产及悬空链接。正文待填写不代表所有链接失效。 |
-| `identityConflicts`、`duplicateRunIds` | 登记和 run.json 的 ID、路径、类型、状态、编号或交付键冲突，或同一 ID 出现在多个实存目录。来源机的课题 ID 与绝对路径不参与跨端比较。 |
+| `identityConflicts`、`duplicateRunIds` | 登记和 run.json 的 ID、路径、类型、编号或交付键冲突，或同一 ID 出现在多个实存目录。来源机的课题 ID 与绝对路径不参与跨端比较。 |
 | `metadataIssues`、`nameIssues` | 镜像缺失、格式异常、缺失缓存过期，或名称出现重复日期序号。 |
 | `preview` | 只读建议和所选选项的预演。`applied` 为空。预演不会替用户作恢复或合并决定。 |
 
-核对时分开列出登记 `status`、目录类别对应的 `directoryStatus` 和镜像原始声明 `disk.declaredStatus`。例如在归档目录里声明 active 会报冲突，哪怕跨端同步投影的 `disk.status` 仍是 archived。历史 completed、cancelled 以及未声明状态的旧归档沿用既有兼容规则。目录名去掉自身编号后，按创建端相同的完整前缀规则检查，形如 2026-02-01-09-30 的时间标题不算双日期。
+旧位置 `runs/archive/<类别>/…` 只用于定位。核对任务身份时保留原 ID 和实际路径，类型调整不会搬目录。目录名去掉自身编号后按创建端相同的规则检查，形如 `2026-02-01-09-30` 的时间标题不算双日期。
 
-例如 09 的双日期目录已消失但登记仍活跃，10 标题相同且交付键不同。09 的缺失、10 的独立身份及可能失效的链接分别列出。同名不能证明历史迁移，两条均保留，不补目录、不关联、不改状态。显式修复仍须单独选择下列操作。
+例如 09 的双日期目录已消失但登记仍在，10 标题相同且交付键不同。09 的缺失、10 的独立身份及可能失效的链接分别列出。同名不能证明历史迁移，两条均保留，不补目录、不关联、不改写登记。显式修复仍须单独选择下列操作。
 
 ## 修复语义
 
-- `repairIndexes`：先写 Run 类型和归档叶级索引，再写父级索引；同一工作区的刷新串行执行，避免并发覆盖。同时修复每个实际 README 的一级资产区：保留有效链接和用途、删除悬空链接、为缺失直接资产追加通用用途，不删除 pending 标记或改写研究正文。
-- `quarantineUnregistered`：只移动不含合法 `run.json` 且不含 Git worktree 的目录到 `runs/unregistered/`，不删除内容，也不隔离带合法 `run.json` 的 Run 目录。执行 `dashbear run reconcile --apply --quarantine-unregistered` 时，按实际目标推演课题根 README、已登记的其他活跃 Run 文档指向该目录的链接，以及该目录内 Markdown 指向外部材料的相对链接。隔离保留源目录的 tmp。核查失败只提示，不阻止搬迁，不代改正文。
+- `repairIndexes`：先写已有的任务分类索引，再写父级索引；同一工作区的刷新串行执行，避免并发覆盖。同时修复每个实际 README 的一级资产区：保留有效链接和用途、删除悬空链接、为缺失直接资产追加通用用途，不删除 pending 标记或改写研究正文。
+- `quarantineUnregistered`：只移动不含合法 `run.json` 且不含 Git worktree 的目录到 `runs/unregistered/`，不删除内容，也不隔离带合法 `run.json` 的 Run 目录。执行 `dashbear run reconcile --apply --quarantine-unregistered` 时，按实际目标推演课题根 README、其他已登记 Run 文档指向该目录的链接，以及该目录内 Markdown 指向外部材料的相对链接。隔离保留源目录的 tmp。核查失败只提示，不阻止搬迁，不代改正文。
 - `syncFromDisk`：强制扫描工作区 6 个标准 Run 目录并只读投影进本机 SQLite（传入 `includeTombstoned=true` 可恢复曾删除登记的 Run）。
 
 `indexIssues` 与 `readmeIssues` 分开：前者是可由内核安全修复的资产索引漂移，后者是需要 Agent 或用户补充的内容问题，不能由对账伪造完成状态。

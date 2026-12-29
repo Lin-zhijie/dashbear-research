@@ -1,14 +1,12 @@
 import path from "node:path";
+import { assertHomeReady } from "../shared/dashbear-home.cjs";
 import { TopicRepository } from "./storage/topic-repository.js";
 import { logKernelEvent } from "./audit/kernel-log.js";
 import { JsonlTraceSink } from "./audit/trace.js";
 import { compactJsonLines } from "./audit/jsonl-retention.js";
-import { ArchiveCleanup } from "./application/archive-cleanup.js";
+import { RunCleanup } from "./application/run-cleanup.js";
 import { createKernelMaintenance } from "./application/kernel-maintenance.js";
 import { readRunSettings, defaultRunSettings } from "./application/run-settings.js";
-import { setGovernanceDefaults } from "./application/governance-config.js";
-import { ArchiveService } from "./application/archive-service.js";
-import { AutoArchiveService } from "./application/auto-archive-service.js";
 import { registerBundledTopic } from "./application/bundled-topic.js";
 import { L1Service } from "./application/agent-attachment-sync.js";
 import { ensureTopicAuthFile } from "./application/topic-auth-service.js";
@@ -19,7 +17,6 @@ import { GuidanceService } from "./application/guidance-service.js";
 import { RunProgressService } from "./application/run-progress-service.js";
 import { RunGovernanceService } from "./application/run-governance-service.js";
 import { RunService } from "./application/run-service.js";
-import { SuspendService } from "./application/suspend-service.js";
 import { TopicHandoffService } from "./application/topic-handoff-service.js";
 import { TopicService } from "./application/topic-service.js";
 import { WorkspaceService } from "./application/workspace-service.js";
@@ -38,13 +35,13 @@ async function compactLogBestEffort(logPath: string): Promise<void> {
 }
 
 async function main(): Promise<void> {
+  assertHomeReady();
   const configPath = resolveKernelConfigPath();
   const config = await loadKernelConfig(configPath);
   const loadSettings = () => readRunSettings(configPath).catch(error => {
     logKernelEvent("run.settings_invalid", { reason: String(error) });
-    return defaultRunSettings;
+    return { ...defaultRunSettings, tmpCleanupEnabled: false };
   });
-  setGovernanceDefaults(await loadSettings());
   await Promise.all([
     compactLogBestEffort(config.traceLogPath),
     compactLogBestEffort(config.wireLogPath),
@@ -88,22 +85,14 @@ async function main(): Promise<void> {
   }
   l1.start();
   const runGovernanceService = new RunGovernanceService(database);
-  const suspendService = new SuspendService(database, runGovernanceService);
-  const archiveService = new ArchiveService(
-    database,
-    workspaceService,
-    runGovernanceService,
-  );
-  const autoArchiveService = new AutoArchiveService(database, archiveService);
+  const cleanup = new RunCleanup(database, runGovernanceService, configPath);
   const guidanceService = new GuidanceService(database);
   await guidanceService.initialize();
   const runService = new RunService(
     database,
     workspaceService,
     runGovernanceService,
-    suspendService,
-    process.env.DASHBEAR_TIMEZONE ?? "Asia/Shanghai",
-    autoArchiveService,
+    process.env.DASHBEAR_TIMEZONE ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
     guidanceService.matchL4Rules.bind(guidanceService),
   );
   const patchService = new PatchService(database);
@@ -119,7 +108,7 @@ async function main(): Promise<void> {
     runProgressService,
     runGovernanceService,
     patchService,
-    archiveService,
+    cleanup, loadSettings,
     pluginHost,
     beforeMcpRequest,
     l1,
@@ -137,17 +126,13 @@ async function main(): Promise<void> {
   console.error(`Database: ${config.databasePath}`);
   console.error(`Trace log: ${config.traceLogPath}`);
 
-  // 先监听就绪通过 MCP 握手，再异步执行启动期同步/挂起/自动归档与后续定期清理，避免批量归档拖垮启动超时。
-  const cleanup = new ArchiveCleanup(database, runGovernanceService, configPath);
+  // 服务就绪后异步同步与分批清扫。
   const maintenance = createKernelMaintenance({
     loadSettings,
-    setGovernanceDefaults,
     listActiveTopics: () => (database.connection.prepare("SELECT id FROM topics WHERE status = 'active'").all() as { id: string }[])
       .map(row => topicRepository.findById(row.id)!)
       .filter(Boolean),
     syncTopic: topic => runGovernanceService.sync.syncTopic(topic),
-    suspendSweep: options => suspendService.sweep(options),
-    autoArchiveSweep: options => autoArchiveService.sweep(options),
     cleanupSweep: (now, options) => cleanup.sweep(now, options),
     logEvent: (event, fields) => logKernelEvent(event, fields),
   });

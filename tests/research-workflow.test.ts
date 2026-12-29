@@ -122,7 +122,7 @@ async function initializeGitWorkspace(root: string): Promise<string> {
 }
 
 describe("Run and patch workflow", { timeout: 30000 }, () => {
-  it("reuses one daily bucket and moves a promoted run into change", async () => {
+  it("reuses one daily bucket and keeps the directory stable on promotion", async () => {
     kernel = await startTestKernel();
     const topicId = await createTopic(kernel);
     const first = structuredContent<{
@@ -214,7 +214,7 @@ describe("Run and patch workflow", { timeout: 30000 }, () => {
     const listed = structuredContent<{
       items: Array<{ run: { id: string }; allowedActions: string[] }>;
       total: number;
-      queueCounts: Record<string, number>;
+      stats: { total: number; recent: number };
     }>(
       await kernel.client.invoke({
         name: "research_list_runs",
@@ -224,8 +224,7 @@ describe("Run and patch workflow", { timeout: 30000 }, () => {
     expect(listed.items.map(item => item.run.id)).toContain(first.run.id);
     expect(listed.items[0]?.allowedActions).toContain("research_update_run");
     expect(listed.total).toBe(1);
-    // 队列由 patch 是否落地计算：没有未落地 patch 的 Run 在活跃池里。
-    expect(listed.queueCounts.active).toBe(1);
+    expect(listed.stats).toMatchObject({ total: 1, recent: 1 });
 
     const directWorkspace = structuredContent<{
       runVersion: number;
@@ -258,7 +257,7 @@ describe("Run and patch workflow", { timeout: 30000 }, () => {
       run: { runType: string; relativeDirectory: string };
     }>(await kernel.client.invoke({ name: "research_get_run", arguments: { runId: first.run.id } }));
     expect(promotedDetail.run.runType).toBe("change");
-    expect(promotedDetail.run.relativeDirectory).toMatch(/^runs\/change\//);
+    expect(promotedDetail.run.relativeDirectory).toBe(first.run.relativeDirectory);
   });
 
   it("runs a direct change in the official workspace without a worktree or patch", async () => {
@@ -313,140 +312,7 @@ describe("Run and patch workflow", { timeout: 30000 }, () => {
     expect(detail.patches).toEqual([]);
   });
 
-  it("archives with incomplete Run README and records the missing facts", async () => {
-    kernel = await startTestKernel();
-    const topicId = await createTopic(kernel);
-    const created = structuredContent<{
-      run: { id: string; version: number };
-      readmes: ReadmeInfo[];
-    }>(await kernel.client.invoke({
-      name: "research_create_run",
-      arguments: {
-        topicId,
-        runType: "change",
-        title: "README 门禁",
-        goal: "验证归档不因 README 与一级资产索引不完整而拒绝",
-        workspaceMode: "none",
-        idempotencyKey: "readme-gate-0001",
-        deliveryKey: "readme-gate",
-        acceptance: ["README 不完整也能归档，缺失事实如实记录"],
-      },
-    }));
-    expect(created.readmes.find(readme => readme.scope === "run")?.status).not.toBe("complete");
-
-    const archived = structuredContent<{
-      archivePath: string;
-      warnings?: string[];
-      readmePending?: unknown[];
-    }>(
-      await kernel.client.invoke({
-        name: "research_archive_run",
-        arguments: {
-          runId: created.run.id,
-          expectedVersion: created.run.version,
-          category: "daily",
-          summary: "README 不完整也允许归档",
-        },
-      }),
-    );
-    expect(archived.archivePath).toContain(path.join("runs", "archive", "daily"));
-    expect(archived.warnings?.join("\n")).toContain("README");
-    expect(archived.readmePending?.length ?? 0).toBeGreaterThan(0);
-  });
-
-  it("archives without pending facts once README and asset index are complete", async () => {
-    kernel = await startTestKernel();
-    const topicId = await createTopic(kernel);
-    const created = structuredContent<{
-      run: { id: string; version: number };
-      readmes: ReadmeInfo[];
-    }>(await kernel.client.invoke({
-      name: "research_create_run",
-      arguments: {
-        topicId,
-        runType: "change",
-        title: "README 完整",
-        goal: "验证 README 与一级资产索引完整时归档不带缺失事实",
-        workspaceMode: "none",
-        idempotencyKey: "readme-complete-0001",
-        deliveryKey: "readme-complete",
-        acceptance: ["README 完整时归档不带缺失事实"],
-      },
-    }));
-    await completeReadmes(created.readmes);
-    const archived = structuredContent<{
-      archivePath: string;
-      warnings?: string[];
-      readmePending?: unknown[];
-    }>(await kernel.client.invoke({
-      name: "research_archive_run",
-      arguments: {
-        runId: created.run.id,
-        expectedVersion: created.run.version,
-        category: "daily",
-        summary: "README 完整归档",
-      },
-    }));
-    expect(archived.archivePath).toContain(path.join("runs", "archive", "daily"));
-    expect(archived.warnings ?? []).toEqual([]);
-    expect(archived.readmePending).toBeUndefined();
-  });
-
-  it("does not block archiving when only parent-level indexes are incomplete", async () => {
-    kernel = await startTestKernel();
-    const topicId = await createTopic(kernel);
-    const created = structuredContent<{
-      run: { id: string; version: number };
-      readmes: ReadmeInfo[];
-    }>(await kernel.client.invoke({
-      name: "research_create_run",
-      arguments: {
-        topicId,
-        runType: "change",
-        title: "父级索引不完整",
-        goal: "验证父级索引不完整只作为体检事实，不阻塞归档",
-        workspaceMode: "none",
-        idempotencyKey: "parent-index-0001",
-        deliveryKey: "parent-index",
-        acceptance: ["父级索引不完整时仍可归档"],
-      },
-    }));
-
-    // 只补齐 Run 自身的 README；工作区与类型级索引保持不完整。
-    await completeReadmes(created.readmes.filter(
-      readme => readme.scope === "run" || readme.scope === "run-directory",
-    ));
-    const detail = structuredContent<{ readmes: ReadmeInfo[] }>(
-      await kernel.client.invoke({
-        name: "research_get_run",
-        arguments: { runId: created.run.id },
-      }),
-    );
-    expect(detail.readmes.some(readme => readme.scope === "run" && readme.status === "complete")).toBe(true);
-    expect(detail.readmes.some(readme => readme.scope !== "run" && readme.scope !== "run-directory"
-      && readme.status !== "complete")).toBe(true);
-
-    const archived = structuredContent<{
-      archivePath: string;
-      checklist: Array<{ id: string; status: string; detail: string }>;
-    }>(
-      await kernel.client.invoke({
-        name: "research_archive_run",
-        arguments: {
-          runId: created.run.id,
-          expectedVersion: created.run.version,
-          category: "daily",
-          summary: "父级索引不完整不阻塞归档",
-        },
-      }),
-    );
-    expect(archived.archivePath).toContain(path.join("runs", "archive", "daily"));
-    // 父级不完整如实记为体检项 warning，而不是静默消失。
-    const readmeItem = archived.checklist.find(item => item.id === "readmes");
-    expect(readmeItem?.status).toBe("warning");
-  });
-
-  it("creates an isolated worktree, applies a new-file patch, reverses it and archives", async () => {
+  it("creates an isolated worktree, applies a new-file patch, reverses it and releases the workspace", async () => {
     kernel = await startTestKernel();
     const baseCommit = await initializeGitWorkspace(kernel.workspaceA);
     const topicId = await createTopic(kernel);
@@ -585,17 +451,6 @@ describe("Run and patch workflow", { timeout: 30000 }, () => {
     const beforeUpdate = structuredContent<{ run: { version: number } }>(
       await ui.invoke({ name: "research_get_run", arguments: { runId: created.run.id } }),
     );
-    const updated = structuredContent<{ receipt: { version: number; status: string; disposition: string } }>(
-      await ui.invoke({
-        name: "research_update_run",
-        arguments: {
-          runId: created.run.id,
-          expectedVersion: beforeUpdate.run.version,
-          patch: { disposition: "adopted" },
-        },
-      }),
-    );
-    expect(updated.receipt).toMatchObject({ status: "active", disposition: "adopted" });
 
     const released = structuredContent<{
       run: { version: number; candidateStatus: string };
@@ -604,8 +459,8 @@ describe("Run and patch workflow", { timeout: 30000 }, () => {
       name: "research_release_run_workspace",
       arguments: {
         runId: created.run.id,
-        expectedVersion: updated.receipt.version,
-        reason: "测试归档前释放候选工作区并保存完整快照",
+        expectedVersion: beforeUpdate.run.version,
+        reason: "释放候选工作区并保存完整快照",
       },
     }));
     expect(released.run.candidateStatus).toBe("none");
@@ -618,54 +473,11 @@ describe("Run and patch workflow", { timeout: 30000 }, () => {
     // 释放后候选 worktree 不再存在：不留下无人清理的工作区。
     await expect(fs.stat(prepared.workspacePath)).rejects.toMatchObject({ code: "ENOENT" });
 
-    // 归档不再被关闭清单阻塞，也不再要求交付豁免理由。
-    const archived = structuredContent<{
-      archivePath: string;
-      category: string;
-      tmpCleaned: boolean;
-      deletedEphemeral: Array<{ path: string; type: string }>;
-      inventory: Array<{ path: string }>;
-      checklist?: Array<{ id: string; status: string }>;
-      unlandedPatches?: Array<{ id: string; title: string; status: string }>;
-    }>(await ui.invoke({
-      name: "research_archive_run",
-      arguments: {
-        runId: created.run.id,
-        expectedVersion: released.run.version,
-        category: "adopted",
-        summary: "patch 已应用并通过反向验证",
-      },
-    }));
-    // 归档是纯迁移：不再有交付项，也不做交付；提交与 Run 已解除绑定。
-    expect(archived.checklist?.some(item => item.id === "delivery" || item.id === "commit")).toBe(false);
-    // 清单如实反映事实：已应用的 patch 记为已落地，没有未落地 patch。
-    expect(archived.checklist?.find(item => item.id === "patches")?.status).toBe("pass");
-    expect(archived.unlandedPatches).toEqual([]);
-    expect(archived.category).toBe("adopted");
-    expect(archived.tmpCleaned).toBe(true);
-    expect(archived.deletedEphemeral).toEqual(expect.arrayContaining([
-      expect.objectContaining({ path: "tmp", type: "directory" }),
-    ]));
-    expect(archived.archivePath).toContain(path.join("runs", "archive", "adopted"));
-    expect(await fs.stat(path.join(kernel.workspaceA, "runs", "archive", "README.md"))).toBeTruthy();
-    expect(await fs.stat(path.join(kernel.workspaceA, "runs", "archive", "adopted", "README.md")))
-      .toBeTruthy();
-    expect(archived.inventory.map(item => item.path)).toEqual(expect.arrayContaining([
-      "README.md",
-      "run.json",
-      "patches/0001-example-patch.patch",
-    ]));
-    const runManifest = JSON.parse(
-      await fs.readFile(path.join(archived.archivePath, "manifest.json"), "utf8"),
-    ) as { inventory: Array<{ path: string; sha256: string }> };
-    const runJsonEntry = runManifest.inventory.find(item => item.path === "run.json");
-    const runJsonContents = await fs.readFile(path.join(archived.archivePath, "run.json"));
-    expect(runJsonEntry?.sha256).toBe(
-      createHash("sha256").update(runJsonContents).digest("hex"),
-    );
-    await expect(fs.stat(path.join(archived.archivePath, "tmp"))).rejects.toMatchObject({
-      code: "ENOENT",
-    });
+    const detail = structuredContent<{ run: { directoryPath: string }; patches: unknown[] }>(
+      await ui.invoke({ name: "research_get_run", arguments: { runId: created.run.id } }));
+    expect(detail.run.directoryPath).toBe(created.run.directoryPath);
+    expect(detail.patches).toHaveLength(1);
+    expect(detail.run).not.toHaveProperty("status");
     } finally {
       await ui.close();
     }

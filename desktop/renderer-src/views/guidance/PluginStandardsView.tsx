@@ -103,7 +103,22 @@ export const PluginStandardsView: React.FC<PluginStandardsViewProps> = ({
         </div>
       ) : (
         <div className="db-split db-g-workbench">
-          <aside className="db-split-left db-g-sidebar">
+          <main className="db-split-content db-g-main">
+            <PluginEntryWorkspace
+              snapshot={snapshot}
+              selectedItem={effectiveItem}
+              newDraft={newDraft}
+              onCancelNewDraft={() => {
+                setNewDraft(null);
+                onSelectItem("__bootstrap__");
+              }}
+              onSavePluginEntry={onSavePluginEntry}
+              onResetPluginEntry={onResetPluginEntry}
+              onToast={onToast}
+            />
+          </main>
+
+          <aside className="db-split-index db-g-sidebar">
             <div className="db-g-sidebar-top">
               <div className="db-g-search-wrap">
                 <span className="db-g-search-icon"><SearchIcon size={13} /></span>
@@ -162,21 +177,6 @@ export const PluginStandardsView: React.FC<PluginStandardsViewProps> = ({
               })}
             </div>
           </aside>
-
-          <main className="db-split-right db-g-main">
-            <PluginEntryWorkspace
-              snapshot={snapshot}
-              selectedItem={effectiveItem}
-              newDraft={newDraft}
-              onCancelNewDraft={() => {
-                setNewDraft(null);
-                onSelectItem("__bootstrap__");
-              }}
-              onSavePluginEntry={onSavePluginEntry}
-              onResetPluginEntry={onResetPluginEntry}
-              onToast={onToast}
-            />
-          </main>
         </div>
       )}
     </div>

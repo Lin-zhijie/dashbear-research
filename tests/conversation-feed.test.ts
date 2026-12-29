@@ -52,16 +52,12 @@ function page(messages: Entry[], activeTurnId?: string) {
   );
 }
 
-it("主聊天与常驻专家按相同的顺序展示耗时、连续活动、失败原因与结果", async () => {
+async function timeline(snapshot: ChatSnapshot) {
   vi.stubGlobal("window", { dashbear: { chat: {} } });
   try {
     const entry = "../desktop/renderer-src/views/sessions/Timeline.js";
     const { Timeline } = await import(entry);
-    const snapshot = {
-      session: { sessionId: "s", topicId: "p", seq: 8, provider: "codex", status: "idle" },
-      messages: example,
-    } as ChatSnapshot;
-    const main = renderToStaticMarkup(
+    return renderToStaticMarkup(
       React.createElement(Timeline, {
         snapshot,
         listener: { current: null },
@@ -72,39 +68,57 @@ it("主聊天与常驻专家按相同的顺序展示耗时、连续活动、失�
         title: "课题",
       }),
     );
-    const side = page(example);
-    expect(side).toContain("加载更早消息");
-    expect(side).toContain("文献专家 · 用时");
-    for (const html of [main, side]) {
-      expect(html.match(/<button[^>]*aria-expanded="false"[^>]*data-fold-anchor/g)).toHaveLength(1);
-      expect(html.match(/<details class="ct-group"/g)).toHaveLength(1);
-      expect(html.match(/ct-call"/g)).toHaveLength(5);
-      expect(html).not.toMatch(/<details[^>]* open=/);
-      for (const text of [
-        "用时 42 秒",
-        "5 次调用",
-        "1 次失败",
-        "使用了 5 次工具",
-        "错误",
-        "1 次未收到结果",
-        "167 毫秒",
-        "退出码 1",
-        "&lt;找不到文件&gt;",
-        "没有输出",
-        "结果已隐藏",
-        "论文的关键词",
-        "dashbear / read_run",
-        "runId=18",
-        "已读取",
-      ])
-        expect(html).toContain(text);
-      expect(html).toMatch(/<small data-state="failed">退出码 1 · 167 毫秒<\/small>/);
-      expect(html.indexOf("test-two")).toBeLessThan(html.indexOf("read_run"));
-      expect(html.indexOf("read_run")).toBeLessThan(html.indexOf("论文的关键词"));
-      expect(html.lastIndexOf("bc-md")).toBeGreaterThan(html.lastIndexOf("</details>"));
-    }
   } finally {
     vi.unstubAllGlobals();
+  }
+}
+
+it("等待首条回复时只显示四字思考提示，回复出现后移除", async () => {
+  const snapshot = {
+    session: { sessionId: "s", topicId: "p", seq: 1, provider: "codex", status: "replying" },
+    messages: [row("q", "user")],
+  } as ChatSnapshot;
+  const waiting = await timeline(snapshot);
+  expect(waiting).toContain('role="status" aria-live="polite">正在思考</div>');
+  expect(waiting).not.toContain("bc-thinking-dots");
+  expect(await timeline({ ...snapshot, messages: example })).not.toContain("正在思考");
+});
+
+it("主聊天与常驻专家按相同的顺序展示耗时、连续活动、失败原因与结果", async () => {
+  const main = await timeline({
+    session: { sessionId: "s", topicId: "p", seq: 8, provider: "codex", status: "idle" },
+    messages: example,
+  } as ChatSnapshot);
+  const side = page(example);
+  expect(side).toContain("加载更早消息");
+  expect(side).toContain("文献专家 · 用时");
+  for (const html of [main, side]) {
+    expect(html.match(/<button[^>]*aria-expanded="false"[^>]*data-fold-anchor/g)).toHaveLength(1);
+    expect(html.match(/<details class="ct-group"/g)).toHaveLength(1);
+    expect(html.match(/ct-call"/g)).toHaveLength(5);
+    expect(html).not.toMatch(/<details[^>]* open=/);
+    for (const text of [
+      "用时 42 秒",
+      "5 次调用",
+      "1 次失败",
+      "使用了 5 次工具",
+      "错误",
+      "1 次未收到结果",
+      "167 毫秒",
+      "退出码 1",
+      "&lt;找不到文件&gt;",
+      "没有输出",
+      "结果已隐藏",
+      "论文的关键词",
+      "dashbear / read_run",
+      "runId=18",
+      "已读取",
+    ])
+      expect(html).toContain(text);
+    expect(html).toMatch(/<small data-state="failed">退出码 1 · 167 毫秒<\/small>/);
+    expect(html.indexOf("test-two")).toBeLessThan(html.indexOf("read_run"));
+    expect(html.indexOf("read_run")).toBeLessThan(html.indexOf("论文的关键词"));
+    expect(html.lastIndexOf("bc-md")).toBeGreaterThan(html.lastIndexOf("</details>"));
   }
 });
 
@@ -314,4 +328,68 @@ it("已答审批和完成的子任务归入中间过程，仍需处理的子任�
     row("final", "assistant", { settled: true }),
   ];
   expect(conversationTurns(rows)[0]!.activities.map(a => a.id)).toEqual(["done", "answered"]);
+});
+
+it("未显式落盘 turnDurationMs 的完整轮次按首尾时间戳与工具耗时兜底计算用时，不再退回工作过程", () => {
+  const rows = [
+    row("u", "user", { createdAt: 1_700_000_000_000 }),
+    command("c1", { durationMs: 3200 }),
+    { ...command("c2", { durationMs: 5000 }), createdAt: 1_700_000_010_000 },
+    row("a", "assistant", { createdAt: 1_700_000_020_000, settled: true }),
+  ];
+  rows[1] = { ...rows[1]!, createdAt: 1_700_000_002_000 };
+  const [turn] = conversationTurns(rows);
+  expect(turn!.duration).toBe(20_000);
+  const html = page(rows);
+  expect(html).toContain("用时 20 秒");
+  expect(html).not.toContain(">工作过程<");
+});
+
+it("同轮工具阶段推送的待决策卡片固定渲染在助手回答下方，遇轮内插话先结束前段", async () => {
+  const decision = {
+    decisionId: "dec-1",
+    title: "拍板下一步冲刺路径",
+    question: "决定下一步如何推进？",
+    options: [
+      { id: "a", label: "选项 A", recommended: true },
+      { id: "b", label: "选项 B" },
+    ],
+    state: "pending" as const,
+  };
+  const rows: Entry[] = [
+    row("u1", "user"),
+    command("ask-tool", { name: "dashbear_ask_user", kind: "mcp" }),
+    row("dec-msg", "notice", { decision }),
+    row("ans-1", "assistant", { text: "先给你冷静的总结结论", settled: true, phase: "final_answer", turnDurationMs: 98000 }),
+  ];
+  const html = await timeline({
+    session: { sessionId: "s", topicId: "p", seq: 4, provider: "codex", status: "idle" },
+    messages: rows,
+  } as ChatSnapshot);
+  const ansPos = html.indexOf('data-history="ans-1"');
+  const decPos = html.indexOf('data-decision="dec-1"');
+  expect(ansPos).toBeGreaterThan(-1);
+  expect(decPos).toBeGreaterThan(ansPos);
+
+  const steeredRows: Entry[] = [
+    row("u1", "user"),
+    row("dec-1-msg", "notice", { decision: { ...decision, decisionId: "dec-before", state: "superseded" } }),
+    row("ans-before", "assistant", { text: "插话前的回答" }),
+    row("u-steer", "user", { text: "轮内补充指令", steer: true }),
+    row("dec-2-msg", "notice", { decision: { ...decision, decisionId: "dec-after", state: "pending" } }),
+    row("ans-after", "assistant", { text: "插话后的最终回答", settled: true, phase: "final_answer" }),
+  ];
+  const steeredHtml = await timeline({
+    session: { sessionId: "s", topicId: "p", seq: 6, provider: "codex", status: "idle" },
+    messages: steeredRows,
+  } as ChatSnapshot);
+  const pos = [
+    steeredHtml.indexOf('data-history="ans-before"'),
+    steeredHtml.indexOf('data-decision="dec-before"'),
+    steeredHtml.indexOf('data-history="u-steer"'),
+    steeredHtml.indexOf('data-history="ans-after"'),
+    steeredHtml.indexOf('data-decision="dec-after"'),
+  ];
+  expect(pos.every((p) => p > -1)).toBe(true);
+  expect(pos).toEqual([...pos].sort((a, b) => a - b));
 });

@@ -71,7 +71,7 @@ it("记忆仅取清空后的本课题已完成问答，过滤工具、回执不�
   }
 });
 
-it("通过原有只读工具提取同一课题的目标、交接和进展，不认领、跨课题或触发归档", async () => {
+it("通过原有只读工具提取同一课题的目标、交接和进展，不认领或跨课题", async () => {
   const k = await startTestKernel();
   try {
     const cfg = join(k.tempRoot, "isolated.json");
@@ -126,7 +126,7 @@ it("通过原有只读工具提取同一课题的目标、交接和进展，不�
       runs: [
         {
           id: run.id,
-          status: "active",
+          at: expect.any(String),
           title: "研究任务",
           summary: "最近进展",
           decision: "已核实的结论",

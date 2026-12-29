@@ -1,7 +1,7 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 // 先接收帧再读水位。快照覆盖的旧帧去重，切页时调用返回的清理函数。
-const chat = Object.fromEntries("listRoles saveRole readSouls saveSoul previewRole openOutput setSessionRuns refreshSessionRuns prepareRun listProviders listModelCatalog getModelPolicy saveModelPolicy openTopicCreator updateTopicCreatorContext discardTopicCreator listTopicActivity listBotSessions openResident pageChat searchSessions configureBot createSession selectSession renameSession archiveSession restoreSession resumeInterruptedWorkers getSnapshot readHistory listTurnOutline listChildTasks readChildHistory findMessages getBranchOffer branchSession markRead getReceipt dismissDelivery saveDraft queueMessage steerMessage sendMessage stopTurn respond getOptions stopAgent serviceStatus setOption getContextUsage uploadAttachment readAttachment removeAttachment"
+const chat = Object.fromEntries("listRoles saveRole readSouls saveSoul previewRole readTopicMemory editTopicMemory configureTopicMemory openOutput setSessionRuns refreshSessionRuns prepareRun listProviders listModelCatalog getModelPolicy saveModelPolicy openTopicCreator updateTopicCreatorContext discardTopicCreator listTopicActivity listBotSessions openResident pageChat searchSessions configureBot createSession selectSession renameSession archiveSession restoreSession resumeInterruptedWorkers getSnapshot readHistory listTurnOutline listChildTasks readChildHistory findMessages getBranchOffer branchSession markRead getReceipt dismissDelivery saveDraft queueMessage steerMessage sendMessage stopTurn respond getOptions stopAgent serviceStatus setOption getContextUsage uploadAttachment readAttachment removeAttachment"
   .split(" ").map(op => [op, input => ipcRenderer.invoke("chat:request", op, input)]));
 chat.subscribe = (scope, receive, onError) => {
   let active = true, queue = [], seq = -1, currentTopicId = scope.topicId;
@@ -69,7 +69,32 @@ chat.onTopicCreated = callback => {
   ipcRenderer.on("chat:frame", listener);
   return () => ipcRenderer.removeListener("chat:frame", listener);
 };
+// 所有展开的目录共用一个 IPC 监听器，不向页面传递 Electron 事件。
+let nextDirectoryId = 0;
+const directories = new Map();
+ipcRenderer.on("manager:topic-directory", (_event, id, failed) => {
+  const subscription = directories.get(id);
+  if (!subscription) return;
+  if (failed) {
+    directories.delete(id);
+    subscription.onError();
+  } else subscription.onChange();
+});
+
 contextBridge.exposeInMainWorld("dashbear", {
+  browser: {
+    acquire: topicId => ipcRenderer.invoke("browser:acquire", topicId),
+    release: lease => ipcRenderer.invoke("browser:release", lease),
+    library: topicId => ipcRenderer.invoke("browser:library", topicId),
+    change: (topicId, action, lease) => ipcRenderer.invoke("browser:change", topicId, action, lease),
+    sites: topicId => ipcRenderer.invoke("browser:sites", topicId),
+    clear: (topicId, origin) => ipcRenderer.invoke("browser:clear", topicId, origin),
+    subscribe(handler) {
+      const listener = (_, event) => handler(event);
+      ipcRenderer.on("browser:event", listener);
+      return () => ipcRenderer.removeListener("browser:event", listener);
+    },
+  },
   developmentRoot: globalThis.process?.env?.DASHBEAR_DEV_PROFILE,
   chat,
   desk: (op, data) => ipcRenderer.invoke("desk:request", op, data),
@@ -119,9 +144,10 @@ contextBridge.exposeInMainWorld("dashbear", {
   getCommit: request => ipcRenderer.invoke("manager:get-commit", request),
   listRuns: request => ipcRenderer.invoke("manager:list-runs", request),
   getRun: runId => ipcRenderer.invoke("manager:get-run", runId),
-  updateRun: request => ipcRenderer.invoke("manager:update-run", request),
-  resumeRun: request => ipcRenderer.invoke("manager:resume-run", request),
-  archiveRun: run => ipcRenderer.invoke("manager:archive-run", run),
+  previewRunCleanup: input => ipcRenderer.invoke("manager:run-cleanup-preview", input),
+  runCleanupHistory: () => ipcRenderer.invoke("manager:run-cleanup-history"),
+  restoreCleanedRun: runId => ipcRenderer.invoke("manager:run-cleanup-restore", {runId}),
+  protectRunFiles: (topicId, paths, runIds = []) => ipcRenderer.invoke("manager:run-cleanup-protect", {topicId, paths, runIds}),
   deleteRun: run => ipcRenderer.invoke("manager:delete-run", run),
   getRunSettings: () => ipcRenderer.invoke("manager:get-run-settings"),
   saveRunSettings: input => ipcRenderer.invoke("manager:save-run-settings", input),
@@ -133,6 +159,18 @@ contextBridge.exposeInMainWorld("dashbear", {
   reconcileRuns: request => ipcRenderer.invoke("manager:reconcile-runs", request),
   getTopicHandoff: topicId => ipcRenderer.invoke("manager:get-topic-handoff", topicId),
   listTopicFiles: request => ipcRenderer.invoke("manager:list-topic-files", request),
+  watchTopicDirectory(request, onChange, onError) {
+    const id = ++nextDirectoryId;
+    directories.set(id, { onChange, onError });
+    try { ipcRenderer.send("manager:watch-topic-directory", id, request); }
+    catch {
+      directories.delete(id);
+      onError();
+    }
+    return () => {
+      if (directories.delete(id)) ipcRenderer.send("manager:unwatch-topic-directory", id);
+    };
+  },
   listTopicReports: topicId => ipcRenderer.invoke("manager:list-topic-reports", topicId),
   ensureReportsDir: topicId => ipcRenderer.invoke("manager:ensure-reports-dir", topicId),
   getAgentUsage: options => ipcRenderer.invoke("manager:get-agent-usage", options),

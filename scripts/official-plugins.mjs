@@ -6,6 +6,7 @@ import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import config from "../desktop/lib/config.cjs";
+import { migratedAlias } from "../shared/dashbear-home.cjs";
 import { installSelectedPlugins } from "../desktop/lib/plugin-install.cjs";
 import { MANIFEST_SCHEMA_VERSION, assertInside, discoverPlugins } from "../shared/plugin-discovery.cjs";
 
@@ -106,7 +107,7 @@ async function checkPackage(dir, plugin) {
 
 function checkPaths(paths, id, target) {
   for (const configured of paths) {
-    if (same(configured, target)) continue;
+    if (same(migratedAlias(configured), target)) continue;
     if (same(configured, path.dirname(target))
       || discoverPlugins({ pluginPaths: [configured] }).plugins.some(p => p.manifest.id === id)) {
       throw Error("已从其他目录挂载 " + id + "，保留原挂载。请先在插件管理核对 " + configured);
@@ -123,7 +124,7 @@ function register(plugin, target) {
         throw Error("插件配置格式无效，保留原配置。");
       }
     }
-    const addPath = !paths.some(item => same(item, target));
+    const addPath = !paths.some(item => same(migratedAlias(item), target));
     const enable = raw.enabled !== undefined && !raw.enabled.includes(plugin.id);
     if (!addPath && !enable) return raw;
     return {

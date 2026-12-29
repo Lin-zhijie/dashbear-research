@@ -32,7 +32,7 @@ export function buildApplyGuidance(
       state,
       hint: "patch 已应用到正式工作区，但没有提交：它只落在工作区。先跑构建与相关测试，再把结论写进进展与任务报告；要进入正式历史仍需显式提交。",
       facts: [
-        "applied ≠ committed：提交是另一件事，归档也不会替你提交。",
+        "应用 Patch 后仍需单独取得授权才能提交。",
         "同一路径上更晚落地的 patch 会让本 patch 无法再回退，回退必须按相反顺序。",
         ...SHARED_FACTS,
       ],

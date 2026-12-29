@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { constants, lstatSync, promises as fs, readFileSync } from "node:fs";
 import path from "node:path";
-import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { homeDir, legacyHomeDir } from "../../shared/dashbear-home.cjs";
 import { git } from "../infrastructure/git.js";
 import { sha256 } from "../infrastructure/repository-state.js";
 import type { TopicRepository } from "../storage/topic-repository.js";
@@ -68,10 +68,16 @@ export async function registerBundledTopic(
   const installed = !!stat(path.join(projectRoot, "runtime", "node.exe"))?.isFile();
   const development = process.env.DASHBEAR_DEV_PROFILE;
   const examples = development ? path.join(development, "topics") : installed
-    ? path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), ".local", "share"), "DashBear", "examples")
+    ? path.join(homeDir(), "examples")
     : path.join(projectRoot, "examples");
   const root = path.join(examples, example);
   if (installed || development) {
+    // A registered example keeps its original workspace identity across a home move.
+    if (!stat(root)) {
+      if (repository.getIdempotency(caller.id, "research_create_topic", example)) return;
+      const oldRoot = path.join(legacyHomeDir(), "examples", example);
+      if (!development && repository.findActiveByWorkspaceKey(oldRoot.toLowerCase())) return;
+    }
     for (const folder of [examples, root]) {
       await fs.mkdir(folder, { recursive: true });
       if (!stat(folder)?.isDirectory()) return;

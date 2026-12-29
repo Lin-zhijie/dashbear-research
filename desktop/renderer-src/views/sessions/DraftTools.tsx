@@ -122,7 +122,7 @@ export function Mentions({
   return (
     <>
       {session.role === "subchat" && session.inputRunId && !!session.inputs?.length &&
-        sessionRuns(session).runs.some((run) => run.id === session.inputRunId && run.status === "active") && <>
+        sessionRuns(session).runs.some((run) => run.id === session.inputRunId && !run.unavailable) && <>
           <p>派工材料 · 原任务 {session.inputRunId}</p>
           {session.inputs.map((file) => (
             <button

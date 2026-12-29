@@ -46,7 +46,7 @@ export function registerWorkspaceTools(
     "research_prepare_run_workspace",
     {
       title: "准备 Run 工作区",
-      description: "为 Run 返回直接工作区，或基于明确基线创建、恢复、刷新独享 Git worktree；isolated 会把官方工作区的依赖目录以联接方式接入，返回的 linkedPaths 列出本次接入的联接。独享 worktree 的唯一目的是生成 patch：research_create_patch 默认在生成后立即释放它，需要下一个 patch 时重新准备干净工作区。",
+      description: "为 Run 返回直接工作区，或基于明确基线创建、恢复、刷新独享 Git worktree；isolated 会把官方工作区的依赖目录以联接方式接入，返回的 linkedPaths 列出本次接入的联接。独享 worktree 的唯一目的是生成 patch：research_create_patch 默认在生成后立即释放它，需要下一个 patch 时重新准备干净工作区。核对 cleanupPolicy，根 tmp/ 仅放可重建内容，交付前将证据和成果保存到正式位置。",
       inputSchema,
       outputSchema,
       annotations: {

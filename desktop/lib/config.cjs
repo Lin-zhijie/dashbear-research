@@ -1,22 +1,8 @@
 const { spawnSync } = require("node:child_process");
 const { randomBytes } = require("node:crypto");
 const { promises: fs } = require("node:fs");
-const os = require("node:os");
 const path = require("node:path");
-
-function dataDirectory() {
-  return path.join(
-    process.env.LOCALAPPDATA ?? path.join(os.homedir(), ".local", "share"),
-    "DashBear",
-    "research-kernel",
-  );
-}
-
-function configPath() {
-  return path.resolve(
-    process.env.DASHBEAR_KERNEL_CONFIG ?? path.join(dataDirectory(), "config.json"),
-  );
-}
+const { configPath, kernelDir: dataDirectory } = require("../../shared/dashbear-home.cjs");
 
 async function ensureLocalConfig(projectRoot) {
   const target = configPath();
@@ -79,14 +65,16 @@ function publicSummary(raw) {
   if (raw.runtime?.mode !== undefined && !["background", "windows-task"].includes(raw.runtime.mode)) {
     throw new Error("runtime.mode 仅支持 background 或 windows-task");
   }
-  const baseDirectory = path.dirname(configPath());
+  const target = configPath();
+  const baseDirectory = path.dirname(target);
+  const data = dataDirectory();
   const databasePath = path.resolve(
     baseDirectory,
-    raw.databasePath || path.join(dataDirectory(), "kernel.sqlite3"),
+    raw.databasePath || path.join(data, "kernel.sqlite3"),
   );
   const traceLogPath = path.resolve(
     baseDirectory,
-    raw.traceLogPath || path.join(dataDirectory(), "logs", "mcp-trace.ndjson"),
+    raw.traceLogPath || path.join(data, "logs", "mcp-trace.ndjson"),
   );
   // undefined = 未显式配置（启用全部已发现插件）；数组（含空数组）= 严格按交集启用。
   const enabledPlugins = Array.isArray(raw.plugins?.enabled)
@@ -99,7 +87,7 @@ function publicSummary(raw) {
         .map(item => path.resolve(baseDirectory, item.trim())))]
     : undefined;
   return {
-    configPath: configPath(),
+    configPath: target,
     host: raw.host ?? "127.0.0.1",
     port: raw.port ?? 37621,
     endpoint: endpointForConfig(raw),

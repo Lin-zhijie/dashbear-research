@@ -44,7 +44,7 @@ async function completeReadmes(readmes: ReadmeInfo[]): Promise<void> {
           "",
           "## 目标",
           "",
-          "验证改动引导、候选 worktree、patch 和归档。",
+          "验证改动引导、候选 worktree、patch 和原地接续。",
           "",
           "## 范围",
           "",
@@ -52,7 +52,7 @@ async function completeReadmes(readmes: ReadmeInfo[]): Promise<void> {
           "",
           "## 结果",
           "",
-          "所有自动化断言通过，patch 已正式应用并完成归档。",
+          "所有自动化断言通过，patch 已正式应用并原地接续。",
           "",
           "## 一级资产",
           "",
@@ -196,7 +196,7 @@ try {
       workspaceMode: "isolated",
       idempotencyKey: "acceptance-change-0001",
       deliveryKey: "acceptance-change",
-      acceptance: ["候选 patch 可验证、应用、撤销并归档"],
+      acceptance: ["候选 patch 可验证、应用、撤销并接续"],
     },
   }));
   const eagerDirectories = await Promise.all(
@@ -258,19 +258,6 @@ try {
   const beforeClose = structuredContent<{ run: { version: number } }>(
     await ui.invoke({ name: "research_get_run", arguments: { runId: change.run.id } }),
   );
-  // research_update_run 只返回精简回执；完整 Run 用 research_get_run 读取。
-  const updated = structuredContent<{ receipt: { version: number; status: string; disposition: string } }>(
-    await ui.invoke({
-      name: "research_update_run",
-      arguments: {
-        runId: change.run.id,
-        expectedVersion: beforeClose.run.version,
-        patch: {
-          disposition: "adopted",
-        },
-      },
-    }),
-  );
   const released = structuredContent<{
     run: { version: number; candidateStatus: string };
     release: { affectedPaths: string[]; manifestPath: string };
@@ -278,29 +265,15 @@ try {
     name: "research_release_run_workspace",
     arguments: {
       runId: change.run.id,
-      expectedVersion: updated.receipt.version,
-      reason: "验收归档前释放候选工作区并保存保全快照",
+    expectedVersion: beforeClose.run.version,
+    reason: "验收释放候选工作区并保存快照",
     },
   }));
-  const archived = structuredContent<{
-    archivePath: string;
-    category: string;
-    tmpCleaned: boolean;
-    deletedEphemeral: Array<{ path: string; type: string }>;
-    inventory: Array<{ path: string }>;
-  }>(await ui.invoke({
-    name: "research_archive_run",
-    arguments: {
-      runId: change.run.id,
-      expectedVersion: released.run.version,
-      category: "adopted",
-      summary: "验证 patch 应用、反向和归档",
-    },
+  const resumed = structuredContent<{run: {directoryPath: string}}>(await client.invoke({
+    name: "research_resume_run", arguments: { runId: change.run.id },
   }));
   await ui.close();
 
-  const tmpExists = await fs.stat(path.join(archived.archivePath, "tmp"))
-    .then(() => true, () => false);
   const assertions = [
     ["发现 15 个主干 MCP 工具", listedTools.tools.length === 15],
     ["返回体给出改动引导", daily.workflowGuidance.runTypeChoice.hint.length > 0
@@ -317,15 +290,10 @@ try {
     ["只校验实际使用的目录 README", pendingReadmes.readmes.length >= 4],
     ["patch 已应用到正式工作区", appliedContents.trim() === "after"],
     ["patch 可反向撤销", reversedContents.trim() === "before"],
-    ["Run 保持 active 并更新处置结论", updated.receipt.status === "active" && updated.receipt.disposition === "adopted"],
+    ["Run 原地接续", resumed.run.directoryPath === change.run.directoryPath && !("status" in resumed.run)],
     ["候选工作区释放前保存完整快照", released.run.candidateStatus === "none"
       && released.release.affectedPaths.includes("src/new.txt")],
-    ["adopted 归档成功", archived.category === "adopted"],
-    ["归档清理 tmp", archived.tmpCleaned && !tmpExists],
-    ["归档记录清空 tmp 的内容", archived.deletedEphemeral.some(item =>
-      item.path === "tmp" && item.type === "directory")],
-    ["归档包含 patch", archived.inventory.some(item =>
-      item.path === "patches/0001-acceptance-source.patch")],
+    ["补丁仍可读取", (await fs.stat(patch.patch.patchPath)).isFile()],
     ["每次 MCP 调用有内部轨迹", kernel.traceSink.records.every(record => record.steps.length > 0)],
   ] as const;
 

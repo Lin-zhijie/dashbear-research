@@ -91,10 +91,10 @@ function sourceKind(value: string) {
   return undefined;
 }
 
-/** 只接受当前登记根、同一课题和 Run 已完成迁移的原根，或显式拉起正在迁出的目录。
+/** 只接受当前登记根、同一课题和 Run 已完成迁移的原根，或显式传入的旧目录。
  * 不按 basename 猜测。绝对路径与课题相对路径都以完整目录段匹配。 */
 export function progressResolver(
-  topic: TopicRecord, run: RunRecord, operations: ArchiveOperationRecord[], previousDirectory?: string,
+  topic: TopicRecord, run: RunRecord, operations: ArchiveOperationRecord[], previousDirectory?: string, db?: import("better-sqlite3").Database,
 ) {
   const root = topic.workspaceRoot;
   const current = operations.find(op => op.topicId === topic.id && op.runId === run.id && op.state === "completed"
@@ -109,8 +109,8 @@ export function progressResolver(
   }
   include(run.directoryPath);
   if (previousDirectory) include(previousDirectory);
-  // 已归档时，只有目标与本次归档相符的操作能证明旧根。拉起时同理。
-  if (current && (previousDirectory || run.status === "archived")) include(current.sourceDirectory);
+  // 仅用目标目录相符的历史迁移记录来证明旧根。
+  if (current) include(current.sourceDirectory);
 
   // 只在确有本地引用时读一次身份镜像。跨端导入按本机登记课题和可移植 Run id 核对。
   async function owner(): Promise<"unresolved" | "inaccessible" | undefined> {
@@ -148,8 +148,9 @@ export function progressResolver(
     if (status === "available") return { kind, status, relativePath, currentPath: path.join(root, local) };
     // 未命中时，裸名称仍可能是未识别的标识，保留原有的 unresolved，不推断文件丢失。
     if (status === "missing" && directFile && !path.extname(file)) return { kind: "unknown", status: "unresolved" };
-    if (status === "missing" && run.status === "archived" && isRunTemporary(relativePath)
-      && (await (cleaned ??= cleanedFiles(root, run, current))).has(relativePath)) {
+    if (status === "missing" && isRunTemporary(relativePath)
+      && ((await (cleaned ??= cleanedFiles(root, run, current))).has(relativePath)
+        || db?.prepare("SELECT 1 FROM run_cleanup_events e, json_each(e.files_json) f WHERE e.run_id=? AND e.action='tmp' AND f.value=? LIMIT 1").get(run.id, relativePath))) {
       return { kind, status: "cleaned", relativePath };
     }
     return { kind, status, relativePath };
@@ -161,10 +162,10 @@ export type ResolvedReferences = Record<"evidence" | "artifacts", ReferenceResol
 /** 与快照按字段和下标对齐。登记和预演只核查临时引用，不读取无关材料。 */
 export async function inspectReferences(
   topic: TopicRecord, run: RunRecord, progress: RunProgressRecord, operations: ArchiveOperationRecord[],
-  temporaryOnly = false,
+  temporaryOnly = false, db?: import("better-sqlite3").Database,
 ) {
   const resolve = progress.runId === run.id && progress.topicId === topic.id
-    ? progressResolver(topic, run, operations)
+    ? progressResolver(topic, run, operations, undefined, db)
     : async (): Promise<ReferenceResolution> => ({ kind: "unknown", status: "unresolved" });
   const references: ResolvedReferences = { evidence: [], artifacts: [] };
   const items: TemporaryReferences["items"] = [];
@@ -187,7 +188,7 @@ export async function inspectReferences(
   }
   const temporaryReferences = items.length ? {
     items,
-    hint: "归档会清理 Run 根 tmp/。请先把必要证据保存到 evidence/ 并更新引用，或登记文献条目、DOI、URL。外部来源不保证有本地副本。",
+    hint: "Run 根 tmp/ 可能在闲置后自动清理。请先把必要证据保存到 evidence/ 并更新引用，或登记文献条目、DOI、URL。外部来源不保证有本地副本。",
   } : undefined;
   return { references, temporaryReferences };
 }

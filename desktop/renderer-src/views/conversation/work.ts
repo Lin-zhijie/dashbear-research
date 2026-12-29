@@ -119,6 +119,29 @@ export function conversationTurns(messages: Entry[], earlier = false, later = fa
       duration ??= messages[i]!.turnDurationMs;
       truncated ||= !!messages[i]!.activityTruncated;
     }
+    // 兼容历史记录、重启恢复或中断前未显式落盘 turnDurationMs 的轮次：按轮内首尾时间戳与工具耗时兜底推算，统一展示「用时」。
+    if (duration == null && !truncated) {
+      let minAt = Infinity;
+      let maxAt = -Infinity;
+      let toolSum = 0;
+      for (let i = from; i < to; i++) {
+        const m = messages[i]!;
+        if (Number.isFinite(m.createdAt) && m.createdAt > 0) {
+          if (m.createdAt < minAt) minAt = m.createdAt;
+          const toolMs = m.tool?.durationMs;
+          const endAt = m.createdAt + (Number.isFinite(toolMs) && toolMs! > 0 ? toolMs! : 0);
+          if (endAt > maxAt) maxAt = endAt;
+        }
+        if (Number.isFinite(m.tool?.durationMs) && m.tool!.durationMs! > 0) {
+          toolSum += m.tool!.durationMs!;
+        }
+      }
+      if (maxAt > minAt) {
+        duration = Math.max(0, maxAt - minAt);
+      } else if (toolSum > 0) {
+        duration = toolSum;
+      }
+    }
     const activities: Turn["activities"] = [];
     for (let i = from; i < to; ) {
       const start = i++;

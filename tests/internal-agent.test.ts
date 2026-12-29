@@ -111,7 +111,7 @@ it.each(["home", "resident", "executor"])("%s 原生回调使用同一内部服�
     expect(JSON.stringify(definitions)).not.toContain(TOKEN_A);
     const guide = await invoke("research_get_guidance", { category: "bootstrap" });
     expect(guide.access.channel).toBe("internal");
-    expect(guide.access.commands).toEqual(expect.arrayContaining(["handoff in", "handoff out", "run archive"]));
+    expect(guide.access.commands).toEqual(expect.arrayContaining(["handoff in", "handoff out", "run update"]));
     expect(guide.access.hint).toContain("--help --json");
     expect(guide.access.endpoint).toBeUndefined();
     const input = { title: "实验", goal: "复现", runType: "explore", idempotencyKey: randomUUID() };

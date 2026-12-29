@@ -159,9 +159,11 @@ it("会话预览核对归属，只读解析工作区和材料，首次投递与�
   expect(connections).toHaveLength(0);
   await send(s);
   expect(instructions(connections[0])).toBe(result.text);
+  expect(host.lookupRun).toHaveBeenCalledTimes(1);
+  host.lookupRun.mockClear();
   await writeFile(join(directoryPath, "run.json"), JSON.stringify({ ...run, status: "archived" }));
   const next = await details(request.roleId, s.sessionId);
-  expect(next.additions.find((a: any) => a.id === "manifest").text).not.toMatch(/run_preview|表\.csv/);
+  expect(next.additions.find((a: any) => a.id === "manifest").text).toContain("run_preview");
   expect(next.text).toBe(result.text);
   expect(next.warning).toBeUndefined();
   await writeFile(join(directoryPath, "run.json"), "{}");
@@ -256,6 +258,8 @@ it("Codex 会话：SOUL.md 修改热注入且压缩后自动重注入；系统�
             return {
               thread: { id: "thr_" + threadCounter, cwd: params.cwd },
               runtimeWorkspaceRoots: params.runtimeWorkspaceRoots,
+              sandbox: { type: params.sandbox === "danger-full-access" ? "dangerFullAccess" : "readOnly" },
+              approvalPolicy: params.approvalPolicy,
               model: "gpt-test",
             };
           }
@@ -263,6 +267,8 @@ it("Codex 会话：SOUL.md 修改热注入且压缩后自动重注入；系统�
             return {
               thread: { id: params.threadId, cwd: params.cwd },
               runtimeWorkspaceRoots: params.runtimeWorkspaceRoots,
+              sandbox: { type: params.sandbox === "danger-full-access" ? "dangerFullAccess" : "readOnly" },
+              approvalPolicy: params.approvalPolicy,
               model: "gpt-test",
             };
           }

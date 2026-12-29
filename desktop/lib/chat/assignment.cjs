@@ -45,6 +45,21 @@ async function workspace(dir, s, mode = "create") {
   return directory(dir, "assignments/" + s.sessionId, mode);
 }
 
+// Claude 等 CLI 按启动时的目录字符串查找历史。只为迁移前已绑定的原会话使用旧名，
+// 真实路径必须仍指向当前工作区。Codex 副本在迁移时已经用新目录恢复。
+async function resumeDirectory(dir, s, root) {
+  if (s.role !== "subchat" || !s.nativeId || s.provider === "codex") return root;
+  const data = await fs.readFile(path.join(dir, "legacy-cwd.json"), "utf8").catch(error => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  if (!data) return root;
+  const { from, sessions } = JSON.parse(data);
+  if (sessions?.[s.sessionId] !== s.nativeId) return root;
+  const original = path.join(from, "assignments", s.sessionId);
+  if (path.relative(root, await fs.realpath(original))) throw Error("原生会话的旧工作目录已改变，请检查迁移后的目录联接。");
+  return original;
+}
+
 async function userRules(root) {
   const file = path.join(root, "AGENTS.md");
   let st;
@@ -168,13 +183,14 @@ function requestedArtifacts(d) {
 
 // 旧会话可能只存了 linkedRunId 或单个 boundRun。读取时投影，首次修改再改写，保留原目录中的文件。
 function links(s) {
-  if (Array.isArray(s.linkedRuns)) return s.linkedRuns;
+  if (Array.isArray(s.linkedRuns)) return s.linkedRuns.map(({status, ...run}) =>
+    status === "unavailable" ? {...run, unavailable:true} : run);
   const id = s.runId || s.linkedRunId || s.boundRun?.id;
   if (!id) return [];
   const old = s.boundRun;
   return old?.id === id && old.topicId === s.topicId
-    ? [{ id, title: old.title || id, directoryPath: old.directoryPath, status: old.status }]
-    : [{ id, title: id, status: "unknown" }];
+    ? [{ id, title: old.title || id, directoryPath: old.directoryPath }]
+    : [{ id, title: id }];
 }
 
 function artifactLinks(s) {
@@ -222,8 +238,8 @@ function requested(d) {
   return [...new Set(ids)];
 }
 
-async function inspect(s, run, includeArchived = false) {
-  if (run.status !== "active" || !run.directoryPath) return;
+async function inspect(s, run) {
+  if (!run.directoryPath) return;
   const rel = path.relative(s.cwd, assertInside(s.cwd, run.directoryPath)).replaceAll("\\", "/");
   if (!rel.startsWith("runs/")) return;
   const root = await directory(s.cwd, rel);
@@ -231,10 +247,8 @@ async function inspect(s, run, includeArchived = false) {
   if (!(await fs.lstat(file)).isFile()) return;
   const marker = JSON.parse(await fs.readFile(file, "utf8"));
   if (marker.id !== run.id || marker.topicId !== s.topicId) return;
-  if (includeArchived && marker.status === "archived")
-    return { id: run.id, title: run.title, status: "archived" };
-  if (marker.status !== "active") return;
-  return { id: run.id, title: marker.title || run.title || run.id, status: "active", directoryPath: root };
+  if (marker.relativeDirectory && marker.relativeDirectory.replaceAll("\\", "/") !== rel) return;
+  return { id: run.id, title: marker.title || run.title || run.id, directoryPath: root };
 }
 
 async function inspectArtifact(s, item) {
@@ -263,22 +277,19 @@ async function inspectArtifact(s, item) {
   };
 }
 
-async function resolveOne(host, s, id, known, refresh) {
-  // 常规投递只读已关联任务的标记。新增、迁移、恢复和显式刷新才向内核查询。
-  if (known?.directoryPath) {
-    const local = await inspect(s, known, !host).catch(() => undefined);
+async function resolveOne(host, s, id, known) {
+  // 预览只读本机标记。实际投递必须重新核实登记，避免已取消登记的旧目录继承写权限。
+  if (!host && known?.directoryPath) {
+    const local = await inspect(s, known).catch(() => undefined);
     if (local) return local;
   }
-  if (known?.status === "archived" && !refresh) return known;
   const actual = await host?.lookupRun?.(s.topicId, id);
   if (actual?.id === id && actual.topicId === s.topicId) {
     const active = await inspect(s, actual).catch(() => undefined);
     if (active) return active;
-    if (actual.status !== "active" && known)
-      return { id, title: actual.title || known.title, status: actual.status || "unavailable" };
   }
-  if (known) return { id, title: known.title, status: "unavailable" };
-  throw Error("任务不属于当前课题、已归档或无法核实，请刷新后重试");
+  if (known) return { id, title: known.title, unavailable: true };
+  throw Error("任务不属于当前课题、已取消登记或无法核实，请刷新后重试");
 }
 
 async function resolveArtifactOne(host, s, ref, known, refresh) {
@@ -302,12 +313,12 @@ async function resolveArtifactOne(host, s, ref, known, refresh) {
   throw Error(`产物工作区不可用或未就绪：${ref.id}`);
 }
 
-async function resolve(host, s, ids, refresh = false) {
+async function resolve(host, s, ids) {
   const old = new Map(links(s).map((run) => [run.id, run]));
   const result = [];
   // 限制同时访问的任务数，保持用户给出的顺序。
   for (let i = 0; i < ids.length; i += 6) {
-    result.push(...await Promise.all(ids.slice(i, i + 6).map((id) => resolveOne(host, s, id, old.get(id), refresh))));
+    result.push(...await Promise.all(ids.slice(i, i + 6).map((id) => resolveOne(host, s, id, old.get(id)))));
   }
   return result;
 }
@@ -347,7 +358,7 @@ async function initial(host, home, d) {
 }
 
 function activeRun(runs, wanted) {
-  const active = runs.filter((r) => r.status === "active");
+  const active = runs.filter((r) => !r.unavailable && r.directoryPath);
   return active.find((r) => r.id === wanted) ?? active[0];
 }
 
@@ -359,7 +370,7 @@ function activeArtifact(items, wanted) {
 function activeRunRootsKey(runs) {
   return JSON.stringify(
     runs
-      .filter((r) => r.status === "active" && r.directoryPath)
+      .filter((r) => !r.unavailable && r.directoryPath)
       .map((r) => r.directoryPath)
       .sort(),
   );
@@ -376,7 +387,7 @@ function activeArtifactRootsKey(items) {
 
 function syncGuidance(s, g) {
   if (!g) return;
-  const runs = links(s).filter((run) => run.status === "active" && run.directoryPath);
+  const runs = links(s).filter((run) => !run.unavailable && run.directoryPath);
   g.runs = runs;
   const selected = runs.find((run) => run.id === current(s));
   g.currentRunId = selected?.id;
@@ -413,7 +424,7 @@ async function update(host, s, d, refresh = false) {
     : before.linkedArtifacts.map((a) => ({ id: a.id, pluginId: a.pluginId, kind: a.kind, key: a.key }));
 
   const [runs, artifacts] = await Promise.all([
-    ids.length ? resolve(host, s, ids, refresh) : Promise.resolve([]),
+    ids.length ? resolve(host, s, ids) : Promise.resolve([]),
     targetArtifactRefs.length ? resolveArtifacts(host, s, targetArtifactRefs, refresh) : Promise.resolve([]),
   ]);
   if (host.closed) throw Error("聊天宿主已退出");
@@ -452,7 +463,7 @@ async function update(host, s, d, refresh = false) {
     delete s.inputRunId;
   }
   // 工作区清单走增量上下文块，不改写系统前缀。
-  // 仅插件专家因活跃 Run 或产物工作区路径集合变化、需刷新子进程环境变量时才重连；
+  // 仅插件专家因关联 Run 或产物工作区路径集合变化、需刷新子进程环境变量时才重连；
   // 切换默认任务/产物、更新材料或通用会话变更均不重连，下一轮自动增量下发最新清单。
   const live = host.live.get(s.sessionId);
   if (live && !live.closed) {
@@ -507,9 +518,9 @@ async function prepare(dir, s, g, { preview = false } = {}) {
         binding.linkedArtifacts.map((a) => ({ id: a.id, pluginId: a.pluginId, kind: a.kind, key: a.key })),
       )
     : artifactLinks(s);
-  if (preview && (runs.some((run) => run.status === "unavailable") || artifacts.some((a) => a.status === "unavailable")))
+  if (preview && (runs.some((run) => run.unavailable) || artifacts.some((a) => a.status === "unavailable")))
     g.previewWarning = "部分关联任务或产物工作区的目录未能在本机核实，发送时会重新查询。";
-  g.runs = runs.filter((run) => run.status === "active" && run.directoryPath);
+  g.runs = runs.filter((run) => !run.unavailable && run.directoryPath);
   const selected = preview ? activeRun(g.runs, binding.currentRunId) : g.runs.find((run) => run.id === current(s));
   g.currentRunId = selected?.id;
   g.artifacts = artifacts.filter((a) => a.status === "active" && a.directoryPath);
@@ -524,6 +535,7 @@ async function prepare(dir, s, g, { preview = false } = {}) {
 }
 
 module.exports = {
+  resumeDirectory,
   initial,
   project,
   update,

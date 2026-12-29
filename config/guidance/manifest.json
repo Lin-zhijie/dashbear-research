@@ -5,8 +5,8 @@
       "id": "gcat_dashbear_usage",
       "slug": "dashbear_usage",
       "title": "DashBear 使用与产出规范",
-      "description": "跨领域通用的 DashBear 内核操作规范、自由叙事汇报写法、交付质量防敷衍标准，以及 patch/worktree 与生命周期治理细则。",
-      "useWhen": "需要掌握 DashBear 体系协作方式、撰写 Run 汇报 README、交付前自审结论质量，或处理 worktree/patch/归档/交接时按需读取。",
+      "description": "跨领域通用的 DashBear 内核操作规范、自由叙事汇报写法、交付质量防敷衍标准，以及补丁、候选工作区和任务接续细则。",
+      "useWhen": "需要掌握 DashBear 体系协作方式、撰写 Run 汇报 README、交付前自审结论质量，或处理 worktree/patch/清理/交接时按需读取。",
       "taskTypes": [
         "general",
         "dashbear_usage",
@@ -53,7 +53,7 @@
       ],
       "prerequisites": [],
       "acceptanceChecks": [
-        "优先复用活跃池匹配 Run",
+        "在全部历史中核对同一交付，按有效清理设置保存材料",
         "过程归 Run 且长期专业资产归插件目录",
         "未获用户明确指令不自行 Git 提交"
       ]
@@ -200,8 +200,8 @@
       "id": "gent_usage_lifecycle_handoff",
       "categoryId": "gcat_dashbear_usage",
       "slug": "lifecycle-and-handoff",
-      "title": "Run 生命周期、队列治理、跨端同步与课题交接",
-      "summary": "处理 suspended 挂起队列、归档与拉起、漂移核账（reconcile）、跨机 Git 同步或整课题 handoff out/in 时读取；正常单 Run 日常推进时跳过。",
+      "title": "Run 接续、闲置清理、跨端同步与课题交接",
+      "summary": "需要确认清理范围、检查任务目录、跨机同步或交接整个课题时读取。",
       "file": "usage/lifecycle-and-handoff.md",
       "taskTypes": [
         "dashbear_usage",
@@ -211,22 +211,20 @@
       "stages": [
         "resume",
         "governance",
-        "handoff",
-        "archive"
+        "handoff"
       ],
       "artifactTypes": [
         "handoff",
-        "run-manifest",
         "progress"
       ],
       "triggers": [
-        "看到 suspended/unlanded 队列或 high archiveUrgency 信号",
-        "需要执行 dashbear run archive / reconcile 或拉起已归档 Run",
+        "核对临时文件和未收藏任务的清理策略",
+        "需要执行 dashbear run reconcile 检查任务目录",
         "跨机器同步后接手或执行整课题 handoff out/in"
       ],
       "prerequisites": [],
       "acceptanceChecks": [
-        "未为归档询问用户确认",
+        "临时区无唯一副本，长期材料已保存并更新引用",
         "实时 MCP 状态与磁盘证据优先于历史交接快照",
         "单 Run 续做复用 progress.json 而未误用整课题 handoff"
       ]
@@ -236,7 +234,7 @@
       "categoryId": "gcat_workflow",
       "slug": "research-resume",
       "title": "Playbook：接手续做与长期研究改向",
-      "summary": "接手已有 active/suspended/archived Run、跨会话续做或对长期研究路线做重大转向时读取；从零启动全新专题任务时改选对应专题 Playbook。",
+      "summary": "接手已有 Run、跨会话续做或对长期研究路线做重大转向时读取；从零启动全新专题任务时改选对应专题 Playbook。",
       "file": "workflows/research-resume.md",
       "taskTypes": [
         "research-resume",
@@ -258,7 +256,7 @@
       ],
       "prerequisites": [],
       "acceptanceChecks": [
-        "已核验实时 Run 状态、进展与未落地 patch 而非盲信旧快照",
+        "已核验任务身份、进展、补丁与当前清理设置",
         "改向时原 README 保持全文一致且旧失败证据已留存",
         "本轮结束已留下可零口头解释接手的下一步入口"
       ],
@@ -405,7 +403,7 @@
       "acceptanceChecks": [
         "正式改动已走 patch 闭环或属四类例外并写清理由",
         "已执行真实编译/测试验证并登记 verification 收据",
-        "未擅自 git commit 且准确报告 patch/归档/提交状态"
+        "未擅自 git commit 且分别核实补丁应用与 Git 提交情况"
       ],
       "workflowKey": "code-change"
     }

@@ -1,6 +1,4 @@
 import { afterEach, describe, expect, it } from "vitest";
-import type { ArchiveService } from "../src/application/archive-service.js";
-import { archiveOutputSchema } from "../src/tools/archive-tools.js";
 import { progressSchema } from "../src/tools/run-progress-tools.js";
 import { structuredContent, startTestKernel, type TestKernel } from "./helpers.js";
 
@@ -71,35 +69,4 @@ describe("工具输出 schema 与实际返回一致", () => {
     expect(viaTool.isError).toBeFalsy();
   });
 
-  it("research_archive_run 声明了归档结果的全部字段", () => {
-    const maximal: Awaited<ReturnType<ArchiveService["archive"]>> = {
-      runId: "run_00000000-0000-4000-8000-000000000000",
-      category: "adopted",
-      archivePath: null,
-      dryRun: false,
-      inventory: [{ path: "README.md", size: 1, sha256: "a".repeat(64) }],
-      tmpCleaned: true,
-      deletedEphemeral: [{ path: "tmp/link", type: "symlink", size: 0, target: "C:/target" }],
-      operationId: "op",
-      checklist: {},
-      acceptanceHistory: { state: "missing", original: null, additions: [], detail: "未登记验收条件" },
-      warnings: ["警告"],
-      readmePending: [{}],
-      alreadyArchived: false,
-      ignoredExpectedVersion: { expectedVersion: 1, currentVersion: 2 },
-      renamedFrom: "原目标",
-      unlandedPatches: [{ id: "pat_1", title: "未落地的候选", status: "validated" }],
-      driftedPatches: ["pat_2"],
-    };
-
-    expect(undeclared(maximal as unknown as Record<string, unknown>, Object.keys(archiveOutputSchema.shape))).toEqual([]);
-    const shape = archiveOutputSchema.shape;
-    expect(undeclared(maximal.inventory[0] as unknown as Record<string, unknown>, Object.keys(shape.inventory.element.shape))).toEqual([]);
-    expect(undeclared(maximal.deletedEphemeral[0] as unknown as Record<string, unknown>, Object.keys(shape.deletedEphemeral.element.shape))).toEqual([]);
-    expect(undeclared(maximal.unlandedPatches![0] as unknown as Record<string, unknown>, Object.keys(shape.unlandedPatches!.unwrap().element.shape))).toEqual([]);
-    expect(shape.driftedPatches!.unwrap().element.safeParse(maximal.driftedPatches![0]).success).toBe(true);
-    expect(undeclared(maximal.ignoredExpectedVersion as unknown as Record<string, unknown>, Object.keys(shape.ignoredExpectedVersion!.unwrap().shape))).toEqual([]);
-    // 归档是纯迁移：输出里不再有交付与提交字段。
-    expect(Object.keys(shape)).not.toEqual(expect.arrayContaining(["delivery", "commit", "deliveryOverrideReason"]));
-  });
 });

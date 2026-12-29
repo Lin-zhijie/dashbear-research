@@ -220,11 +220,13 @@ function Fold({
   );
 }
 
-// 整轮控制中间文字与调用。最终答复和需要用户处理的消息留在开关外。
-function TurnRows({ turn, live, title, stats, reveal, row, group, prompt }: {
+// 整轮控制中间文字与调用。最终答复和需要用户处理的消息留在开关外；
+// 工具阶段推送的「待你决策」卡片统一落在对应回答之后（遇轮内插话先结算前段），便于先看结论再拍板。
+function TurnRows({ turn, messages, live, title, stats, reveal, row, group, prompt }: {
   stats: string;
   prompt: boolean;
   turn: Turn;
+  messages: readonly Entry[];
   live: boolean;
   title: ReactNode;
   reveal: { id: string } | undefined;
@@ -237,9 +239,24 @@ function TurnRows({ turn, live, title, stats, reveal, row, group, prompt }: {
   const open = reveal && choice?.reveal !== reveal ? true : choice?.live === live ? choice.open : live;
   const controls = turn.activities.map((_, i) => prefix + i);
   const output: ReactNode[] = [];
+  const deferredDecisions: ReactNode[] = [];
+  const flushDecisions = () => {
+    if (!deferredDecisions.length) return;
+    output.push(...deferredDecisions);
+    deferredDecisions.length = 0;
+  };
+  const emitRow = (idx: number) => {
+    const m = messages[idx]!;
+    if (m.type === "notice" && m.decision) {
+      deferredDecisions.push(row(idx));
+      return;
+    }
+    if (m.type === "user") flushDecisions();
+    output.push(row(idx));
+  };
   let i = prompt ? turn.start + 1 : turn.start;
   for (const [index, part] of turn.activities.entries()) {
-    while (i < part.start) output.push(row(i++));
+    while (i < part.start) emitRow(i++);
     output.push(
       <div key={part.id} id={controls[index]} hidden={!open}
         className={part.kind === "reply" ? "ct-interim ct-activities" : "ct-work ct-activities"}>
@@ -248,7 +265,8 @@ function TurnRows({ turn, live, title, stats, reveal, row, group, prompt }: {
     );
     i = part.end;
   }
-  while (i < turn.end) output.push(row(i++));
+  while (i < turn.end) emitRow(i++);
+  flushDecisions();
   return (
     <>
       {prompt && row(turn.start)}
@@ -429,6 +447,7 @@ export function ConversationFeed<M extends Entry>({
       <TurnRows
         key={turn.key}
         turn={turn}
+        messages={messages}
         prompt={first.type === "user"}
         live={live}
         stats={activity ? activityStats(messages.slice(turn.start, turn.end)) : ""}

@@ -2,14 +2,13 @@ import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { removeRunTemporaryEntries } from "../src/application/archive-service.js";
+import { legacyRunFixture } from "./legacy-run-fixture.js";
 import { RunProgressService } from "../src/application/run-progress-service.js";
 import { inspectReferences, progressResolver, type ResolvedReferences } from "../src/application/progress-references.js";
 import type { RunProgressRecord, TemporaryReferences } from "../src/domain/run-progress.js";
 import { KernelDatabase } from "../src/storage/database.js";
 import { RunRepository } from "../src/storage/run-repository.js";
 import { TopicRepository } from "../src/storage/topic-repository.js";
-import { archiveOutputSchema } from "../src/tools/archive-tools.js";
 import { startTestKernel, structuredContent, type TestKernel } from "./helpers.js";
 
 let kernel: TestKernel | undefined;
@@ -38,19 +37,19 @@ async function fixture() {
     k.client.invoke({ name, arguments: { runId: run.id, ...args } });
   const get = async () => structuredContent<{ progress: RunProgressRecord; references: ResolvedReferences }>(
     await invoke("research_get_run_progress"));
-  const archive = async (dryRun: boolean) => archiveOutputSchema.parse(structuredContent(
-    await invoke("research_archive_run", { category: "adopted", dryRun })));
-  return { k, run, create, invoke, get, archive };
+  const legacy = (temporaryReferences?: TemporaryReferences, suffix = "") =>
+    legacyRunFixture(k.workspaceA, run, { database: k.database, suffix, ...(temporaryReferences ? { temporaryReferences } : {}) });
+  return { k, run, create, invoke, get, legacy };
 }
 
-it("进展根文件只在结构化路径中定位，归档后沿用原文", async () => {
-  const { run, invoke, archive, get } = await fixture();
+it("进展根文件只在结构化路径中定位，历史目录沿用原文", async () => {
+  const { run, invoke, legacy, get } = await fixture();
   await put(path.join(run.directoryPath, "criteria.md"));
   await put(path.join(run.directoryPath, "evidence.md"));
   const evidence = [{ path: "criteria.md", note: "README.md" }, { path: "evidence.md" }];
   const artifacts = [{ path: "README.md" }];
   await invoke("research_update_run_progress", { expectedVersion: 1, summary: "见 criteria.md", evidence, artifacts });
-  const directory = (await archive(false)).archivePath!;
+  const { directory } = await legacy();
   const { progress, references } = await get();
   expect(progress).toMatchObject({ summary: "见 criteria.md", evidence, artifacts });
   expect([...references.evidence, ...references.artifacts]).toEqual(
@@ -129,8 +128,8 @@ it("进展根文件缺少字段基准或登记信息不一致时不提供现址"
   expect(references.evidence).toEqual([{ kind: "run", status: "unresolved" }]);
 });
 
-it("第 3 版原样归档，顺延目录与重开数据库仍能解析，缓存按实测记录判断", async () => {
-  const { k, run, invoke, get, archive } = await fixture();
+it("旧目录中的第 3 版进展重开数据库仍能解析，缓存按实测记录判断", async () => {
+  const { k, run, invoke, get, legacy } = await fixture();
   const local = (name: string) => path.join(run.directoryPath, name);
   const library = "literature/papers/group/K1/paper.pdf";
   await put(path.join(k.workspaceA, library));
@@ -151,16 +150,11 @@ it("第 3 版原样归档，顺延目录与重开数据库仍能解析，缓存�
   const original = row();
   const before = await get();
   expect(before.progress).toMatchObject({ version: 3, evidence, artifacts });
-  // 用与当前序列化器不同的排版，能识别归档过程中不必要的重写。
+  // 用与当前序列化器不同的排版，能识别读取过程中不必要的重写。
   const bytes = Buffer.from(JSON.stringify(JSON.parse(await fs.readFile(local("progress.json"), "utf8"))) + "\r\n");
   await fs.writeFile(local("progress.json"), bytes);
-  await fs.mkdir(path.join(k.workspaceA, "runs/archive/adopted", path.basename(run.directoryPath)), { recursive: true });
-  const preview = await archive(true);
-  expect(preview.temporaryReferences).toEqual(update.temporaryReferences);
-  expect(await fs.readFile(local("tmp/pdfs/a.pdf"), "utf8")).toBe("可读材料");
-  const moved = await archive(false);
-  expect(moved.temporaryReferences).toEqual(update.temporaryReferences);
-  const directory = moved.archivePath!;
+  expect(update.temporaryReferences.hint).toContain("evidence/");
+  const { directory } = await legacy(update.temporaryReferences, "-2");
   expect(directory).toMatch(/-2$/);
   expect(structuredContent(await invoke("research_get_run"))).toMatchObject({ run: { directoryPath: directory } });
   const after = await get();
@@ -193,8 +187,8 @@ it("第 3 版原样归档，顺延目录与重开数据库仍能解析，缓存�
   expect((await get()).references.artifacts[0]).toEqual({ kind: "run", relativePath: "artifacts/r.md", status: "missing" });
 });
 
-it("相邻 Run、越界、联接及无主引用不会变成现址，显式拉起也不会误改", async () => {
-  const { k, run, create, invoke, get, archive } = await fixture();
+it("相邻 Run、越界、联接及无主引用不会变成现址，原地接续也不会误改", async () => {
+  const { k, run, create, invoke, get, legacy } = await fixture();
   const peer = await create("peer-references");
   const root = run.directoryPath;
   await put(path.join(root, "artifacts/a"));
@@ -206,8 +200,7 @@ it("相邻 Run、越界、联接及无主引用不会变成现址，显式拉起
     "unknown", "tmp-old/a", "artifacts/missing", "artifacts/a", root + "/artifacts/a"].map(file => ({ path: file }));
   const result = structuredContent(await invoke("research_update_run_progress", { expectedVersion: 1, summary: "边界", evidence }));
   expect(result).not.toHaveProperty("temporaryReferences");
-  expect((await archive(true)).temporaryReferences).toBeUndefined();
-  await archive(false);
+  const { directory } = await legacy();
   const refs = (await get()).references.evidence;
   expect(refs.map(r => r.status)).toEqual([
     "unresolved", "unresolved", "unresolved", "unresolved", "inaccessible", "unresolved", "unresolved",
@@ -215,8 +208,9 @@ it("相邻 Run、越界、联接及无主引用不会变成现址，显式拉起
   ]);
   expect(refs.slice(0, 10).some(ref => ref.currentPath)).toBe(false);
   const resumed = structuredContent<{ run: { directoryPath: string } }>(await invoke("research_resume_run"));
+  expect(resumed.run.directoryPath).toBe(directory);
   const active = await get();
-  expect(active.progress.evidence.slice(0, 11)).toEqual(evidence.slice(0, 11));
+  expect(active.progress.evidence).toEqual(evidence);
   expect(active.references.evidence[11]?.currentPath).toBe(path.join(resumed.run.directoryPath, "artifacts/a"));
   // 目录位置对得上也不能忽略身份不符。
   await fs.writeFile(path.join(resumed.run.directoryPath, "run.json"), JSON.stringify({ id: run.id, topicId: "other" }));
@@ -225,7 +219,7 @@ it("相邻 Run、越界、联接及无主引用不会变成现址，显式拉起
   expect((await get()).references.evidence[10]?.status).toBe("unresolved");
 });
 
-it("tmp 根联接只摘除自身，不删除外部目标或生成可打开的引用", async () => {
+it("tmp 根联接不进入临时引用清单，也不能打开外部目标", async () => {
   const { k, run, invoke, get } = await fixture();
   const file = path.join(k.workspaceB, "outside");
   await put(file);
@@ -234,27 +228,20 @@ it("tmp 根联接只摘除自身，不删除外部目标或生成可打开的引
     { expectedVersion: 1, summary: "联接", evidence: [{ path: "tmp/outside" }] }));
   expect(update).not.toHaveProperty("temporaryReferences");
   expect((await get()).references.evidence[0]).toMatchObject({ status: "inaccessible" });
-  expect(await removeRunTemporaryEntries(run.directoryPath)).toMatchObject([{ path: "tmp", type: "symlink" }]);
+  expect((await fs.lstat(path.join(run.directoryPath, "tmp"))).isSymbolicLink()).toBe(true);
   expect(await fs.readFile(file, "utf8")).toBe("可读材料");
 });
 
 it("旧档没有逐项预警时，只认同一操作的文件级清理记录，不由目录反推叶文件", async () => {
-  const { k, run, invoke, get, archive } = await fixture();
+  const { k, run, invoke, get, legacy } = await fixture();
   for (const file of ["tmp/pdfs/known", "tmp/log", "artifacts/r"]) await put(path.join(run.directoryPath, file));
   const evidence = ["tmp/pdfs/known", "tmp/log", "artifacts/r"].map(file => ({ path: run.relativeDirectory + "/" + file }));
   await invoke("research_update_run_progress", { expectedVersion: 1, summary: "旧记录", evidence });
-  const moved = await archive(false);
-  const file = path.join(moved.archivePath!, "manifest.json");
-  const manifest = JSON.parse(await fs.readFile(file, "utf8"));
-  delete manifest.temporaryReferences;
-  const legacy = JSON.stringify(manifest);
-  await fs.writeFile(file, legacy);
-  k.database.connection.prepare("UPDATE run_archive_operations SET manifest_sha256 = ? WHERE id = ?")
-    .run(createHash("sha256").update(legacy).digest("hex"), moved.operationId);
+  const moved = await legacy();
   expect((await get()).references.evidence.map(r => r.status)).toEqual(["missing", "cleaned", "available"]);
   // 即使残留同名文件，错误迁移目标也不能为原地址背书。
   k.database.connection.prepare("UPDATE run_archive_operations SET target_directory = ? WHERE id = ?")
-    .run(moved.archivePath + "-other", moved.operationId);
+    .run(moved.directory + "-other", moved.operationId);
   expect((await get()).references.evidence.map(r => r.status)).toEqual(["unresolved", "unresolved", "unresolved"]);
 });
 
@@ -264,7 +251,7 @@ it.each([
   ["tmp/file", "TMP/FILE", "tmp/file"],
   ["tmp/dir/leaf", "tmp/DIR/leaf", "tmp/dir"],
 ])("磁盘 %s 与登记 %s 按实际文件身份匹配，重开后保持第 3 版原文", async (disk, spelling, child) => {
-  const { k, run, invoke, get, archive } = await fixture();
+  const { k, run, invoke, get, legacy } = await fixture();
   const local = (name: string) => path.join(run.directoryPath, name);
   await put(local(disk));
   // 只在该目录接受这个拼写时才预期删除。敏感文件系统上的另一个名字从未存在。
@@ -276,18 +263,14 @@ it.each([
   const before = await get();
   expect(before.progress).toMatchObject({ version: 3, evidence });
   const bytes = await fs.readFile(local("progress.json"));
-  const preview = await archive(true);
-  const moved = await archive(false);
-  expect(moved.temporaryReferences).toEqual(preview.temporaryReferences);
-  expect(moved.temporaryReferences).toEqual(registration.temporaryReferences);
+  const moved = await legacy(registration.temporaryReferences);
   if (readable) {
-    expect(moved.temporaryReferences?.items).toEqual([
+    expect(registration.temporaryReferences?.items).toEqual([
       { field: "evidence", index: 0, path: spelling, relativePath: spelling, cleanupPath: child },
     ]);
   } else {
-    expect(moved.temporaryReferences).toBeUndefined();
+    expect(registration.temporaryReferences).toBeUndefined();
   }
-  expect(moved.deletedEphemeral.some(entry => entry.path === child)).toBe(true);
   const db = await KernelDatabase.open(k.config.databasePath);
   try {
     db.initialize();
@@ -299,12 +282,12 @@ it.each([
       readable ? "cleaned" : before.references.evidence[0]!.status, "missing", "missing", "missing",
     ]);
     expect(references.evidence.every(ref => !ref.currentPath)).toBe(true);
-    expect(await fs.readFile(path.join(moved.archivePath!, "progress.json"))).toEqual(bytes);
+    expect(await fs.readFile(path.join(moved.directory, "progress.json"))).toEqual(bytes);
   } finally { db.close(); }
 });
 
 it("大小写敏感目录中另一拼写和同名兄弟 Run 不得借用删除凭据", async () => {
-  const { run, create, invoke, get, archive } = await fixture();
+  const { run, create, invoke, get, legacy } = await fixture();
   const peer = await create("case-peer");
   await put(path.join(peer.directoryPath, "tmp/FILE"));
   await put(path.join(run.directoryPath, "tmp/file"));
@@ -322,7 +305,7 @@ it("大小写敏感目录中另一拼写和同名兄弟 Run 不得借用删除�
     const update = structuredContent<{ temporaryReferences: TemporaryReferences }>(await invoke(
       "research_update_run_progress", { expectedVersion: 1, summary: "大小写敏感", evidence }));
     expect(update.temporaryReferences.items.map(item => item.index)).toEqual([2, 3]);
-    expect((await archive(false)).temporaryReferences).toEqual(update.temporaryReferences);
+    await legacy(update.temporaryReferences);
   } finally { lookup.mockRestore(); }
   expect((await get()).references.evidence.map(item => item.status)).toEqual([
     "missing", "missing", "cleaned", "cleaned", "unresolved",
@@ -331,24 +314,44 @@ it("大小写敏感目录中另一拼写和同名兄弟 Run 不得借用删除�
 });
 
 it("旧观察无实际名称凭据时不按大小写或前缀猜测，失配清单不能证明清理", async () => {
-  const { k, run, invoke, archive, get } = await fixture();
+  const { k, run, invoke, legacy, get } = await fixture();
   for (const name of ["tmp/file", "tmp/dir/leaf", "tmp/prefix-extra"]) await put(path.join(run.directoryPath, name));
   const paths = ["tmp/FILE", "tmp/DIR/leaf", "tmp/prefix", "tmp/file", "tmp/dir/leaf"];
-  await invoke("research_update_run_progress", {
+  const update = structuredContent<{ temporaryReferences: TemporaryReferences }>(await invoke("research_update_run_progress", {
     expectedVersion: 1, summary: "旧清单", evidence: paths.map(path => ({ path })),
-  });
-  const moved = await archive(false);
-  const file = path.join(moved.archivePath!, "manifest.json");
+  }));
+  const moved = await legacy(update.temporaryReferences);
+  const file = path.join(moved.directory, "manifest.json");
   const manifest = JSON.parse(await fs.readFile(file, "utf8"));
   // 模拟旧版清单，有清理前读到的原拼写，缺少与枚举名称的对应关系。
   for (const item of manifest.temporaryReferences.items) delete item.cleanupPath;
-  const legacy = JSON.stringify(manifest);
-  await fs.writeFile(file, legacy);
+  const oldManifest = JSON.stringify(manifest);
+  await fs.writeFile(file, oldManifest);
   k.database.connection.prepare("UPDATE run_archive_operations SET manifest_sha256 = ? WHERE id = ?")
-    .run(createHash("sha256").update(legacy).digest("hex"), moved.operationId);
+    .run(createHash("sha256").update(oldManifest).digest("hex"), moved.operationId);
   expect((await get()).references.evidence.map(r => r.status)).toEqual([
     "missing", "missing", "missing", "cleaned", "cleaned",
   ]);
   await fs.appendFile(file, "\n");
   expect((await get()).references.evidence.every(r => r.status === "missing")).toBe(true);
+});
+
+it("旧清单与新清理记录并存时按任务核对，路径重新出现后以文件为准", async () => {
+  const { k, run, create, invoke, get, legacy } = await fixture();
+  const peer = await create("cleanup-peer");
+  await put(path.join(run.directoryPath, "tmp/old.log"));
+  const evidence = ["tmp/old.log", "tmp/new.csv", "tmp/absent.csv", "tmp/sibling.csv"].map(path => ({ path }));
+  const update = structuredContent<{ temporaryReferences: TemporaryReferences }>(await invoke("research_update_run_progress", {
+    expectedVersion: 1, summary: "核对清理记录", evidence,
+  }));
+  const { directory } = await legacy(update.temporaryReferences);
+  const record = k.database.connection.prepare(`INSERT INTO run_cleanup_events
+    (id, topic_id, run_id, title, action, at, bytes, files_json)
+    SELECT ?, topic_id, id, title, 'tmp', ?, 12, ? FROM runs WHERE id=?`);
+  const now = new Date().toISOString();
+  record.run("cleanup-run", now, JSON.stringify(["tmp/new.csv"]), run.id);
+  record.run("cleanup-peer", now, JSON.stringify(["tmp/sibling.csv"]), peer.id);
+  expect((await get()).references.evidence.map(ref => ref.status)).toEqual(["cleaned", "cleaned", "missing", "missing"]);
+  await put(path.join(directory, "tmp/new.csv"));
+  expect((await get()).references.evidence[1]?.status).toBe("available");
 });

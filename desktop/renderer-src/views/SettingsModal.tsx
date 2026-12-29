@@ -2,12 +2,14 @@ import { useDialogFocus } from "../useDialogFocus.js";
 import React, { useEffect, useMemo, useState } from "react";
 import {
   ActivityIcon,
+  HistoryIcon,
   BlocksIcon,
   CloseIcon,
   CpuIcon,
   PlugIcon,
   SearchIcon,
   SettingsIcon,
+  SlidersIcon,
   TerminalIcon,
   WrenchIcon,
 } from "../icons.js";
@@ -27,10 +29,14 @@ const AgentManager = React.lazy(() =>
   import("./LocalTools.js").then((m) => ({ default: m.AgentManager })),
 );
 
+const PolicyManager = React.lazy(() =>
+  import("./LocalTools.js").then((m) => ({ default: m.PolicyManager })),
+);
+
 export type SettingsSectionId = Exclude<GlobalViewId, "guidance">;
 
 interface NavItem {
-  id: SettingsSectionId;
+  id: SettingsSectionId | "memory";
   label: string;
   keywords: string;
   icon: React.ComponentType<{ size?: number }>;
@@ -50,7 +56,7 @@ const SETTINGS_NAV_GROUPS: NavGroup[] = [
       {
         id: "appearance",
         label: "外观与通用",
-        keywords: "主题 浅色 深色 强调色 更新 自动归档 run appearance general",
+        keywords: "主题 浅色 深色 强调色 更新 自动清理 临时文件 run appearance general",
         icon: SettingsIcon,
       },
     ],
@@ -61,9 +67,21 @@ const SETTINGS_NAV_GROUPS: NavGroup[] = [
     items: [
       {
         id: "agents",
-        label: "AI 工具与调度",
-        keywords: "codex claude antigravity agy 模型 路由 调度 派工 agents",
+        label: "Agent 配置",
+        keywords: "codex claude antigravity agy herdr cli 工具 安装 更新 agents",
         icon: WrenchIcon,
+      },
+      {
+        id: "policy",
+        label: "调度与偏好",
+        keywords: "模型 路由 调度 派工 偏好 策略 排队 引导 policy",
+        icon: SlidersIcon,
+      },
+      {
+        id: "memory",
+        label: "课题记忆",
+        keywords: "收藏 提炼 整理 提示词 记忆 模型 cli memory",
+        icon: HistoryIcon,
       },
       {
         id: "mcp",
@@ -124,6 +142,7 @@ interface SettingsModalProps {
   onThemeChange: (t: ThemeMode) => void;
   onAccentChange: (a: AccentMode) => void;
   onSelectSection: (section: SettingsSectionId) => void;
+  openMemory?: () => void;
   onOpenFeedback: () => void;
   onClose: () => void;
   onPluginsUpdated: (plugins: PluginDescriptor[]) => void;
@@ -144,6 +163,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onThemeChange,
   onAccentChange,
   onSelectSection,
+  openMemory,
   onOpenFeedback,
   onClose,
   onPluginsUpdated,
@@ -222,7 +242,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         className={`db-settings-nav-item ${active ? "is-active" : ""}`}
                         data-nav-global={item.id}
                         aria-current={active ? "page" : undefined}
-                        onClick={() => onSelectSection(item.id)}
+                        onClick={() => item.id === "memory" ? openMemory?.() : onSelectSection(item.id)}
                       >
                         <span className="db-settings-nav-icon">
                           <Icon size={15} />
@@ -291,6 +311,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 }
               >
                 <AgentManager key={agentTarget} agent={agentTarget} />
+              </React.Suspense>
+            ) : section === "policy" ? (
+              <React.Suspense
+                fallback={
+                  <div className="db-page-scroll">正在打开 {globalViewTitles.policy}…</div>
+                }
+              >
+                <PolicyManager />
               </React.Suspense>
             ) : (
               <SettingsView

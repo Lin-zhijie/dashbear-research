@@ -17,8 +17,8 @@ function preview(data: Data, key: string, max: number) {
   }
 }
 function runRow(item: Data) {
-  const run = pick(item.run, "id topicId title runType goal version status favorite keepOpen lastActivityAt");
-  const row = { run, ...pick(item, "queue nextAction attentionReasons directoryMissing") };
+  const run = pick(item.run, "id topicId title runType goal version favorite createdAt lastActivityAt");
+  const row = { run, ...pick(item, "nextAction attentionReasons directoryMissing") };
   preview(run, "goal", 240);
   preview(row, "nextAction", 200);
   return row;
@@ -61,9 +61,9 @@ export function present(name: string, data: Data, summary: boolean, channel: "in
   }
   if (!summary) return out;
   if (data.run) out.run = pick(data.run,
-    "id topicId runType title goal status keepOpen version categories tags parentRunId deliveryKey directoryPath relativeDirectory candidateStatus candidatePath baseCommit acceptance nonGoals disposition");
+    "id topicId runType title goal createdAt lastActivityAt favorite version categories tags parentRunId deliveryKey directoryPath relativeDirectory candidateStatus candidatePath baseCommit acceptance nonGoals");
   if (data.summary) {
-    out.summary = pick(data.summary, "queue nextAction attentionReasons patches workspace signals directoryMissing acceptanceHistory");
+    out.summary = pick(data.summary, "nextAction attentionReasons patches workspace signals directoryMissing acceptanceHistory");
   }
   if (data.readmes) out.readmes = rows(data.readmes)
     .filter(item => item.scope === "run" || item.status !== "complete")

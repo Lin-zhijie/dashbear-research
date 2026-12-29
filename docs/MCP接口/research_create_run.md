@@ -20,15 +20,15 @@
 | `parentRunId` | `run_<uuid>` | 否 | | 建议的父 Run，同一课题 |
 | `acceptance` | string[] | 否 | `[]` | 推荐的验收标准；不阻塞创建 |
 | `nonGoals` | string[] | 否 | `[]` | 明确不处理的范围 |
-| `forceReason` | string | 否 | | 保留字段，当前无 WIP 或归档积压上限需要突破 |
+| `forceReason` | string | 否 | | 保留字段，当前无需提供 |
 
 `auto` 现在解析为 `direct`：Run 默认直接在正式工作区工作，不再默认给每个 Run 一个独享 worktree。独享 worktree 的唯一目的是生成 patch，需要时显式调用 `research_prepare_run_workspace` 准备一个干净工作区。默认解析出的工作区准备失败只降级并写入 `warnings`，不回滚已创建的 Run；显式指定的模式失败照实抛出。独享 worktree 会把官方工作区的依赖目录以联接方式接入，生成 patch 与计算工作区树哈希时自动排除这些联接。
 
 验收标准和稳定 `deliveryKey` 是**推荐**：登记它们有助于他人理解目标、避免同一交付因重试、换标题或换 Agent 被重复创建，但都不强制，缺失也不阻塞创建。
 
-仅实际新建且 `acceptance` 为空的 explore 会在 `workflowGuidance.acceptanceReminder` 收到一句建议。预览、复用、幂等重放和拉起均不发送。条件已明确时建议创建时登记。之后可以[补记](../操作参考/research_update_run.md)，原数组保留。
+仅实际新建且 `acceptance` 为空的 explore 会在 `workflowGuidance.acceptanceReminder` 收到一句建议。预览、复用、幂等重放和接续均不发送。条件已明确时建议创建时登记。之后可以[补记](../操作参考/research_update_run.md)，原数组保留。
 
-Run 创建没有 WIP 或归档积压上限，也不要求 `forceReason`。治理积压应先处理，但内核不会因此阻止创建。
+已知目标 Run 时按 ID [原地接续](research_resume_run.md)。没有 ID 时先[检索全部历史](research_list_runs.md)，核实目标、交付键和进展。独立验收的新任务可用 `parentRunId` 关联前一条。
 
 Run 类型不决定是否需要 patch，改动性质才决定。内核没有路径权限分级，也不按路径给出流程：
 
@@ -47,14 +47,15 @@ Run 类型不决定是否需要 patch，改动性质才决定。内核没有路�
 
 例如用 `2026-06-01-09-night-study` 作标题或 slug，内核提取 `night-study`，按课题时区和当日序号重新命名。连续完整前缀可逐层识别。标题原文保留。普通日期标题、无效日历日期、时间样式或非标准片段不强拆，歧义见警告，仍沿用文件名安全化规则。若真实标题恰好符合目录格式，可单独指定语义明确的 slug。
 
-同一课题同键重放已确认的可用结果，返回原 Run 当前登记，原任务已归档时会提示且不会拉起。参数变化返回 `IDEMPOTENCY_CONFLICT`，取消登记后重放返回 `RUN_NOT_FOUND`。另一次创建用新键。同名或同目标本身不触发复用。显式交付键与目标都匹配才复用活跃交付。无键 daily 按日期和桶接续无键任务。旧版回执仅按原调用方和课题兼容读取，历史不改写。
+同一课题同键重放已确认的可用结果，返回原 Run 当前登记。参数变化返回 `IDEMPOTENCY_CONFLICT`，取消登记后重放返回 `RUN_NOT_FOUND`。另一次创建用新键。同名或同目标本身不触发复用。显式交付键与目标唯一匹配且目录可用时才直接复用。多条命中时请按 ID 核对。无键 daily 按日期和桶接续无键任务。旧版回执仅按原调用方和课题兼容读取，历史不改写。
 
 ## 输出
 
 默认提供摘要，`detail="full"` 返回完整字段。创建已发生，`warnings` 和 `reuseCandidates` 供接续判断，不能当作创建前预检。
 
-- `run` 提供身份、目标和目录。`workspace` 描述已准备的工作区。`reused` 覆盖幂等重放、每日桶和同交付键同目标的复用。交付键匹配只直接复用未归档且目录可用的同目标 Run。
-- `reuseCandidates` 最多五条，排除本 Run、归档、目录缺失和交付键明确不同的任务。按目标文本规范化比较，保留实验数字与技术符号。每条提供 `reason` 和 `resume`。父子关系与标签仅供关联。`backlog` 统计 `active`、`archived`、`total`。
+- [`cleanupPolicy`](research_list_runs.md#清理策略) 给出本机当前两项清理开关和时限。首次写入前核对。即使关闭清理，根 `tmp/` 也只放可重建且无人依赖的临时内容。
+- `run` 提供身份、目标和目录。`workspace` 描述已准备的工作区。`reused` 覆盖幂等重放、每日桶和同交付键同目标的复用。
+- `reuseCandidates` 最多五条，排除本 Run、目录缺失和交付键明确不同的任务。按目标文本规范化比较，保留实验数字与技术符号。每条提供 `reason` 和 `resume`。父子关系与标签仅供关联。`backlog.total` 提供总数。
 - `workflowGuidance` 提供当前动作提示、专题入口和适用模板。`reportingGuidance` 按需提供报告路径、开局或收口建议、进展版本及 `nextRead`。有成果时优先核对报告缺口。
 - `readmes` 将受管索引与自由叙事分开。Run 主报告没有指定章节名，产物入口与演化事实见 [读取 Run](research_get_run.md)。目录树不需要另抄一份。
 
@@ -83,6 +84,7 @@ Run 类型不决定是否需要 patch，改动性质才决定。内核没有路�
   "run": { "runType": "change", "version": 1, "relativeDirectory": "runs/change/2026-12-10-09-night-temperature" },
   "reused": false,
   "readmes": [{ "scope": "run", "status": "pending" }],
+  "cleanupPolicy": { "tmpCleanupEnabled": true, "tmpIdleHours": 24, "cleanupEnabled": false, "retentionDays": 30 },
   "reuseCandidates": [],
   "reportingGuidance": {
     "scenario": "new-run",
@@ -128,11 +130,10 @@ runs/<runType>/YYYY-MM-DD-NN-slug/
 
 ## 限制
 
-- 无交付键的 daily 使用同一天的同一个无键桶，归档后新请求另建。
+- 无交付键的 daily 使用同一天的同一个无键桶。跨端同桶多条保留独立身份。
 - 按需核对已有任务。正交目标可以独立推进，写入冲突关注 `summary.signals.overlappingPaths`；
 - 每次新建或复用都会写入内核运行日志（`run.created` / `run.reused`），与管理台首页的内核日志同一条流。
 - `isolated` 要求课题根目录本身是 Git 仓库；
-- 归档是纯迁移：只移动目录、生成清单、清理临时内容，不做交付、不产生提交，也不因交付冲突或验证失败而拒绝归档；
 - 如果候选 patch 创建后最终树发生变化，必须重新创建和验证 patch。
 
 重试应复用原请求键。新交付应提供独立交付键和新请求键，预览路径不代表任务已创建。

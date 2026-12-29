@@ -9,7 +9,8 @@ import {
   localhostOriginValidation,
   toNodeHandler,
 } from "@modelcontextprotocol/node";
-import type { ArchiveService } from "../application/archive-service.js";
+import type { RunCleanup } from "../application/run-cleanup.js";
+import type { RunSettings } from "../application/run-settings.js";
 import type { GuidanceService } from "../application/guidance-service.js";
 import type { PatchService } from "../application/patch-service.js";
 import type { PluginHost } from "../application/plugin-host.js";
@@ -29,7 +30,7 @@ import {
   callerFromAuthInfo,
   type AuthenticatedRequest,
 } from "../policy/auth.js";
-import { handleCommand } from "./command-http.js";
+import { handleCommand, desktopRuns } from "./command-http.js";
 import { guidanceWrites } from "./core-commands.js";
 import { createMcpServer } from "./mcp-server.js";
 
@@ -58,7 +59,8 @@ export async function startKernelServer(options: {
   runProgressService: RunProgressService;
   runGovernanceService: RunGovernanceService;
   patchService: PatchService;
-  archiveService: ArchiveService;
+  cleanup?: RunCleanup;
+  loadSettings?: () => Promise<RunSettings>;
   pluginHost?: PluginHost;
   l1?: import("../application/agent-attachment-sync.js").L1Service;
   /** 每个 MCP 请求装配工具面前调用一次（插件路径热拔插）；返回 true 表示工具面已变化，需要通知订阅方。 */
@@ -76,7 +78,6 @@ export async function startKernelServer(options: {
     runProgressService,
     runGovernanceService,
     patchService,
-    archiveService,
     pluginHost,
     beforeMcpRequest,
     traceSink,
@@ -105,7 +106,8 @@ export async function startKernelServer(options: {
         runProgressService,
         runGovernanceService,
         patchService,
-        archiveService,
+        ...(options.cleanup && { cleanup: options.cleanup }),
+        ...(options.loadSettings && { loadSettings: options.loadSettings }),
         ...(pluginHost ? { pluginHost, coreOnly: !!authInfo?.extra?.coreOnly } : {}),
         traceSink,
         ...(onTopicCreated ? { onTopicCreated } : {}),
@@ -135,7 +137,7 @@ export async function startKernelServer(options: {
 
   const server = createServer((request, response) => {
     if (!validateHost(request, response) || !validateOrigin(request, response)) return;
-    if (request.url !== "/mcp" && request.url !== "/cli" && request.url !== "/desktop/agent" && !guidanceWrites.has(request.url ?? "")) {
+    if (request.url !== "/mcp" && request.url !== "/cli" && request.url !== "/desktop/agent" && !desktopRuns.has(request.url ?? "") && !guidanceWrites.has(request.url ?? "")) {
       jsonError(response, 404, "NOT_FOUND", "Unknown endpoint");
       return;
     }
@@ -158,7 +160,7 @@ export async function startKernelServer(options: {
     (request as AuthenticatedRequest).auth = authInfo;
     const startedAt = Date.now();
     // L1 管理请求可能包含课题专属约定，不将正文复制进传输日志。
-    const privateDocument = request.url === "/desktop/guidance/l1" || request.url === "/desktop/agent";
+    const privateDocument = desktopRuns.has(request.url ?? "") || request.url === "/desktop/guidance/l1" || request.url === "/desktop/agent";
     const requestChunks: Buffer[] = [];
     let requestBytes = 0;
     request.on("data", chunk => {

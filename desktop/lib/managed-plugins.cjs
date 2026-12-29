@@ -6,6 +6,7 @@ const { createWriteStream } = require("node:fs");
 const { pipeline } = require("node:stream/promises");
 const { isDeepStrictEqual } = require("node:util");
 const config = require("./config.cjs");
+const { migratedAlias } = require("../../shared/dashbear-home.cjs");
 const { discoverPlugins } = require("../../shared/plugin-discovery.cjs");
 const { execFile } = require("node:child_process");
 const { promisify } = require("node:util");
@@ -15,7 +16,7 @@ const { compare } = require("./release-feed.cjs");
 
 const catalog = () => import("../../scripts/official-plugins.mjs");
 const target = (id, version) => path.resolve(config.dataDirectory(), "../plugins", id, version);
-const absolute = item => path.resolve(path.dirname(config.configPath()), item.trim());
+const absolute = item => migratedAlias(path.resolve(path.dirname(config.configPath()), item.trim()));
 const same = (a, b) => path.relative(a, b) === "";
 const compatible = (p, version) => (!p.minHostVersion || compare(version, p.minHostVersion) >= 0)
   && (!p.maxHostVersion || compare(version, p.maxHostVersion) <= 0);

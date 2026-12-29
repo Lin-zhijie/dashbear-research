@@ -206,7 +206,8 @@ async function connection(host, s, live) {
     return live.connection;
   }
   await live?.close();
-  const cwd = await assignment.prepare(host.dir, s, g);
+  const root = await assignment.prepare(host.dir, s, g);
+  const cwd = await assignment.resumeDirectory(host.dir, s, root);
   if (signature !== host.roles.signature || host.closed) throw Error("插件或聊天宿主已变化，请重试");
   const output = Object.create(s);
   Object.assign(output, { cwd, guidance: g });

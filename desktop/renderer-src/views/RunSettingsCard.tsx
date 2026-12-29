@@ -1,82 +1,110 @@
 import React, { useEffect, useState } from "react";
-import type { RunSettings } from "../types.js";
+import type { RunSettings, RunCleanupPreview, RunCleanupEvent } from "../types.js";
+import { runTime } from "../task-requests.js";
 
-export function RunSettingsCard({ onToast }: { onToast: (message: string, isError?: boolean) => void }) {
-  const [saved, setSaved] = useState<RunSettings | null>(null);
-  const [enabled, setEnabled] = useState(false);
-  const [dirty, setDirty] = useState(false);
+const actions = {tmp:"清理临时文件", removed:"移至可恢复区", restored:"恢复任务", purged:"永久清除"};
+const size = (bytes: number) => bytes < 1024 ? bytes + " B" : bytes < 1048576 ?
+  (bytes / 1024).toFixed(1) + " KB" : (bytes / 1048576).toFixed(1) + " MB";
+
+export function RunSettingsCard({onToast}: {onToast: (message:string, isError?:boolean) => void}) {
+  const [saved, setSaved] = useState<RunSettings>();
+  const [draft, setDraft] = useState<RunSettings>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-
+  const [history, setHistory] = useState<RunCleanupEvent[]>();
+  const [preview, setPreview] = useState<{input: RunSettings; result: RunCleanupPreview}>();
+  const [revision, refresh] = useState(0);
+  const [inspect, setInspect] = useState(false);
   useEffect(() => {
     let live = true;
-    window.dashbear.getRunSettings().then(settings => {
-      if (!live) return;
-      setSaved(settings);
-      setEnabled(settings.cleanupEnabled);
+    window.dashbear.getRunSettings().then(value => {
+      if (live) { setSaved(value); setDraft(value); }
     }).catch(err => { if (live) setError(String(err)); });
     return () => { live = false; };
   }, []);
-
-  async function save(e: React.FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    if (!saved || saving) return;
-    const data = new FormData(e.currentTarget);
+  const needsPreview = draft && saved && (inspect ||
+    (draft.cleanupEnabled && (!saved.cleanupEnabled || draft.retentionDays < saved.retentionDays)) ||
+    (draft.tmpCleanupEnabled && (!saved.tmpCleanupEnabled || draft.tmpIdleHours < saved.tmpIdleHours))
+  );
+  useEffect(() => {
+    if (!needsPreview || !draft || !Number.isInteger(draft.retentionDays) || draft.retentionDays < 1) return;
+    let live = true;
+    const timer = setTimeout(() => {
+      void window.dashbear.previewRunCleanup(draft).then(result => {
+        if (live) setPreview({input:draft,result});
+      }).catch(err => { if (live) setError(String(err)); });
+    }, 250);
+    return () => { live = false; clearTimeout(timer); };
+  }, [draft, needsPreview, revision]);
+  const estimate = preview?.input === draft ? preview?.result : undefined;
+  const disabled = !draft || !saved || saving || (!inspect && JSON.stringify(draft) === JSON.stringify(saved)) || !!(needsPreview && !estimate);
+  async function save(event: React.FormEvent) {
+    event.preventDefault();
+    if (!draft || disabled) return;
     setSaving(true);
     try {
-      const value = await window.dashbear.saveRunSettings({
-        autoArchiveAfterHours: Number(data.get("autoArchiveAfterHours")),
-        suspendAfterHours: Number(data.get("suspendAfterHours")),
-        cleanupEnabled: enabled,
-        retentionDays: enabled ? Number(data.get("retentionDays")) : saved.retentionDays,
-      });
-      setSaved(value);
-      setDirty(false);
-      onToast("Run 设置已保存，内核将在一分钟内读取");
-    } catch (err) {
-      onToast(String(err), true);
-    } finally {
-      setSaving(false);
-    }
+      const value = await window.dashbear.saveRunSettings(draft);
+      setSaved(value); setDraft(value); setInspect(false); setPreview(undefined);
+      onToast("已保存本机任务清理设置");
+    } catch (err) { onToast(String(err),true); }
+    finally { setSaving(false); }
   }
-
-  return (
-    <form className="db-section-card db-run-settings" data-testid="run-settings" onChange={() => setDirty(true)} onSubmit={save}>
-      <div className="db-section-head">
-        <h3>Run 设置</h3>
-        <button className="db-btn db-btn-primary" type="submit" disabled={!dirty || saving || !saved}>
-          {saving ? "保存中…" : "保存设置"}
-        </button>
+  async function logs(runId?: string) {
+    setSaving(true);
+    try {
+      if (runId) {
+        await window.dashbear.restoreCleanedRun(runId);
+        onToast("任务已恢复，请刷新任务列表");
+        setPreview(undefined); refresh(n => n+1);
+      }
+      setHistory((await window.dashbear.runCleanupHistory()).items);
+    } catch (err) { onToast(String(err),true); }
+    finally { setSaving(false); }
+  }
+  function change(value: Partial<RunSettings>) {
+    setError("");
+    if (draft && saved) setDraft({...draft,...value,
+      ...(value.cleanupEnabled === false ? {retentionDays:saved.retentionDays} : {}),
+      ...(value.tmpCleanupEnabled === false ? {tmpIdleHours:saved.tmpIdleHours} : {}),
+    });
+  }
+  return <form className="db-section-card db-run-settings" data-testid="run-settings" onSubmit={save}>
+    <div className="db-section-head">
+      <h3>任务清理</h3>
+      <button className="db-btn db-btn-primary" type="submit" disabled={disabled}>保存设置</button>
+    </div>
+    {!draft ? <p>{error || "正在读取…"}</p> : <fieldset disabled={saving}>
+      <legend>适用于本机所有课题</legend>
+      <div className="db-run-cleanup">
+        <label className="db-switch"><input name="tmpCleanupEnabled" type="checkbox" checked={draft.tmpCleanupEnabled}
+          onChange={e => change({tmpCleanupEnabled:e.target.checked})}/>自动清理临时文件</label>
+        <label>闲置 <input className="db-input" name="tmpIdleHours" type="number" min={1} max={8760} step="any" required
+          value={draft.tmpIdleHours || ""} disabled={!draft.tmpCleanupEnabled}
+          onChange={e => change({tmpIdleHours:Number(e.target.value)})}/> 小时</label>
       </div>
-      {!saved ? <p>{error || "正在读取…"}</p> : (
-        <fieldset disabled={saving}>
-          <legend>自动归档与挂起</legend>
-          <p>适用于本机所有课题。课题单独配置的归档与挂起时间优先。</p>
-          <div className="db-run-timers">
-            <label>活跃任务无活动
-              <input className="db-input" name="autoArchiveAfterHours" type="number" required min={1} max={8760} step="any" defaultValue={saved.autoArchiveAfterHours} />
-              小时后归档
-            </label>
-            <label>未落地任务无活动
-              <input className="db-input" name="suspendAfterHours" type="number" required min={1} max={8760} step="any" defaultValue={saved.suspendAfterHours} />
-              小时后挂起
-            </label>
-          </div>
-          <div className="db-run-cleanup">
-            <label className="db-switch">
-              <input name="cleanupEnabled" type="checkbox" checked={enabled} onChange={e => setEnabled(e.target.checked)} />
-              定期清理归档
-            </label>
-            <label>归档后保留
-              <input key={String(enabled)} className="db-input" name="retentionDays" type="number" disabled={!enabled}
-                required min={1} step={1} defaultValue={saved.retentionDays} />
-              天
-            </label>
-          </div>
-          <p>仅清理本机归档的任务，始终保留收藏。内核启动时及每小时检查，按归档时间计算。</p>
-          {enabled && <p className="db-run-warning" role="alert">保存后，已到期和今后到期的归档目录、报告、补丁及登记都将永久删除。取消收藏后，已到期的任务也会被清理。</p>}
-        </fieldset>
-      )}
-    </form>
-  );
+      <p>仅清理任务根目录的 tmp/，跳过正在使用的内容。收藏不会保护临时文件。</p>
+      <div className="db-run-cleanup">
+        <label className="db-switch"><input name="cleanupEnabled" type="checkbox" checked={draft.cleanupEnabled}
+          onChange={e => change({cleanupEnabled:e.target.checked})}/>自动清理未收藏的任务</label>
+        <label>无活动 <input className="db-input" name="retentionDays" type="number" min={1} step={1} required
+          value={draft.retentionDays || ""} disabled={!draft.cleanupEnabled}
+          onChange={e => change({retentionDays:Number(e.target.value)})}/> 天</label>
+      </div>
+      <p>到期会移走整个任务，包括报告、证据、产物、补丁和登记。课题中已应用的修改不会回退。移走后可在清理记录中恢复，保留 7 天。</p>
+      {draft.tmpCleanupEnabled && <p>保存后，旧版任务的临时目录也会纳入清理，从保存时间开始重新计时。</p>}
+      {!needsPreview && <button type="button" className="db-btn sm" onClick={() => setInspect(true)}>预览清理范围</button>}
+      {needsPreview && <div role="status" className="db-run-warning" data-testid="cleanup-preview">
+        {estimate ? <>预计涉及 {estimate.count} 个任务，约 {size(estimate.bytes)}。临时目录 {estimate.tmpCount} 个，约 {size(estimate.tmpBytes)}。
+          {estimate.examples.length > 0 && <p>{estimate.examples.join("、")}</p>}</> :
+          error ? <>{error} <button type="button" className="db-btn sm" onClick={() => {setError(""); refresh(n=>n+1);}}>重试</button></> : "正在核对清理范围…"}
+      </div>}
+      <button className="db-btn sm" type="button" onClick={() => void logs()}>{history ? "刷新" : "查看"}清理记录</button>
+      {history?.length === 0 && <p>暂无清理记录</p>}
+      {history?.map((row,i) => <p key={i}>
+        {runTime(row.at,true)} · {actions[row.action]} · {row.title || row.runId} · {size(row.bytes)}
+        {row.recoverUntil && Date.parse(row.recoverUntil) > Date.now() &&
+          <button className="db-btn sm" type="button" onClick={() => void logs(row.runId)}>恢复任务（截至 {runTime(row.recoverUntil,true)}）</button>}
+      </p>)}
+    </fieldset>}
+  </form>;
 }

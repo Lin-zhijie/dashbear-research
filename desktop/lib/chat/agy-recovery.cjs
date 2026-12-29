@@ -24,6 +24,7 @@ function acceptAgyThread(journal, session, connection, id) {
   session.usage = null;
   delete session.checkpoint;
   delete session.nativePrefixVersion;
+  delete session.deliveredMemory;
   delete session.deliveredSystemVersion;
   delete session.deliveredSoulKey;
   delete session.deliveredPolicyKey;

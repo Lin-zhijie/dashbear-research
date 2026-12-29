@@ -14,6 +14,7 @@ const { runtimePaths, readJson, delay, inspectEndpoint, portIsOpen } = require("
 const { callTool } = require("../desktop/lib/mcp-client.cjs");
 const projectRoot = path.resolve(import.meta.dirname, "..");
 const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "dashbear-lifecycle-"));
+process.env.DASHBEAR_HOME = path.join(tempRoot, ".dashbear");
 const configPath = path.join(tempRoot, "配置 with spaces.json");
 const workspace = path.join(tempRoot, "workspace");
 await fs.mkdir(workspace);

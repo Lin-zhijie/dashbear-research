@@ -3,15 +3,12 @@ import os from "node:os";
 import path from "node:path";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { JsonlTraceSink } from "../dist/audit/trace.js";
-import { ArchiveService } from "../dist/application/archive-service.js";
-import { AutoArchiveService } from "../dist/application/auto-archive-service.js";
 import { GuidanceService } from "../dist/application/guidance-service.js";
 import { PluginHost } from "../dist/application/plugin-host.js";
 import { PatchService } from "../dist/application/patch-service.js";
 import { RunGovernanceService } from "../dist/application/run-governance-service.js";
 import { RunProgressService } from "../dist/application/run-progress-service.js";
 import { RunService } from "../dist/application/run-service.js";
-import { SuspendService } from "../dist/application/suspend-service.js";
 import { TopicHandoffService } from "../dist/application/topic-handoff-service.js";
 import { TopicService } from "../dist/application/topic-service.js";
 import { WorkspaceService } from "../dist/application/workspace-service.js";
@@ -21,6 +18,7 @@ import { KernelDatabase } from "../dist/storage/database.js";
 
 const token = "compiled-smoke-token-0123456789";
 const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "dashbear-kernel-build-"));
+process.env.DASHBEAR_HOME = path.join(tempRoot, ".dashbear");
 const workspace = path.join(tempRoot, "workspace");
 await fs.mkdir(workspace);
 
@@ -43,17 +41,12 @@ const workspaceService = new WorkspaceService(database);
 // 服务装配与 tests/helpers.ts 保持一致：缺了治理、挂起或自动归档，编译产物会在
 // list_runs / get_run / 归档交付上静默失效，而工具清单仍然看起来正常。
 const runGovernanceService = new RunGovernanceService(database);
-const suspendService = new SuspendService(database, runGovernanceService);
 const patchService = new PatchService(database);
-const archiveService = new ArchiveService(database, workspaceService, runGovernanceService);
-const autoArchiveService = new AutoArchiveService(database, archiveService);
 const runService = new RunService(
   database,
   workspaceService,
   runGovernanceService,
-  suspendService,
   process.env.DASHBEAR_TIMEZONE ?? "Asia/Shanghai",
-  autoArchiveService,
 );
 const guidanceService = new GuidanceService(database);
 await guidanceService.initialize();
@@ -74,7 +67,6 @@ const running = await startKernelServer({
   runProgressService,
   runGovernanceService,
   patchService,
-  archiveService,
   pluginHost,
   traceSink,
 });
@@ -132,16 +124,15 @@ try {
   }));
   const item = listed.items.find(entry => entry.run.id === run.id);
   if (item === undefined) throw new Error("compiled server did not list the created Run");
-  if (item.queue !== "active") throw new Error(`unexpected queue for a fresh Run: ${item.queue}`);
-  if (typeof item.signals?.archiveUrgency !== "string") {
+  if (listed.stats.total !== 1 || typeof item.signals?.activeCallers !== "number") {
     throw new Error("compiled server summary is missing concurrency and drift signals");
   }
   const detail = structured(await client.callTool({
     name: "research_get_run",
     arguments: { runId: run.id, detail: "full" },
   }));
-  if (detail.summary?.queue !== "active") {
-    throw new Error(`compiled server detail returned unexpected queue: ${detail.summary?.queue}`);
+  if ("status" in detail.run || !detail.run.lastActivityAt) {
+    throw new Error("compiled server did not return a timestamp-only Run");
   }
   console.log(`Compiled server smoke test passed with ${actual.length} research tools and a working governance path.`);
 } finally {

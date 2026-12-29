@@ -4,11 +4,7 @@ import { z } from "zod";
 import type { RunService } from "../application/run-service.js";
 import { TraceRecorder, type TraceSink } from "../audit/trace.js";
 import {
-  archiveCategorySchema,
   patchStatusSchema,
-  runDispositionSchema,
-  runQueueSchema,
-  runStatusSchema,
   runTypeSchema,
   visibleRun,
 } from "../domain/run.js";
@@ -20,7 +16,6 @@ const runSchema = z.object({
   id: z.string(),
   topicId: z.string(),
   runType: runTypeSchema,
-  status: runStatusSchema,
   title: z.string(),
   goal: z.string(),
   slug: z.string(),
@@ -33,23 +28,16 @@ const runSchema = z.object({
   baseCommit: z.string().optional(),
   candidatePath: z.string().optional(),
   candidateStatus: z.enum(["none", "direct", "prepared"]),
-  archiveCategory: archiveCategorySchema.optional(),
   deliveryKey: z.string().optional(),
   parentRunId: z.string().optional(),
-  disposition: runDispositionSchema,
   acceptance: z.array(z.string()),
   nonGoals: z.array(z.string()),
   lastActivityAt: z.string(),
-  keepOpen: z.boolean().describe("常驻时跳过自动挂起和自动归档，仍可手动归档"),
-  nextCheckAt: z.string().optional(),
   assigneeId: z.string().optional(),
-  reopenedAt: z.string().optional(),
   legacy: z.boolean(),
   createdAt: z.string(),
   updatedAt: z.string(),
-  archivedAt: z.string().optional(),
-  suspendedAt: z.string().optional(),
-  favorite: z.boolean().describe("用户收藏标记：独立于状态、队列与计时，只影响查看"),
+  favorite: z.boolean().describe("收藏可防止整条任务过期清理，不保护临时文件。"),
 });
 
 const patchSchema = z.object({
@@ -188,35 +176,30 @@ const resumeInputSchema = z.object({
   claim: z.boolean().default(true).describe("默认认领负责人；已有负责人时不覆盖"),
 });
 
-const listInputSchema = z.object({
+const listInputSchema = z.strictObject({
   view: z.enum(["full", "navigation", "counts"]).default("full")
     .describe("full 返回当前页的治理摘要，navigation 仅返回导航字段，counts 仅返回计数。均不检查漂移"),
   topicId: z.string().regex(/^top_[0-9a-f-]{36}$/i).optional(),
   runType: runTypeSchema.optional(),
-  status: runStatusSchema.optional(),
-  queue: runQueueSchema.optional(),
+  sortBy: z.enum(["activity", "created"]).default("activity"),
+  direction: z.enum(["asc", "desc"]).default("desc"),
   search: z.string().trim().max(200).optional(),
-  includeArchived: z.boolean().default(true),
   cursor: z.string().min(1).optional(),
   limit: z.number().int().min(1).max(100).default(20),
   favorite: z.boolean().optional()
-    .describe("只看收藏（true）或只看未收藏（false）；省略时不过滤。收藏不影响队列归属"),
+    .describe("仅查看收藏或未收藏，省略时不过滤。"),
 });
 
 const updateInputSchema = z.object({
   runId: z.string().regex(/^run_[0-9a-f-]{36}$/i),
   expectedVersion: z.number().int().positive(),
-  patch: z.object({
-    appendAcceptance: acceptanceAdditionSchema.optional().describe("活跃 Run 追加一条验收条件与来源，时间和调用方由内核登记"),
+  patch: z.strictObject({
+    appendAcceptance: acceptanceAdditionSchema.optional().describe("给 Run 追加一条验收条件与来源，时间和调用方由内核登记"),
     title: z.string().trim().min(1).max(160).optional(),
     goal: z.string().trim().min(1).max(4_000).optional(),
     categories: z.array(z.string().trim().min(1).max(80)).max(20).optional(),
     tags: z.array(z.string().trim().min(1).max(80)).max(50).optional(),
     runType: runTypeSchema.optional(),
-    status: z.literal("active").optional(),
-    disposition: runDispositionSchema.optional(),
-    keepOpen: z.boolean().optional().describe("开启或取消常驻，仅影响本 Run 的自动挂起和自动归档"),
-    nextCheckAt: z.string().nullable().optional(),
     assigneeId: z.string().trim().min(1).max(200).nullable().optional(),
   }).refine(value => Object.values(value).some(item => item !== undefined), {
     message: "patch must contain at least one supported field",
@@ -261,7 +244,7 @@ export function registerRunTools(
     "research_create_run",
     {
       title: "创建科研 Run",
-      description: "创建 explore、change 或 daily Run。previewOnly 可预览目录。创建未确认时保留原请求键，按提示核对。相同交付键和目标复用活跃 Run，无键 daily 按日期和桶复用。",
+      description: "创建 explore、change 或 daily Run。previewOnly 可预览目录。创建未确认时保留原请求键，按提示核对。同交付键和目标唯一命中时复用，tmp/ 仅放可重建材料，清理时限看 cleanupPolicy，无键 daily 按日期和桶复用。",
       inputSchema: createInputSchema,
       outputSchema: z.object({
         traceId: z.string(),
@@ -276,19 +259,15 @@ export function registerRunTools(
           title: z.string(),
           goal: z.string(),
           runType: runTypeSchema,
-          status: runStatusSchema,
-          disposition: runDispositionSchema,
           relativeDirectory: z.string(),
           lastActivityAt: z.string(),
           reason: z.string(),
           resume: z.object({
             tool: z.literal("research_resume_run"),
-            arguments: z.object({ runId: z.string(), note: z.string() }),
+            arguments: z.object({ runId: z.string() }),
           }),
         })).optional(),
         backlog: z.object({
-          active: z.number().int().nonnegative(),
-          archived: z.number().int().nonnegative(),
           total: z.number().int().nonnegative(),
         }).optional(),
         workflowGuidance: workflowGuidanceSchema.optional(),
@@ -392,17 +371,14 @@ export function registerRunTools(
   server.registerTool(
     "research_resume_run",
     {
-      title: "拉起已有科研 Run",
-      description: "一次调用拉起旧 Run，不需要版本号：已归档的 Run 由内核移回工作目录并重建索引，已挂起的 Run 立即解除挂起；note 追加到进展决策，默认认领负责人但不覆盖已有负责人。拉起后不自带独享 worktree，返回体附带 workflowGuidance（Run 类型判断、patch 优先与小改动免 worktree 的 official-dirty 模板）。复用默认来自活跃池：已归档的 Run 只有在用户显式指定时才拉起（这是引导约定，不是内核限制）。",
+      title: "接续科研 Run",
+      description: "按 ID 在原目录接续。默认认领尚未分配的任务，claim=false 仅查看。note 会追加到决策。临时文件只放可重建内容，查看 cleanupPolicy 了解当前清理时限。",
       inputSchema: resumeInputSchema,
       outputSchema: z.object({
         traceId: z.string(),
         run: runSchema,
         progress: z.object({}).passthrough(),
-        reopened: z.boolean(),
-        restoredFromArchive: z.boolean(),
         claimed: z.boolean(),
-        resumedFromSuspend: z.boolean(),
         note: z.string().optional(),
         allowedActions: z.array(z.string()),
         summary: z.object({}).passthrough(),
@@ -429,10 +405,7 @@ export function registerRunTools(
         const output = {
           run: visibleRun(result.run),
           progress: result.progress,
-          reopened: result.reopened,
-          restoredFromArchive: result.restoredFromArchive,
           claimed: result.claimed,
-          resumedFromSuspend: result.resumedFromSuspend,
           ...(result.note === undefined ? {} : { note: result.note }),
           allowedActions: result.allowedActions,
           summary: result.summary,
@@ -454,18 +427,17 @@ export function registerRunTools(
     "research_list_runs",
     {
       title: "列出科研 Run",
-      description: "按课题、类型、状态、治理队列和搜索词分页列出 Run，返回各队列计数。存在未应用 patch（已创建、已校验或已回退）时进入 unlanded，否则进入 active。读取时对超期未落地任务标记挂起（suspended，缺省 72 小时），对超期活跃任务自动归档（archived，缺省 24 小时）。工作区可覆盖阈值。常驻任务（keepOpen=true）跳过两种自动操作，仍可手动归档。",
+      description: "检索全部任务。按最近活动或创建时间排序，返回匹配数、课题总数和近七个自然日的活动数。",
       inputSchema: listInputSchema,
       outputSchema: z.object({
         traceId: z.string(),
         items: z.array(z.object({}).passthrough()),
         nextCursor: z.string().optional(),
         total: z.number().int().nonnegative(),
-        queueCounts: z.record(z.string(), z.number().int().nonnegative()),
+        stats: z.object({ total: z.number().int(), recent: z.number().int(), windowStart: z.string(), asOf: z.string() }),
       }),
       annotations: {
-        // 读取会顺带写入挂起标记，因此不再声明为纯只读。
-        readOnlyHint: false,
+        readOnlyHint: true,
         destructiveHint: false,
         idempotentHint: true,
         openWorldHint: false,
@@ -478,20 +450,18 @@ export function registerRunTools(
           view: input.view,
           ...(input.topicId === undefined ? {} : { topicId: input.topicId }),
           ...(input.runType === undefined ? {} : { runType: input.runType }),
-          ...(input.status === undefined ? {} : { status: input.status }),
+          sortBy: input.sortBy, direction: input.direction,
           ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
           limit: input.limit,
-          ...(input.queue === undefined ? {} : { queue: input.queue }),
           ...(input.search === undefined ? {} : { search: input.search }),
           ...(input.favorite === undefined ? {} : { favorite: input.favorite }),
-          includeArchived: input.includeArchived,
         }, trace);
         recordCallerTopic(input.topicId);
         const output = {
           items: result.items,
           ...(result.nextCursor === undefined ? {} : { nextCursor: result.nextCursor }),
           total: result.total,
-          queueCounts: result.queueCounts,
+          stats: result.stats,
         };
         await safelyWriteTrace(() => trace.success(output));
         return toolResult(output, trace.traceId);
@@ -507,16 +477,13 @@ export function registerRunTools(
     "research_update_run",
     {
       title: "更新科研 Run",
-      description: "以乐观锁更新 Run 元数据、类型、处置或从归档拉回 active。用 patch.keepOpen 切换常驻，用 patch.appendAcceptance 补记验收条件与来源。只返回精简回执，完整 Run 内容用 research_get_run 读取。",
+      description: "按版本更新 Run 元数据或类型。用 patch.appendAcceptance 补记验收条件与来源。修改类型不移动现有目录。",
       inputSchema: updateInputSchema,
       outputSchema: z.object({
         traceId: z.string(),
         receipt: z.object({
           runId: z.string(),
           version: z.number().int().positive(),
-          status: runStatusSchema,
-          disposition: runDispositionSchema,
-          keepOpen: z.boolean(),
           updatedAt: z.string(),
           lastActivityAt: z.string(),
           warnings: z.array(z.string()).optional(),
@@ -542,19 +509,12 @@ export function registerRunTools(
           ...(input.patch.categories === undefined ? {} : { categories: input.patch.categories }),
           ...(input.patch.tags === undefined ? {} : { tags: input.patch.tags }),
           ...(input.patch.runType === undefined ? {} : { runType: input.patch.runType }),
-          ...(input.patch.status === undefined ? {} : { status: input.patch.status }),
-          ...(input.patch.disposition === undefined ? {} : { disposition: input.patch.disposition }),
-          ...(input.patch.keepOpen === undefined ? {} : { keepOpen: input.patch.keepOpen }),
-          ...(input.patch.nextCheckAt === undefined ? {} : { nextCheckAt: input.patch.nextCheckAt }),
           ...(input.patch.assigneeId === undefined ? {} : { assigneeId: input.patch.assigneeId }),
         }, trace);
         const output = {
           receipt: {
             runId: updated.id,
             version: updated.version,
-            status: updated.status,
-            disposition: updated.disposition,
-            keepOpen: updated.keepOpen,
             updatedAt: updated.updatedAt,
             lastActivityAt: updated.lastActivityAt,
             ...(updated.warnings === undefined || updated.warnings.length === 0 ? {} : { warnings: updated.warnings }),
@@ -622,7 +582,7 @@ export function registerRunTools(
     "research_set_run_favorite",
     {
       title: "收藏或取消收藏科研 Run",
-      description: "给 Run 打上或取消收藏标记。收藏只是一个独立的查看标记：不改变状态、队列、挂起标记、最后活动时间与版本号，也不写入工作区文件；被收藏的 Run 仍然照常出现在它原本的队列里，只是方便集中查看。收藏只保存在本机内核数据库。",
+      description: "收藏或取消收藏。收藏在本机保留整条 Run，不影响活动时间、版本和临时文件清理。",
       inputSchema: setFavoriteInputSchema,
       outputSchema: z.object({
         traceId: z.string(),

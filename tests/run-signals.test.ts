@@ -33,7 +33,7 @@ async function setup() {
   await git(k.workspaceA, ["commit", "-m", "seed"]);
   const topic = (await k.service.createTopic(caller(k), {
     title: "并发与漂移信号测试",
-    goal: "验证 baseDrift、overlappingPaths、activeCallers 与 archiveUrgency",
+    goal: "验证 baseDrift、overlappingPaths、activeCallers",
     workspaceRoot: k.workspaceA,
     preferences: {},
     idempotencyKey: `topic-${Date.now()}-${Math.random()}`,
@@ -77,7 +77,6 @@ interface Signals {
   baseDrift: { commits: number; drifted: boolean; baseCommit?: string; head?: string };
   overlappingPaths: string[];
   activeCallers: number;
-  archiveUrgency: string;
   reasons: string[];
 }
 
@@ -89,7 +88,7 @@ async function listSignals(k: TestKernel, topicId: string): Promise<Map<string, 
 }
 
 describe("并发与漂移信号", { timeout: 60000 }, () => {
-  it("主干未前进且只有自己改动时紧迫度为低", async () => {
+  it("主干未前进且只有自己改动时无漂移或重叠", async () => {
     const { k, topic } = await setup();
     const created = await createRun(k, topic.id, "fresh");
 
@@ -97,10 +96,9 @@ describe("并发与漂移信号", { timeout: 60000 }, () => {
     expect(signals.baseDrift.drifted).toBe(false);
     expect(signals.baseDrift.commits).toBe(0);
     expect(signals.overlappingPaths).toEqual([]);
-    expect(signals.archiveUrgency).toBe("low");
   });
 
-  it("主干自基线前进时如实报告漂移并提高紧迫度", async () => {
+  it("主干自基线前进时如实报告漂移", async () => {
     const { k, topic } = await setup();
     const created = await createRun(k, topic.id, "drift");
     // 漂移以 Run 的基线为准：显式准备独享 worktree 时内核记下当时的 HEAD。
@@ -119,11 +117,10 @@ describe("并发与漂移信号", { timeout: 60000 }, () => {
     expect(signals.baseDrift.drifted).toBe(true);
     expect(signals.baseDrift.commits).toBeGreaterThanOrEqual(1);
     expect(signals.baseDrift.head).not.toBe(signals.baseDrift.baseCommit);
-    expect(signals.archiveUrgency).toBe("medium");
     expect(signals.reasons.some(reason => reason.includes("前进"))).toBe(true);
   });
 
-  it("与其它未归档 Run 改动同一路径时报告重叠并升为高", async () => {
+  it("与其它 Run 的候选补丁路径重叠时报告事实", async () => {
     const { k, topic } = await setup();
     const first = await createRun(k, topic.id, "first");
     const second = await createRun(k, topic.id, "second");
@@ -153,6 +150,5 @@ describe("并发与漂移信号", { timeout: 60000 }, () => {
 
     const signals = (await listSignals(k, topic.id)).get(first.run.id)!;
     expect(signals.overlappingPaths).toContain("src/a.txt");
-    expect(signals.archiveUrgency).toBe("high");
   });
 });

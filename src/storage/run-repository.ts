@@ -1,12 +1,8 @@
 import type Database from "better-sqlite3";
 import {
-  normalizeLegacyRunStatus,
-  type ArchiveCategory,
   type PatchRecord,
   type PatchStatus,
-  type RunDisposition,
   type RunRecord,
-  type RunStatus,
   type RunSyncOrigin,
   type RunType,
 } from "../domain/run.js";
@@ -15,7 +11,6 @@ interface RunRow {
   id: string;
   topic_id: string;
   run_type: RunType;
-  status: string;
   title: string;
   goal: string;
   slug: string;
@@ -32,25 +27,15 @@ interface RunRow {
   base_commit: string | null;
   candidate_path: string | null;
   candidate_status: RunRecord["candidateStatus"];
-  archive_category: ArchiveCategory | null;
   delivery_key: string | null;
   parent_run_id: string | null;
-  disposition: RunDisposition;
   acceptance_json: string;
   non_goals_json: string;
   last_activity_at: string;
-  keep_open: number;
-  next_check_at: string | null;
   assignee_id: string | null;
-  close_reason: string | null;
-  closed_at: string | null;
-  reopened_at: string | null;
   legacy: number;
   created_at: string;
   updated_at: string;
-  completed_at: string | null;
-  archived_at: string | null;
-  suspended_at: string | null;
   sync_origin: RunSyncOrigin;
   disk_fingerprint: string | null;
   directory_missing: number;
@@ -85,7 +70,6 @@ function runFromRow(row: RunRow): RunRecord {
     id: row.id,
     topicId: row.topic_id,
     runType: row.run_type,
-    status: normalizeLegacyRunStatus(row.status) ?? "active",
     title: row.title,
     goal: row.goal,
     slug: row.slug,
@@ -101,24 +85,15 @@ function runFromRow(row: RunRow): RunRecord {
     ...(optional(row.base_commit) === undefined ? {} : { baseCommit: row.base_commit! }),
     ...(optional(row.candidate_path) === undefined ? {} : { candidatePath: row.candidate_path! }),
     candidateStatus: row.candidate_status,
-    ...(optional(row.archive_category) === undefined
-      ? {}
-      : { archiveCategory: row.archive_category! }),
     ...(optional(row.delivery_key) === undefined ? {} : { deliveryKey: row.delivery_key! }),
     ...(optional(row.parent_run_id) === undefined ? {} : { parentRunId: row.parent_run_id! }),
-    disposition: row.disposition,
     acceptance: JSON.parse(row.acceptance_json) as string[],
     nonGoals: JSON.parse(row.non_goals_json) as string[],
     lastActivityAt: row.last_activity_at,
-    keepOpen: row.keep_open === 1,
-    ...(optional(row.next_check_at) === undefined ? {} : { nextCheckAt: row.next_check_at! }),
     ...(optional(row.assignee_id) === undefined ? {} : { assigneeId: row.assignee_id! }),
-    ...(optional(row.reopened_at) === undefined ? {} : { reopenedAt: row.reopened_at! }),
     legacy: row.legacy === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
-    ...(optional(row.archived_at) === undefined ? {} : { archivedAt: row.archived_at! }),
-    ...(optional(row.suspended_at) === undefined ? {} : { suspendedAt: row.suspended_at! }),
     syncOrigin: row.sync_origin,
     ...(optional(row.disk_fingerprint) === undefined ? {} : { diskFingerprint: row.disk_fingerprint! }),
     directoryMissing: row.directory_missing === 1,
@@ -175,7 +150,6 @@ export interface SyncRunUpsertRecord {
   id: string;
   topicId: string;
   runType: RunType;
-  status: string;
   title: string;
   goal: string;
   slug: string;
@@ -192,22 +166,15 @@ export interface SyncRunUpsertRecord {
   baseCommit?: string;
   candidatePath?: string;
   candidateStatus: RunRecord["candidateStatus"];
-  archiveCategory?: ArchiveCategory;
   deliveryKey?: string;
   parentRunId?: string;
-  disposition: RunDisposition;
   acceptance: string[];
   nonGoals: string[];
   lastActivityAt: string;
-  keepOpen: boolean;
-  nextCheckAt?: string;
   assigneeId?: string;
-  reopenedAt?: string;
   legacy: boolean;
   createdAt: string;
   updatedAt: string;
-  archivedAt?: string;
-  suspendedAt?: string;
   diskFingerprint: string;
 }
 
@@ -218,44 +185,54 @@ export interface RunChanges {
   categories?: string[];
   tags?: string[];
   runType?: RunType;
-  status?: RunStatus;
   directoryPath?: string;
   relativeDirectory?: string;
-  /** 归档回退时换新编号：让后续改动落在当前日期的记录里，而不是很久以前的那一条。 */
   sequenceNumber?: number;
   runDate?: string;
   bucketKey?: string | null;
   baseCommit?: string | null;
   candidatePath?: string | null;
   candidateStatus?: RunRecord["candidateStatus"];
-  archiveCategory?: ArchiveCategory | null;
   deliveryKey?: string | null;
   parentRunId?: string | null;
-  disposition?: RunDisposition;
   acceptance?: string[];
   nonGoals?: string[];
   lastActivityAt?: string;
-  keepOpen?: boolean;
-  nextCheckAt?: string | null;
   assigneeId?: string | null;
-  reopenedAt?: string | null;
   legacy?: boolean;
-  archivedAt?: string | null;
   updatedAt: string;
 }
 
-// 预留占用身份和序号，但不属于可接手的活跃池。旧记录没有预留，仍直接可见。
+// 预留占用身份和序号，但不属于可接手的已发布列表。旧记录没有预留，仍直接可见。
 // 在同一条 SQL 中判断，避免读出 Run 后跨过发布或回滚再查预留。
 const published = "NOT EXISTS (SELECT 1 FROM run_creation_intents i WHERE i.run_id = runs.id)";
 type Visibility = "published" | "registered";
 
+export function activityWindow(timeZone = process.env.DASHBEAR_TIMEZONE ?? Intl.DateTimeFormat().resolvedOptions().timeZone, now = new Date()) {
+  const formatter = new Intl.DateTimeFormat("en-CA", {
+    timeZone, year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "numeric", minute: "numeric", second: "numeric", hourCycle: "h23",
+  });
+  const wallTime = (ms: number) => {
+    const parts = Object.fromEntries(formatter.formatToParts(ms).map(p => [p.type, Number(p.value)]));
+    return Date.UTC(parts.year!, parts.month! - 1, parts.day!, parts.hour, parts.minute, parts.second);
+  };
+  const target = new Date(wallTime(now.getTime()));
+  target.setUTCHours(0, 0, 0, 0);
+  target.setUTCDate(target.getUTCDate() - 6);
+  // Re-evaluate the offset at local midnight, including weeks spanning a DST change.
+  let start = target.getTime();
+  for (let i = 0; i < 2; i++) start += target.getTime() - wallTime(start);
+  return { windowStart: new Date(start).toISOString(), asOf: now.toISOString() };
+}
+
 export class RunRepository {
   constructor(private readonly db: Database.Database) {}
 
-  // 课题接续只读已发布的进展投影，不同步目录、不触发治理或归档。
+  // 课题接续只读已发布的进展投影，不同步目录。
   recentProgress(topicId: string) {
     return this.db.prepare(`
-      SELECT runs.id, runs.title, runs.status, p.updated_at AS updatedAt,
+      SELECT runs.id, runs.title, p.updated_at AS updatedAt,
         substr(p.summary, 1, 640) AS summary,
         substr(json_extract(p.decisions_json, '$[#-1]'), 1, 300) AS decision,
         substr(json_extract(p.next_steps_json, '$[0]'), 1, 300) AS nextStep
@@ -263,7 +240,7 @@ export class RunRepository {
       WHERE p.topic_id = ? AND ${published}
       ORDER BY p.updated_at DESC, p.run_id DESC LIMIT 3
     `).all(topicId) as Array<{
-      id: string; title: string; status: string; updatedAt: string;
+      id: string; title: string; updatedAt: string;
       summary: string; decision: string | null; nextStep: string | null;
     }>;
   }
@@ -297,37 +274,20 @@ export class RunRepository {
     return row === undefined ? undefined : runFromRow(row);
   }
 
-  findActiveDaily(topicId: string, bucketKey: string): RunRecord | undefined {
-    const row = this.db.prepare(`
+  findUniqueDaily(topicId: string, bucketKey: string): RunRecord | undefined {
+    const rows = this.db.prepare(`
       SELECT * FROM runs
-      WHERE topic_id = ? AND ${published} AND run_type = 'daily' AND bucket_key = ? AND status = 'active'
-    `).get(topicId, bucketKey) as RunRow | undefined;
-    return row === undefined ? undefined : runFromRow(row);
-  }
-
-  findOpenDaily(topicId: string, bucketKey: string): RunRecord | undefined {
-    const row = this.db.prepare(`
-      SELECT * FROM runs
-      WHERE topic_id = ? AND ${published} AND run_type = 'daily' AND bucket_key = ? AND status <> 'archived'
+      WHERE topic_id = ? AND ${published} AND run_type = 'daily' AND bucket_key = ?
         AND delivery_key IS NULL AND directory_missing = 0
-      ORDER BY created_at DESC LIMIT 1
-    `).get(topicId, bucketKey) as RunRow | undefined;
-    return row === undefined ? undefined : runFromRow(row);
+      LIMIT 2
+    `).all(topicId, bucketKey) as RunRow[];
+    return rows.length === 1 ? runFromRow(rows[0]!) : undefined;
   }
 
   listByDeliveryKey(topicId: string, deliveryKey: string): RunRecord[] {
     return (this.db.prepare(
       `SELECT * FROM runs WHERE topic_id = ? AND delivery_key = ? AND ${published} ORDER BY created_at DESC, id DESC`,
     ).all(topicId, deliveryKey) as RunRow[]).map(runFromRow);
-  }
-
-  countByStatus(topicId: string, statuses: readonly RunStatus[]): number {
-    if (statuses.length === 0) return 0;
-    const placeholders = statuses.map(() => "?").join(",");
-    const row = this.db.prepare(
-      `SELECT COUNT(*) AS count FROM runs WHERE topic_id = ? AND status IN (${placeholders}) AND ${published}`,
-    ).get(topicId, ...statuses) as { count: number };
-    return row.count;
   }
 
   listByTopic(topicId: string, visibility: Visibility = "published"): RunRecord[] {
@@ -347,17 +307,12 @@ export class RunRepository {
   insert(record: InsertRunRecord): RunRecord {
     this.db.prepare(`
       INSERT INTO runs(
-        id, topic_id, run_type, status, title, goal, slug, categories_json, tags_json,
+        id, topic_id, run_type, title, goal, slug, categories_json, tags_json,
         directory_path, relative_directory, sequence_number, run_date, bucket_key,
-        version, owner_kind, owner_id, base_commit,
-        candidate_path, candidate_status, archive_category, created_at, updated_at,
-        completed_at, archived_at, delivery_key, parent_run_id, disposition,
-        acceptance_json, non_goals_json, last_activity_at, next_check_at,
-        assignee_id, close_reason, closed_at, reopened_at, legacy
+        version, owner_kind, owner_id, candidate_status, created_at, updated_at,
+        delivery_key, parent_run_id, acceptance_json, non_goals_json, last_activity_at
       ) VALUES (
-        ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?,
-        NULL, NULL, ?, NULL, ?, ?, NULL, NULL, ?, ?, 'undecided', ?, ?, ?,
-        NULL, NULL, NULL, NULL, NULL, 0
+        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
       )
     `).run(
       record.id,
@@ -394,13 +349,11 @@ export class RunRepository {
     const result = this.db.prepare(`
       UPDATE runs SET
         title = ?, goal = ?, categories_json = ?, tags_json = ?, run_type = ?,
-        status = ?, directory_path = ?, relative_directory = ?, base_commit = ?,
-        candidate_path = ?, candidate_status = ?, archive_category = ?,
-        completed_at = NULL, archived_at = ?, delivery_key = ?, parent_run_id = ?,
-        disposition = ?, acceptance_json = ?, non_goals_json = ?, last_activity_at = ?,
-        next_check_at = ?, assignee_id = ?, close_reason = NULL, closed_at = NULL,
-        reopened_at = ?, legacy = ?, sequence_number = ?, run_date = ?, bucket_key = ?,
-        sync_origin = 'local', directory_missing = 0, keep_open = ?,
+        directory_path = ?, relative_directory = ?, base_commit = ?,
+        candidate_path = ?, candidate_status = ?, delivery_key = ?, parent_run_id = ?,
+        acceptance_json = ?, non_goals_json = ?, last_activity_at = MAX(last_activity_at, ?),
+        assignee_id = ?, legacy = ?, sequence_number = ?, run_date = ?, bucket_key = ?,
+        sync_origin = 'local', directory_missing = 0,
         version = version + 1, updated_at = ?
       WHERE id = ? AND version = ?
     `).run(
@@ -409,30 +362,21 @@ export class RunRepository {
       JSON.stringify(changes.categories ?? current.categories),
       JSON.stringify(changes.tags ?? current.tags),
       changes.runType ?? current.runType,
-      changes.status ?? current.status,
       changes.directoryPath ?? current.directoryPath,
       changes.relativeDirectory ?? current.relativeDirectory,
       changes.baseCommit === undefined ? current.baseCommit ?? null : changes.baseCommit,
       changes.candidatePath === undefined ? current.candidatePath ?? null : changes.candidatePath,
       changes.candidateStatus ?? current.candidateStatus,
-      changes.archiveCategory === undefined
-        ? current.archiveCategory ?? null
-        : changes.archiveCategory,
-      changes.archivedAt === undefined ? current.archivedAt ?? null : changes.archivedAt,
       changes.deliveryKey === undefined ? current.deliveryKey ?? null : changes.deliveryKey,
       changes.parentRunId === undefined ? current.parentRunId ?? null : changes.parentRunId,
-      changes.disposition ?? current.disposition,
       JSON.stringify(changes.acceptance ?? current.acceptance),
       JSON.stringify(changes.nonGoals ?? current.nonGoals),
       changes.lastActivityAt ?? current.lastActivityAt,
-      changes.nextCheckAt === undefined ? current.nextCheckAt ?? null : changes.nextCheckAt,
       changes.assigneeId === undefined ? current.assigneeId ?? null : changes.assigneeId,
-      changes.reopenedAt === undefined ? current.reopenedAt ?? null : changes.reopenedAt,
       changes.legacy === undefined ? (current.legacy ? 1 : 0) : changes.legacy ? 1 : 0,
       changes.sequenceNumber ?? current.sequenceNumber,
       changes.runDate ?? current.runDate,
       changes.bucketKey === undefined ? current.bucketKey ?? null : changes.bucketKey,
-      (changes.keepOpen ?? current.keepOpen) ? 1 : 0,
       changes.updatedAt,
       runId,
       changes.expectedVersion,
@@ -445,14 +389,6 @@ export class RunRepository {
     this.db.prepare("DELETE FROM runs WHERE id = ?").run(runId);
   }
 
-  listExpiredArchives(cutoff: string): RunRecord[] {
-    const rows = this.db.prepare(`
-      SELECT * FROM runs WHERE status = 'archived' AND archived_at <= ?
-        AND favorite = 0 AND directory_missing = 0 AND sync_origin = 'local'
-      ORDER BY archived_at, id
-    `).all(cutoff) as RunRow[];
-    return rows.map(runFromRow);
-  }
 
   deleteRunGraph(runId: string): void {
     this.db.prepare("DELETE FROM patches WHERE run_id = ?").run(runId);
@@ -460,8 +396,7 @@ export class RunRepository {
   }
 
   /**
-   * 收藏只是独立的查看标记：只翻转这一列，不改版本、不改最后活动时间、
-   * 不解除挂起，也不改变同步来源——被收藏的 Run 仍照常留在它原本的队列里。
+   * 收藏保护整条 Run：只翻转这一列，不改版本和最后活动时间，也不改变同步来源。
    */
   setFavorite(runId: string, favorite: boolean): RunRecord | undefined {
     const result = this.db.prepare("UPDATE runs SET favorite = ? WHERE id = ?").run(favorite ? 1 : 0, runId);
@@ -469,19 +404,18 @@ export class RunRepository {
     return this.findById(runId);
   }
 
-  /** 高频活动只刷新排序时间并解除挂起标记，不改变 Run 版本，避免与 patch/归档乐观锁互相干扰。 */
+  /** 工作活动只刷新排序时间，不改变 Run 版本，避免与 Patch 乐观锁互相干扰。 */
   touch(runId: string, at: string): void {
     this.db.prepare(
       `UPDATE runs SET
         last_activity_at = CASE WHEN last_activity_at < ? THEN ? ELSE last_activity_at END,
-        suspended_at = NULL,
         sync_origin = 'local',
         directory_missing = 0
       WHERE id = ?`,
     ).run(at, at, runId);
   }
 
-  /** 显式将本机接手或写入过的 Run 转为 local，纳入本机自动归档与挂起治理。 */
+  /** 显式将本机接手或写入过的 Run 转为 local，可按本机设置清理。 */
   markLocal(runId: string): void {
     this.db.prepare(
       "UPDATE runs SET sync_origin = 'local', directory_missing = 0 WHERE id = ?",
@@ -510,28 +444,34 @@ export class RunRepository {
    */
   upsertFromSync(record: SyncRunUpsertRecord): { run: RunRecord; action: "inserted" | "updated" } {
     const existing = this.findById(record.id);
-    if (existing === undefined) {
-      this.db.prepare(`
-        INSERT INTO runs(
-          id, topic_id, run_type, status, title, goal, slug, categories_json, tags_json,
-          directory_path, relative_directory, sequence_number, run_date, bucket_key,
-          version, owner_kind, owner_id, base_commit,
-          candidate_path, candidate_status, archive_category, created_at, updated_at,
-          completed_at, archived_at, delivery_key, parent_run_id, disposition,
-          acceptance_json, non_goals_json, last_activity_at, next_check_at,
-          assignee_id, close_reason, closed_at, reopened_at, legacy, suspended_at,
-          sync_origin, disk_fingerprint, directory_missing, keep_open
-        ) VALUES (
-          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-          'imported', ?, 0, ?
-        )
-      `).run(
+    this.db.prepare(`
+      INSERT INTO runs(
+        id, topic_id, run_type, title, goal, slug, categories_json, tags_json,
+        directory_path, relative_directory, sequence_number, run_date, bucket_key,
+        version, owner_kind, owner_id, base_commit, candidate_path, candidate_status,
+        created_at, updated_at, delivery_key, parent_run_id, acceptance_json, non_goals_json,
+        last_activity_at, assignee_id, legacy, disk_fingerprint, sync_origin
+      ) VALUES (
+        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'imported'
+      )
+      ON CONFLICT(id) DO UPDATE SET
+        run_type=excluded.run_type, title=excluded.title, goal=excluded.goal, slug=excluded.slug,
+        categories_json=excluded.categories_json, tags_json=excluded.tags_json,
+        directory_path=excluded.directory_path, relative_directory=excluded.relative_directory,
+        sequence_number=excluded.sequence_number, run_date=excluded.run_date, bucket_key=excluded.bucket_key,
+        version=excluded.version, owner_kind=excluded.owner_kind, owner_id=excluded.owner_id,
+        base_commit=excluded.base_commit, candidate_path=excluded.candidate_path,
+        candidate_status=excluded.candidate_status, updated_at=excluded.updated_at,
+        delivery_key=excluded.delivery_key, parent_run_id=excluded.parent_run_id,
+        acceptance_json=excluded.acceptance_json, non_goals_json=excluded.non_goals_json,
+        last_activity_at=MAX(runs.last_activity_at, excluded.last_activity_at),
+        assignee_id=excluded.assignee_id, legacy=excluded.legacy,
+        disk_fingerprint=excluded.disk_fingerprint, directory_missing=0
+      WHERE runs.topic_id=excluded.topic_id
+    `).run(
         record.id,
         record.topicId,
         record.runType,
-        record.status,
         record.title,
         record.goal,
         record.slug,
@@ -548,174 +488,69 @@ export class RunRepository {
         record.baseCommit ?? null,
         record.candidatePath ?? null,
         record.candidateStatus,
-        record.archiveCategory ?? null,
         record.createdAt,
         record.updatedAt,
-        null,
-        record.archivedAt ?? null,
         record.deliveryKey ?? null,
         record.parentRunId ?? null,
-        record.disposition,
         JSON.stringify(record.acceptance),
         JSON.stringify(record.nonGoals),
         record.lastActivityAt,
-        record.nextCheckAt ?? null,
         record.assigneeId ?? null,
-        null,
-        null,
-        record.reopenedAt ?? null,
         record.legacy ? 1 : 0,
-        record.suspendedAt ?? null,
         record.diskFingerprint,
-        record.keepOpen ? 1 : 0,
-      );
-      return { run: this.findById(record.id)!, action: "inserted" };
-    }
-    this.db.prepare(`
-      UPDATE runs SET
-        topic_id = ?, run_type = ?, status = ?, title = ?, goal = ?, slug = ?,
-        categories_json = ?, tags_json = ?, directory_path = ?, relative_directory = ?,
-        sequence_number = ?, run_date = ?, bucket_key = ?, version = ?,
-        owner_kind = ?, owner_id = ?,
-        base_commit = ?, candidate_path = ?, candidate_status = ?, archive_category = ?,
-        created_at = ?, updated_at = ?, completed_at = ?, archived_at = ?,
-        delivery_key = ?, parent_run_id = ?, disposition = ?,
-        acceptance_json = ?, non_goals_json = ?, last_activity_at = ?, next_check_at = ?,
-        assignee_id = ?, close_reason = ?, closed_at = ?, reopened_at = ?,
-        legacy = ?, suspended_at = ?, disk_fingerprint = ?, directory_missing = 0, keep_open = ?
-      WHERE id = ?
-    `).run(
-      record.topicId,
-      record.runType,
-      record.status,
-      record.title,
-      record.goal,
-      record.slug,
-      JSON.stringify(record.categories),
-      JSON.stringify(record.tags),
-      record.directoryPath,
-      record.relativeDirectory,
-      record.sequenceNumber,
-      record.runDate,
-      record.bucketKey ?? null,
-      Math.max(1, record.version),
-      record.ownerKind,
-      record.ownerId,
-      record.baseCommit ?? null,
-      record.candidatePath ?? null,
-      record.candidateStatus,
-      record.archiveCategory ?? null,
-      record.createdAt,
-      record.updatedAt,
-      null,
-      record.archivedAt ?? null,
-      record.deliveryKey ?? null,
-      record.parentRunId ?? null,
-      record.disposition,
-      JSON.stringify(record.acceptance),
-      JSON.stringify(record.nonGoals),
-      record.lastActivityAt,
-      record.nextCheckAt ?? null,
-      record.assigneeId ?? null,
-      null,
-      null,
-      record.reopenedAt ?? null,
-      record.legacy ? 1 : 0,
-      record.suspendedAt ?? null,
-      record.diskFingerprint,
-      record.keepOpen ? 1 : 0,
-      record.id,
     );
-    return { run: this.findById(record.id)!, action: "updated" };
+    return { run: this.findById(record.id)!, action: existing ? "updated" : "inserted" };
   }
 
-  /** 挂起标记不改变 Run 版本，避免给进行中的乐观锁写入制造新的冲突。 */
-  markSuspended(runId: string, at: string): boolean {
-    const result = this.db.prepare(
-      "UPDATE runs SET suspended_at = ? WHERE id = ? AND suspended_at IS NULL AND status = 'active' AND keep_open = 0",
-    ).run(at, runId);
-    return result.changes === 1;
-  }
-
-  clearSuspended(runId: string): boolean {
-    const result = this.db.prepare(
-      "UPDATE runs SET suspended_at = NULL WHERE id = ? AND suspended_at IS NOT NULL",
-    ).run(runId);
-    return result.changes === 1;
-  }
-
-  /**
-   * 可自动归档的候选：尚未归档、未挂起，且最后活动时间早于截止时间。
-   * 是否真的归档由 AutoArchiveService 按队列判定：只有活跃池（没有未应用 patch）的
-   * Run 才会被自动归档。计时一律按最后活动时间，不按创建时间。
-   */
-  listAutoArchivable(cutoff: string, topicIds?: readonly string[]): RunRecord[] {
-    if (topicIds !== undefined && topicIds.length === 0) return [];
-    const values: unknown[] = [cutoff];
-    let sql = `SELECT * FROM runs
-      WHERE status <> 'archived' AND ${published}
-        AND keep_open = 0
-        AND suspended_at IS NULL
-        AND sync_origin = 'local'
-        AND directory_missing = 0
-        AND last_activity_at <= ?`;
-    if (topicIds !== undefined) {
-      sql += ` AND topic_id IN (${topicIds.map(() => "?").join(", ")})`;
-      values.push(...topicIds);
+  page(options: {
+    topicIds: string[]; runType?: RunType; favorite?: boolean; search?: string;
+    sortBy: "activity" | "created"; direction: "asc" | "desc"; limit: number;
+    cursor?: { time: string; id: string }; window: ReturnType<typeof activityWindow>;
+  }) {
+    const args: (string | number)[] = [...options.topicIds];
+    const scope = options.topicIds.length === 1 ? "topic_id = ?" :
+      options.topicIds.length ? 'topic_id IN (' + options.topicIds.map(() => '?').join(',') + ')' : '0';
+    const base = scope + ' AND ' + published;
+    const { windowStart, asOf } = options.window;
+    const stats = this.db.prepare(`
+      SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE last_activity_at BETWEEN ? AND ?) AS recent
+      FROM runs WHERE ${base}
+    `).get(windowStart, asOf, ...args) as { total: number; recent: number };
+    let where = base;
+    if (options.runType) { where += " AND run_type = ?"; args.push(options.runType); }
+    if (options.favorite !== undefined) { where += " AND favorite = ?"; args.push(Number(options.favorite)); }
+    if (options.search) {
+      where += ` AND (instr(lower(title), ?) OR instr(lower(goal), ?) OR instr(lower(slug), ?)
+          OR instr(lower(id), ?) OR instr(lower(delivery_key), ?)
+          OR EXISTS (SELECT 1 FROM json_each(tags_json) WHERE instr(lower(value), ?))
+          OR EXISTS (SELECT 1 FROM json_each(categories_json) WHERE instr(lower(value), ?)))`;
+      args.push(...Array<string>(7).fill(options.search));
     }
-    sql += " ORDER BY last_activity_at, id";
-    return (this.db.prepare(sql).all(...values) as RunRow[]).map(runFromRow);
-  }
-
-  /**
-   * 可自动挂起的候选：尚未归档、尚未挂起、超过截止时间，且没有排在未来的检查计划。
-   * 是否真的挂起由 SuspendService 按队列判定：存在未应用 patch 的 Run 才会挂起。
-   */
-  listSuspendable(cutoff: string, now: string, topicIds?: readonly string[]): RunRecord[] {
-    if (topicIds !== undefined && topicIds.length === 0) return [];
-    const values: unknown[] = [cutoff, now];
-    let sql = `SELECT * FROM runs
-      WHERE status <> 'archived' AND ${published}
-        AND keep_open = 0
-        AND suspended_at IS NULL
-        AND sync_origin = 'local'
-        AND directory_missing = 0
-        AND last_activity_at < ?
-        AND (next_check_at IS NULL OR next_check_at <= ?)`;
-    if (topicIds !== undefined) {
-      sql += ` AND topic_id IN (${topicIds.map(() => "?").join(", ")})`;
-      values.push(...topicIds);
+    const total = where === base ? stats.total :
+      (this.db.prepare("SELECT COUNT(*) FROM runs WHERE " + where).pluck().get(...args) as number);
+    const field = options.sortBy === "created" ? "created_at" : "last_activity_at";
+    const asc = options.direction === "asc";
+    const order = asc ? "ASC" : "DESC";
+    // Missing legacy timestamps use the epoch. Keep them last even in ascending order.
+    const unknown = "1970-01-01T00:00:00.000Z";
+    const missing = field + " = '" + unknown + "'";
+    if (options.cursor) {
+      const {time, id} = options.cursor;
+      const after = "(" + field + ", id) " + (asc ? ">" : "<") + " (?, ?)";
+      if (asc && time === unknown) {
+        where += " AND " + missing + " AND id > ?";
+        args.push(id);
+      } else {
+        where += " AND (" + after + (asc ? " OR " + missing : "") + ")";
+        args.push(time, id);
+      }
     }
-    sql += " ORDER BY last_activity_at, id";
-    return (this.db.prepare(sql).all(...values) as RunRow[]).map(runFromRow);
-  }
-
-  list(options: {
-    topicIds: readonly string[];
-    runType?: RunType;
-    status?: RunStatus;
-    limit: number;
-    cursor?: { activityAt: string; id: string };
-  }): RunRecord[] {
-    if (options.topicIds.length === 0) return [];
-    const placeholders = options.topicIds.map(() => "?").join(",");
-    const values: unknown[] = [...options.topicIds];
-    let sql = `SELECT * FROM runs WHERE topic_id IN (${placeholders}) AND ${published}`;
-    if (options.runType !== undefined) {
-      sql += " AND run_type = ?";
-      values.push(options.runType);
-    }
-    if (options.status !== undefined) {
-      sql += " AND status = ?";
-      values.push(options.status);
-    }
-    if (options.cursor !== undefined) {
-      sql += " AND (last_activity_at < ? OR (last_activity_at = ? AND id < ?))";
-      values.push(options.cursor.activityAt, options.cursor.activityAt, options.cursor.id);
-    }
-    sql += " ORDER BY last_activity_at DESC, id DESC LIMIT ?";
-    values.push(options.limit);
-    return (this.db.prepare(sql).all(...values) as RunRow[]).map(runFromRow);
+    const byTime = (asc ? missing + ", " : "") + field + " " + order;
+    const rows = !options.limit ? [] : this.db.prepare(`
+      SELECT * FROM runs WHERE ${where} ORDER BY ${byTime}, id ${order} LIMIT ?
+    `).all(...args, options.limit + 1) as RunRow[];
+    return { total, stats: { ...stats, ...options.window },
+      page: rows.slice(0, options.limit).map(runFromRow), hasMore: rows.length > options.limit };
   }
 
   insertPatch(record: PatchRecord): PatchRecord {
@@ -791,34 +626,15 @@ export class RunRepository {
 
   /** 队列分类只读状态，不反序列化补丁内容、校验记录和路径。 */
   /** One projection for the visible topic page, without reading Run documents or touching the filesystem. */
-  activityByTopic(topicIds: string[]) {
+  activityByTopic(topicIds: string[], window = activityWindow()) {
     if (!topicIds.length) return [];
     return this.db.prepare(`
-      SELECT topic_id, MAX(last_activity_at) AS latest,
-        COUNT(*) FILTER (WHERE status = 'active' AND suspended_at IS NULL) AS pending,
-        COUNT(*) FILTER (WHERE status = 'active' AND suspended_at IS NULL AND EXISTS (
-          SELECT 1 FROM patches p WHERE p.run_id = runs.id AND p.status <> 'applied'
-        )) AS unlanded
+      SELECT topic_id, MAX(last_activity_at) AS latest, COUNT(*) AS total,
+        COUNT(*) FILTER (WHERE last_activity_at BETWEEN ? AND ?) AS recent
       FROM runs WHERE topic_id IN (${topicIds.map(() => "?").join(",")}) AND ${published}
       GROUP BY topic_id
-    `).all(...topicIds) as { topic_id: string; latest: string; pending: number; unlanded: number }[];
+    `).all(window.windowStart, window.asOf, ...topicIds) as { topic_id: string; latest: string; total: number; recent: number }[];
   }
-
-  patchStatesByRun(topicId: string): Map<string, { status: PatchStatus }[]> {
-    const rows = this.db.prepare(`
-      SELECT p.run_id, p.status FROM patches p JOIN runs r ON r.id = p.run_id
-      WHERE r.topic_id = ? AND r.status = 'active'
-    `).all(topicId) as { run_id: string; status: PatchStatus }[];
-    const grouped = new Map<string, { status: PatchStatus }[]>();
-    for (const row of rows) {
-      const states = grouped.get(row.run_id) ?? [];
-      states.push({ status: row.status });
-      grouped.set(row.run_id, states);
-    }
-    return grouped;
-  }
-
-  /** 归档任务不参与队列状态查询，只按当前导航页的 ID 批量计数。 */
   patchCountsByRun(runIds: string[]): Map<string, number> {
     if (!runIds.length) return new Map();
     const rows = this.db.prepare(`
@@ -831,7 +647,9 @@ export class RunRepository {
   activePatchPaths(topicId: string): Map<string, Set<string>> {
     const rows = this.db.prepare(`
       SELECT p.run_id, p.affected_paths_json FROM patches p JOIN runs r ON r.id = p.run_id
-      WHERE r.topic_id = ? AND r.status = 'active'
+      WHERE r.topic_id = ? AND (p.status IN ('created','validated') OR r.candidate_status = 'prepared' OR EXISTS (
+        SELECT 1 FROM run_claims c WHERE c.run_id = r.id
+      ))
     `).all(topicId) as { run_id: string; affected_paths_json: string }[];
     const paths = new Map<string, Set<string>>();
     for (const row of rows) {

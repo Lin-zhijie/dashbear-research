@@ -1,6 +1,7 @@
 const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, dialog, shell, clipboard, protocol, net } = require("electron");
-const { promises: fs } = require("node:fs");
+const { mkdirSync, promises: fs } = require("node:fs");
 const path = require("node:path");
+const { assertHomeReady, desktopDir, workbenchDir } = require("../shared/dashbear-home.cjs");
 const windowsInstall = app.isPackaged && process.platform === "win32";
 const development = process.env.DASHBEAR_DEV_PROFILE;
 const appName = development ? "DashBear 开发版" : "DashBear Kernel Manager";
@@ -295,13 +296,18 @@ if (development) {
   require("../shared/development.cjs").validateDevelopmentEnvironment(process.env);
   app.setPath("home", process.env.USERPROFILE);
   app.setPath("appData", process.env.APPDATA);
-  app.setPath("userData", path.join(development, "desktop"));
-  app.setPath("sessionData", app.getPath("userData"));
   app.setAppLogsPath(path.join(development, "logs"));
-} else if (process.env.DASHBEAR_USER_DATA_DIR) {
-  app.setPath("userData", path.resolve(process.env.DASHBEAR_USER_DATA_DIR));
-} else if (windowsInstall) {
-  app.setPath("userData", path.join(app.getPath("appData"), "DashBear Kernel Manager"));
+}
+try {
+  assertHomeReady(process.env, { desktop: true });
+  const profile = desktopDir();
+  mkdirSync(profile, { recursive: true, mode: 0o700 });
+  app.setPath("userData", profile);
+  app.setPath("sessionData", profile);
+} catch (error) {
+  dialog.showErrorBox(appName, error.message);
+  app.exit(1);
+  return;
 }
 
 // Windows uses the application identity, not the BrowserWindow title, for
@@ -315,6 +321,7 @@ let mainWindow;
 let tray;
 let kernelProcess;
 let configSummary;
+let browserGuests;
 
 /**
  * 插件读取的唯一入口：插件 IPC、自定义协议与桥接都从这里取 plugins.paths。
@@ -508,6 +515,7 @@ function createWindow() {
     webPreferences: {
       backgroundThrottling: !(smokeScreenshot && process.env.DASHBEAR_DESKTOP_SMOKE_HIDDEN === "1"),
       preload: path.join(__dirname, "preload.cjs"),
+      webviewTag: true,
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
@@ -530,6 +538,7 @@ function createWindow() {
       relaunchDisplayName: appName,
     });
   }
+  browserGuests.bind(mainWindow);
   mainWindow.loadFile(path.join(__dirname, "renderer-dist", "index.html"));
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   mainWindow.webContents.on("will-navigate", event => event.preventDefault());
@@ -761,12 +770,7 @@ async function runSmokeCapture(trayMenu) {
   });
 }
 
-const RUN_QUEUES = new Set([
-  "unlanded", "active",
-  "suspended", "archived", "unregistered",
-]);
 const RUN_TYPES = new Set(["explore", "change", "daily"]);
-const RUN_STATUSES = new Set(["active", "archived"]);
 
 function optionalTopicId(value) {
   if (value === undefined || value === null || value === "") return undefined;
@@ -789,12 +793,11 @@ function runListInput(request) {
     throw new Error("Run 列表参数无效");
   }
   const topicId = optionalTopicId(input.topicId);
-  const queue = input.queue === undefined || input.queue === "" ? undefined : input.queue;
+  if (["queue", "status", "includeArchived"].some(key => key in input)) throw Error("任务列表筛选参数已停用，请更新客户端");
+  const { sortBy = "activity", direction = "desc" } = input;
+  if (!["activity", "created"].includes(sortBy) || !["asc", "desc"].includes(direction)) throw Error("任务排序参数无效");
   const runType = input.runType === undefined || input.runType === "" ? undefined : input.runType;
-  const status = input.status === undefined || input.status === "" ? undefined : input.status;
-  if (queue !== undefined && !RUN_QUEUES.has(queue)) throw new Error("非法 Run 队列");
   if (runType !== undefined && !RUN_TYPES.has(runType)) throw new Error("非法 Run 类型");
-  if (status !== undefined && !RUN_STATUSES.has(status)) throw new Error("非法 Run 状态");
   const limit = Math.min(Math.max(Number(input.limit) || 30, 1), 100);
   const search = typeof input.search === "string" ? input.search.trim().slice(0, 200) : "";
   const cursor = typeof input.cursor === "string" && input.cursor ? input.cursor : undefined;
@@ -802,12 +805,10 @@ function runListInput(request) {
   return {
     limit,
     view: input.view === "counts" ? "counts" : "navigation",
-    includeArchived: input.includeArchived !== false,
+    sortBy, direction,
     ...(favorite === undefined ? {} : { favorite }),
     ...(topicId === undefined ? {} : { topicId }),
-    ...(queue === undefined ? {} : { queue }),
     ...(runType === undefined ? {} : { runType }),
-    ...(status === undefined ? {} : { status }),
     ...(search ? { search } : {}),
     ...(cursor === undefined ? {} : { cursor }),
   };
@@ -838,40 +839,23 @@ function optionalText(value, label, maxLength) {
   return trimmed;
 }
 
-function assertInsideDirectory(root, target) {
-  const relative = path.relative(root, target);
-  if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) {
-    throw new Error("只允许删除归档区内的 Run 目录");
-  }
-}
-
-/**
- * 同步删除归档 Run 的磁盘目录：只由管理台在用户二次确认后发起。
- * 路径必须落在 <课题工作区>/runs/archive/ 之内，符号链接按真实路径复核一次。
- */
-async function removeArchivedRunDirectory(topicId, directoryPath) {
-  if (typeof directoryPath !== "string" || directoryPath.length === 0) {
-    throw new Error("内核未返回 Run 目录路径，未删除任何文件");
-  }
-  const topic = await managerTopic(topicId);
-  const archiveRoot = path.resolve(topic.workspaceRoot, "runs", "archive");
-  const target = path.resolve(directoryPath);
-  assertInsideDirectory(archiveRoot, target);
-  const real = await fs.realpath(target).catch(() => target);
-  assertInsideDirectory(archiveRoot, real);
-  await fs.rm(target, { recursive: true, force: true });
-  // 目录消失后父级索引可能还列着它：尽力刷新一次索引，失败不影响已完成的删除。
-  const credentials = await getUserUiRuntimeCredentials();
-  await callTool(credentials.endpoint, credentials.token, "research_reconcile_runs", {
-    topicId: topic.id,
-    dryRun: false,
-    repairIndexes: true,
-    reason: "管理台批量删除归档 Run 后刷新索引",
-  }).catch(() => undefined);
-  return true;
+async function runRequest(action, body) {
+  const {endpoint, token} = await getUserUiRuntimeCredentials();
+  const response = await fetch(new URL("/desktop/runs/" + action, endpoint), {
+    method: "POST", redirect: "error",
+    headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const reply = await response.json();
+  if (!response.ok || !reply.ok) throw Error(reply?.error?.message || "内核无法完成任务请求");
+  return reply.data;
 }
 
 function registerIpc() {
+  browserGuests = require("./lib/browser-ipc.cjs").registerBrowser({
+    electron: require("electron"), getWindow: () => mainWindow,
+    getKernelUrl: () => configSummary?.endpoint ?? "http://127.0.0.1:37621/mcp",
+  });
   let installing = false;
   const managed = require("./lib/managed-plugins.cjs");
   async function sourcePlugin(state, install) {
@@ -1066,7 +1050,7 @@ function registerIpc() {
       credentials.endpoint,
       credentials.token,
       "research_list_runs",
-      runListInput({ topicId, limit: 100, includeArchived: true }),
+      runListInput({ topicId, limit: 100 }),
     );
   });
   ipcMain.handle("manager:list-runs", async (_event, request) => {
@@ -1080,46 +1064,25 @@ function registerIpc() {
   });
   ipcMain.handle("manager:get-run", async (_event, value) => {
     const credentials = await getUserUiRuntimeCredentials();
-    return callTool(credentials.endpoint, credentials.token, "research_get_run", {
-      runId: runId(value),
-    });
-  });
-  ipcMain.handle("manager:update-run", async (_event, request) => {
-    const input = plainObject(request, "Run 更新参数无效");
-    const patch = plainObject(input.patch, "Run 更新 patch 无效");
-    const credentials = await getUserUiRuntimeCredentials();
-    return callTool(credentials.endpoint, credentials.token, "research_update_run", {
-      runId: runId(input.runId),
-      expectedVersion: Number(input.expectedVersion),
-      patch,
-    });
-  });
-  ipcMain.handle("manager:resume-run", async (_event, request) => {
-    const input = plainObject(request, "Run 恢复参数无效");
-    const credentials = await getUserUiRuntimeCredentials();
-    return callTool(credentials.endpoint, credentials.token, "research_resume_run", {
-      runId: runId(input.runId),
-      ...(input.expectedVersion === undefined || input.expectedVersion === null
-        ? {}
-        : { expectedVersion: Number(input.expectedVersion) }),
-      ...(typeof input.reason === "string" && input.reason.trim() ? { reason: input.reason.trim() } : {}),
-    });
-  });
-  ipcMain.handle("manager:archive-run", async (_event, run) => {
-    const input = plainObject(run, "Run 归档参数无效");
-    const credentials = await getUserUiRuntimeCredentials();
-    return callTool(credentials.endpoint, credentials.token, "research_archive_run", {
-      runId: runId(input.runId),
-      ...(input.expectedVersion === undefined || input.expectedVersion === null
-        ? {}
-        : { expectedVersion: Number(input.expectedVersion) }),
-      category: input.category,
-      summary: input.summary,
-      dryRun: input.dryRun === true,
-    });
+    const id = runId(value);
+    try {
+      return await callTool(credentials.endpoint, credentials.token, "research_get_run", {runId: id});
+    } catch (error) {
+      const history = await runRequest("cleanup/history", {}).catch(() => null);
+      const record = history?.items?.find(row => row.runId === id && row.action !== "tmp");
+      if (record && (record.action === "removed" || record.action === "purged")) {
+        const when = new Date(record.at).toLocaleString();
+        const recovery = record.recoverUntil
+          ? "可在 " + new Date(record.recoverUntil).toLocaleString() + " 前从设置的清理记录中恢复。"
+          : "恢复期限已过。";
+        throw Error("此任务已于 " + when + " 清理。" + recovery);
+      }
+      throw error;
+    }
   });
   ipcMain.handle("manager:delete-run", async (_event, run) => {
     const input = plainObject(run, "Run 删除参数无效");
+    if (input.deleteFiles) throw Error("取消登记仅保留文件，不支持同步删除");
     const credentials = await getUserUiRuntimeCredentials();
     const deleted = await callTool(credentials.endpoint, credentials.token, "research_delete_run", {
       runId: runId(input.runId),
@@ -1127,10 +1090,7 @@ function registerIpc() {
       confirmRunId: runId(input.confirmRunId ?? input.runId),
       reason: input.reason,
     });
-    // 同步删除磁盘文件只在管理台用户二次确认后发起：先删内核登记，再删归档目录。
-    if (input.deleteFiles !== true) return { ...deleted, filesRemoved: false };
-    const filesRemoved = await removeArchivedRunDirectory(input.topicId, deleted?.directoryPath);
-    return { ...deleted, filesRemoved };
+    return deleted;
   });
   ipcMain.handle("manager:get-run-settings", async () => {
     const { readRunSettings } = await import("../dist/application/run-settings.js");
@@ -1140,6 +1100,9 @@ function registerIpc() {
     const { saveRunSettings } = await import("../dist/application/run-settings.js");
     return saveRunSettings(configPath(), input);
   });
+  for (const action of ["preview", "history", "restore", "protect"]) {
+    ipcMain.handle("manager:run-cleanup-" + action, (_event, input) => runRequest("cleanup/" + action, input ?? {}));
+  }
   ipcMain.handle("manager:set-run-favorite", async (_event, request) => {
     const input = plainObject(request, "Run 收藏参数无效");
     const credentials = await getUserUiRuntimeCredentials();
@@ -1238,11 +1201,12 @@ function registerIpc() {
     const file = await resolveWorkspacePath(await topicRoot(topicId), relativePath);
     if (!file.exists || !file.isFile) throw Error("目标文件不存在或不是普通文件。");
   });
-  const agentUsage = createAgentUsageService(path.join(app.getPath("userData"), "workbench"));
+  const agentUsage = createAgentUsageService(workbenchDir(app.getPath("userData")));
   ipcMain.handle("manager:get-agent-usage", (_event, options) =>
     agentUsage.getUsage({ force: Boolean(options?.force) }));
   ipcMain.handle("manager:list-topic-files", async (_event, { topicId, relativePath }) =>
     listTopicFiles(await topicRoot(topicId), relativePath));
+  require("./lib/topic-directory-watch.cjs").registerTopicDirectoryWatch(ipcMain, () => mainWindow, topicRoot);
   ipcMain.handle("manager:list-topic-reports", async (_event, topicId) =>
     listTopicReports(await topicRoot(topicId)));
   ipcMain.handle("manager:ensure-reports-dir", async (_event, topicId) =>
@@ -1266,8 +1230,18 @@ function registerIpc() {
     }
     return fs.readFile(file.absolutePath);
   });
-  ipcMain.handle("manager:save-topic-file", async (_event, request) =>
-    saveTopicFile(await topicRoot(request.topicId), request));
+  ipcMain.handle("manager:save-topic-file", async (_event, request) => {
+    const saved = await saveTopicFile(await topicRoot(request.topicId), request);
+    if (saved.hash !== request.expectedHash && /^runs[\\/]/i.test(request.relativePath)) {
+      try {
+        await runRequest("activity", {topicId:request.topicId, relativePath:request.relativePath});
+      } catch (error) {
+        // The atomic rename succeeded. Keep the editor hash current even if the kernel disconnects.
+        console.warn("已保存文件，未能同步任务活动时间", error);
+      }
+    }
+    return saved;
+  });
   const { topicFileAction } = require("./lib/topic-file-actions.cjs");
   async function actOnTopicFile(event, request, action) {
     if (!mainWindow || event.sender !== mainWindow.webContents ||
@@ -2143,6 +2117,7 @@ if (selectedRoot !== projectRoot) {
     closeChatHost = require("./lib/chat/ipc.cjs").registerChat({app, ipcMain, shell}, () => mainWindow,
       managerTopic, {
         sources: chatSources,
+        protectRuns: runIds => runRequest("cleanup/protect", {runIds}),
         runTool: chatRunTool,
         createTopic: createTopicForAi,
         lookupArtifact: lookupTopicArtifact,

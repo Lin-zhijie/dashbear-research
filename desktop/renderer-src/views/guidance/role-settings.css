@@ -15,7 +15,6 @@ dialog.db-profile[open] {
   overflow: hidden;
   transition: width .15s ease;
 }
-dialog.db-profile:has(.db-soul-workspace.is-split) { width: min(980px, 94vw); }
 .db-profile-bar {
   display: flex;
   align-items: center;
@@ -126,7 +125,7 @@ dialog.db-profile[data-profile-page="system"][open] {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 180px minmax(0,1fr);
+  grid-template-columns: minmax(0,1fr) 180px;
   grid-template-rows: minmax(0,1fr);
   border-top: 1px solid var(--line-2);
 }
@@ -136,7 +135,7 @@ dialog.db-profile[data-profile-page="system"][open] {
   scrollbar-width: thin;
   overscroll-behavior: contain;
 }
-.db-injection-grid nav { padding: 17px 12px 15px 0; border-right: 1px solid var(--line-2); }
+.db-injection-grid nav { padding: 17px 0 15px 12px; border-left: 1px solid var(--line-2); }
 .db-injection-grid nav > small { display: block; margin: 0 0 8px 10px; }
 .db-profile .db-injection-grid nav button {
   display: flex;
@@ -175,7 +174,7 @@ dialog.db-profile[data-profile-page="system"][open] {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  padding: 16px 10px var(--profile-pad) 22px;
+  padding: 16px 22px var(--profile-pad) 10px;
 }
 .db-injection-part > * { flex: none; }
 .db-injection-part pre { margin: 0; overflow-wrap: anywhere; font-size: 13px; }
@@ -205,11 +204,6 @@ dialog.db-profile[data-profile-page="system"][open] {
   display: grid;
   min-width: 0;
 }
-.db-soul-workspace.is-split {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 12px;
-  align-items: stretch;
-}
 .db-profile textarea.db-soul-text {
   field-sizing: content;
   min-height: 11em;
@@ -218,13 +212,6 @@ dialog.db-profile[data-profile-page="system"][open] {
   line-height: 1.72;
   padding: 12px 14px;
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
-}
-.db-soul-workspace.is-split textarea.db-soul-text,
-.db-soul-workspace.is-split .db-soul-preview {
-  height: 44vh;
-  min-height: 260px;
-  max-height: 48vh;
-  resize: none;
 }
 .db-soul-preview {
   min-height: 11em;
@@ -239,11 +226,6 @@ dialog.db-profile[data-profile-page="system"][open] {
   margin: 0;
   color: var(--muted);
   font-size: 13px;
-}
-@media (max-width: 720px) {
-  .db-soul-workspace.is-split {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 .db-soul-path { display: grid; gap: 3px; }
 .db-soul-path code { user-select: all; font: 12px/1.5 var(--font-sans); white-space: pre-wrap; }

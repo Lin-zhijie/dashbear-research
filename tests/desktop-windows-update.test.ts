@@ -28,7 +28,7 @@ beforeEach(async () => {
   home = await mkdtemp(path.join(tmpdir(), "dashbear-windows-check-"));
   file = path.join(home, "config.json");
   vi.stubEnv("DASHBEAR_KERNEL_CONFIG", file);
-  vi.stubEnv("LOCALAPPDATA", home);
+  vi.stubEnv("DASHBEAR_HOME", path.join(home, ".dashbear"));
   await writeFile(file, JSON.stringify({ callers: [{}] }));
   publish = vi.fn();
   notify = vi.fn();

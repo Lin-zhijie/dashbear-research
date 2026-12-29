@@ -373,7 +373,16 @@ export const SettingsView: React.FC<Props> = ({
           </div>
 
           <div className="db-split" style={{ height: "calc(100vh - 180px)", border: "1px solid var(--db-border)", borderRadius: 10 }}>
-            <div className="db-split-left" style={{ width: 320 }}>
+            <div className="db-split-content">
+              <div className="db-page-scroll">
+                {selectedInteraction ? (
+                  <pre className="db-code-block">{JSON.stringify(selectedInteraction, null, 2)}</pre>
+                ) : (
+                  <div className="db-empty"><span>选择记录查看详细 JSON 载荷。</span></div>
+                )}
+              </div>
+            </div>
+            <div className="db-split-index" style={{ width: 320 }}>
               <div className="db-list-scroll">
                 {interactionItems.length === 0 ? (
                   <div className="db-empty"><span>暂无交互轨迹记录。</span></div>
@@ -392,15 +401,6 @@ export const SettingsView: React.FC<Props> = ({
                       <div className="db-list-row-meta">{item.at || item.timestamp || ""}</div>
                     </button>
                   ))
-                )}
-              </div>
-            </div>
-            <div className="db-split-right">
-              <div className="db-page-scroll">
-                {selectedInteraction ? (
-                  <pre className="db-code-block">{JSON.stringify(selectedInteraction, null, 2)}</pre>
-                ) : (
-                  <div className="db-empty"><span>选择左侧记录查看详细 JSON 载荷。</span></div>
                 )}
               </div>
             </div>

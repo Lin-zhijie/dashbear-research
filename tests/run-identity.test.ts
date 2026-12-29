@@ -113,20 +113,18 @@ describe("创建请求与交付身份", () => {
     } finally { await other.close(); }
   });
 
-  it("交付复用也记回执，归档重放不拉起，新键可以新建，不混用 daily", async () => {
+  it("交付复用也记回执，新请求键仍复用同一交付，不混用 daily", async () => {
     const args = { ...request(await topic(k.workspaceA)), deliveryKey: "one" };
     const reused = { ...args, idempotencyKey: "request-b" };
     const first = await create(args);
     expect((await create(reused)).run.id).toBe(first.run.id);
     await expect(create({ ...reused, deliveryKey: "two" })).rejects.toThrow(/IDEMPOTENCY_CONFLICT|参数不同/);
-    structuredContent(await k.client.invoke({ name: "research_archive_run",
-      arguments: { runId: first.run.id, category: "lessons", summary: "合成归档" } }));
-    expect((await create(reused)).run).toMatchObject({ id: first.run.id, status: "archived" });
-    const archived = structuredContent(await k.client.invoke({
+    expect((await create(reused)).run.id).toBe(first.run.id);
+    const reconciliation = structuredContent(await k.client.invoke({
       name: "research_reconcile_runs", arguments: { topicId: args.topicId },
     }));
-    expect(archived).toMatchObject({ counts: { identityConflicts: 0, missingDirectories: 0 } });
-    expect((await create({ ...args, idempotencyKey: "request-c" })).run.id).not.toBe(first.run.id);
+    expect(reconciliation).toMatchObject({ counts: { identityConflicts: 0, missingDirectories: 0 } });
+    expect((await create({ ...args, idempotencyKey: "request-c" })).run.id).toBe(first.run.id);
     const daily = { ...args, runType: "daily", idempotencyKey: "request-d", deliveryKey: "daily-d" };
     const d = await create(daily);
     expect((await create({ ...daily, idempotencyKey: "request-e", deliveryKey: "daily-e" })).run.id).not.toBe(d.run.id);
@@ -207,11 +205,11 @@ describe("创建请求与交付身份", () => {
       inaccessible: 0, identityConflicts: 0, nameIssues: 1 },
       indexIssues: expect.arrayContaining([expect.objectContaining({ path: "runs/change/README.md",
         danglingAssets: [path.basename(missing) + "/README.md"] })]),
-      missingDirectories: [{ runId: first.run.id, status: "active", deliveryKey: "key-09", cachedMissing: false,
+      missingDirectories: [{ runId: first.run.id, deliveryKey: "key-09", cachedMissing: false,
         sameTitle: [{ runId: second.run.id, deliveryKey: "key-10" }] }] });
   });
 
-  it("归档原始声明与目录独立比对，时间标题和历史枚举不误报", async () => {
+  it("身份比对忽略历史状态，时间标题和历史枚举不误报", async () => {
     const args = { ...request(await topic(k.workspaceA)), title: "2026-02-01-09-30" };
     const first = await create(args);
     const check = async () => {
@@ -222,22 +220,14 @@ describe("创建请求与交付身份", () => {
       return result;
     };
     const active = await check();
-    const { archivePath } = structuredContent<{ archivePath: string }>(await k.client.invoke({
-      name: "research_archive_run", arguments: { runId: first.run.id, category: "lessons", summary: "合成归档" },
-    }));
-    const file = path.join(archivePath, "run.json");
+    const file = path.join(first.run.directoryPath, "run.json");
     const original = JSON.parse(await fs.readFile(file, "utf8"));
-    expect(original.status).toBe("archived");
+    expect(original).not.toHaveProperty("status");
     const clean = await check();
-    await fs.writeFile(file, JSON.stringify({ ...original, status: "active" }));
-    const altered = await check();
-    console.log(JSON.stringify({ active: active.counts, clean: clean.counts, altered: altered.identityConflicts }));
-    expect.soft(altered.identityConflicts).toMatchObject([{ runId: first.run.id, status: "archived",
-      directoryStatus: "archived", disk: { declaredStatus: "active" } }]);
     expect.soft(active.counts.nameIssues).toBe(0);
     expect.soft(clean.counts.nameIssues).toBe(0);
     expect(clean.counts.identityConflicts).toBe(0);
-    for (const status of ["completed", "cancelled", undefined]) {
+    for (const status of ["completed", "cancelled", "archived", undefined]) {
       await fs.writeFile(file, JSON.stringify({ ...original, status }));
       expect((await check()).counts.identityConflicts).toBe(0);
     }

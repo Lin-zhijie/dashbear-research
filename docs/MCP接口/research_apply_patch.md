@@ -27,7 +27,7 @@
 
 ## 内部流程
 
-1. 校验 active Run、patch 状态、哈希、当前路径策略及 B/F 内容契约。
+1. 核对 Run 登记、patch 状态、哈希、路径范围及 B/F 内容契约。
 2. 必要时先验证。
 3. 应用 patch。
 4. 将 patch 状态更新为 `applied`。
@@ -43,7 +43,7 @@
   "applyGuidance": {
     "state": "applied",
     "hint": "patch 已应用到正式工作区，但没有提交：它只落在工作区。先跑构建与相关测试，再把结论写进进展与任务报告；要进入正式历史仍需显式提交。",
-    "facts": ["applied ≠ committed：提交是另一件事，归档也不会替你提交。", "同一路径上更晚落地的 patch 会让本 patch 无法再回退，回退必须按相反顺序。"],
+    "facts": ["applied ≠ committed：提交是另一件事。", "同一路径上更晚落地的 patch 会让本 patch 无法再回退，回退必须按相反顺序。"],
     "recoverySteps": []
   },
   "traceId": "…"

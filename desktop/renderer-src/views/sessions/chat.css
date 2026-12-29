@@ -966,15 +966,92 @@
   margin-left: 12px;
   border-left: 2px solid var(--line);
 }
-.bc .bc-bottom {
-  /* 独占一行，长文和审批按钮始终可以滚到可操作区域。 */
-  align-self: center;
-  flex: none;
-  margin: 3px auto;
-  background: var(--pill);
-  border-radius: var(--r-lg);
-  font-size: 12px;
-  padding: 7px 14px;
+/* 悬浮圆形回底按钮：锚定在消息流底缘，不挤占布局流、消除滚离底部时的跳动。 */
+.bc button.bc-bottom {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  z-index: 7;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  margin: 0;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--line) 86%, transparent);
+  background: var(--pop-bg);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: var(--ctl-fg);
+  box-shadow:
+    0 3px 10px rgba(20, 22, 30, 0.08),
+    0 1px 2px rgba(20, 22, 30, 0.05);
+  transform: translateX(-50%);
+  transition:
+    transform 160ms var(--ease),
+    background-color 140ms var(--ease),
+    border-color 140ms var(--ease),
+    color 140ms var(--ease),
+    box-shadow 160ms var(--ease);
+  animation: bc-bottom-in 180ms var(--ease);
+}
+.bc button.bc-bottom:not(:disabled):hover {
+  background: var(--card);
+  border-color: color-mix(in srgb, var(--fg) 22%, var(--line));
+  color: var(--fg);
+  transform: translateX(-50%) translateY(-1.5px);
+  box-shadow:
+    0 6px 16px rgba(20, 22, 30, 0.12),
+    0 2px 4px rgba(20, 22, 30, 0.06);
+}
+.bc button.bc-bottom:not(:disabled):active {
+  transform: translateX(-50%) translateY(0) scale(0.94);
+  box-shadow: 0 2px 6px rgba(20, 22, 30, 0.08);
+}
+.bc button.bc-bottom:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+:root[data-theme="dark"] .bc button.bc-bottom {
+  border-color: color-mix(in srgb, var(--fg) 14%, var(--line));
+  box-shadow:
+    0 4px 14px rgba(0, 0, 0, 0.42),
+    0 1px 3px rgba(0, 0, 0, 0.28),
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.08);
+}
+:root[data-theme="dark"] .bc button.bc-bottom:not(:disabled):hover {
+  background: var(--pill-hover);
+  border-color: color-mix(in srgb, var(--fg) 24%, var(--line));
+  box-shadow:
+    0 6px 18px rgba(0, 0, 0, 0.52),
+    0 2px 5px rgba(0, 0, 0, 0.32),
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.12);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]):not([data-theme="dark"]) .bc button.bc-bottom {
+    border-color: color-mix(in srgb, var(--fg) 14%, var(--line));
+    box-shadow:
+      0 4px 14px rgba(0, 0, 0, 0.42),
+      0 1px 3px rgba(0, 0, 0, 0.28),
+      inset 0 0.5px 0 rgba(255, 255, 255, 0.08);
+  }
+  :root:not([data-theme="light"]):not([data-theme="dark"]) .bc button.bc-bottom:not(:disabled):hover {
+    background: var(--pill-hover);
+    border-color: color-mix(in srgb, var(--fg) 24%, var(--line));
+    box-shadow:
+      0 6px 18px rgba(0, 0, 0, 0.52),
+      0 2px 5px rgba(0, 0, 0, 0.32),
+      inset 0 0.5px 0 rgba(255, 255, 255, 0.12);
+  }
+}
+@keyframes bc-bottom-in {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(6px) scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0) scale(1);
+  }
 }
 .bc-running {
   padding: 2px 5px 7px;
@@ -1205,18 +1282,19 @@
   gap: 8px;
   padding: 8px 6px 0;
 }
-.bc .bc-status-pill {
+.bc .bc-status-bar .bc-status-pill {
+  margin-left: 0;
   height: 24px;
   padding: 0 10px;
   border-radius: 999px;
   font-size: 11.5px;
   font-weight: 500;
 }
-.bc .bc-status-pill.is-warn {
+.bc .bc-status-bar .bc-status-pill.is-warn {
   color: var(--amber);
   background: var(--amber-soft);
 }
-.bc .bc-status-pill.is-warn:hover {
+.bc .bc-status-bar .bc-status-pill.is-warn:hover {
   background: color-mix(in srgb, var(--amber) 18%, transparent);
 }
 .bc-status-hint {
@@ -1760,35 +1838,26 @@
   border-radius: 6px;
 }
 .bc-thinking-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
+  align-self: flex-start;
   padding: 6px 2px 10px;
   color: var(--muted);
   font-size: 13px;
+  white-space: nowrap;
 }
-.bc-thinking-dots {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  @supports (background-clip: text) {
+    .bc-thinking-row {
+      background-image: linear-gradient(90deg, var(--muted) 40%, #fff 50%, var(--muted) 60%);
+      background-size: 260% 100%;
+      background-clip: text;
+      color: transparent;
+      animation: bc-thinking-shimmer 1.9s linear infinite;
+    }
+  }
 }
-.bc-thinking-dots i {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--accent);
-  opacity: 0.35;
-  animation: bc-dot-pulse 1.2s ease-in-out infinite;
-}
-.bc-thinking-dots i:nth-child(2) {
-  animation-delay: 0.18s;
-}
-.bc-thinking-dots i:nth-child(3) {
-  animation-delay: 0.36s;
-}
-@keyframes bc-dot-pulse {
-  0%, 80%, 100% { opacity: 0.3; transform: scale(0.88); }
-  40% { opacity: 1; transform: scale(1.15); }
+@keyframes bc-thinking-shimmer {
+  from { background-position: 100% 50%; }
+  80%, 100% { background-position: 0% 50%; }
 }
 .bc .bc-send.is-stop {
   background: var(--fg);
@@ -1815,13 +1884,13 @@
   background: color-mix(in srgb, var(--accent) 82%, var(--fg));
   color: #fff;
 }
-.bc-mode-toggle {
+.bc .bc-status-bar .bc-mode-toggle {
   cursor: pointer;
   border: 1px solid var(--line-2);
   background: var(--card);
   color: var(--fg-2);
 }
-.bc-mode-toggle:hover {
+.bc .bc-status-bar .bc-mode-toggle:hover {
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
   color: var(--accent);
 }
@@ -2280,14 +2349,18 @@
     font-size: 12px;
     gap: 4px;
   }
-  .bc .bc-bottom {
-    padding: 5px;
+  .bc button.bc-bottom {
+    width: 32px;
+    height: 32px;
+    bottom: 8px;
   }
 }
 .bc-config {
   grid-template-columns: minmax(0, 1fr);
 }
 .bc-main:has(.bc-popup) .bc-bottom {
+  opacity: 0;
+  pointer-events: none;
   visibility: hidden;
 }
 .bc select:focus-visible {

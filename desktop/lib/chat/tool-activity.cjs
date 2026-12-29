@@ -85,7 +85,7 @@ function argumentsSummary(args) {
   if (!args || typeof args !== "object" || Array.isArray(args)) return;
   const fields = [];
   for (const key of ["runId", "topicId", "roleId", "action", "category", "entryId", "query", "pattern", "path",
-    "file_path", "file", "url", "command", "limit", "offset", "includeArchived", "view", "detail",
+    "file_path", "file", "url", "command", "limit", "offset", "sortBy", "direction", "view", "detail",
     "status", "runType", "mode", "patchId", "page", "pageSize"]) {
     const v = args[key];
     if (typeof v === "string" || typeof v === "boolean" || Number.isFinite(v)) fields.push(key + " = " + clean(v, 400));
@@ -112,7 +112,9 @@ function structured(data) {
   fields(data.error?.details, ["reason", "message", "code"], "error.details.");
   fields(data, ["error", "message", "reason", "summary", "code", "status", "ok", "success",
     "runId", "topicId", "title", "mode", "entryIndex", "count", "total", "runs", "items", "results"]);
-  for (const key of ["run", "topic", "patch", "entry"])
+  fields(data.run, ["title", "id", "lastActivityAt", "createdAt"], "run.");
+  fields(data.stats, ["total", "recent"], "stats.");
+  for (const key of ["topic", "patch", "entry"])
     fields(data[key], ["title", "id", "status"], key + ".");
   fields(data.progress, ["summary", "version", "runId"], "progress.");
   fields(data.receipt, ["version", "runId"], "receipt.");
