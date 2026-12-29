@@ -78,6 +78,27 @@ describe("运行中追加任务与旁问", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it("每轮位置送达模型，普通消息和原生插话不改用户原文，队列保留入队位置", async () => {
+    const paneLocation = "文件 · test.pdf · 第 7 页";
+    const { turnId } = await call("sendMessage", { text: "这里呢", paneLocation, clientOperationId: randomUUID() });
+    await count(1);
+    await queue("add", { turnId, text: "还是这一页", paneLocation });
+    await call("steerMessage", { turnId, text: "请先看图", paneLocation: "绘图 · 变体 B", clientOperationId: randomUUID() });
+    expect(received[1].text).toContain("绘图 · 变体 B");
+    expect(received[1].text).not.toContain("第 7 页");
+    turns[0].done();
+    await count(3);
+    for (const index of [0, 2]) {
+      expect(received[index].text).toContain(paneLocation);
+      expect(received[index].text.split("【右栏位置")).toHaveLength(2);
+    }
+    turns[1].done();
+    await idle();
+    const rows = (await snap()).messages.filter((m: any) => m.type === "user");
+    expect(rows.map((m: any) => m.text)).toEqual(["这里呢", "请先看图", "还是这一页"]);
+    expect(rows[2].paneLocation).toBe(paneLocation);
+  });
+
   it("入队去重、排序、撤回和编辑，审批后离页续发，保留另写的草稿", async () => {
     const { turnId, messageId } = await send("首轮");
     const id = randomUUID(),

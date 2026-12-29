@@ -276,7 +276,19 @@ describe("插件路径热拔插：路径增删在下一个请求生效", () => {
     expect((await get()).structuredContent).not.toHaveProperty("linkCatalog");
     const catalog = () => get({ type: "catalog" }).then(result => result.structuredContent);
     expect(await catalog()).toMatchObject({ linkCatalog: { plugins: [{ ...link, pluginId: "fake", workspaceDir: "fake" }] } });
-    expect(await catalog()).toMatchObject({ linkCatalog: { types: expect.arrayContaining(["report"]) } });
+    const views = ["overview", "tasks", "reports", "files", "git", "terminal", "plugin:fake"];
+    const types = ["web", "file", "report", "run", "session", "plugin", "view"];
+    expect(await catalog()).toMatchObject({ linkCatalog: { types, views: views.map(view => ({ view })) } });
+    const { common } = createRequire(import.meta.url)("../desktop/lib/chat/bot-context.cjs");
+    for (const type of types) expect(common).toContain(`link={type:"${type}"`);
+    for (const view of views) {
+      expect(common).toContain(view.startsWith("plugin:") ? "plugin:<pluginId>" : view);
+      expect((await get({ type: "view", view })).structuredContent).toMatchObject({
+        link: { href: "dashbear://view/" + view.replace(":", "/") + "?topic=" + topic.id },
+      });
+    }
+    expect((await get({ type: "view", view: "terminal", command: "run" })).isError).toBe(true);
+    expect((await get({ type: "view", view: "sessions" })).isError).toBe(true);
     expect((await get({ type: "report", path: "reports/milestone" })).structuredContent).toMatchObject({
       link: { label: "重大报告", href: "dashbear://report/reports%2Fmilestone?topic=" + topic.id },
     });
@@ -288,6 +300,7 @@ describe("插件路径热拔插：路径增删在下一个请求生效", () => {
     expect((await get({ type: "file", path: "../escape" })).isError).toBe(true);
     await writeConfig(configPath, []);
     expect(await catalog()).toMatchObject({ linkCatalog: { plugins: [] } });
+    expect((await get({ type: "view", view: "plugin:fake" })).isError).toBe(true);
     expect((await get(target)).isError).toBe(true);
   });
 

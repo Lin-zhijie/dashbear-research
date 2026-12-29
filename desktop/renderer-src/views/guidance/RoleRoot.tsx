@@ -43,7 +43,7 @@ export function RoleRoot({ role, shared = false, topics = [], topicId = "", choo
     if (lookup) return window.dashbear.chat.listBotSessions({ topicId: lookup, existingOnly: true });
   }, lookup);
   const bot = existing.value?.bot;
-  const sessions = existing.value?.sessions.filter(s => !s.archived && s.role !== "worker" &&
+  const sessions = existing.value?.sessions.filter(s => !s.archived && !s.residentPage && s.role !== "worker" &&
     (s.role === "home" ? "core" : s.roleId || "general") === role.id) || [];
   const selected = sessions.find(s => s.sessionId === sessionId);
 
@@ -94,7 +94,7 @@ export function RoleRoot({ role, shared = false, topics = [], topicId = "", choo
         <div className="db-guide-stack">
           {shared ? row("common", <BookOpenIcon />, "共同引导", "工作台的基本规则、授权边界与交付方式", "查看原文")
             : row("system", <ListChecksIcon />, "助手指令", role.available
-              ? "共同引导、席位职责、角色手册" + (role.pageInstructions ? "、页面职责" : "") + "及按需附加示例"
+              ? "共同引导、席位职责、角色手册及按需附加示例"
               : "查看已安装的角色手册", "按发送顺序查看")}
         </div>
       </section>
@@ -163,8 +163,7 @@ export function RoleRoot({ role, shared = false, topics = [], topicId = "", choo
         {page === "system" && <>
           {lookup && existing.error && existing.pending}
           <RoleSystem key={selected?.sessionId || role.id} role={role} topicId={topic?.id || ""}
-            sessionId={selected?.sessionId} initial={selected?.provider}
-            resident={selected ? !!selected.residentPage : undefined}>
+            sessionId={selected?.sessionId} initial={selected?.provider}>
             {sessions.length ? <select aria-label="预览会话" value={sessionId} onChange={e => pickSession(e.target.value)}>
               <option value="">按角色预览</option>
               {sessions.map(s => <option key={s.sessionId} value={s.sessionId}>{s.title}</option>)}

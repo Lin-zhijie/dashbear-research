@@ -47,6 +47,12 @@ function fixture(s, dir, emit, ask) {
         throw Error("发送模型、助手或推理强度与面板选择不一致");
       emit({ type: "native", id: "fixture-" + s.sessionId });
       emit({ type: "usage", used: 24200, limit: 128000 });
+      if (text.endsWith("请核对这份报告中的实验分组。")) {
+        if (s.role !== "home" || !text.includes("【右栏位置·仅定位】") || !text.includes("报告列表"))
+          throw Error("悬浮会话丢失收件人或阅读位置");
+        emit({ type: "text", delta: "报告中共有 **24 组实验**，按采集条件分成两批。\n\n- 第一批 12 组，用于建立基线。\n- 第二批 12 组，用于检验调整后的结果。" });
+        return;
+      }
       if (text.includes("核对文件 · 代号甲")) {
         const { codexTool } = require("./chat/tool-activity.cjs");
         emit({ type: "text", key: "first", phase: "commentary", delta: "我先查看当前课题的任务记录。" });

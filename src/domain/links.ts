@@ -1,6 +1,22 @@
 import type { PluginManifest } from "@dashbear/plugin-sdk";
 
+const viewLabels = { overview: "概览", tasks: "任务", reports: "报告", files: "文件", git: "Git", terminal: "终端" };
+export type LinkView = keyof typeof viewLabels | `plugin:${string}`;
+
+export function linkViews(manifests: readonly PluginManifest[]): { view: LinkView; label: string }[] {
+  return [
+    ...Object.entries(viewLabels).map(([view, label]) => ({ view: checkedView(view), label })),
+    ...manifests.filter(m => m.ui?.mode === "iframe").map(m => ({ view: checkedView("plugin:" + m.id), label: m.displayName })),
+  ];
+}
+
+function checkedView(view: string): LinkView {
+  if (Object.hasOwn(viewLabels, view) || /^plugin:[a-z0-9][a-z0-9-]{0,47}$/.test(view)) return view as LinkView;
+  throw Error("无法识别此工作台页面。");
+}
+
 export type LinkTarget = { topicId: string } & (
+  | { type: "view"; view: LinkView }
   | { type: "web"; url: string }
   | { type: "report"; path: string }
   | { type: "file"; path: string; anchor?: string | undefined }
@@ -57,7 +73,7 @@ export function parseAddress(href: string, currentTopic: string, catalog: LinkCa
     }
     return { type: "web", topicId: currentTopic, url: href };
   }
-  const match = /^dashbear:\/\/(file|report|run|session|plugin)\/([^?#]+)(?:\?([^#]*))?(?:#(.*))?$/.exec(href);
+  const match = /^dashbear:\/\/(view|file|report|run|session|plugin)\/([^?#]+)(?:\?([^#]*))?(?:#(.*))?$/.exec(href);
   if (!match) throw Error("无法识别此链接。");
   const [, type, raw, query = "", hash] = match;
   const params = new Map<string, string>();
@@ -70,6 +86,9 @@ export function parseAddress(href: string, currentTopic: string, catalog: LinkCa
   const topicId = id(params.get("topic") ?? currentTopic);
   params.delete("topic");
   const anchor = hash ? { anchor: value(decode(hash)) } : {};
+  if (type === "view" && !params.size && hash === undefined && !raw!.includes(":")) {
+    return { type, topicId, view: checkedView(raw!.replace(/^plugin\//, "plugin:")) };
+  }
   if (type === "report" && !params.size && !hash) return { type, topicId, path: reportPath(decode(raw!)) };
   if (type === "file" && !params.size) return { type, topicId, path: linkPath(decode(raw!)), ...anchor };
   if (type === "session" && !hash) {
@@ -109,6 +128,7 @@ export function formatLink(target: LinkTarget): string {
   let object: string;
   const query = ["topic=" + encode(id(target.topicId))];
   switch (target.type) {
+    case "view": object = "view/" + checkedView(target.view).replace("plugin:", "plugin/"); break;
     case "report": object = "report/" + encode(reportPath(target.path)); break;
     case "file": object = "file/" + encode(linkPath(target.path)); break;
     case "run": object = "run/" + id(target.runId); break;

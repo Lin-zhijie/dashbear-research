@@ -1,3 +1,5 @@
+import { parseAst } from "vite";
+import type { Node } from "estree";
 import { createRequire } from "node:module";
 import { promises as fs } from "node:fs";
 import os from "node:os";
@@ -110,37 +112,39 @@ describe("桌面宿主：所有插件读取都必须带配置路径", () => {
 
   it("main.cjs 的每个插件调用都通过 pluginOptions() 取 plugins.paths", async () => {
     const source = await fs.readFile(path.join(projectRoot, "desktop", "main.cjs"), "utf8");
-    const lines = source.split("\n");
+    const file = parseAst(source, { allowReturnOutsideFunction: true });
     const offenders: string[] = [];
-    lines.forEach((line, index) => {
-      const trimmed = line.trim();
-      if (trimmed.startsWith("//") || trimmed.startsWith("*")) return;
-      if (trimmed.startsWith("function ") || trimmed.startsWith("async function ")) return;
-      if (trimmed.includes("require(")) return;
-      for (const name of callNames) {
-        // 只检查调用点：名字后紧跟 "(" 且前面不是 ".lib" 之类的定义行。
-        const callIndex = line.indexOf(name + "(");
-        if (callIndex === -1) continue;
-        const before = line.slice(0, callIndex).trimEnd();
-        if (before.endsWith("function")) continue;
-        // 调用可能跨行：向后取到匹配的右括号为止。
-        let collected = line.slice(callIndex);
-        let depth = 0;
-        let cursor = index;
-        while (cursor < lines.length) {
-          for (const char of cursor === index ? collected : lines[cursor] ?? "") {
-            if (char === "(") depth += 1;
-            else if (char === ")") depth -= 1;
-          }
-          if (depth <= 0) break;
-          cursor += 1;
-          collected += "\n" + (lines[cursor] ?? "");
-        }
-        if (!collected.includes("pluginOptions(")) {
-          offenders.push(name + " @ line " + (index + 1));
+    // 同一请求中的查找和调用可以共用一次配置读取。只认当前作用域内已声明的常量。
+    function fromConfig(node: Node, locals: Set<string>): boolean {
+      if (node.type === "Identifier") return locals.has(node.name);
+      if (node.type === "ObjectExpression") return node.properties.some(p =>
+        p.type === "SpreadElement" && fromConfig(p.argument, locals));
+      return node.type === "AwaitExpression" && node.argument.type === "CallExpression"
+        && node.argument.callee.type === "Identifier" && node.argument.callee.name === "pluginOptions";
+    }
+    function visit(node: Node, locals: Set<string>) {
+      if (node.type === "BlockStatement") locals = new Set(locals);
+      if (node.type === "VariableDeclaration") {
+        for (const { id, init } of node.declarations) {
+          if (id.type !== "Identifier") continue;
+          if (node.kind === "const" && init && fromConfig(init, locals)) locals.add(id.name);
+          else locals.delete(id.name);
         }
       }
-    });
+      if (node.type === "CallExpression" && node.callee.type === "Identifier" && callNames.includes(node.callee.name)) {
+        const last = node.arguments.at(-1);
+        if (!last || !fromConfig(last, locals)) {
+          const line = source.slice(0, (node as Node & { start: number }).start).split("\n").length;
+          offenders.push(node.callee.name + " @ line " + line);
+        }
+      }
+      for (const value of Object.values(node)) {
+        for (const child of Array.isArray(value) ? value : [value]) {
+          if (typeof child?.type === "string") visit(child, locals);
+        }
+      }
+    }
+    visit(file, new Set());
     expect(offenders).toEqual([]);
   });
 });

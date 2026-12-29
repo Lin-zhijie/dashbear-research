@@ -880,7 +880,7 @@ export function Timeline({
               </span>
               <span className="bc-switch-line" />
             </div>
-          ) : m.type === "notice" && m.expertProposal && !m.inherited && roleActions?.home ? (
+          ) : m.type === "notice" && m.expertProposal && !m.inherited && roleActions && (roleActions.home || s.session.residentPage) ? (
             assigned ? (
               <div className="bc-proposal is-dispatched">
                 <RoleIcon icon={assigned.roleIcon || s.session.roleIcon} size={16} />
@@ -1209,9 +1209,9 @@ export function Timeline({
                 <div className="bc-welcome-badge">
                   <RoleIcon icon={s.session.roleIcon} size={36} />
                 </div>
-                <h2>{s.session.role === "home" ? title : s.session.roleName || s.session.title}</h2>
+                <h2>{s.session.role === "home" || s.session.role === "parallel" ? title : s.session.roleName || s.session.title}</h2>
                 <p>
-                  {s.session.role === "home"
+                  {s.session.role === "home" || s.session.role === "parallel"
                     ? "告诉我目标，由课题 Bot 统筹拆解并调度合适专家并行推进。"
                     : s.session.assignment
                       ? "请核对下方派工草稿，可在顶栏「工作区」查看材料来源或切换当前任务。"

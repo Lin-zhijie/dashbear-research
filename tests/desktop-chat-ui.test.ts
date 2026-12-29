@@ -79,6 +79,7 @@ function nav(rows?: ChatSession[], current?: string, annotations = 0) {
       legacy: false,
       annotations,
       create: noop,
+      createParallel: noop,
       home: noop,
       archive: noop,
       open: noop,
@@ -94,12 +95,25 @@ it("会话标题只保留一个新建加号，有子会话时才显示折叠和�
   for (const html of [empty, full]) {
     const header = html.match(/bc-nav-head[^>]*>(.*?)<\/div>/s)?.[1];
     expect(header).toContain('aria-label="新建子会话"');
+    expect(header).toContain('aria-label="新建副课题 Bot"');
     expect(html.match(/aria-label="新建子会话"/g)).toHaveLength(1);
     expect(html.replace(/<[^>]*>/g, "")).not.toContain("新建子会话");
   }
   expect(empty).not.toMatch(/收起子会话|展开子会话|搜索会话与归档/);
   expect(full).toContain("收起子会话");
   expect(full).toContain("搜索会话与归档");
+});
+
+it("副对话与历史专家可以独立选中，派工展示实际发起的副对话名称", () => {
+  const parallel = session("second", { role: "parallel", roleId: "core", roleName: "课题 Bot", title: "实验记录" });
+  const former = session("old", { residentPage: "plugin:probe", title: "旧材料讨论" });
+  const task = session("job", { parentSessionId: "second", reportToParent: true, status: "replying" });
+  const html = nav([home, parallel, former, task], "second");
+  expect(html).toContain('data-role="parallel" aria-current="true"');
+  expect(html).toContain("由 实验记录 派发");
+  expect(html).toContain("历史专家对话");
+  expect(html).toContain("旧材料讨论");
+  expect(filterSubchats([home, parallel, former], "实验", new Set())).toEqual([parallel]);
 });
 
 it("一级导航仅一枚白熊，主入口和子行独立选中，归档可恢复", () => {

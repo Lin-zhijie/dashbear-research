@@ -1391,7 +1391,10 @@ function registerIpc() {
               updatedAt: typeof item.updatedAt === "string" ? item.updatedAt : undefined,
               recentSummary: typeof item.recentSummary === "string" ? item.recentSummary : undefined,
             }));
-        } catch {
+        } catch (error) {
+          // The launcher queries each source separately so it can distinguish
+          // failures from empty results. Keep aggregate callers best-effort.
+          if (pluginId) throw error;
           return [];
         }
       }),

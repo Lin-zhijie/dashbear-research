@@ -1,0 +1,24 @@
+.db-side-rail-handle {
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  width: 7px;
+  z-index: 6;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  outline: none;
+}
+.db-side-rail-handle[data-edge="right"] { left: auto; right: 0; }
+.db-side-rail-handle::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  width: 2px;
+  background: var(--accent, #467bc4);
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.db-side-rail-handle[data-edge="right"]::before { left: auto; right: 0; }
+.db-side-rail-handle:is(:hover, :focus-visible, :active)::before { opacity: 1; }

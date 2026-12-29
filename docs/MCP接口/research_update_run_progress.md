@@ -38,7 +38,7 @@
 }
 ```
 
-Run 内优先使用标准目录下的相对路径。文献条目用 `literature:KEY`，另列课题相对文件时支持 `literature/papers/[分组/]KEY/` 下的 `paper.pdf`、`record.json`、`report-ai.md` 和 `report-human.md`。分组变动可能导致显式副本路径失效，保留稳定键供文献台另查。DOI 可用裸值或 `doi:` 前缀。内核不调用插件查找副本，也不下载文件。
+Run 内优先使用标准目录下的相对路径。文献条目用 `literature:KEY`，另列课题相对文件时支持 `literature/papers/[分组/]KEY/` 下的 `paper.pdf`、`record.json`、`report-ai.md` 和 `report-human.md`。分组变动可能导致显式副本路径失效，保留稳定键供文献插件另查。DOI 可用裸值或 `doi:` 前缀。内核不调用插件查找副本，也不下载文件。
 
 ## 最近活动
 

@@ -25,6 +25,7 @@ import { FileChip, isImageAttachment, type OptimisticSend } from "./Timeline.js"
 import type { RunningSendMode } from "../../chat-types.js";
 import { writingDraft } from "./draftHandoff.js";
 import type { PageContext } from "../../page-chat-types.js";
+import { currentPaneLocation } from "./PaneLocation.js";
 import { materialReference } from "../page-chat/sidebar.js";
 
 const chat = window.dashbear.chat;
@@ -103,6 +104,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
   }, [editing]);
   const [quote, cite] = useState(snapshot.draft.quote);
   const [failed, recover] = useState(snapshot.draft.clientOperationId);
+  const attempted = useRef<{ id: string; position: string | undefined } | null>(null);
   const [error, warn] = useState("");
   const [runningSendMode, setRunningSendMode] = useState<RunningSendMode>("queue");
   useEffect(() => {
@@ -474,6 +476,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
         const result = await chat.sendMessage({
           ...request,
           text: pending.text,
+          paneLocation: pending.paneLocation,
           confirmedReading: pending.reading,
           quote: pending.quote,
           notes: pending.notes,
@@ -535,6 +538,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
     lock(true);
     if (sendingReading) reading.shelf.start();
     const clientOperationId = crypto.randomUUID();
+    const location = fromDraft ? currentPaneLocation(scope) : undefined;
     const optimisticSteer = action === "steer" && fromDraft;
     const snapText = text;
     const snapFiles = files;
@@ -576,6 +580,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
         ...(fromDraft
           ? {
               text: snapText,
+              paneLocation: location,
               quote: snapQuote,
               attachmentIds: sendFiles.map((f) => f.id),
               ...(confirmedReading !== undefined ? { confirmedReading } : {}),
@@ -723,6 +728,10 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
     const snapNotes = isResume ? undefined : notes;
     const confirmedReading = sendingReading ? composeMessage("", sendingReading) : undefined;
     const isLocalSlash = !isResume && /^\s*\//.test(value);
+    const location = !isResume && !isLocalSlash
+      ? attempted.current?.id === clientOperationId ? attempted.current.position : currentPaneLocation(scope)
+      : undefined;
+    attempted.current = { id: clientOperationId, position: location };
     const uploadedReadingFiles: ChatAttachment[] = [];
     try {
       await configChainRef.current.catch(() => {});
@@ -782,6 +791,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
           : await chat.sendMessage({
               ...scope,
               text: isResume ? "" : value,
+              paneLocation: location,
               ...(isResume ? { resume: resumeOpts } : {}),
               confirmedReading,
               attachmentIds: sendFiles.map((f) => f.id),
@@ -1235,6 +1245,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
               return;
             }
             if (!menu && e.key === "Escape" && !idle) {
+              e.preventDefault();
               const turn = s.activeTurnId;
               if (turn && !offline) void chat.stopTurn({ ...scope, turnId: turn }).catch(fail);
               return;

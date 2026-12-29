@@ -535,8 +535,15 @@
 
 .db-rpt-rail-right {
   box-sizing: border-box;
-  width: 256px;
+  position: relative;
+  width: var(--db-side-rail-width);
   min-height: 0;
+  display: flex;
+}
+
+.db-rpt-rail-scroll {
+  min-width: 0;
+  flex: 1;
   overflow-y: auto;
   overflow-wrap: anywhere;
   overscroll-behavior: contain;
@@ -549,7 +556,7 @@
 }
 
 .db-rpt-rail-right[hidden] { display: none; }
-.db-rpt-rail-right > section { flex: none; }
+.db-rpt-rail-scroll > section { flex: none; }
 .db-rpt-reader-body.is-compact .db-rpt-rail-right {
   position: absolute;
   inset: 0 0 0 auto;

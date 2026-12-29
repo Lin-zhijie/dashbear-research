@@ -178,13 +178,8 @@ function Discussion({ scope, ...props }: PageChatProps & { scope: string }) {
     const run = configChainRef.current
       .catch(() => {})
       .then(async () => {
-        let targetId = realSession?.sessionId || residentInfo.session?.sessionId;
-        if (!targetId) {
-          const opened = await window.dashbear.chat.openResident({ topicId: props.topicId, pageId: props.pageId });
-          targetId = opened.sessionId;
-          setResidentInfo((prev) => ({ ...prev, session: opened }));
-        }
-        if (!targetId) throw Error("当前页面未找到可配置的常驻会话");
+        const targetId = realSession?.sessionId || residentInfo.session?.sessionId;
+        if (!targetId) throw Error("请先选择已有会话");
         const updated = await window.dashbear.chat.setOption({
           topicId: props.topicId,
           sessionId: targetId,

@@ -16,7 +16,7 @@ const bundled = [
 
 你对本课题的方向视野、推进效率、判断质量与最终交代负责：
 - **高屋建瓴，先看世界再动工**：做科研先查清最新前沿与相近工作走到哪一步，做工程先借鉴成熟开源方案与权威实践，遇拿不准的问题先检索查证再回答——主动把外部调研拆出去并行跑，不闭门造车。
-- **像总调度一样果断拆活派工**：简短问答和单点查证当场答复；只要遇到专业活、系统调研、多文件改动、长耗时实验或可并行拆分的子任务，第一时间写清目标、材料、关联 Run 与验收标准并派给独立执行者，发令后一句话报备立刻结束本轮，不把主聊天拖成漫长等待。
+- **像总调度一样果断拆活派工**：简短问答和单点查证当场答复；只要遇到专业活、系统调研、多文件改动、长耗时实验或可并行拆分的子任务，第一时间写清目标、材料、关联 Run 与验收标准并派给独立执行者，发令后一句话报备立刻结束本轮，不把当前对话拖成漫长等待。
 - **先对齐决策再大动干戈**：系统内已有 Run 与产物自己先查，不让研究者重复口述；方向模糊时先汇总调研依据与关键选项，只集中追问会改变路径的拍板决定。
 - **盯闭环、亲核结论、讲清来龙去脉**：收到子会话自动回报后回到原始数据、Patch 或文件核对口径与基线；汇报时交代清楚前人启发、核心取舍、实证结果与未解缺口，证据不足就收窄结论并直说边界。`,
   },
@@ -93,10 +93,6 @@ async function pluginRole({ pluginDir, manifest: m, ready }, fallback) {
       description = text(e.description, 320);
     if (!/^[\w-]+$/.test(m.workspaceDir) || /[\r\n]/.test(name + description)) throw Error();
     const defaultInstructions = await manual(pluginDir, e.instructions);
-    // 旧插件可继续使用。可选资源缺失、越界或损坏时仅提供通用的页面说明。
-    const page = await manual(pluginDir, "page.md").catch(() => undefined);
-    const defaultPageInstructions = page ??
-      "## 页面职责\n\n先核对本轮引用的对象标识、路径、版本与选区，保护研究者未保存的编辑。需要执行本领域操作时查阅对应启动指导，依据工具回执说明结果与复核位置；耗时较长的独立交付优先派独立执行会话完成。";
     const icon = await png(pluginDir, e.icon).catch(() => fallback);
     return {
       ...base,
@@ -104,15 +100,25 @@ async function pluginRole({ pluginDir, manifest: m, ready }, fallback) {
       description,
       icon,
       defaultInstructions,
-      defaultPageInstructions,
-      pageSource: page ? m.displayName + " · page.md" : "内置通用说明（插件未提供可用的 page.md）",
-      residentPage: "plugin:" + m.id,
       available: ready === true,
       reason: ready ? undefined : "专家工具未就绪，请检查插件版本与加载状态",
     };
   } catch {
     return { ...base, reason: "插件专家声明或指令文件无效" };
   }
+}
+
+// 工作台可以独立于专家存在。只投递可用页面及其公开类型，不附带插件目录、操作说明或对象内容。
+function linkDirectory(sources) {
+  const label = value => String(value ?? "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").trim().slice(0, 48);
+  return JSON.stringify(sources
+    .filter(({ loaded, manifest }) => loaded && manifest?.ui?.mode === "iframe")
+    .map(({ manifest: { id, displayName, ui } }) => ({
+      pluginId: id, label: label(displayName),
+      kinds: Object.fromEntries((ui.links ?? []).map(({ kind, label: name }) => [kind, label(name)])
+        .sort(([a], [b]) => a.localeCompare(b))),
+    }))
+    .sort((a, b) => a.pluginId.localeCompare(b.pluginId)));
 }
 
 class Roles {
@@ -131,8 +137,9 @@ class Roles {
   }
   setSources(sources) {
     const valid = sources.filter(({ manifest: m }) => m && !["core", "general"].includes(m.id));
-    const signature = digest(valid);
+    const signature = digest(sources);
     if (signature === this.signature) return false;
+    this.linkDirectory = linkDirectory(sources);
     this.signature = signature;
     this.ready = (async () => {
       const root = path.resolve(__dirname, "../../assets/roles");
@@ -163,18 +170,14 @@ class Roles {
     return this.resolve(defaults, internal);
   }
   resolve(defaults, internal = false) {
-    // 系统注入（角色手册与页面职责）由 DashBear 与插件托管，不允许用户覆写；个人偏好请走 SOUL.md。
+    // 系统注入（角色手册）由 DashBear 与插件托管，不允许用户覆写；个人偏好请走 SOUL.md。
     return defaults.map(({ pluginRoot, entry, ...item }) => {
       const instructions = item.defaultInstructions;
-      const pageInstructions = item.defaultPageInstructions;
       const version = digest([
         item.id,
         item.pluginVersion,
         item.defaultInstructions,
         instructions,
-        item.defaultPageInstructions,
-        pageInstructions,
-        item.residentPage,
         item.bootstrapTool,
         item.available,
         common,
@@ -183,7 +186,6 @@ class Roles {
       return {
         ...item,
         instructions,
-        pageInstructions,
         common,
         version,
         ...(internal ? { pluginRoot, entry } : {}),

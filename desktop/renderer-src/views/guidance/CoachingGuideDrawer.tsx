@@ -45,7 +45,7 @@ export const CoachingGuideDrawer: React.FC<CoachingGuideDrawerProps> = ({
                 </div>
                 <p>
                   每个课题工作区根目录的 <code>AGENTS.md</code> 由内核自动维护，负责在对话第一轮告诉 AI：先调用
-                  <code>research_get_guidance(category="bootstrap")</code>，以及当前挂载了哪些专业插件（如文献台）。
+                  <code>research_get_guidance(category="bootstrap")</code>，以及当前挂载了哪些专业插件。
                 </p>
               </div>
 

@@ -69,6 +69,34 @@ async function waitIdle(sessionId: string, timeoutMs = 2000) {
   throw Error("session did not reach idle");
 }
 
+it("两位副课题 Bot 同键派工各自去重，回报和模型切换互不串线", async () => {
+  const { topicId } = scope;
+  const create = (title: string) => host.call("createSession", { topicId, roleId: "core", parallel: true, title }, dir);
+  const [a,b] = await Promise.all([create("综述"), create("方法")]);
+  const task = { roleId: "general", task: "列出依据", title: "核查", idempotencyKey: "same" };
+  const dispatch = (s: any) => host.dispatchWorker(host.j.session(s), task);
+  const [one,two] = await Promise.all([dispatch(a),dispatch(b)]);
+  expect(one.sessionId).not.toBe(two.sessionId);
+  expect(await dispatch(a)).toMatchObject({ sessionId: one.sessionId, reused: true });
+  await vi.waitFor(() => expect(sentTexts.filter((x) => x.text.includes("【子会话自动回报】"))).toHaveLength(2));
+  for (const [parent,child] of [[a,one],[b,two]]) {
+    const reports = sentTexts.filter((x) => x.sessionId === parent.sessionId && x.text.includes("【子会话自动回报】"));
+    expect(reports).toHaveLength(1);
+    expect(reports[0]!.text).toContain(child.sessionId);
+    expect(host.j.session({ topicId, sessionId: child.sessionId }).parentSessionId).toBe(parent.sessionId);
+    await waitIdle(parent.sessionId);
+  }
+  expect(sentTexts.some((x) => x.sessionId === scope.sessionId)).toBe(false);
+  await host.call("setOption", { topicId, sessionId: a.sessionId, model: "codex-pro", effort: "high", handoff: true }, dir);
+  expect((await waitIdle(a.sessionId)).session.model).toBe("codex-pro");
+  expect((await waitIdle(b.sessionId)).session.model).not.toBe("codex-pro");
+  expect(host.j.bot(topicId).model).not.toBe("codex-pro");
+  await expect(host.steerWorker(host.j.session(a), { sessionId: two.sessionId, message: "误投" })).rejects.toThrow("当前会话");
+  await expect(host.reviewWorkerApproval(host.j.session(a), {
+    sessionId: two.sessionId, requestId: "request", decision: "allow",
+  })).rejects.toThrow("仅可代审");
+});
+
 it("同线路切换模型与强度在进程内热切换，不关闭活连接，并自动记忆 effortByModel", async () => {
   await host.call("sendMessage", { ...scope, text: "第一轮消息", clientOperationId: randomUUID() }, dir);
   await waitIdle(scope.sessionId);

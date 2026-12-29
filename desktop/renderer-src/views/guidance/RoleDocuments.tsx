@@ -14,18 +14,15 @@ export type EditControls = {
   done: (message: string) => void;
 };
 
-export function Handbook({ role, page = false }: Partial<EditControls> & {
+export function Handbook({ role }: Partial<EditControls> & {
   role: ChatRole;
-  page?: boolean;
   saved?: (next: ChatRole) => void;
 }) {
   // 系统注入由 DashBear 与插件托管，仅做只读展示；个人偏好请前往 SOUL.md 编辑。
-  const current = (page ? role.pageInstructions ?? "" : role.instructions).replace(/\r\n?/g, "\n");
+  const current = role.instructions.replace(/\r\n?/g, "\n");
   return <>
-    {page && <p>{role.id === "core" ? "文件页由课题 Bot 接待，这份内容只注入课题 Bot。" :
-      "这份内容只注入页面常驻 Bot。独立执行者使用角色手册和自己的身份说明。"}</p>}
     <div className="db-role-line">
-      <div><small>{page ? role.pageSource ?? role.source : role.source} · 系统托管（只读）· {current.length.toLocaleString()} 字符</small></div>
+      <div><small>{role.source} · 系统托管（只读）· {current.length.toLocaleString()} 字符</small></div>
     </div>
     <RoleText text={current} />
   </>;
@@ -39,7 +36,7 @@ export function SoulEditor({ file, role, scope, topicId, dirty, busy, lock, done
   reload: () => void;
 }) {
   const [draft, edit] = useState(file.text);
-  const [mode, setMode] = useState<DocumentMode>("preview");
+  const [mode, setMode] = useState<DocumentMode>(file.text.trim() ? "preview" : "edit");
   const [error, fail] = useState("");
   const local = scope === "topic";
   const modified = draft !== file.text;

@@ -48,7 +48,6 @@ type PersistedTab = {
 type PersistedEditorGroup = {
   tabs: PersistedTab[];
   expanded: string[];
-  width: number;
   treeOpen: boolean;
   treeFilter: string;
 };
@@ -99,7 +98,6 @@ function serializeGroup(group: FileEditors): PersistedEditorGroup {
       ...(typeof t.previewTop === "number" && t.previewTop > 0 ? { previewTop: Math.round(t.previewTop) } : {}),
     })),
     expanded: [...group.expanded].slice(-MAX_SAVED_EXPANDED),
-    width: group.width,
     treeOpen: group.treeOpen,
     treeFilter: group.treeFilter,
   };
@@ -108,9 +106,6 @@ function serializeGroup(group: FileEditors): PersistedEditorGroup {
 function hydrateGroup(group: FileEditors, key: string) {
   const saved = readPersistedEditors().get(key);
   if (!saved) return;
-  if (typeof saved.width === "number" && Number.isFinite(saved.width) && saved.width >= 180 && saved.width <= 520) {
-    group.width = saved.width;
-  }
   if (typeof saved.treeOpen === "boolean") group.treeOpen = saved.treeOpen;
   if (typeof saved.treeFilter === "string") group.treeFilter = saved.treeFilter;
   if (Array.isArray(saved.expanded)) {
@@ -142,7 +137,6 @@ function hydrateGroup(group: FileEditors, key: string) {
 export class FileEditors {
   tabs: EditorTab[] = [];
   expanded = new Set<string>([""]);
-  width = 268;
   treeFilter = "";
   treeOpen = true;
   storageKey?: string;
@@ -294,10 +288,6 @@ export class SessionFiles extends FileEditors {
   tree = true;
   path = "";
   panelPercent = 54;
-  constructor() {
-    super();
-    this.width = 212;
-  }
   // Keep positions and tabs when leaving a session, without retaining file bodies in every session.
   retainContent() {
     recent.delete(this);
@@ -350,7 +340,6 @@ export function sessionEditableFilesFor(topicId: string, sessionId: string) {
   let group = groups.get(sessionId);
   if (!group) {
     group = new FileEditors();
-    group.width = 216;
     group.treeOpen = true;
     group.storageKey = `session:${topicId}:${sessionId}`;
     hydrateGroup(group, group.storageKey);

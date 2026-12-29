@@ -156,7 +156,7 @@ class TopicMemory {
   attach(s, adapter) {
     delete adapter.memoryDelivery;
     delete adapter.pendingMemory;
-    if (s.topicCreator || !["home", "subchat", "worker"].includes(s.role)) return;
+    if (s.topicCreator || !["home", "parallel", "subchat", "worker"].includes(s.role)) return;
     const t = this.topics.get(s.topicId);
     let current = empty;
     if (t?.data.config.enabled) {

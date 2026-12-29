@@ -5,9 +5,12 @@ const os = require("node:os");
 const hash = (fields) => createHash("sha256").update(JSON.stringify(fields)).digest("hex");
 const mismatch = () => Error("课题 Bot 的原线程、工作目录或账号不匹配。已保留草稿，请核对 Codex 连接。");
 
-// 只有主聊天投递前的准备步骤可以恢复。连接探测、旁问、分支和子会话不持有此对象。
+// 只有课题 Bot 投递前的准备步骤可以恢复。连接探测、旁问、分支和子会话不持有此对象。
 function homeBinding(host, live, s, bot) {
-  if (s.provider !== "codex" || s.role !== "home" || bot.homeChatId !== s.sessionId) return;
+  const matches = (current) => s.role === "home"
+    ? current.homeChatId === s.sessionId
+    : s.role === "parallel" && s.roleId === "core" && current.homeChatId !== s.sessionId;
+  if (s.provider !== "codex" || !matches(bot)) return;
   const { nativeId, generation, sessionId, topicId } = s;
   return {
     previous: s.codexBinding,
@@ -22,7 +25,7 @@ function homeBinding(host, live, s, bot) {
         s.status !== "idle" ||
         s.archived ||
         s.provider !== "codex" ||
-        host.j.bot(topicId).homeChatId !== sessionId
+        !matches(host.j.bot(topicId))
       )
         throw mismatch();
       if (

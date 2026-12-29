@@ -11,7 +11,8 @@ import { SessionMenu } from "../SessionMenu.js";
 import { ChatWorkspace } from "../page-chat/MessageContent.js";
 import { stillOpen, useSidebar } from "../page-chat/sidebar.js";
 import { SessionCaption } from "./SessionCaption.js";
-import { TopicPane, usePaneMaximization } from "./TopicPane.js";
+import { TopicPane } from "./TopicPane.js";
+import { SessionSurface } from "./SessionSurface.js";
 import { SessionRightPane } from "./SessionRightPane.js";
 import type { ArtifactTabItem } from "./session-pane-bus.js";
 import "./chat.css";
@@ -96,7 +97,7 @@ export default function Workbench({
   const [contextTrigger, setContextTrigger] = useState(0);
   const [menu, show] = useState<HTMLButtonElement>();
   const reading = useReading();
-  const [maximized, setMaximized] = usePaneMaximization(reading.composerFocusSeq);
+  const [maximized, setMaximized] = useState(false);
   const { cancelPending, expanded, setExpanded } = React.useContext(TopicPane);
   const visible = active && !legacy;
   const paneOpen = visible && expanded;
@@ -120,7 +121,7 @@ export default function Workbench({
   useEffect(() => {
     if (!bot && (visible || slot)) void loadConversation().catch(() => {});
   }, [bot, visible, !!slot]);
-  useLayoutEffect(() => { setMaximized(false); }, [openHomeRequest, target, id, visible, setMaximized]);
+  useLayoutEffect(() => { setMaximized(false); }, [target, id, visible, setMaximized]);
   const fail = (e: unknown) => {
     const text = e === "" ? "" : e instanceof Error ? e.message : String(e);
     if (!text) {
@@ -147,7 +148,6 @@ export default function Workbench({
           ...old,
           [s.sessionId]: { name: s.roleName || s.title || "专家助手", icon: s.roleIcon },
         }));
-        return;
       }
       if (!globalSession(s)) return;
       if (s.archived) forgetHistory(s);
@@ -295,6 +295,7 @@ export default function Workbench({
   useLayoutEffect(() => {
     if (openHomeRequest === handledRequest.current) return;
     handledRequest.current = openHomeRequest;
+    if (maximized && visible && id === bot?.homeChatId) return;
     home();
   }, [openHomeRequest]);
   useLayoutEffect(() => {
@@ -306,7 +307,16 @@ export default function Workbench({
 
   function start(input: NewChat) {
     if (!visible && !slot) activate();
-    begin(input);
+    if (input.task !== undefined) {
+      const selection = selected && { provider: selected.provider, model: selected.model, effort: selected.effort };
+      begin({ selection, ...input, parentSessionId: id });
+    }
+    else {
+      const names = new Set(items.map((s) => s.title));
+      let number = 1;
+      while (names.has("副课题 Bot " + number)) number++;
+      begin({ ...input, title: "副课题 Bot " + number });
+    }
   }
 
   async function create(selection?: Partial<ChatSelection>) {
@@ -366,6 +376,7 @@ export default function Workbench({
         home={home}
         open={open}
         create={() => void create()}
+        createParallel={() => start({ roleId: "core" })}
         archive={archive}
         archiveMany={archiveMany}
         fail={fail}
@@ -396,7 +407,8 @@ export default function Workbench({
                 saved={(next) => setItems((old) => upsert(old, next))}
               />
             )}
-            <div className="bc-main">
+            <SessionSurface floating={paneOpen && maximized && !!selected} title={title || topic.title}
+              focusRequest={reading.composerFocusSeq} status={selected?.status}>
               {slot ? selected && <SessionCaption slot={slot} session={selected}
                 previous={rows.find(s => s.sessionId === slot.pinned)} />
               : <div className={`bc-head ${!paneOpen ? "has-pane-pin" : ""}`}>
@@ -435,7 +447,8 @@ export default function Workbench({
                 </button>
                 {menu && (
                   <SessionMenu anchor={menu} close={dismiss}>
-                    {selected?.role === "home" && (
+                    <button onClick={() => start({ roleId: "core" })}>新建副课题 Bot…</button>
+                    {(selected?.role === "home" || selected?.role === "parallel") && (
                       <button onClick={() => start({ task: "" })}>委派专家…</button>
                     )}
                     {selected && (
@@ -479,7 +492,7 @@ export default function Workbench({
                 <TaskContext.Provider value={{ sessions: rows, target: targetTask, open: openTask }}>
                   <RoleActions.Provider
                     value={{
-                      home: id === bot.homeChatId,
+                      home: id === bot.homeChatId || selected.role === "parallel",
                       open: (sessionId) => {
                         const item = rows.find((row) => row.sessionId === sessionId);
                         if (!item?.archived || window.confirm("派工会话已归档，恢复后查看？"))
@@ -514,7 +527,7 @@ export default function Workbench({
                   </RoleActions.Provider>
                 </TaskContext.Provider>
               )}
-            </div>
+            </SessionSurface>
             {!slot && (selected || error || bot) && (
               <>
                 <SessionRightPane

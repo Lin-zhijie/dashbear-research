@@ -262,7 +262,9 @@ export function useHistory(
       else localStorage.removeItem(key);
     }
     function open(e: KeyboardEvent) {
-      if (e.ctrlKey && e.key === "f") {
+      if (!e.defaultPrevented && e.ctrlKey && e.key === "f") {
+        const floating = el.closest("[data-floating-chat]");
+        if (floating && (!(e.target instanceof Node) || !floating.contains(e.target))) return;
         e.preventDefault();
         beforeSearch.current = follow.current ? null : mark();
         search("");

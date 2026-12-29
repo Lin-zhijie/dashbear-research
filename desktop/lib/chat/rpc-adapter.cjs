@@ -15,7 +15,7 @@ const EFFORT_SUFFIX_RE = /^(.*?)([-:])(none|minimal|low|medium|high|xhigh|max|ul
 
 // Codex 相对路径以本连接的 cwd 为准。只保留能明确落在课题内的路径，真实文件和版本另由索引核对。
 function fileChanges(session, changes) {
-  const root = session.role === "home" ? session.cwd : session.guidance?.topicRoot;
+  const root = session.role === "home" || session.role === "parallel" ? session.cwd : session.guidance?.topicRoot;
   const outputs = [], preview = [], paths = [];
   if (!root || !path.isAbsolute(root) || !Array.isArray(changes)) return { hidden: !!changes?.length };
   for (const change of changes.slice(0, 64)) {
@@ -210,7 +210,7 @@ class RpcAdapter {
   async init() {
     const s = this.session,
       spec = await this.resolve(s, this.dir);
-    const homeRoute = this.codex && s.role === "home" && { args: spec.args, env: spec.env, codexProfile: spec.codexProfile };
+    const homeRoute = this.codex && (s.role === "home" || s.role === "parallel") && { args: spec.args, env: spec.env, codexProfile: spec.codexProfile };
     if (s.provider === "opencode")
       Object.assign(spec.env, { OPENCODE_CLIENT: "acp", OPENCODE_ENABLE_QUESTION_TOOL: "false" });
     this.roleTools = await roleTools(s, { deferTransport: this.codex });

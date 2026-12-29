@@ -16,7 +16,7 @@
 | [soul.cjs](soul.cjs) | 依次合并所有 Bot、角色全局和角色课题三层 SOUL.md 偏好。读取不建文件，保存核对版本。 |
 | [message-format.cjs](message-format.cjs) | 组合消息、引用和附件说明。设置页用占位内容调用相同的格式化函数。 |
 | [assignment.cjs](assignment.cjs) | 管理私有目录、常驻目录与多个 Run 的关联。核对实际位置，引用原件，保留旧会话文件。 |
-| [role-tools.cjs](role-tools.cjs) | 各角色按需读取主干指导，主聊天和页面常驻助手可提交协作建议，专家另有本域工具。 |
+| [role-tools.cjs](role-tools.cjs) | 各角色按需读取主干指导，主、副课题 Bot可提交协作建议，专家另有本域工具。 |
 | [internal-tools.cjs](internal-tools.cjs) | 主干通过本机内部接口调用，专业工具在当前插件的注册范围内直接执行。 |
 | [tool-activity.cjs](tool-activity.cjs) | 将各客户端事件投影成共用的公开工具摘要，限制正文和敏感字段。 |
 | [residents.cjs](residents.cjs) | 按课题和页面复用接待身份，独立执行会话不会继承该用途。 |

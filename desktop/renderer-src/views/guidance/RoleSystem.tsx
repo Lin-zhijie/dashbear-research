@@ -11,39 +11,29 @@ type Props = Editor & {
   topicId: string;
   sessionId?: string | undefined;
   initial?: string | undefined;
-  resident?: boolean | undefined;
 };
 
-export function RoleSystem({ topicId, sessionId, initial, children, resident, ...editor }: React.PropsWithChildren<Props>) {
+export function RoleSystem({ topicId, sessionId, initial, children, ...editor }: React.PropsWithChildren<Props>) {
   const { role } = editor;
   const [provider, choose] = useState<Provider>(
     initial === "claude" ? "claude" : initial && initial !== "codex" ? "other" : "codex",
   );
-  const assigned = resident ?? (!sessionId && !!role.residentPage);
-  const [page, choosePage] = useState(assigned);
   const [selected, select] = useState("");
-  const current = page === assigned ? sessionId : undefined;
   const request = {
     roleId: role.id, provider, detailed: true, systemOnly: true,
     ...(topicId ? { topicId } : {}),
-    ...(current ? { sessionId: current } : page && role.residentPage ? { residentPage: role.residentPage } : {}),
+    ...(sessionId ? { sessionId } : {}),
   } as const;
   const key = JSON.stringify([request, role.version, role.available]);
   const data = useRead(async () => {
     if (role.available) return window.dashbear.chat.previewRole(request);
     // 未就绪的插件仍可查阅随包文本，不声称它能启动会话。
     const sections = [{ id: "manual", title: "角色手册", text: role.instructions }];
-    if (role.pageInstructions) sections.push({ id: "page", title: "页面职责", text: role.pageInstructions });
     return { text: "", sections, warning: "专家尚未就绪，仅展示已安装的角色文档。" };
   }, key);
   return <>
     {role.available && <div className="db-injection-scope">
       {children}
-      {role.residentPage && <select aria-label="会话身份" value={page ? "resident" : "execution"}
-        onChange={e => { choosePage(e.target.value === "resident"); }}>
-        <option value="resident">{role.residentPage === "tasks" ? "任务页常驻 Bot" : "页面常驻 Bot"}</option>
-        <option value="execution">独立执行者</option>
-      </select>}
       {role.id === "core" && <span>课题 Bot</span>}
       <select aria-label="客户端" value={provider}
         onChange={e => { choose(e.target.value as Provider); }}>
@@ -104,10 +94,9 @@ export function InstructionList({ data, selected, select, ...editor }: Editor & 
 
 function InstructionSection({ part, note, role }: Editor & { part: Section; note?: string | undefined }) {
   const [copied, report] = useState("");
-  const page = part.id === "page";
   const manual = part.id === "manual";
   const title = "## " + part.title + "\n\n";
-  const sourceLabel = page ? role.pageSource ?? role.source : role.source;
+  const sourceLabel = role.source;
   return <section className="db-injection-part" data-part={part.id} aria-label={part.title}>
     <div className="db-injection-heading">
       <strong>{part.title}</strong>
@@ -117,7 +106,7 @@ function InstructionSection({ part, note, role }: Editor & { part: Section; note
         catch { report("请手动复制"); }
       }}><CopyIcon size={14} />{copied || "复制本项"}</button>
     </div>
-    {(manual || page) && (
+    {manual && (
       <div className="db-role-line">
         <div><small>{sourceLabel} · 随附系统文档 · {part.text.length.toLocaleString()} 字符（个人风格与课题偏好请在「我的定制」中编辑）</small></div>
       </div>

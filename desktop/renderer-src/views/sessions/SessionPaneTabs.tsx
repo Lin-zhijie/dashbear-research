@@ -1,11 +1,14 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
   ArrowLeftIcon, ArrowRightIcon, ChevronDownIcon, CloseIcon, FileTextIcon, FolderIcon,
-  GitBranchIcon, ListChecksIcon, OverviewIcon, PlusIcon, ReportIcon, SearchIcon, TerminalIcon,
+  GitBranchIcon, ListChecksIcon, ModuleIcon, OverviewIcon, PlusIcon, ReportIcon, SearchIcon, TerminalIcon,
 } from "../../icons.js";
 import type { RightSplitDockController } from "../RightSplitDock.js";
-import { builtInTabs, type ArtifactTabItem, type PaneTab } from "./session-pane-bus.js";
+import type { ArtifactWorkspaceItem, PluginDescriptor } from "../../types.js";
+import { openArtifact, useArtifactSearch } from "./artifact-search.js";
+import { builtInTabs, isPluginTab, type ArtifactTabItem, type PaneTab } from "./session-pane-bus.js";
 import { pageLabels } from "./TopicPane.js";
+import { matchesPluginName, pluginLabel } from "../../plugin-labels.js";
 import { isImeKey } from "../../ime.js";
 import { searchAddress, webAddress, type WebTab } from "../browser/navigation.js";
 
@@ -26,21 +29,28 @@ const tools = {
 
 type TabId = PaneTab | "new";
 
-export function paneTabInfo(id: TabId, artifacts: ArtifactTabItem[], pages: WebTab[] = []): {
-  label: string; Icon: typeof FileTextIcon; title?: string;
+export function paneTabInfo(id: TabId, artifacts: ArtifactTabItem[], pages: WebTab[] = [], plugins: PluginDescriptor[] = []): {
+  label: string; Icon: typeof FileTextIcon; title?: string | undefined;
 } {
   if (id === "new") return { label: "新标签页", Icon: PlusIcon };
   if (id.startsWith("web:")) {
     const page = pages.find(p => p.id === id);
     return { label: page?.title || "网页", Icon: WebIcon, title: page?.url || page?.title };
   }
+  if (isPluginTab(id)) {
+    const pluginId = id.slice(id.indexOf(":") + 1);
+    const meta = plugins.find(p => p.manifest.id === pluginId)?.manifest;
+    const name = meta?.displayName || pluginId;
+    return { label: name, Icon: ({size = 15}) => <ModuleIcon name={meta?.uiIcon ?? ""} size={size} />, title: name };
+  }
   if (id in tools) return tools[id as keyof typeof tools];
   const item = artifacts.find(a => `artifact:${a.id}` === id);
   const label = item?.preview.title || "产物预览";
-  return { label, Icon: FileTextIcon, title: item ? `${item.pluginName} · ${label}` : label };
+  return { label, Icon: FileTextIcon, title: item ? `${pluginLabel(item.pluginId, item.pluginName)} · ${label}` : label };
 }
 
 interface PaneActions {
+  plugins: PluginDescriptor[];
   ids: PaneTab[];
   onChoose: (id: PaneTab) => void;
   onCancel: () => void;
@@ -63,7 +73,7 @@ function reveal(tab?: HTMLElement | null) {
 }
 
 export function SessionPaneTabs({
-  ids, top, bottom, picking, artifacts, pages,
+  ids, top, bottom, picking, artifacts, pages, plugins,
   onChoose, onNew, onCancel, onClose, onMove, split,
 }: TabsProps) {
   const tabs = useRef<HTMLDivElement>(null);
@@ -114,7 +124,7 @@ export function SessionPaneTabs({
         if (!e.ctrlKey && !e.shiftKey && !e.deltaX) e.currentTarget.scrollLeft += e.deltaY;
       }}>
       {visible.map((id, index) => {
-        const { label, Icon, title } = paneTabInfo(id, artifacts, pages);
+        const { label, Icon, title } = paneTabInfo(id, artifacts, pages, plugins);
         const active = id === selected;
         const docked = id === bottom;
         const reorder = split.dragging?.origin === "top" && id !== "new";
@@ -162,7 +172,7 @@ export function SessionPaneTabs({
     {!picking && <button type="button" className="db-split-toggle-btn" data-testid="srp-new-tab"
       aria-label="新建标签页" title="新建标签页" onClick={onNew}><PlusIcon size={18} /></button>}
     <span className="srp-tab-spacer" />
-    {ids.length >= 2 && <TabManager ids={ids} top={picking ? null : top} artifacts={artifacts} pages={pages}
+    {ids.length >= 2 && <TabManager plugins={plugins} ids={ids} top={picking ? null : top} artifacts={artifacts} pages={pages}
       onClose={close} onMove={onMove} onChoose={id => {
         tabs.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[ids.indexOf(id)]?.focus();
         onChoose(id);
@@ -170,8 +180,8 @@ export function SessionPaneTabs({
   </>;
 }
 
-function TabManager({ ids, top, artifacts, pages, onClose, onMove, onChoose }:
-  Pick<TabsProps, "ids" | "top" | "artifacts" | "pages" | "onClose" | "onMove" | "onChoose">) {
+function TabManager({ ids, top, artifacts, pages, plugins, onClose, onMove, onChoose }:
+  Pick<TabsProps, "plugins" | "ids" | "top" | "artifacts" | "pages" | "onClose" | "onMove" | "onChoose">) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
@@ -213,7 +223,7 @@ function TabManager({ ids, top, artifacts, pages, onClose, onMove, onChoose }:
       }}>
       <div className="srp-tab-caption">已打开的标签页</div>
       {ids.map((id, i) => {
-        const { label, Icon, title } = paneTabInfo(id, artifacts, pages);
+        const { label, Icon, title } = paneTabInfo(id, artifacts, pages, plugins);
         return <div className="srp-tab-row" key={id}>
           <button type="button" className="srp-tab-go" title={title ?? label} aria-current={id === top}
             onClick={() => { setOpen(false); onChoose(id); }}>
@@ -234,14 +244,40 @@ function TabManager({ ids, top, artifacts, pages, onClose, onMove, onChoose }:
   </>;
 }
 
+export function launcherAddress(query: string) {
+  // A local filename such as "main.pdf" is also a syntactically valid host.
+  // Keep named documents in the local search unless a scheme is explicit.
+  const localName = /^[^/:]+\.(?:pdf|md|tex|bib|docx?|xlsx?|pptx?|drawio|svg|png|jpe?g|csv|txt|json)$/i.test(query.trim());
+  return localName ? "" : webAddress(query);
+}
+
 interface LauncherProps extends PaneActions {
+  topicId: string;
+  artifacts: ArtifactTabItem[];
+  onNotify: (message: string, error?: boolean) => void;
   hasDirtyFiles: boolean;
   files: string[];
   onFile: (path: string) => void;
   onWeb: (url: string) => void;
 }
 
-export function SessionPaneLauncher({ ids, hasDirtyFiles, files, onChoose, onFile, onWeb, onCancel }: LauncherProps) {
+function ToolBadge({ error }: { error?: string }) {
+  const label = error ? "不可用" : "已打开";
+  return (
+    <small className={error ? "srp-tool-badge is-error" : "srp-tool-badge"}
+      role="img" aria-label={label} title={error || label}>
+      <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16">
+        <circle cx="8" cy="8" r="7" fill="currentColor" />
+        <path d={error ? "M8 4.5v4M8 11.4v.1" : "m4.6 8.1 2.25 2.3 4.65-4.8"}
+          fill="none" stroke="var(--bg)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </small>
+  );
+}
+
+export function SessionPaneLauncher({
+  topicId, plugins, artifacts, ids, hasDirtyFiles, files, onChoose, onFile, onWeb, onCancel, onNotify,
+}: LauncherProps) {
   const [query, setQuery] = useState("");
   const search = useRef<HTMLInputElement>(null);
   const q = query.trim().toLowerCase();
@@ -250,8 +286,15 @@ export function SessionPaneLauncher({ ids, hasDirtyFiles, files, onChoose, onFil
     return `${label} ${aliases}`.toLowerCase().includes(q);
   });
   const paths = q ? files.filter(path => path.toLowerCase().includes(q)) : [];
-  const address = webAddress(query);
+  const address = launcherAddress(query);
   const searchUrl = !address && searchAddress(query);
+  const research = plugins.filter(({ enabled, manifest }) =>
+    enabled && matchesPluginName(manifest, q));
+  const recent = [...artifacts].reverse().filter(item =>
+    `${item.preview.title} ${item.pluginName} ${item.key ?? ""}`.toLowerCase().includes(q)).slice(0, q ? 8 : 3);
+  const results = useArtifactSearch(topicId, address ? "" : query.trim(), plugins);
+  const matches = results.items.filter(item => !recent.some(open => open.id === item.id));
+  const preview = (item: ArtifactWorkspaceItem) => openArtifact(topicId, item, plugins, onNotify);
   return (
     <div className="srp-launcher" data-testid="srp-launcher" id="srp-panel-new" role="tabpanel"
       aria-labelledby="srp-label-new" onKeyDown={e => {
@@ -265,26 +308,60 @@ export function SessionPaneLauncher({ ids, hasDirtyFiles, files, onChoose, onFil
         <label className="srp-search-box">
           <SearchIcon size={18} />
           <input ref={search} type="search" className="srp-search" autoFocus autoComplete="off"
-            aria-label="搜索工具、已打开的文件或输入 URL" placeholder="搜索工具、已打开的文件或输入 URL"
+            aria-label="搜索产物、工具、已开文件或输入网址" placeholder="搜索产物、工具、已开文件或输入网址"
             value={query} onChange={e => setQuery(e.target.value)}
             onKeyDown={e => {
               if (isImeKey(e) || e.key !== "Enter") return;
               e.preventDefault();
               if (address && !paths.length) onWeb(address);
-              else if (found.length) onChoose(found[0]);
-              else if (paths.length) onFile(paths[0]);
+              else if (q && recent[0]) onChoose(`artifact:${recent[0].id}`);
+              else if (q && matches[0]) preview(matches[0]);
+              else if (q && research[0]) onChoose(`plugin:${research[0].manifest.id}`);
+              else if (found[0]) onChoose(found[0]);
+              else if (paths[0]) onFile(paths[0]);
             }} />
         </label>
         <div className="srp-launch-results">
+          {(recent.length > 0 || matches.length > 0) && <>
+            <div className="srp-tab-caption">{q ? "课题产物" : "最近打开"}</div>
+            {recent.map(item => <button key={item.id} className="srp-launch-file" type="button"
+              onClick={() => onChoose(`artifact:${item.id}`)}>
+              <FileTextIcon /><span className="srp-tab-label">{item.preview.title}</span>
+              <small>{item.pluginName && pluginLabel(item.pluginId, item.pluginName)}</small>
+            </button>)}
+            {matches.map(item => <button key={item.id} type="button" className="srp-launch-file"
+              title={item.relativeDir || item.key} onClick={() => preview(item)}>
+              <FileTextIcon /><span className="srp-tab-label">{item.title}</span>
+              <small>{item.pluginName && pluginLabel(item.pluginId, item.pluginName)}</small>
+            </button>)}
+          </>}
+          {results.pending && <p className="srp-search-note" role="status">正在查找课题产物…</p>}
+          {results.failed.length > 0 && <p className="srp-search-note" role="status">
+            暂时无法查询{results.failed.join("、")}
+          </p>}
+          {research.length > 0 && <section aria-label="研究工具">
+            <div className="srp-tab-caption">研究工具</div>
+            <div className="srp-research-grid">
+              {research.map(({manifest, loadError}) => {
+                const id = `plugin:${manifest.id}` as const;
+                return <button type="button" key={id} data-testid={`srp-open-${id}`}
+                  title={loadError || manifest.description} onClick={() => onChoose(id)}>
+                  <span className="srp-research-icon"><ModuleIcon name={manifest.uiIcon} size={19} /></span>
+                  <span>{manifest.displayName}</span>
+                  {(loadError || ids.includes(id)) && <ToolBadge error={loadError} />}
+                </button>;
+              })}
+            </div>
+          </section>}
           {found.length > 0 && <>
-            <div className="srp-tab-caption">打开</div>
+            <div className="srp-tab-caption">内置工具</div>
             <div className="srp-launch-grid">
               {found.map(id => {
                 const { label, Icon } = tools[id];
-                const status = id === "files" && hasDirtyFiles ? "有草稿" : ids.includes(id) ? "已打开" : "";
                 return <button type="button" key={id} data-testid={`srp-open-${id}`} onClick={() => onChoose(id)}>
-                  <span><Icon size={20} />{status && <small>{status}</small>}</span>
-                  {label}
+                  <Icon size={17} />
+                  <span>{label}</span>
+                  {id === "files" && hasDirtyFiles ? <small>有草稿</small> : ids.includes(id) && <ToolBadge />}
                 </button>;
               })}
             </div>
@@ -303,8 +380,9 @@ export function SessionPaneLauncher({ ids, hasDirtyFiles, files, onChoose, onFil
           {searchUrl && <button type="button" className="srp-launch-file" onClick={() => onWeb(searchUrl)}>
             <SearchIcon /><span>用必应搜索「{query.trim()}」</span>
           </button>}
-          {q && !address && !found.length && !paths.length &&
-            <p className="srp-tab-caption" role="status">没有本地匹配项。可以输入 HTTP 或 HTTPS 网址。</p>}
+          {q && !address && !found.length && !paths.length && !research.length && !recent.length &&
+            !matches.length && !results.pending && !results.failed.length &&
+            <p className="srp-tab-caption" role="status">没有本地匹配项</p>}
         </div>
       </div>
     </div>

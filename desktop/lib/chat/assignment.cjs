@@ -500,7 +500,7 @@ async function open(dir, s, folder, role, runId, artifactKey) {
 }
 
 async function prepare(dir, s, g, { preview = false } = {}) {
-  if (s.role === "home") return s.cwd;
+  if (s.role === "home" || s.role === "parallel") return s.cwd;
   const mode = preview ? "preview" : "create";
   const root = await workspace(dir, s, mode);
   if (!preview)

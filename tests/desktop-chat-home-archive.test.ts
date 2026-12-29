@@ -130,12 +130,12 @@ describe("主聊天 Codex 归档线程恢复", () => {
     });
     await vi.waitFor(async () => expect((await snapshot(target)).session.status).toBe("idle"));
   }
-  async function seed(role: "home" | "subchat" = "home") {
+  async function seed(role: "home" | "parallel" | "subchat" = "home") {
     const { bot } = await host.call("listBotSessions", topicId, root);
     scope =
       role === "home"
         ? { topicId, sessionId: bot.homeChatId }
-        : { topicId, sessionId: (await host.call("createSession", { topicId, title: "子会话" }, root)).sessionId };
+        : { topicId, sessionId: (await host.call("createSession", { topicId, title: "子会话", ...(role === "parallel" ? { roleId: "core", parallel: true } : {}) }, root)).sessionId };
     const op = randomUUID(),
       threadId = role === "home" ? homeThread : childThread;
     await send("初始消息", op);
@@ -160,6 +160,18 @@ describe("主聊天 Codex 归档线程恢复", () => {
   afterEach(async () => {
     await closeHost();
     rmSync(root, { recursive: true, force: true });
+  });
+
+  it("副课题 Bot 在原目录恢复自己的归档线程且不改变主聊天", async () => {
+    await seed("parallel");
+    const bot = host.j.bot(topicId);
+    expect(bot.homeChatId).not.toBe(scope.sessionId);
+    await send("继续副对话", randomUUID());
+    await completeTurn();
+    expect(calls().filter(c => c.method === "thread/resume").map(c => c.params.threadId)).toEqual([childThread, childThread]);
+    expect(calls().filter(c => c.method === "thread/unarchive")).toHaveLength(1);
+    expect(host.j.bot(topicId).homeChatId).toBe(bot.homeChatId);
+    expect((await snapshot({ topicId, sessionId: bot.homeChatId })).messages).toEqual([]);
   });
 
   it("主聊天恢复已归档线程时核验并解除归档，再恢复原线程且只投递一次", async () => {

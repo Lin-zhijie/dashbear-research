@@ -30,6 +30,9 @@ async function resolvePluginArtifactPreview(
     });
     const data = res?.preview ?? res;
     if (data && (data.kind === "pdf" || data.kind === "image" || data.kind === "markdown")) {
+      if (typeof data.title !== "string" || !data.title.trim()) return null;
+      if (data.kind === "markdown" && typeof data.markdown === "string") return data;
+      if (typeof data.path !== "string" || !data.path) return null;
       return data as ArtifactPreview;
     }
   } catch {
@@ -37,7 +40,12 @@ async function resolvePluginArtifactPreview(
   }
   if (path) {
     const name = path.slice(path.lastIndexOf("/") + 1);
-    return fallbackPreviewFromPath(path, key || name, page, anchor);
+    const preview = fallbackPreviewFromPath(path, key || name, page, anchor);
+    if (preview && key) {
+      try { await window.dashbear.validateLinkFile(topicId, path); }
+      catch { return null; }
+    }
+    return preview;
   }
   return null;
 }
@@ -56,6 +64,7 @@ export type PageVisit = {
 type Options = {
   topicId?: string | null;
   module?: TopicModuleId;
+  activePage?: TopicModuleId;
   topics: TopicRecord[];
   plugins: PluginDescriptor[];
   navigate:(loc:Location, mode:"push"|"replace")=>void;
@@ -95,8 +104,8 @@ export function useResourceNavigation(options:Options) {
 
   useLayoutEffect(()=>{
     const v = pending.current;
-    if (!v || v.topicId !== options.topicId || v.module !== options.module) dismiss();
-  },[options.topicId,options.module,dismiss]);
+    if (!v || v.topicId !== options.topicId || v.module !== (options.activePage ?? options.module)) dismiss();
+  },[options.topicId,options.module,options.activePage,dismiss]);
 
   const located = useCallback((seq:number,key?:string,error?:string,timedOut=false)=>{
     const v = pending.current;
@@ -154,13 +163,21 @@ export function useResourceNavigation(options:Options) {
       let loc:Location;
       const inSessionsSameTopic = module === "sessions" && dest === topicId;
       switch(target.type) {
+        case "view":
+          if (target.view === "terminal") {
+            if (!inSessionsSameTopic) throw Error("终端面板只能在当前课题会话中打开");
+            dispatchSessionPane({ topicId: dest, kind: "terminal" });
+            return;
+          }
+          loc = { kind: "topic", topicId: dest, module: target.view };
+          break;
         case "report":
           loc = { kind: "topic", topicId: dest, module: "reports", reportKey: target.path };
           break;
         case "session": {
           const {sessions} = await window.dashbear.chat.listBotSessions(dest);
           if (!sessions.some(s=>s.topicId===dest && s.sessionId===target.sessionId && !s.archived &&
-            !s.residentPage && (s.role==="home" || s.role==="subchat"))) throw Error("会话不存在或已归档");
+            ["home", "parallel", "subchat"].includes(s.role))) throw Error("会话不存在或已归档");
           loc={kind:"topic",topicId:dest,module:"sessions",chat:{sessionId:target.sessionId,messageId:target.messageId}};
           break;
         }
@@ -178,7 +195,8 @@ export function useResourceNavigation(options:Options) {
         case "plugin":
           if (target.available) {
             if (!target.key && target.path) await window.dashbear.validateLinkFile(dest,target.path);
-            if (inSessionsSameTopic) {
+            if (sequence.current !== ticket) return;
+            if (inSessionsSameTopic && !request.openInPlugin) {
               const preview = await resolvePluginArtifactPreview(
                 dest, target.pluginId, target.kind, target.key, target.path, target.page, target.anchor,
               );

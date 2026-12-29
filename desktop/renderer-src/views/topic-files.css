@@ -13,8 +13,10 @@
 .db-files-list {
   display: flex;
   flex-direction: column;
-  min-width: 180px;
-  max-width: 48%;
+  position: relative;
+  box-sizing: border-box;
+  width: var(--db-side-rail-width);
+  max-width: 100%;
   flex: none;
   background: var(--db-bg-sidebar);
   border-left: 1px solid var(--db-border);
@@ -23,14 +25,9 @@
 .db-files.is-tree-overlay > .db-files-list {
   position: absolute;
   inset: 0 0 0 auto;
-  min-width: min(180px, 100%);
-  max-width: 100%;
   z-index: 16;
   box-shadow: -3px 0 14px #0001;
 }
-.db-files > .db-split-resizer { touch-action: none; }
-.db-files > .db-split-resizer:focus-visible::after { background: var(--accent); }
-
 .db-files :is(.db-editor-label, .db-editor-close, .db-open-heading, .db-explorer-heading button) {
   font: inherit;
   color: inherit;

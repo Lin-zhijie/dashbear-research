@@ -2,7 +2,7 @@ import { isImeKey } from "../../ime.js";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { ChatBot, ChatSession } from "../../chat-types.js";
 import { RoleIcon } from "../RoleUI.js";
-import { ChevronDownIcon, ChevronRightIcon, SearchIcon, CloseIcon, GitBranchIcon } from "../../icons.js";
+import { BotIcon, ChevronDownIcon, ChevronRightIcon, SearchIcon, CloseIcon, GitBranchIcon } from "../../icons.js";
 import { SessionMenu } from "../SessionMenu.js";
 import {
   compareWorkersStable,
@@ -109,6 +109,7 @@ type Navigation = {
   hidden?: boolean;
   home: () => void;
   create: () => void;
+  createParallel?: () => void;
   open: (s: ChatSession) => void;
   archive: (s: ChatSession) => void;
   archiveMany?: (targets: ChatSession[]) => void | Promise<void>;
@@ -243,7 +244,7 @@ function Row({
               </span>
             </span>
           </button>
-          {!s.archived && (
+          {!s.archived && !s.residentPage && (
             <button
               aria-label={s.title + " 的操作"}
               className="db-icon-btn bc-more"
@@ -349,9 +350,10 @@ function Results({
   const active = visible.filter((s) => !s.archived);
   const archived = visible.filter((s) => s.archived);
 
-  // 主人自建会话 & 分支永不被派工淹没；Bot（课题 Bot + 各专业常驻专家）派出的执行子会话独立归入「派工执行」。
+  // 自建对话、历史专家与派工执行分别呈现。
   // 已完工子会话即使被点开查看，仍留在「已完成派工」内并自动展开该分组，绝不再误归为活跃动工。
-  const personal = active.filter((s) => !isDispatchedWorker(s));
+  const legacyExperts = active.filter((s) => s.residentPage);
+  const personal = active.filter((s) => !s.residentPage && !isDispatchedWorker(s));
   const dispatched = active.filter((s) => isDispatchedWorker(s));
   const liveWorkers = dispatched
     .filter((s) => isLiveWorker(s) || !!query)
@@ -579,6 +581,12 @@ function Results({
         </section>
       )}
 
+      {!!legacyExperts.length && (
+        <details open={!!query || legacyExperts.some((s) => s.sessionId === current || s.status !== "idle" || s.pendingDecision) || undefined}>
+          <summary><ChevronRightIcon size={14} />历史专家对话 <span className="bc-history-count">{legacyExperts.length}</span></summary>
+          {legacyExperts.map((s) => row(s))}
+        </details>
+      )}
       {!!archived.length && (
         <details key={query ? "matches" : "all"} open={query ? true : undefined}>
           <summary>
@@ -597,13 +605,13 @@ function Results({
   );
 }
 
-export function ChatNavigation({ bot, rows, dispatchers, current, legacy, annotations, hidden, home, create, ...actions }: Navigation) {
+export function ChatNavigation({ bot, rows, dispatchers, current, legacy, annotations, hidden, home, create, createParallel, ...actions }: Navigation) {
   const [collapsed, collapse] = useState(false);
   const [search, toggle] = useState(false);
   const searchButton = useRef<HTMLButtonElement>(null);
   const main = rows.find((s) => s.topicId === bot?.topicId && s.sessionId === bot?.homeChatId);
   const chosen = !!main && current === main.sessionId;
-  const children = rows.filter((s) => s.role === "subchat" && s.topicId === bot?.topicId);
+  const children = rows.filter((s) => (s.role === "subchat" || s.role === "parallel") && s.topicId === bot?.topicId);
   const hasChildren = !!bot && children.length > 0;
   const mainState = main && !main.archived ? sessionDisplayState(main) : undefined;
   const mainActivity = activityAttr(mainState);
@@ -620,6 +628,9 @@ export function ChatNavigation({ bot, rows, dispatchers, current, legacy, annota
       toggle(false);
     }
   }, [current, bot?.homeChatId]);
+  // The search field is unmounted while hidden. Reopening on hover must not
+  // auto-focus a fresh, empty field and steal keyboard input from the chat.
+  useEffect(() => { if (hidden) toggle(false); }, [hidden]);
   if (hidden) return null;
   const homeTitle = [
     bot?.title || "课题 Bot",
@@ -674,6 +685,11 @@ export function ChatNavigation({ bot, rows, dispatchers, current, legacy, annota
           </>
         ) : (
           <span className="db-nav-group-label">会话</span>
+        )}
+        {bot && createParallel && (
+          <button type="button" className="db-icon-btn" title="新建副课题 Bot" aria-label="新建副课题 Bot" onClick={createParallel}>
+            <BotIcon size={16} />
+          </button>
         )}
         {bot && (
           <button type="button" className="db-icon-btn" title="新建子会话" aria-label="新建子会话" onClick={create}>

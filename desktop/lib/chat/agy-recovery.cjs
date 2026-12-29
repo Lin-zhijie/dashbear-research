@@ -29,6 +29,7 @@ function acceptAgyThread(journal, session, connection, id) {
   delete session.deliveredSoulKey;
   delete session.deliveredPolicyKey;
   delete session.deliveredExpertsHash;
+  delete session.deliveredLinksHash;
   delete session.deliveredManifestHash;
   delete session.deliveredLabelsHash;
   journal.message(session, {

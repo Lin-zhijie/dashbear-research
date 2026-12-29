@@ -48,6 +48,51 @@ afterEach(async () => {
 const send = (sessionId: string, text = "继续") =>
   host.call("sendMessage", { topicId, sessionId, text, clientOperationId: randomUUID() }, root);
 
+it.each(["home", "parallel", "subchat"])("%s 的可链接工作台按界面发现，和角色、当前位置分别投递", async role => {
+  const { bot } = await host.call("listBotSessions", topicId, root, "链接测试");
+  const roleId = role === "subchat" ? "general" : "core";
+  const sessionId = role === "home" ? bot.homeChatId : (await host.call("createSession", {
+    topicId, roleId, parallel: role === "parallel",
+  }, root)).sessionId;
+  const source = (id: string, loaded: boolean, kinds: string[]) => ({
+    pluginDir, ready: false, loaded, manifest: {
+      id, displayName: id + "台", workspaceDir: id, version: "1", layer1: { bootstrapTool: id + "_get_guidance" },
+      ui: { mode: "iframe", links: kinds.map(kind => ({ kind, label: kind + "类型" })) },
+    },
+  });
+  const panel = source("panel", true, []);
+  const atlas = source("atlas", true, ["map", "layer"]);
+  const bad = source("broken", false, ["lost"]);
+  const links = () => sentInputs.at(-1)?.find(b => b.text.startsWith("【右栏插件链接目录】"))?.text.trimEnd();
+  await host.syncRoles({ revision: 1, sources: [panel, atlas, bad] });
+  await send(sessionId);
+  const prefix = instructions(connections[0].session);
+  const first = links();
+  expect(prefix).not.toContain("atlas台");
+  expect(first).toContain('"pluginId":"panel"');
+  expect(first).toContain('"kinds":{"layer":"layer类型","map":"map类型"}');
+  expect(first).not.toMatch(/broken|lost|pluginDir/);
+  const preview = await host.call("previewRole", { roleId, topicId, sessionId, provider: "codex", detailed: true, systemOnly: true }, root);
+  expect(preview.additions.find((item: any) => item.id === "links").text).toEqual(first);
+  await host.syncRoles({ revision: 2, sources: [source("atlas", true, ["layer", "map"]), panel] });
+  await send(sessionId);
+  expect(links()).toBeUndefined();
+  await host.syncRoles({ revision: 3, sources: [atlas] });
+  await send(sessionId);
+  expect(links()).toContain("atlas台");
+  expect(links()).not.toContain("panel台");
+  expect(connections).toHaveLength(1);
+  expect(instructions(connections[0].session)).toBe(prefix);
+  resetDeltaState(connections[0].adapter);
+  await send(sessionId);
+  expect(links()).toContain("atlas台");
+  await host.syncRoles({ revision: 4, sources: [] });
+  await send(sessionId);
+  expect(links()).toMatch(/\n\[\]$/);
+  await send(sessionId);
+  expect(links()).toBeUndefined();
+});
+
 it("启停外部插件不重连课题 Bot、不改系统前缀，仅下一轮追加一次可委派角色目录增量块", async () => {
   const { bot } = await host.call("listBotSessions", topicId, root, "测试课题");
   await send(bot.homeChatId, "第一轮");

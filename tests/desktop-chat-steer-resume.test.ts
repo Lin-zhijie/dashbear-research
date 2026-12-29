@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 const load = createRequire(import.meta.url);
 const { Host } = load("../desktop/lib/chat/host.cjs");
@@ -686,10 +686,8 @@ describe("丝滑引导切轮、无感续跑与文件附件卡片", () => {
 
     // 第 2 轮复用同一条热连接并在轮内调用 onProposeExpert，绝不因旧 signature 报「当前轮次不能发起协作」
     await host.call("sendMessage", { ...homeScope, text: "第二轮派工", clientOperationId: randomUUID() }, root);
-    await new Promise((r) => setTimeout(r, 150));
-
-    // 主 Bot 应已收到子会话 API 报错自动回报
-    expect(parentReports.length).toBeGreaterThanOrEqual(1);
+    // 回报通过异步派工队列投递。等待实际回报，避免并行测试下误判。
+    await vi.waitFor(() => expect(parentReports.length).toBeGreaterThanOrEqual(1), { timeout: 3000 });
     expect(parentReports[0]).toContain("API Error: 503 upstream provider unavailable");
 
     // 核对出错子会话：workerState === "failed"，但绝不标记 interruptedByRestart，也不泄露到 listActivity / resumeInterruptedWorkers

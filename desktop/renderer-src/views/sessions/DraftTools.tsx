@@ -1,3 +1,4 @@
+import { ArtifactSearch } from "./RunPicker.js";
 import { isImeKey } from "../../ime.js";
 // 自动队列由宿主按会话管理。旧手动草稿与授权续发分开呈现。
 import React, { useContext, useEffect, useState } from "react";
@@ -100,6 +101,7 @@ export function Mentions({
   fail: (e: unknown) => void;
 }) {
   const [folder, open] = useState(""),
+    [artifacts, showArtifacts] = useState(false),
     [files, list] = useState<{ name: string; directory: boolean }[]>([]);
   const sessions = useContext(TaskContext).sessions.filter(
     (s) => s.topicId === scope.topicId && s.sessionId !== scope.sessionId && !!s.preview,
@@ -119,8 +121,16 @@ export function Mentions({
       live = false;
     };
   }, [folder, scope.topicId]);
+  if (artifacts) return <>
+    <button type="button" onClick={() => showArtifacts(false)}>返回资料列表</button>
+    <ArtifactSearch cite topicId={scope.topicId} selected={[]} add={a => {
+      const address = a.readmeExists ? a.readmePath : a.relativeDir || a.id;
+      insert("产物「" + a.title + "」" + JSON.stringify(address));
+    }} />
+  </>;
   return (
     <>
+      <button type="button" onClick={() => showArtifacts(true)}>引用课题产物…</button>
       {session.role === "subchat" && session.inputRunId && !!session.inputs?.length &&
         sessionRuns(session).runs.some((run) => run.id === session.inputRunId && !run.unavailable) && <>
           <p>派工材料 · 原任务 {session.inputRunId}</p>

@@ -1,4 +1,6 @@
+import { SideRailHandle } from "@dashbear/ui-tokens/side-rail";
 import { isImeKey } from "../ime.js";
+import { usePaneTarget } from "./sessions/PaneLocation.js";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { DocumentModes, MarkdownEditor, PdfReader, prepareMarkdown, TextReader, type DocumentMode } from "@dashbear/document-kit";
 import { clickedMarkdownHref } from "@dashbear/document-kit/markdown";
@@ -300,6 +302,13 @@ export const TopicReportsView: React.FC<Props> = ({
     }
     return selectedItem?.outline ?? [];
   }, [preparedMarkdown, selectedItem]);
+  const [reportPage, setReportPage] = useState<{ key: string; page: number }>();
+  usePaneTarget(topic.id, "reports", visible, selectedItem ? {
+    title: selectedItem.title, path: selectedItem.primaryPath ?? undefined, key: selectedItem.key, dirty: docDirty,
+    anchor: docLoading ? "定位中" : docError ? "不可用" : selectedItem.kind === "pdf"
+      ? reportPage?.key === selectedItem.key ? "第 " + reportPage.page + " 页" : "PDF"
+      : docMode === "edit" ? "编辑" : docDirty ? "预览" : readerOutline.find(x => x.id === activeHeadingId)?.text,
+  } : { title: selectedKey ? "定位中" : "报告列表" });
 
   useEffect(() => {
     if (!readerOutline.length) {
@@ -607,6 +616,7 @@ export const TopicReportsView: React.FC<Props> = ({
               <div className="db-rpt-pdf-wrap">
                 <PdfReader
                   path={selectedItem.primaryPath!}
+                  onPageChange={page => setReportPage(old => old?.page === page && old.key === selectedItem.key ? old : { key: selectedItem.key, page })}
                   active={visible}
                   title={selectedItem.title}
                   className="db-run-pdf"
@@ -736,68 +746,71 @@ export const TopicReportsView: React.FC<Props> = ({
                   e.stopPropagation();
                   closeRail();
                 }}>
-                {hasOutline && <section>
-                  <h3 className="db-rpt-rail-title">章节导读</h3>
-                  <nav className="db-rpt-toc" aria-label="章节导读">
-                    {readerOutline.map((item, idx) => {
-                      const active = activeHeadingId === item.id;
-                      return (
+                <SideRailHandle />
+                <div className="db-rpt-rail-scroll">
+                  {hasOutline && <section>
+                    <h3 className="db-rpt-rail-title">章节导读</h3>
+                    <nav className="db-rpt-toc" aria-label="章节导读">
+                      {readerOutline.map((item, idx) => {
+                        const active = activeHeadingId === item.id;
+                        return (
+                          <button
+                            key={`${item.id}-${idx}`}
+                            type="button"
+                            aria-current={active ? "location" : undefined}
+                            className={`db-rpt-toc-item ${item.level >= 3 ? "is-h3" : ""} ${active ? "is-active" : ""}`}
+                            onClick={() => {
+                              if (revealAnchor(paperRef.current, item.id || item.text, onToast)) {
+                                setActiveHeadingId(item.id);
+                                if (compact) closeRail();
+                              }
+                            }}
+                          >
+                            {item.text}
+                          </button>
+                        );
+                      })}
+                    </nav>
+                  </section>}
+                  {selectedItem.assets.length > 0 && (
+                    <section className="db-rpt-ref-group">
+                      <h3 className="db-rpt-rail-title">交付套件 ({selectedItem.assets.length})</h3>
+                      {selectedItem.assets.map((asset) => (
                         <button
-                          key={`${item.id}-${idx}`}
+                          key={asset.relativePath}
                           type="button"
-                          aria-current={active ? "location" : undefined}
-                          className={`db-rpt-toc-item ${item.level >= 3 ? "is-h3" : ""} ${active ? "is-active" : ""}`}
-                          onClick={() => {
-                            if (revealAnchor(paperRef.current, item.id || item.text, onToast)) {
-                              setActiveHeadingId(item.id);
-                              if (compact) closeRail();
-                            }
-                          }}
+                          className="db-rpt-ref-item"
+                          onClick={() => handleAssetClick(asset)}
+                          title={asset.relativePath}
                         >
-                          {item.text}
+                          <span className="db-rpt-ref-kind">{asset.category}</span>
+                          <span className="db-rpt-ref-label">{asset.name}</span>
+                          <span className="db-rpt-ref-size">{formatBytes(asset.size)}</span>
                         </button>
-                      );
-                    })}
-                  </nav>
-                </section>}
-                {selectedItem.assets.length > 0 && (
-                  <section className="db-rpt-ref-group">
-                    <h3 className="db-rpt-rail-title">交付套件 ({selectedItem.assets.length})</h3>
-                    {selectedItem.assets.map((asset) => (
-                      <button
-                        key={asset.relativePath}
-                        type="button"
-                        className="db-rpt-ref-item"
-                        onClick={() => handleAssetClick(asset)}
-                        title={asset.relativePath}
-                      >
-                        <span className="db-rpt-ref-kind">{asset.category}</span>
-                        <span className="db-rpt-ref-label">{asset.name}</span>
-                        <span className="db-rpt-ref-size">{formatBytes(asset.size)}</span>
-                      </button>
-                    ))}
-                  </section>
-                )}
+                      ))}
+                    </section>
+                  )}
 
-                {groupedRefs.map((group) => (
-                  <section className="db-rpt-ref-group" key={group.kind}>
-                    <h3 className="db-rpt-rail-title">
-                      {REF_KIND_LABELS[group.kind]} ({group.items.length})
-                    </h3>
-                    {group.items.map((ref) => (
-                      <button
-                        key={`${ref.kind}:${ref.href}`}
-                        type="button"
-                        className="db-rpt-ref-item"
-                        onClick={() => handleReferenceClick(ref)}
-                        title={ref.href}
-                      >
-                        <span className="db-rpt-ref-label">{ref.label}</span>
-                        <span className="db-rpt-ref-size">{ref.href}</span>
-                      </button>
-                    ))}
-                  </section>
-                ))}
+                  {groupedRefs.map((group) => (
+                    <section className="db-rpt-ref-group" key={group.kind}>
+                      <h3 className="db-rpt-rail-title">
+                        {REF_KIND_LABELS[group.kind]} ({group.items.length})
+                      </h3>
+                      {group.items.map((ref) => (
+                        <button
+                          key={`${ref.kind}:${ref.href}`}
+                          type="button"
+                          className="db-rpt-ref-item"
+                          onClick={() => handleReferenceClick(ref)}
+                          title={ref.href}
+                        >
+                          <span className="db-rpt-ref-label">{ref.label}</span>
+                          <span className="db-rpt-ref-size">{ref.href}</span>
+                        </button>
+                      ))}
+                    </section>
+                  ))}
+                </div>
               </aside>
             )}
           </div>

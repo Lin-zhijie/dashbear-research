@@ -27,7 +27,15 @@ const manifest = {
 };
 let dir: string, root: string, pluginDir: string, host: any, homeId: string, sources: any[];
 const call = (op: string, data: object = {}) => host.call(op, { topicId, ...data }, root);
-const open = (pageId: string, data: object = {}) => call("openResident", { pageId, ...data });
+// 旧版本已落盘的会话。新宿主不再暴露创建这一身份的入口。
+async function legacyExpert() {
+  const prior = (await host.call("listBotSessions", topicId, root)).sessions.find((s: any) => s.residentPage === plugin);
+  if (prior) return prior;
+  const session = host.j.session(await call("createSession", { roleId: "probe", title: "测试专家" }));
+  session.residentPage = plugin;
+  host.j.update(session);
+  return host.j.public(session);
+}
 const start = async (sessionId: string) => {
   await call("sendMessage", { sessionId, text: "核对这份报告", clientOperationId: randomUUID() });
   return host.live.get(sessionId).connection;
@@ -67,32 +75,63 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-it("同课题同页面并发打开和重启复用，浏览不启动模型，任务页与文件页拒绝常驻，其他课题和执行会话独立", async () => {
-  await call("configureBot", { model: "working-model", effort: "high" });
-  const pages = await Promise.all(Array.from({ length: 12 }, () => open(plugin, { roleId: "core" })));
-  const [page] = pages;
-  expect(new Set(pages.map(s => s.sessionId)).size).toBe(1);
-  expect(page).toMatchObject({ role: "subchat", roleId: "probe", residentPage: plugin, model: "working-model" });
-  const other = await open(plugin, { topicId: "top_other" });
+it("旧专家入口只恢复历史，不会因浏览创建会话或启动模型", async () => {
+  const page = await legacyExpert();
   const child = await call("createSession", { roleId: "probe" });
-  expect(new Set([page, other, child].map(s => s.sessionId)).size).toBe(3);
   expect(child.residentPage).toBeUndefined();
-  expect([page, child].filter(globalSession)).toEqual([child]);
-  expect(filterSubchats([page, child], "", new Set())).toEqual([child]);
-  expect(filterSubchats([page], "测试专家", new Set([page.sessionId]))).toEqual([]);
+  expect([page, child].filter(globalSession)).toEqual([page, child]);
+  expect(filterSubchats([page, child], "", new Set())).toEqual([page, child]);
+  expect(filterSubchats([page], "测试专家", new Set())).toEqual([page]);
   expect(host.j.bot(topicId).selectedSessionId).toBe(homeId);
-  for (const key of ["plugin:general", "plugin:core", "plugin:missing", "files", "tasks", "plugin:"]) {
-    await expect(open(key)).rejects.toThrow();
-  }
   await expect(call("createSession", { residentPage: plugin, roleId: "probe" })).rejects.toThrow();
+  await call("selectSession", { sessionId: page.sessionId });
   await host.close();
   await boot();
-  expect((await open(plugin)).sessionId).toBe(page.sessionId);
+  expect(host.j.bot(topicId)).toMatchObject({ homeChatId: homeId, selectedSessionId: page.sessionId });
+  expect((await legacyExpert()).sessionId).toBe(page.sessionId);
   expect(model).not.toHaveBeenCalled();
 });
 
+it("多段副对话共享课题身份，草稿、历史和模型独立，重启后保留主聊与选中对话", async () => {
+  const opts = { roleId: "core", parallel: true };
+  const req = { ...opts, requestId: randomUUID(), title: "第一章", model: "first" };
+  const [a, replay, b] = await Promise.all([
+    call("createSession", req), call("createSession", req), call("createSession", { ...opts, title: "第二章", model: "second" }),
+  ]);
+  expect(a).toMatchObject({ role: "parallel", roleId: "core", model: "first" });
+  expect(a.sessionId).toBe(replay.sessionId);
+  expect(new Set([homeId, a.sessionId, b.sessionId]).size).toBe(3);
+  await expect(call("createSession", { roleId: "core" })).rejects.toThrow();
+  await expect(call("createSession", { ...opts, parentSessionId: homeId, assignment: "派工" })).rejects.toThrow();
+  await expect(call("createSession", { roleId: "general", parallel: true })).rejects.toThrow();
+  await call("selectSession", { sessionId: b.sessionId });
+  await call("saveDraft", { sessionId: a.sessionId, text: "草稿甲", attachmentIds: [], clientOperationId: randomUUID() });
+  host.j.message(host.j.session(a), { type: "notice", text: "第一章记录" });
+  await host.close();
+  await boot();
+  const restored = await host.call("listBotSessions", topicId, root);
+  expect(restored.bot).toMatchObject({ homeChatId: homeId, selectedSessionId: b.sessionId });
+  expect(restored.bot.model).toBeUndefined();
+  expect(await call("getSnapshot", a)).toMatchObject({ draft: { text: "草稿甲" }, session: { model: "first" } });
+  expect(await call("getSnapshot", b)).toMatchObject({ draft: { text: "" }, session: { model: "second" } });
+  expect(JSON.stringify(await call("getSnapshot", b))).not.toContain("第一章记录");
+  expect(JSON.stringify(await call("getSnapshot", { sessionId: homeId }))).not.toContain("第一章记录");
+  expect(model).not.toHaveBeenCalled();
+  const preview = await call("previewRole", { sessionId: a.sessionId, roleId: "core", provider: "codex" });
+  const conn = await start(a.sessionId);
+  expect(conn.cwd).toBe(root);
+  expect(instructions(conn)).toBe(preview);
+  expect(conn.onProposeExpert).toBeTypeOf("function");
+  expect(conn.guidance.experts.map((r: any) => r.id)).toEqual(["general", "probe"]);
+  conn.onProposeExpert({ roleId: "probe", task: "核对" });
+  const card = (await call("getSnapshot", a)).messages.find((m: any) => m.expertProposal);
+  const data = { roleId: "probe", requestId: card.id, assignment: "核对", reportToParent: true };
+  await expect(call("createSession", { ...data, parentSessionId: b.sessionId })).rejects.toThrow();
+  expect((await call("createSession", { ...data, parentSessionId: a.sessionId })).parentSessionId).toBe(a.sessionId);
+});
+
 it("主聊天直接创建执行会话不唤醒常驻身份，页面助手可以并列派工，不能冒充来源或再次转派", async () => {
-  const page = await open(plugin);
+  const page = await legacyExpert();
   const main = await start(homeId);
   expect(instructions(main)).not.toContain("本域专用正文");
   main.onProposeExpert({ roleId: "probe", task: "核对" });
@@ -130,12 +169,12 @@ it("主聊天直接创建执行会话不唤醒常驻身份，页面助手可以�
 });
 
 it("插件停用保留讨论，旧连接失效，重启用后接待身份不变，主聊天刷新执行者目录", async () => {
-  const page = await open(plugin);
+  const page = await legacyExpert();
   const active = await start(page.sessionId);
   const main = await start(homeId);
   expect(main.guidance.experts.map((r: any) => r.id)).toEqual(["general", "probe"]);
   await host.syncRoles({ sources: [], revision: 2 });
-  expect((await open(plugin)).sessionId).toBe(page.sessionId);
+  expect((await legacyExpert()).sessionId).toBe(page.sessionId);
   await expect(start(page.sessionId)).rejects.toThrow(/停用/);
   expect(() => main.onProposeExpert({ roleId: "probe", task: "核验" })).toThrow();
   await host.live.get(homeId).close();
@@ -143,7 +182,7 @@ it("插件停用保留讨论，旧连接失效，重启用后接待身份不变�
   expect(fresh.guidance.experts.map((r: any) => r.id)).toEqual(["general"]);
   fresh.onProposeExpert({ roleId: "general", task: "核对文件" });
   await host.syncRoles({ sources, revision: 3 });
-  expect((await open(plugin)).sessionId).toBe(page.sessionId);
+  expect((await legacyExpert()).sessionId).toBe(page.sessionId);
   const resumed = await start(page.sessionId);
   expect(resumed.cwd).toBe(active.cwd);
   await expect(active.onPageCollaboration({ action: "lookup" })).rejects.toThrow();
@@ -173,7 +212,7 @@ it("真实 MCP 只有接待者可以咨询、邀请和建议派工，咨询轮�
     host.pageCollaboration = record;
     const helper = "dashbear_collaborate", propose = "dashbear_propose_expert";
     const assignment = { roleId: "general", task: "核实引用" };
-    const page = await open(plugin);
+    const page = await legacyExpert();
     const client = await connect(page.sessionId);
     expect(client.names).toEqual(expect.arrayContaining([helper, propose, "probe_get_guidance", "research_get_guidance"]));
     expect((await client.call(propose, assignment)).isError).not.toBe(true);
@@ -217,7 +256,7 @@ it("Codex 文件登记只接收本轮完成回执，区分课题与私有 cwd，
         item: { type: "fileChange", id: randomUUID(), status: "completed", changes, ...item } },
     });
   }
-  const page = await open(plugin);
+  const page = await legacyExpert();
   const change = await adapter(page.sessionId);
   const addition = { path: join(root, "docs", "fig.svg"), kind: { type: "add" }, diff: "+line" };
   const absolute = [addition];

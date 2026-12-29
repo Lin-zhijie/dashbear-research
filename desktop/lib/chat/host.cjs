@@ -19,6 +19,7 @@ const { permissionsFor, defaultPermissionFor } = require("./codex-permissions.cj
 const { ClaudeAdapter } = require("./claude.cjs");
 const { checkedNotes } = require("./notes.cjs");
 const { composeMessage } = require("./message-format.cjs");
+const { paneLocation, paneBlock } = require("./pane-location.cjs");
 const outbox = require("./outbox.cjs");
 const { delegationRequest, clearDeliveredContext } = require("./bot-context.cjs");
 const { Roles } = require("./roles.cjs");
@@ -548,10 +549,10 @@ class Host {
         Boolean(cleanIdempotencyKey) &&
         existing.workerState !== "failed" &&
         existing.workerState !== "superseded";
+      if (existing.parentSessionId !== parentSession.sessionId) continue;
       const sameDispatchKey = existing.dispatchKey && existing.dispatchKey === dispatchKey;
       const sameActiveTitle =
         isLive &&
-        existing.parentSessionId === parentSession.sessionId &&
         existing.roleId === roleId &&
         Boolean(title) &&
         existing.title === childTitle;
@@ -584,7 +585,7 @@ class Host {
     const { route: resolved, fallbackReason } = modelPolicy.resolveDispatchSelection(this.policy, {
       roleId,
       tier,
-      topicBot: bot,
+      topicBot: parentSession.role === "parallel" ? parentSession : bot,
       requested: { provider, model, effort },
       availableProviders,
     });
@@ -1303,7 +1304,7 @@ class Host {
         const raw = JSON.parse(row.data);
         const s = j.cache.get(row.id) || raw;
         if (s.archived) continue;
-        if (s.role === "home" && s.status === "idle" && s.interruptedByRestart && !s.deliveryOp) {
+        if ((s.role === "home" || s.role === "parallel") && s.status === "idle" && s.interruptedByRestart && !s.deliveryOp) {
           interruptedHomes.push(s);
         } else if (s.role === "subchat" && !s.residentPage) {
           const list = subchatsByTopic.get(s.topicId) || [];
@@ -1327,6 +1328,7 @@ class Host {
             const superseded = allSubchats.some(
               (other) =>
                 other.sessionId !== s.sessionId &&
+                other.parentSessionId === s.parentSessionId &&
                 (other.status !== "idle" || other.workerState === "running" || other.workerState === "settled") &&
                 ((s.dispatchKey && other.dispatchKey === s.dispatchKey) ||
                   (s.roleId && other.roleId === s.roleId && s.title && other.title === s.title && (other.updatedAt || 0) >= (s.updatedAt || 0))),
@@ -1425,7 +1427,6 @@ class Host {
       return s.usage;
     }
     const bot = isCreator ? undefined : j.bot(topicId, cwd);
-    if (op === "openResident") return require("./residents.cjs").open(this, bot, d);
     if (op === "pageChat") {
       await this.roles.ready;
       return this.pages.call(bot, d);
@@ -1434,7 +1435,7 @@ class Host {
       const query = label(d.query);
       return j.db
         .prepare(
-          "SELECT DISTINCT messages.session FROM messages JOIN sessions ON messages.session=sessions.id WHERE sessions.topic=? AND json_extract(sessions.data,'$.residentPage') IS NULL AND json_extract(messages.data,'$.synthetic') IS NULL AND instr(lower(json_extract(messages.data,'$.text')),lower(?))>0",
+          "SELECT DISTINCT messages.session FROM messages JOIN sessions ON messages.session=sessions.id WHERE sessions.topic=? AND json_extract(messages.data,'$.synthetic') IS NULL AND instr(lower(json_extract(messages.data,'$.text')),lower(?))>0",
         )
         .all(topicId, query)
         .map((row) => row.session);
@@ -1490,7 +1491,6 @@ class Host {
     // selectSession / markRead / saveDraft 为纯 SQLite 轻写入，直接同步完成，绝不被正在启动 CLI 的 sendMessage 长锁卡住导致切会话白屏。
     if (op === "selectSession") {
       if (s.archived) throw Error("请先恢复会话");
-      if (s.residentPage) throw Error("请在所属页面打开常驻助手");
       this.selectionTickets.set(topicId, d);
       const bot = topicCreator.isCreatorTopicId(s.topicId) ? undefined : j.bot(s.topicId);
       if (bot && bot.selectedSessionId !== s.sessionId) {
@@ -1645,7 +1645,6 @@ class Host {
       case "branchSession":
         return require("./branches.cjs").branch(this, s, d, selection);
       case "selectSession":
-        if (s.residentPage) throw Error("请在所属页面打开常驻助手");
         // 阅读位置属于课题。只有未读会话需要新序号，避免旧视图迟到的已读确认清掉提醒。
         if (this.selectionTickets.get(s.topicId) === d && bot.selectedSessionId !== s.sessionId) {
           bot.selectedSessionId = s.sessionId;
@@ -1666,7 +1665,14 @@ class Host {
         s.title = label(d.title);
         break;
       case "archiveSession":
-        if (s.residentPage) throw Error("页面助手随课题保留");
+        if (s.residentPage) throw Error("历史专家会话随课题保留");
+        // 归档后回报无法唤醒发起人，等未结派工交接完成再归档。
+        if (s.role === "parallel" && (s.pendingDecision || s.deliveryOp || j.db.prepare(
+          "SELECT 1 FROM sessions WHERE topic=? AND json_extract(data,'$.parentSessionId')=? " +
+          "AND json_extract(data,'$.reportToParent')=1 AND json_extract(data,'$.archived')=0 " +
+          "AND (json_extract(data,'$.status')!='idle' OR json_extract(data,'$.interruptedByRestart')=1 " +
+          "OR json_extract(data,'$.workerState')='running') LIMIT 1",
+        ).get(s.topicId, s.sessionId))) throw Error("请先处理这段对话的待办和派工");
         if (s.outbox) throw Error("请先处理待发队列");
         if (s.reportQueue?.length) throw Error("请先等待回报队列交接完成");
         if (s.role === "home" || s.status !== "idle") throw Error("主聊天或运行中会话不可归档");
@@ -1783,6 +1789,7 @@ class Host {
             s.deliveredSoulKey = s.previousRoute.deliveredSoulKey;
             s.deliveredPolicyKey = s.previousRoute.deliveredPolicyKey;
             s.deliveredExpertsHash = s.previousRoute.deliveredExpertsHash;
+            s.deliveredLinksHash = s.previousRoute.deliveredLinksHash;
             s.deliveredLabelsHash = s.previousRoute.deliveredLabelsHash;
             s.deliveredManifestHash = s.previousRoute.deliveredManifestHash;
             s.nativePrefixVersion = s.previousRoute.nativePrefixVersion;
@@ -1801,6 +1808,7 @@ class Host {
                 deliveredSoulKey: s.deliveredSoulKey,
                 deliveredPolicyKey: s.deliveredPolicyKey,
                 deliveredExpertsHash: s.deliveredExpertsHash,
+                deliveredLinksHash: s.deliveredLinksHash,
                 deliveredLabelsHash: s.deliveredLabelsHash,
                 deliveredManifestHash: s.deliveredManifestHash,
                 nativePrefixVersion: s.nativePrefixVersion,
@@ -1816,6 +1824,7 @@ class Host {
             delete s.deliveredSoulKey;
             delete s.deliveredPolicyKey;
             delete s.deliveredExpertsHash;
+            delete s.deliveredLinksHash;
             delete s.deliveredLabelsHash;
             delete s.deliveredManifestHash;
             delete s.nativePrefixVersion;
@@ -1863,7 +1872,7 @@ class Host {
         if (reroute || modelChanged) delete s.serviceLimit;
         Object.assign(s, next);
         if (!permissionOnly && (reroute || modelChanged)) s.usage = null;
-        // 主聊天跨线路/换模型/改权限时同步更新本课题 Bot 的默认配置（子会话与常驻专家仅影响自身）。
+        // 只有主聊天同步课题默认配置。副对话与执行者的模型和权限独立。
         if (s.role === "home" && bot && bot.homeChatId === s.sessionId && (reroute || d.handoff || permissionOnly)) {
           Object.assign(bot, {
             provider: s.provider,
@@ -2047,6 +2056,14 @@ class Host {
     const sendAttachmentIds = [...new Set([...carryoverAttachmentIds, ...ids, ...marked.map((f) => f.id)])];
     const files = j.attachments(s, sendAttachmentIds, [...marked, ...localSources]);
     const command = !delegation && /^\s*\//.test(text);
+    // A stored operation owns its original position, even after navigation or a restart.
+    let position;
+    if (!command && !isResume && !delegation && !d.internalDispatch && !fromReportQueue &&
+        !d.decisionAnswer && !s.topicCreator) {
+      const prior = receipt && j.db.prepare("SELECT data FROM messages WHERE session=? AND id=?")
+        .get(s.sessionId, receipt.messageId);
+      position = paneLocation(receipt ? (prior && JSON.parse(prior.data).paneLocation) : d.paneLocation);
+    }
     // 仅由新的普通消息触发。旧回执、队列和后台回报不重放失败轮次。
     const repair = !command && !receipt && !queued && !fromReportQueue && !d.internalDispatch &&
       !d.replacingTurn && rejectedAgyThread(j, s);
@@ -2150,6 +2167,7 @@ class Host {
         text,
         ...(isResume ? { synthetic: "resume" } : {}),
         pageText,
+        ...(position ? { paneLocation: position } : {}),
         reading,
         attachments,
         quote: citation,
@@ -2186,12 +2204,13 @@ class Host {
         ? { 角色: "AI 建课题助手" }
         : s.role === "subchat"
           ? { 子会话: s.title }
-          : { 课题: this.topicTitles.get(s.topicId), 助手: bot?.title || "课题 Bot" };
+          : { 课题: this.topicTitles.get(s.topicId), 助手: bot?.title || "课题 Bot", ...(s.role === "parallel" ? { 对话: s.title } : {}) };
       const promptBody = carryover
         ? [
             ...carryover
               .map((prev) => {
                 const parts = [];
+                if (prev.paneLocation) parts.push(paneBlock(prev.paneLocation).trimEnd());
                 if (prev.quote?.text) {
                   parts.push("引用会话消息：\n> " + prev.quote.text.replaceAll("\n", "\n> "));
                 }
@@ -2200,14 +2219,14 @@ class Host {
                 return parts.join("\n\n");
               })
               .filter(Boolean),
-            composeMessage({ seed: "", notes, citation, reading, delegation, text }),
+            composeMessage({ seed: "", notes, citation, reading, delegation, text, position }),
           ]
             .filter(Boolean)
             .join("\n\n")
-        : composeMessage({ seed: "", notes, citation, reading, delegation, text });
+        : composeMessage({ seed: "", notes, citation, reading, delegation, text, position });
       const finalPrompt = (seed ? seed + "\n\n" : "") + promptBody;
       return live.start(
-        carryover ? finalPrompt : composeMessage({ seed, notes, citation, reading, delegation, text }),
+        carryover ? finalPrompt : composeMessage({ seed, notes, citation, reading, delegation, text, position }),
         files,
         !!delegation,
         sentMemory,

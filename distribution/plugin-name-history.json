@@ -1,0 +1,7 @@
+[
+  { "id": "literature", "previous": "文献台", "current": "文献" },
+  { "id": "news", "previous": "新闻台", "current": "新闻" },
+  { "id": "diagram", "previous": "绘图台", "current": "绘图" },
+  { "id": "writing", "previous": "写作台", "current": "中文写作" },
+  { "id": "paper", "previous": "论文写作台", "current": "论文写作" }
+]

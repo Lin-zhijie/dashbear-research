@@ -145,6 +145,10 @@ it("提炼只采新完成主聊天，空闲合批；本机句子不进入子会�
   const sub = await send("开始", child.sessionId);
   expect(sub).toContain("共享规范");
   expect(sub).not.toContain("公顷");
+  const parallel = await host.call("createSession", { topicId, roleId: "core", parallel: true }, root);
+  const independent = await send("副对话", parallel.sessionId);
+  expect(independent).toContain("共享规范");
+  expect(independent).not.toMatch(/公顷|体积用升/);
   expect(await send("接下来")).toContain("L002 体积用升");
   await send("/clear");
   const view = await read();

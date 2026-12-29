@@ -87,6 +87,9 @@ module.exports = async function browserSmoke(win, topic, other, capture) {
     await wait(el(head+trigger)+'===document.activeElement && !document.querySelector(".srp-head .db-browser-popover")',"Esc 收起菜单");
     const size = win.getSize();
     win.setSize(1130, 780);
+    // The browser now starts wide. Narrow it deliberately, like a user dragging the divider.
+    await js('document.querySelector(".srp-resize").focus()');
+    for (let i = 0; i < 12; i++) await press("ArrowRight");
     await wait(el(".srp")+'.clientWidth < 500', "窄栏尺寸");
     for (const label of labels) {
       await menu(label, head);
@@ -97,6 +100,8 @@ module.exports = async function browserSmoke(win, topic, other, capture) {
       })()`), "窄栏浮层超出边界 " + label);
       await click('.srp-head .db-browser-heading [aria-label="关闭"]');
     }
+    await js('document.querySelector(".srp-resize").focus()');
+    await press("Home");
     win.setSize(...size);
     await click(head + trigger);
     await wait('document.activeElement.dataset.section==="sites"', "再次展开菜单");
@@ -168,13 +173,19 @@ module.exports = async function browserSmoke(win, topic, other, capture) {
     assert.equal(await js(guestId),id);
     const requestsOnThreeSwitches = visits - before;
     assert.equal(requestsOnThreeSwitches,0);
+    await click("[data-testid=srp-maximize]");
+    await click("[data-testid=floating-minimize]");
+    await wait('!!document.querySelector("[data-floating-chat=mini]")', "网页上最小化会话");
     await select();
     await click(".db-web-selection button:first-child");
+    await wait('!!document.querySelector(".srp.is-maximized") && !!document.querySelector("[data-floating-chat=history]")', "选文在原地展开会话");
     await click('.ld-count[aria-expanded="false"]');
     await wait('document.querySelector(".ld-note blockquote")?.innerText.includes("观测结果仅适用于")',"问课题 Bot");
     assert((await js('document.querySelector(".ld-note .ld-reference").title')).includes(origin+"/first?id=7"));
     await delay(150);
     await capture("-web-ask");
+    await click("[data-testid=srp-maximize]");
+    await wait('!document.querySelector(".srp.is-maximized")', "网页恢复并排");
     await g.executeJavaScript('void window.open("/third","_blank")', true);
     await wait(el(".srp-tab.is-active")+'?.innerText.includes("观测站")',"窗口链接转为新标签");
     assert.equal((await inspect()).length,2);

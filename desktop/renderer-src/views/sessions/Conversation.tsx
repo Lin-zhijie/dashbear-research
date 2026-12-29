@@ -97,7 +97,7 @@ export default function Conversation({
   const preview = !snapshot && !offline ? cached?.page : undefined;
   const content = snapshot ?? (preview && previewSnapshot(selected, preview));
   if (!content) return reconnect || <div className="bc-center">正在读取会话…</div>;
-  if (content.session.archived || content.session.role === "worker" || content.session.residentPage ||
+  if (content.session.archived || content.session.role === "worker" ||
       content.session.sessionId !== id || content.session.topicId !== topic.id) {
     return <div className="bc-center" role="alert">会话已归档或无法访问。</div>;
   }
@@ -141,7 +141,7 @@ export default function Conversation({
             branch={branch}
             snapshot={view}
             onOptimistic={setOptimistic}
-            path={snapshot.session.role === "home" ? topic.workspaceRoot : workspaceLabel(snapshot.session)}
+            path={snapshot.session.role === "home" || snapshot.session.role === "parallel" ? topic.workspaceRoot : workspaceLabel(snapshot.session)}
             select={select}
             create={create}
             fail={fail}

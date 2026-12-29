@@ -32,10 +32,12 @@ export type PluginBridgeMethod = (typeof PLUGIN_BRIDGE_METHODS)[number];
 /** 宿主 → 插件：可广播的事件清单。 */
 export const HOST_TO_PLUGIN_EVENTS = [
   "theme",
+  "side-rail-width",
   "refresh",
   "scope",
   "nav-apply",
   "open-object",
+  // Legacy wire names only. The workspace does not create a tab or split for them.
   "inspector-sync",
   "inspector-action",
 ] as const;
@@ -50,6 +52,8 @@ export const PLUGIN_TO_HOST_EVENTS = [
   "state-snapshot",
   "document-selection",
   "page-context",
+  "side-rail-width",
+  // Legacy wire names only. The workspace does not create a tab or split for them.
   "inspector-sync",
   "inspector-action",
 ] as const;
@@ -81,9 +85,11 @@ export interface PluginBridgeInitPayload {
   accent: string;
   title: string;
   refreshToken: number;
+  /** Shared width of internal page navigation, in CSS pixels. */
+  sideRailWidth?: number;
   /** 课题工作区资产 URL 前缀：dashbear-plugin://<pluginId>/<scopeId>/ */
   assetUrlBase: string;
-  /** 宿主是否已在右侧栏为该插件挂载独立检视器（manifest.ui.inspector）。 */
+  /** @deprecated 仅兼容旧宿主。当前工作台不设置此字段，详情始终留在插件内。 */
   hostInspector?: boolean;
   /** 恢复现场用；首次进入无现场时省略。 */
   navRequest?: PluginBridgeNavRequest;

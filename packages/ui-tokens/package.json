@@ -1,15 +1,22 @@
 {
   "name": "@dashbear/ui-tokens",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
   "exports": {
     "./tokens.css": "./tokens.css",
-    "./base.css": "./base.css"
+    "./base.css": "./base.css",
+    "./side-rail": "./side-rail.tsx",
+    "./side-rail.css": "./side-rail.css"
   },
   "files": [
     "tokens.css",
-    "base.css"
-  ]
+    "base.css",
+    "side-rail.tsx",
+    "side-rail.css"
+  ],
+  "peerDependencies": {
+    "react": "^19.0.0"
+  }
 }

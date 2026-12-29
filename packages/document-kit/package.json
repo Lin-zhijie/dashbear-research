@@ -1,6 +1,6 @@
 {
   "name": "@dashbear/document-kit",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "private": true,
   "type": "module",
   "exports": {
@@ -16,6 +16,7 @@
     "src"
   ],
   "peerDependencies": {
+    "@dashbear/ui-tokens": "^0.1.1",
     "@codemirror/commands": "6.11.2",
     "@codemirror/language": "6.13.1",
     "@codemirror/language-data": "6.5.2",

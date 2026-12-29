@@ -146,28 +146,58 @@
 }
 .srp-search::placeholder { color: var(--muted); opacity: 1; }
 .srp-launch-results { min-height: 220px; }
-.srp-launch-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
-.srp-launcher .srp-launch-grid button {
-  flex-direction: column;
-  justify-content: space-between;
-  align-items: flex-start;
-  padding: 17px 19px;
-  min-height: 95px;
-  gap: 15px;
-  border-radius: 14px;
+.srp-research-grid, .srp-launch-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.srp-launcher :is(.srp-research-grid, .srp-launch-grid) button {
+  position: relative;
+  justify-content: flex-start;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  gap: 9px;
+  padding: 10px 12px;
+  border-radius: 11px;
+}
+.srp-launcher .srp-research-grid button {
+  min-height: 58px;
+  font-weight: 550;
+  border: 1px solid var(--line);
+  background: var(--card, var(--bg));
+}
+.srp-research-icon {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 9px;
   background: var(--sidebar-bg);
-  font-weight: 500;
+}
+.srp-launcher .srp-launch-grid button {
+  background: var(--sidebar-bg);
+  min-height: 46px;
+}
+.srp-launcher :is(.srp-research-grid, .srp-launch-grid) button:hover {
+  background: var(--pill);
 }
 .srp-launch-grid button > span {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  width: 100%;
   gap: 4px;
-  flex-wrap: wrap;
   color: var(--fg-2);
 }
-.srp-launch-grid small { font-size: 12px; font-weight: 400; color: var(--muted); }
+.srp-launcher small, .srp-search-note {
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 400;
+}
+.srp-launcher small { margin-left: auto; }
+.srp-launch-file small { white-space: nowrap; }
+.srp-launch-file svg { flex: none; }
+.srp-topic-host .db-page-workspace { flex-direction: column; }
 .srp-launcher .srp-launch-file {
   width: 100%;
   justify-content: flex-start;
@@ -179,8 +209,9 @@
 }
 @container session-pane (max-width: 460px) {
   .srp-launch-content { width: 89%; padding: 20px 0; }
-  .srp-launch-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-  .srp-launcher .srp-launch-grid button { min-height: 76px; gap: 9px; padding: 13px; }
+  .srp-research-grid, .srp-launch-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .srp-launcher :is(.srp-research-grid, .srp-launch-grid) button { padding: 8px; gap: 6px; }
+  .srp-launcher .srp-research-grid button { flex-wrap: wrap; }
 }
 
 .srp-body {
@@ -1451,7 +1482,7 @@
   .bc-head.has-pane-pin { padding-right: 52px; }
 }
 @container session-workbench (width < 700px) {
-  .bc:has(> .srp) > :is(.bc-main, .srp-resize), .srp-head .srp-maximize { display: none; }
+  .bc:has(> .srp) > :is(.bc-main:not([data-floating-chat]), .srp-resize), .srp-head .srp-maximize { display: none; }
   .bc > .srp { width: 100% !important; max-width: none; min-width: 0; }
 }
 
@@ -1530,7 +1561,7 @@
 }
 
 /* Preserve both the reading position and the conversation while zoomed. */
-.bc:has(> .srp.is-maximized) > :is(.bc-main, .srp-resize) { display: none; }
+.bc:has(> .srp.is-maximized) > .srp-resize { display: none; }
 .srp.is-maximized { width: 100% !important; min-width: 0; max-width: none; }
 .srp-board > * { flex: none; }
 .srp-recent summary { cursor: pointer; color: var(--muted); font-size: 12px; }
@@ -1565,4 +1596,47 @@
   .srp-head .srp-tabs { gap: 0; }
   .srp-head .db-split-toggle-btn { width: 24px; padding-inline: 0; }
   .srp-topic-host .db-toolbar { max-height: 35%; overflow-y: auto; }
+}
+
+/* 工具多时仍按同一顺序换行。专业工作台用图标入口，内置页保留紧凑的行式按钮。 */
+.srp-launcher .srp-research-grid {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+.srp-launcher .srp-research-grid button {
+  flex-direction: column;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+  min-height: 94px;
+  padding: 12px 5px;
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-sm);
+}
+.srp-launcher .srp-research-icon {
+  width: 35px;
+  height: 35px;
+  border-radius: 11px;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+/* 状态只占右上角，开关页签时图标、名称和整行高度保持原位。 */
+.srp-launcher .srp-tool-badge {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  margin: 0;
+  color: var(--green);
+}
+.srp-launcher .srp-tool-badge.is-error { color: var(--red); }
+.srp-research-grid button:hover .srp-research-icon,
+.srp-research-grid button:focus-visible .srp-research-icon {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+@container session-pane (width < 566px) {
+  .srp-launcher .srp-research-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .srp-launcher .srp-research-grid button { min-height: 82px; padding: 9px 4px; gap: 6px; }
+  .srp-launcher .srp-launch-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .srp-launcher .srp-search-box { padding: 0 11px; gap: 7px; }
 }

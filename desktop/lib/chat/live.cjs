@@ -140,6 +140,10 @@ class Live {
         s.deliveredExpertsHash = this.adapter.pendingExpertsHash;
         delete this.adapter.pendingExpertsHash;
       }
+      if (this.adapter?.pendingLinksHash !== undefined) {
+        s.deliveredLinksHash = this.adapter.pendingLinksHash;
+        delete this.adapter.pendingLinksHash;
+      }
       if (this.adapter?.pendingLabelsHash !== undefined) {
         s.deliveredLabelsHash = this.adapter.pendingLabelsHash;
         delete this.adapter.pendingLabelsHash;
@@ -677,7 +681,7 @@ class Live {
             s.unread++;
             s.lastTurnFailed = true;
           }
-          if (!fromError && s.role === "home" && recovery === "disconnect" && !hadStored) {
+          if (!fromError && (s.role === "home" || s.role === "parallel") && recovery === "disconnect" && !hadStored) {
             s.interruptedByRestart = true;
           } else {
             delete s.interruptedByRestart;

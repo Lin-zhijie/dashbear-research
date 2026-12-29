@@ -80,7 +80,10 @@ export function CreateChild({
 }) {
   const { topicId } = home;
   const catalog = useRead(() => chat.listRoles({ topicId }), topicId);
-  const roles = catalog.value?.filter((role) => role.id !== "core") || [];
+  const delegation = input.task !== undefined;
+  const roles = (catalog.value || []).flatMap((role) =>
+    role.id !== "core" ? [role] : delegation ? [] : [{ ...role, name: "副课题 Bot" }],
+  );
   const [roleId, select] = useState(input.roleId || "general");
   const role = roles.find((r) => r.id === roleId);
   const [assignment, edit] = useState(input.task || "");
@@ -97,22 +100,22 @@ export function CreateChild({
   const [requestId] = useState(() => input.requestId || crypto.randomUUID());
   const [busy, lock] = useState(false);
   const [error, fail] = useState("");
-  const delegation = input.task !== undefined;
+  const parallel = !delegation && roleId === "core";
+  const [title, setTitle] = useState(input.title || "副课题 Bot");
   async function create() {
     if (!role?.available || busy) return;
     lock(true);
     fail("");
     try {
-      const runs = await selectionRuns.resolve();
+      const runs = parallel ? { runIds: [] } : await selectionRuns.resolve();
       const result = await chat.createSession({
         ...selection,
         topicId,
         requestId,
         roleId,
-        ...runs,
-        ...confirmedFiles(input, runs.runIds, checked),
+        ...(parallel ? { parallel: true, title: title.trim() } : { ...runs, ...confirmedFiles(input, runs.runIds, checked) }),
         ...(delegation
-          ? { assignment: assignment.trim(), parentSessionId: bot.homeChatId, autoSend: true, reportToParent: true }
+          ? { assignment: assignment.trim(), parentSessionId: input.parentSessionId ?? bot.homeChatId, autoSend: true, reportToParent: true }
           : {}),
       });
       created(result);
@@ -122,7 +125,7 @@ export function CreateChild({
     }
   }
   return (
-    <RoleDialog title={delegation ? "确认派工内容" : "新建子会话"} close={close} busy={busy}>
+    <RoleDialog title={delegation ? "确认派工内容" : parallel ? "新建副课题 Bot" : "新建子会话"} close={close} busy={busy}>
       {catalog.pending}
       <fieldset disabled={busy}>
         <RoleList
@@ -135,14 +138,20 @@ export function CreateChild({
             }
           }}
         />
-        {role && <small>{role.description}</small>}
+        {parallel ? (
+          <label>
+            对话名称
+            <input maxLength={160} value={title} onChange={(e) => setTitle(e.target.value)} />
+            <small>与主聊天共享角色、偏好和获准共享的课题记忆。历史、草稿、模型和派工回报各自独立。</small>
+          </label>
+        ) : role && <small>{role.description}</small>}
         {catalog.value && !role && <p role="alert">原身份已不可用，请核对插件或重新选择。</p>}
         {assignment.length > 64000 && <p role="alert">请将任务精简到 64000 字以内。</p>}
         {delegation && (
           <label>
             给助手的任务
             <textarea rows={4} maxLength={64000} value={assignment} onChange={(e) => edit(e.target.value)} />
-            <small>确认后立即在后台启动子会话，完成后自动回报主聊天。</small>
+            <small>确认后立即在后台启动子会话，完成后自动回报发起对话。</small>
           </label>
         )}
         <button
@@ -167,15 +176,15 @@ export function CreateChild({
             configure((prev) => ({ ...prev, ...next }));
           }}
         />
-        <WorkspaceNote residentDir={role?.workspaceDir} />
-        <RunPicker
+        {!parallel && <WorkspaceNote residentDir={role?.workspaceDir} />}
+        {!parallel && <RunPicker
           topicId={topicId}
           value={selectionRuns.choice}
           change={(next) => {
             if (!next.runs.some((r) => r.id === input.runId)) check([]);
             selectionRuns.change(next);
           }}
-        />
+        />}
         {input.runId &&
           selectionRuns.choice.runs.some((r) => r.id === input.runId) &&
           !!input.inputs?.length && (
@@ -209,12 +218,12 @@ export function CreateChild({
           disabled={
             !role?.available ||
             busy ||
-            selectionRuns.incomplete ||
+            (parallel ? !title.trim() : selectionRuns.incomplete) ||
             (delegation && (!assignment.trim() || assignment.length > 64000))
           }
           onClick={() => void create()}
         >
-          {delegation ? "打开派工草稿" : "创建会话"}
+          {delegation ? "确认派工" : parallel ? "创建副课题 Bot" : "创建会话"}
         </button>
       </footer>
     </RoleDialog>

@@ -2,6 +2,8 @@ import { createContext } from "react";
 import type { ChatArtifact, ChatRun, ChatSelection, ChatSession } from "../../chat-types.js";
 
 export type NewChat = {
+  parentSessionId?: string;
+  title?: string;
   selection?: Partial<ChatSelection>;
   roleId?: string;
   task?: string;

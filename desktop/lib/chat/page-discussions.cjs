@@ -1,7 +1,7 @@
 // 讨论只保存关联。会话消息、原生身份、草稿和执行回执仍由 Journal 独立维护。
 const { randomUUID } = require("node:crypto");
 const { context, checked, fingerprint, prompt } = require("./page-context.cjs");
-const { open, receiver } = require("./residents.cjs");
+const { receiver } = require("./residents.cjs");
 const outputs = require("./output-history.cjs");
 const NONE = new Set();
 const mutations = new Set(["new", "send", "queue", "invite", "switch", "remove", "consult", "dispatch",
@@ -260,10 +260,7 @@ class Discussions {
   view(bot, page, c, r, originId, before) {
     const {j} = this.host, topicId = bot.topicId;
     const origin = !r && originId ? this.member(bot,originId,page) : null;
-    const resident = !r && !origin && this.db.prepare(
-      "SELECT id FROM sessions WHERE topic=? AND json_extract(data,'$.residentPage')=?"
-    ).get(topicId,page);
-    const activeId = r?.active || origin?.sessionId || resident?.id || (page==="files" ? bot.homeChatId : undefined);
+    const activeId = r?.active || origin?.sessionId || bot.homeChatId;
     const members = new Set(r?.members || (activeId?[activeId]:[]));
     const get = id=>{
       const session = this.member(bot,id,page);
@@ -310,8 +307,7 @@ class Discussions {
       needsReview = "有消息尚未确认投递，请核对原消息，系统不会自动重发。";
     const candidates = this.candidates(topicId,page,c,members);
     if (!members.has(bot.homeChatId)) candidates.push(get(bot.homeChatId));
-    const pageRole = page.startsWith("plugin:") && j.roleDirectory?.get(page.slice(7));
-    const defaultName = page==="tasks"?"任务助手":page==="files"?bot.title:pageRole?.name || "页面助手";
+    const defaultName = bot.title;
     return { ...history,discussionId:r?.id,version:r?.version||0,activeId,defaultName,homeId:bot.homeChatId,
       members:[...members].map(get),candidates,observers:[...observers].map(get),messages,related,needsReview,queued };
   }
@@ -374,8 +370,7 @@ class Discussions {
       return this.view(bot,page,c,r);
     }
     if (!r || action==="new") {
-      const first = (action!=="new" && origin) || (page==="files" ? resolve(bot.homeChatId) :
-        await open(host,bot,{topicId,pageId:page}));
+      const first = origin || resolve(bot.homeChatId);
       if (first.archived) throw Error("原会话已归档，仍可回看");
       r = { id:randomUUID(),topic:topicId,page,key:c.key,path:c.path,revision:c.revision,runId:c.runId,objectTitle:c.title,
         title:c.title,origin:first.sessionId,active:first.sessionId,members:[first.sessionId],version:0 };

@@ -13,7 +13,7 @@ function loadNativeImage() {
   }
 }
 const operations = new Set(
-    "listRoles saveRole readSouls saveSoul previewRole readTopicMemory editTopicMemory configureTopicMemory openOutput prepareRun setSessionRuns refreshSessionRuns listProviders listModelCatalog getModelPolicy saveModelPolicy openTopicCreator updateTopicCreatorContext discardTopicCreator listTopicActivity listBotSessions openResident pageChat searchSessions configureBot createSession selectSession renameSession archiveSession restoreSession resumeInterruptedWorkers getSnapshot readHistory listTurnOutline listChildTasks readChildHistory findMessages getBranchOffer branchSession markRead getReceipt dismissDelivery saveDraft queueMessage steerMessage sendMessage stopTurn respond getOptions stopAgent serviceStatus setOption getContextUsage uploadAttachment readAttachment removeAttachment".split(
+    "listRoles saveRole readSouls saveSoul previewRole readTopicMemory editTopicMemory configureTopicMemory openOutput prepareRun setSessionRuns refreshSessionRuns listProviders listModelCatalog getModelPolicy saveModelPolicy openTopicCreator updateTopicCreatorContext discardTopicCreator listTopicActivity listBotSessions pageChat searchSessions configureBot createSession selectSession renameSession archiveSession restoreSession resumeInterruptedWorkers getSnapshot readHistory listTurnOutline listChildTasks readChildHistory findMessages getBranchOffer branchSession markRead getReceipt dismissDelivery saveDraft queueMessage steerMessage sendMessage stopTurn respond getOptions stopAgent serviceStatus setOption getContextUsage uploadAttachment readAttachment removeAttachment".split(
     " ",
   ),
 );
@@ -174,7 +174,6 @@ function registerChat({ app, ipcMain, shell }, window, lookup, { sources = async
       "openOutput",
       "createSession",
       "listBotSessions",
-      "openResident",
       "pageChat",
       "listChildTasks",
       "readChildHistory",
@@ -225,7 +224,6 @@ function registerChat({ app, ipcMain, shell }, window, lookup, { sources = async
       "listRoles",
       "saveRole",
       "createSession",
-      "openResident",
       "sendMessage",
       "queueMessage",
       "steerMessage",

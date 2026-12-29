@@ -464,7 +464,163 @@ async function captureWorkspaceTabs(win, basePng, firstId, secondId, runId) {
   await click(closed);
   await wait("[data-testid=srp-tab-reports].is-active");
   await wait("[data-testid=srp-tab-files]");
-  return { workspaceTabs, restore: true, chatSwitch: true, topicSwitch: true, calls, timings, lateLinkIgnored: true, draft: true, links: true, reload: true };
+  // Exercise the same view URLs the model receives. A link may reveal a tab,
+  // but must not implicitly create a comparison or displace the conversation.
+  const sizes = [];
+  const original = win.getSize();
+  const split = "[data-testid=srp-split-toggle][aria-pressed=true]";
+  if (await run(workspaceScript + ".visible(" + JSON.stringify(split) + ") != null")) await click(split);
+  for (const width of [1920, 1366]) {
+    win.setSize(width, original[1]);
+    await sleep(180);
+    for (const view of ["overview", "tasks", "git", "files", "terminal", "reports"]) {
+      await follow("dashbear://view/" + view + "?topic=" + firstId);
+      await wait("[data-testid=srp-tab-" + (view === "overview" ? "board" : view) + "].is-active");
+      await sleep(160);
+      const metrics = await run("(" + function measurePane() {
+        const pane = [...document.querySelectorAll(".srp")].find(el => el.clientWidth);
+        const host = pane.parentElement;
+        const scroll = [...pane.querySelectorAll("*")].filter(el => el.clientWidth &&
+          el.scrollWidth > el.clientWidth + 2 && ["auto", "scroll"].includes(getComputedStyle(el).overflowX));
+        return { available: host.clientWidth, chat: host.querySelector(".bc-main").clientWidth,
+          width: pane.clientWidth, overflow: pane.scrollWidth - pane.clientWidth,
+          horizontal: scroll.map(el => el.className), lower: !!pane.querySelector("[data-testid=srp-pane-bottom]") };
+      }.toString() + ")()");
+      sizes.push({ view, ...metrics });
+      if (metrics.lower || metrics.chat < 300 || metrics.overflow > 1)
+        throw Error("右栏直达后尺寸或分栏异常 " + JSON.stringify(sizes.at(-1)));
+    }
+  }
+  const floating = await checkFloatingSession({ run, wait, click, show, sizes });
+  win.setSize(...original);
+  for (const tab of ["terminal", "git"]) await click(".srp-tab-unit:has([data-testid=srp-tab-" + tab + "]) .srp-tab-x");
+  return { workspaceTabs, sizes, floating, restore: true, chatSwitch: true, topicSwitch: true, calls, timings, lateLinkIgnored: true, draft: true, links: true, reload: true };
+}
+
+async function checkFloatingSession({ run, wait, click, show, sizes }) {
+  const assert = require("node:assert/strict");
+  for (const { available, width } of sizes) {
+    assert.equal(width, Math.min(Math.round(available * 2 / 3), available - 325));
+  }
+  const width = () => run('document.querySelector(".srp").clientWidth');
+  const divider = key => run('document.querySelector(".srp-resize").dispatchEvent(new KeyboardEvent("keydown", { key:' +
+    JSON.stringify(key) + ', bubbles:true, cancelable:true }))');
+  const normal = await width();
+  await divider("ArrowRight");
+  await sleep(80);
+  const adjusted = await width();
+  assert.equal(adjusted, normal - 32);
+  await click("[data-testid=srp-new-tab]");
+  await wait("[data-testid=srp-launcher]");
+  assert.equal(await width(), adjusted);
+  await click("[data-testid=srp-tab-files]");
+  await wait("[data-testid=srp-tab-files].is-active");
+  await click("[data-testid=srp-split-toggle]");
+  await wait("[data-testid=srp-pane-bottom]");
+  assert.equal(await width(), adjusted);
+  await click("[data-testid=srp-split-toggle]");
+  await click("[data-testid=srp-tab-reports]");
+  await wait("[data-testid=srp-tab-reports].is-active");
+  assert.equal(await width(), adjusted);
+  const mode = name => wait('[data-floating-chat="' + name + '"]');
+  const input = ".bc-main .bc-box > textarea";
+  await wait(input);
+  const noLocationRow = async () => assert(await run('!document.querySelector(".bc-main .bc-pane-location")'));
+  await noLocationRow();
+  await run('window.smokeField=document.querySelector(' + JSON.stringify(input) + '); true');
+  await click("[data-testid=srp-maximize]");
+  await mode("input");
+  const hit = () => run('(' + function checkHit() {
+    const rect = window.smokeField.getBoundingClientRect();
+    const card = window.smokeField.closest(".bc-composer-area").getBoundingClientRect();
+    const center = card.left + card.width / 2;
+    const pane = document.querySelector(".srp").getBoundingClientRect();
+    const target = document.elementFromPoint(center, card.top - 54);
+    return { text: document.elementFromPoint(rect.left + 12, rect.top + 10) === window.smokeField,
+      page: !!target?.closest(".srp"), centered: Math.abs(center - pane.left - pane.width / 2) < 1 };
+  }.toString() + ')()');
+  await noLocationRow();
+  assert(await run('window.smokeField.getBoundingClientRect().right <= document.querySelector(".bc-float-controls").getBoundingClientRect().left'));
+  await show("-input");
+  assert.deepEqual(await hit(), { text:true, page:true, centered:true });
+  await run('window.smokeField.dispatchEvent(new PointerEvent("pointerdown",{pointerType:"mouse",bubbles:true}));window.smokeField.focus()');
+  await mode("history");
+  const setText = value => run('Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(window.smokeField,' +
+    JSON.stringify(value) + '); window.smokeField.dispatchEvent(new Event("input",{bubbles:true}))');
+  // Only the isolated chat worker can answer this fixture.
+  assert.equal(process.env.DASHBEAR_CHAT_FIXTURE, "1");
+  await setText("请核对这份报告中的实验分组。");
+  await click(".bc-main .bc-send:not(:disabled)");
+  await wait(".bc-feed .bc-message[data-user=false], .bc-feed .bc-message:not([data-user=true])");
+  for (let i = 0; i < 100 && !await run('document.querySelector(".bc-feed").innerText.includes("采集条件分成两批")'); i++) await sleep(40);
+  assert(await run('document.querySelector(".bc-feed").innerText.includes("采集条件分成两批")'));
+  await setText("这份材料里有哪些关键结论？");
+  await noLocationRow();
+  await show("-history");
+  assert.deepEqual(await hit(), { text:true, page:false, centered:true });
+  const moveToReading = type => run('document.querySelector(".srp").dispatchEvent(new PointerEvent(' +
+    JSON.stringify(type) + ',{pointerType:"mouse"}))');
+  await moveToReading("pointerenter");
+  await moveToReading("pointerleave");
+  await sleep(440);
+  await mode("history");
+  await moveToReading("pointerenter");
+  await mode("input");
+  await click("[data-testid=floating-history]");
+  await mode("history");
+  await click("[data-testid=floating-history]");
+  await mode("input");
+  await click("[data-testid=floating-minimize]");
+  await mode("mini");
+  await show("-mini");
+  assert.equal(await run('getComputedStyle(window.smokeField).visibility'), "hidden");
+  // The session lives in a portal under the sidebar. Peeking must not
+  // remount it or change the width of the underlying maximized page.
+  await click("[data-testid=toggle-sidebar-btn]");
+  await wait("[data-testid=sidebar-hover-edge]");
+  await sleep(220);
+  const edgeWidth = await width();
+  const edge = type => run('document.querySelector("[data-testid=sidebar]").dispatchEvent(new PointerEvent(' +
+    JSON.stringify(type) + ',{pointerType:"mouse"}))');
+  assert(await run('document.elementFromPoint(5, 200)?.matches("[data-testid=sidebar-hover-edge]")'));
+  await edge("pointerenter");
+  await edge("pointerleave");
+  await sleep(300);
+  assert(!await run('!!document.querySelector(".db-sidebar[data-floating]")'));
+  await edge("pointerenter");
+  await wait(".db-sidebar[data-floating] .bc-home");
+  await show("-sidebar");
+  assert.equal(await width(), edgeWidth);
+  assert(await run('!!document.elementFromPoint(40, 180)?.closest(".db-sidebar[data-floating]")'));
+  await edge("pointerleave");
+  await wait("[data-testid=sidebar-hover-edge]");
+  assert.equal(await width(), edgeWidth);
+  await edge("pointerenter");
+  await click("[data-testid=sidebar-pin]");
+  await wait(".db-sidebar:not([data-floating]):not(.is-collapsed) .bc-home");
+  await sleep(210);
+  assert(await width() < edgeWidth);
+  await mode("mini");
+  await click("[data-testid=floating-restore]");
+  await mode("history");
+  assert(await run("document.activeElement === window.smokeField"));
+  await click(".bc-main .bc-model");
+  await wait(".bc-popup");
+  await run('document.querySelector(".bc-main .bc-model").click()');
+  await run('document.querySelector(".srp").dispatchEvent(new PointerEvent("pointerdown",{bubbles:true}))');
+  await mode("input");
+  await click("[data-testid=floating-history]");
+  await mode("history");
+  await click("[data-testid=srp-maximize]");
+  await wait("[data-testid=srp-maximize][aria-pressed=false]");
+  assert.equal(await width(), adjusted);
+  assert(await run('window.smokeField === document.querySelector(".bc-main .bc-box > textarea") && window.smokeField.value === "这份材料里有哪些关键结论？"'));
+  await setText("");
+  await run("delete window.smokeField");
+  await divider("Home");
+  await sleep(100);
+  assert.equal(await width(), normal);
+  return { normal, adjusted, restored: true, sameComposer: true, edgeWidth, pageReachable: true, sentWithLocation: true };
 }
 
 async function checkReading(action) {

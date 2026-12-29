@@ -6,6 +6,8 @@ export interface PageContext {
   title: string;
   path?: string;
   revision?: string;
+  /** 只含当前视图内的定位，不能用选文或摘要代替。 */
+  location?: string;
   selection?: string;
   detail?: string;
   dirty?: boolean;

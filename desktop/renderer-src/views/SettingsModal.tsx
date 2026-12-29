@@ -1,3 +1,4 @@
+import { matchesPluginName } from "../plugin-labels.js";
 import { useDialogFocus } from "../useDialogFocus.js";
 import React, { useEffect, useMemo, useState } from "react";
 import {
@@ -98,7 +99,7 @@ const SETTINGS_NAV_GROUPS: NavGroup[] = [
       {
         id: "plugins",
         label: "插件管理",
-        keywords: "插件 文献台 新闻台 绘图台 写作台 启停 安装 路径 plugins",
+        keywords: "插件 启停 安装 路径 plugins",
         icon: BlocksIcon,
       },
       {
@@ -183,10 +184,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         (item) =>
           item.label.toLowerCase().includes(q) ||
           item.keywords.toLowerCase().includes(q) ||
+          (item.id === "plugins" && plugins.some(p => matchesPluginName(p.manifest, q))) ||
           group.label.toLowerCase().includes(q),
       ),
     })).filter((group) => group.items.length > 0);
-  }, [query]);
+  }, [query, plugins]);
 
   if (!open) return null;
 

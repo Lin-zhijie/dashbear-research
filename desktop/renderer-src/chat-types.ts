@@ -108,7 +108,7 @@ export type SoulScope = "shared" | "global" | "topic";
 export type SoulFile = { path: string; text: string; version: string; exists: boolean };
 export type RoleSouls = { merged?: string; shared?: SoulFile; sharedError?: string; global?: SoulFile; topic?: SoulFile };
 type RoleScope = { roleId: string; topicId?: string };
-type PreviewRequest = RoleScope & { provider: "codex" | "claude" | "other"; residentPage?: string };
+type PreviewRequest = RoleScope & { provider: "codex" | "claude" | "other" };
 export interface InstructionPreview {
   additions?: { id: string; title: string; text: string }[];
   clientNote?: string;
@@ -117,10 +117,6 @@ export interface InstructionPreview {
   warning?: string;
 }
 export interface ChatRole {
-  residentPage?: string;
-  pageInstructions?: string;
-  defaultPageInstructions?: string;
-  pageSource?: string;
   id: string;
   name: string;
   description: string;
@@ -167,7 +163,7 @@ export interface ChatSession extends ChatScope, ChatSelection {
   queuedCount?: number;
   reportQueue?: QueuedReport[];
   title: string;
-  role: "home" | "subchat" | "worker";
+  role: "home" | "parallel" | "subchat" | "worker";
   pendingCount?: number;
   activeTurnId?: string;
   source?: BranchOffer & { title: string; aside?: boolean };
@@ -323,6 +319,7 @@ export interface ChatMessage {
   };
   /** 仅主聊天普通消息携带，保留已确认的课题阅读批注原文。 */
   reading?: string;
+  paneLocation?: string;
   repairFailed?: boolean;
   recovery?: "billing" | "output" | "stopped" | "quota" | "disconnect" | "auth" | "context" | "restart" | "invalid_request";
   /** 内部合成触发行（如无感续跑），不作为用户气泡渲染。 */
@@ -375,6 +372,7 @@ export interface ChatMessage {
 }
 export type QueueAction = "add" | "move" | "edit" | "remove" | "pause" | "once" | "resume" | "clear";
 export type QueuedInput = {
+  paneLocation?: string;
   failure?:
     | { reason: "prepare" }
     | { reason: "changed" | "unverified" | "missing" | "unavailable"; attachment: number };
@@ -386,6 +384,7 @@ export type QueuedInput = {
 };
 export type Outbox = { items: QueuedInput[]; version: string; paused: string };
 export type QueueInput = ChatScope & {
+  paneLocation?: string;
   turnId?: string;
   clientOperationId: string;
   id?: string;
@@ -518,7 +517,6 @@ export interface ChatBridge extends TopicMemoryBridge {
   listTopicActivity(): Promise<ChatSession[]>;
   listBotSessions(input: { topicId: string; existingOnly: true }): Promise<{ bot: ChatBot | null; sessions: ChatSession[] }>;
   listBotSessions(topicId: string): Promise<{ bot: ChatBot; sessions: ChatSession[] }>;
-  openResident(input: { topicId: string; pageId: string }): Promise<ChatSession>;
   searchSessions(input: { topicId: string; query: string }): Promise<string[]>;
   configureBot(input: { topicId: string; title?: string } & Partial<ChatSelection>): Promise<ChatBot>;
   createSession(
@@ -526,6 +524,7 @@ export interface ChatBridge extends TopicMemoryBridge {
       topicId: string;
       title?: string;
       linkedRunId?: string;
+      parallel?: boolean;
       roleId?: string;
       requestId?: string;
       assignment?: string;
@@ -597,6 +596,7 @@ export interface ChatBridge extends TopicMemoryBridge {
   saveDraft(input: ChatScope & ChatDraft): Promise<void>;
   sendMessage(
     input: ChatScope & {
+      paneLocation?: string;
       confirmedReading?: string;
       notes?: ChatNote[];
       quote?: Quote;

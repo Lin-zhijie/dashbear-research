@@ -2,6 +2,8 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getDocument, PDFWorker, TextLayer, type PDFDocumentProxy } from "pdfjs-dist";
 import WorkerPort from "pdfjs-dist/build/pdf.worker.min.mjs?worker&inline";
+import { SideRailHandle } from "@dashbear/ui-tokens/side-rail";
+import "@dashbear/ui-tokens/side-rail.css";
 import "./pdf.css";
 
 const MIN_ZOOM = 0.5;
@@ -686,6 +688,7 @@ export default function PdfView({
           data-testid="pdf-outline"
           aria-label="PDF 目录"
         >
+          <SideRailHandle />
           <div className="db-pdf-outline-head">
             <span>目录</span>
             <button type="button" aria-label="关闭目录" title="收起目录" onClick={closeOutline}>×</button>

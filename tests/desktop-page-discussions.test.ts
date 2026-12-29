@@ -76,7 +76,7 @@ it("冷读候选会话只批量补齐当前课题，已加载对象保留原引�
 
 it("页面阅读不创建常驻会话，按对象续聊，任务与文件互不污染",async()=>{
   const initial=await page("read");
-  expect(initial.members).toHaveLength(0);
+  expect(initial.members.map(x=>x.sessionId)).toEqual([home]);
   expect((await host.call("listBotSessions",topicId)).sessions).toHaveLength(1);
   await call("configureBot",{title:"星星"});
   const files=await page("read",{pageId:"files",context:{key:"a.md",title:"报告",path:"a.md"}});
@@ -84,8 +84,8 @@ it("页面阅读不创建常驻会话，按对象续聊，任务与文件互不�
   expect(received).toEqual([]);
   const s=await page("send",{text:"帮我核对"});
   await finish(s.activeId!);
-  expect(s.members[0]?.residentPage).toBe(pageId);
-  await expect(page("send",{pageId:"tasks",text:"任务页无常驻"})).rejects.toThrow("无效的常驻页面");
+  expect(s.members[0]?.sessionId).toBe(home);
+  expect((await page("read",{pageId:"tasks"})).activeId).toBe(home);
   expect(received[0]!.text).toContain("选择的原文");
   const history = await call("getSnapshot", {sessionId: s.activeId});
   expect(history.messages[0].text).toBe("帮我核对");
@@ -139,13 +139,16 @@ it("同号只投一次，切课题、伪造材料、误投或改写重复请求�
   await expect(page("send",{...d,text:"第二次"})).rejects.toThrow(/重复/);
   await expect(page("read",{topicId:"top_other"},one)).rejects.toThrow(/课题/);
   await expect(page("send",{context:{...context,path:"../secrets"},text:"测试"})).rejects.toThrow();
-  await expect(page("send",{targetId:home,text:"测试"},one)).rejects.toThrow(/变化/);
-  await expect(page("invite",{targetId:one.activeId,pageId:"files",context:{key:"x",title:"x"}})).rejects.toThrow();
+  const other = await call("createSession", { roleId: "general" });
+  await expect(page("send",{targetId:other.sessionId,text:"测试"},one)).rejects.toThrow(/变化/);
+  await expect(page("invite",{targetId:"missing-session",pageId:"files",context:{key:"x",title:"x"}})).rejects.toThrow();
   expect(received).toHaveLength(1);
 });
 
 it.each([false,true])("主聊天和页面派工均直达执行会话，不转派给常驻身份，origin=%s",async origin=>{
-  const first=await page("send",{text:"等待一下",...(origin?{originSessionId:home}:{})});
+  const subject = origin ? (await call("createSession", { roleId: "core", parallel: true })).sessionId : home;
+  const first=await page("send",{text:"等待一下",...(origin?{originSessionId:subject}:{})});
+  expect(first.activeId).toBe(subject);
   const sender=first.activeId!;
   const conn=host.live.get(sender).connection;
   await conn.onProposeExpert({roleId:"general",task:"另开一个核查"});
@@ -163,26 +166,27 @@ it.each([false,true])("主聊天和页面派工均直达执行会话，不转派
   await page("dispatch",{messageId},work);
   expect(received).toHaveLength(2);
   const sessions=(await host.call("listBotSessions",topicId)).sessions;
-  expect(sessions.filter((x:any)=>x.residentPage)).toHaveLength(origin?0:1);
+  expect(sessions.filter((x:any)=>x.residentPage)).toHaveLength(0);
 });
 
 it("工具建议只有在用户确认后才会联系对方，咨询目标不能继续派工",async()=>{
+  const target = (await call("createSession", { roleId: "general" })).sessionId;
   const s=await page("send",{text:"等待一下"});
   const api=host.live.get(s.activeId).connection.onPageCollaboration;
-  expect((await api({action:"lookup"})).candidates.some((x:any)=>x.targetId===home)).toBe(true);
+  expect((await api({action:"lookup"})).candidates.some((x:any)=>x.targetId===target)).toBe(true);
   const question="等待一下，核对项目方向";
-  await api({action:"consult",targetId:home,question});
+  await api({action:"consult",targetId:target,question});
   await finish(s.activeId!);
   const proposal=(await page("read",{},s)).messages.find(m=>m.proposal);
-  expect(proposal?.proposal?.targetId).toBe(home);
+  expect(proposal?.proposal?.targetId).toBe(target);
   expect(received).toHaveLength(1);
-  const confirmation={targetId:home,text:question,messageId:proposal!.id};
+  const confirmation={targetId:target,text:question,messageId:proposal!.id};
   await expect(page("consult",{...confirmation,text:"另外的问题"},s)).rejects.toThrow(/私询建议/);
   const answered=await page("consult",confirmation,s);
   expect(received[1]?.text).not.toContain(context.selection);
-  expect(answered.messages.find(m=>m.id===proposal?.id)?.assignedId).toBe(home);
-  expect(()=>host.live.get(home).connection.onProposeExpert({task:"派工",roleId:"general"})).toThrow();
-  await finish(home);
+  expect(answered.messages.find(m=>m.id===proposal?.id)?.assignedId).toBe(target);
+  expect(()=>host.live.get(target).connection.onProposeExpert({task:"派工",roleId:"general"})).toThrow();
+  await finish(target);
   await page("consult",confirmation,answered);
   expect(received).toHaveLength(2);
   const other=await page("read",{originSessionId:home,context:{key:"run_b",title:"相邻任务"}});

@@ -1,4 +1,6 @@
+import { SideRailHandle } from "@dashbear/ui-tokens/side-rail";
 import { isImeKey } from "../ime.js";
+import { usePaneTarget, useReadingHeading } from "./sessions/PaneLocation.js";
 import React, { lazy, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ChevronDownIcon, CloseIcon, ExternalLinkIcon, FileIcon, FolderIcon } from "../icons.js";
 import { topicImageUrl, TopicMarkdown } from "./TopicMarkdown.js";
@@ -66,8 +68,6 @@ export function TopicFilesView({ side, sideTreeButton, embedded, topic, visible,
   const group = side ?? embedded?.editors ?? editorsFor(topicId);
   const root = useRef<HTMLDivElement>(null);
   useSyncExternalStore(group.subscribe, group.snapshot, group.snapshot);
-  const [width, setWidth] = useState(group.width);
-  useLayoutEffect(() => setWidth(group.width), [group]);
   const [closeTarget, setCloseTarget] = useState<EditorTab>();
   const [showOpen, setShowOpen] = useState(true);
   const [revision, setRevision] = useState(0);
@@ -91,6 +91,22 @@ export function TopicFilesView({ side, sideTreeButton, embedded, topic, visible,
     revealAnchor(root.current, embedded.anchor.value, onToast);
   }, [embedded?.anchor?.seq, visible, tab?.path, tab?.loading, tab?.doc, onToast]);
   const edited = !!tab && dirty(tab);
+  const heading = useReadingHeading(root, visible && embedded && !edited && !tab?.loading &&
+    tab?.doc?.kind === "markdown" && tab.mode !== "edit" ? path : undefined, tab?.doc);
+  const [pointer, setPointer] = useState<{ tab: EditorTab; label: string }>();
+  const updatePointer = (label: string) => {
+    if (tab) setPointer(old => old?.tab === tab && old.label === label ? old : { tab, label });
+  };
+  const locateCursor = () => {
+    const state = tab?.editor;
+    if (state && tab.mode === "edit") updatePointer("第 " + state.doc.lineAt(state.selection.main.head).number + " 行");
+  };
+  usePaneTarget(topicId, "files", visible && !!embedded, !path ? { title: "课题目录" } : {
+    path, dirty: edited,
+    anchor: !tab || tab.loading ? "定位中" : tab.error ? "不可用"
+      : tab.doc?.kind === "pdf" ? (tab.pdfPage ? "第 " + tab.pdfPage + " 页" : "PDF")
+      : tab.mode === "edit" ? (pointer?.tab === tab ? pointer.label : "编辑") : heading || "预览",
+  });
   const pendingFiles = group.tabs.filter(t => dirty(t) && t.path.startsWith("runs/")).map(t => t.path).join("\0");
   useEffect(() => {
     if (!pendingFiles) return;
@@ -290,15 +306,7 @@ export function TopicFilesView({ side, sideTreeButton, embedded, topic, visible,
     </div>;
   });
 
-  const resizeTree = (value: number) => {
-    const limit = Math.min(520, Math.floor((root.current?.clientWidth ?? 0) * 0.48));
-    const next = Math.max(180, Math.min(limit, value));
-    if (group.width === next) return;
-    group.width = next;
-    group.persist(false);
-    setWidth(next);
-  };
-  return <div ref={root} className={`db-files${compact && path ? " is-tree-overlay" : ""}`}
+  return <div ref={root} onKeyUpCapture={locateCursor} onPointerUpCapture={locateCursor} className={`db-files${compact && path ? " is-tree-overlay" : ""}`}
     data-testid={side ? "session-files" : embedded ? "embedded-files" : "view-files"}>
     <section className="db-files-workspace">
       {(group.tabs.length > 0 || !side) && (
@@ -325,22 +333,10 @@ export function TopicFilesView({ side, sideTreeButton, embedded, topic, visible,
       {!tab ? <div className="db-editor-blank">
         <FileIcon size={42} /><strong>从右侧选择文件</strong>
         <span>单击临时打开，双击保留标签</span>
-      </div> : <EditorPane readOnly={!!side} workspaceRoot={topic.workspaceRoot} key={path} {...{ group, tab, topicId, visible, follow, reveal, onToast }} token={refreshToken + revision} />}
+      </div> : <EditorPane onPosition={updatePointer} readOnly={!!side} workspaceRoot={topic.workspaceRoot} key={path} {...{ group, tab, topicId, visible, follow, reveal, onToast }} token={refreshToken + revision} />}
     </section>
-    {showTree && !compact && <div className="db-split-resizer" role="separator" tabIndex={0}
-      aria-orientation="vertical" aria-label="调整文件目录宽度" aria-valuemin={180} aria-valuemax={520} aria-valuenow={width}
-      onKeyDown={e => {
-        if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-        e.preventDefault();
-        resizeTree((treePanel.current?.offsetWidth ?? width) + (e.key === "ArrowLeft" ? 16 : -16));
-      }}
-      onPointerDown={e => e.currentTarget.setPointerCapture(e.pointerId)}
-      onPointerMove={e => {
-        if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
-        resizeTree(root.current!.getBoundingClientRect().right - e.clientX);
-      }} />}
     <aside id={treeId} ref={treePanel} hidden={!showTree} tabIndex={-1}
-      aria-label="文件目录" className="db-files-list" style={{ width }}
+      aria-label="文件目录" className="db-files-list"
       onKeyDown={e => {
         if (e.key !== "Escape" || isImeKey(e) || !path) return;
         e.preventDefault();
@@ -360,6 +356,7 @@ export function TopicFilesView({ side, sideTreeButton, embedded, topic, visible,
       {!side && showOpen && <div ref={openList} className="db-open-editors">{tabButtons(true)}</div>}
       <TopicFileTree group={group} visible={visible && showTree} active={path} revealSeq={embedded?.revealSeq} topicId={topicId} token={refreshToken + revision}
         title={topic.title || basename(topic.workspaceRoot.replaceAll("\\", "/"))} open={open} />
+      {(!side || path) && <SideRailHandle />}
     </aside>
     {closeTarget && <div className="db-modal-backdrop">
       <div className="db-modal" role="dialog" aria-modal="true" aria-label="保存更改">
@@ -379,8 +376,9 @@ export function TopicFilesView({ side, sideTreeButton, embedded, topic, visible,
   </div>;
 }
 
-function EditorPane({ readOnly, workspaceRoot, tab, group, topicId, visible, token, follow, reveal, onToast }: {
+function EditorPane({ onPosition, readOnly, workspaceRoot, tab, group, topicId, visible, token, follow, reveal, onToast }: {
   readOnly: boolean; workspaceRoot: string; tab: EditorTab; group: FileEditors; topicId: string; visible: boolean; token: number;
+  onPosition: (label: string) => void;
   onToast: Props["onToast"]; follow: React.MouseEventHandler; reveal: (path: string) => void;
 }) {
   const { doc, path, mode } = tab;
@@ -478,7 +476,7 @@ function EditorPane({ readOnly, workspaceRoot, tab, group, topicId, visible, tok
     </div>}
     {!doc ? <div className="db-editor-blank">{!tab.error && "正在读取文件…"}</div>
       : doc.kind === "pdf" ? <PdfReader path={path} initialPage={tab.pdfPage ?? 1} initialScrollTop={tab.pdfScrollTop} initialZoom={tab.pdfZoom}
-        onPageChange={page => { tab.pdfPage = page; group.persist(false); }}
+        onPageChange={page => { tab.pdfPage = page; onPosition("第 " + page + " 页"); group.persist(false); }}
         onScrollChange={scrollTop => { tab.pdfScrollTop = scrollTop; group.persist(false); }}
         onZoomChange={zoom => { tab.pdfZoom = zoom; group.persist(false); }}
         active={visible} title={basename(path)} className="db-run-pdf"

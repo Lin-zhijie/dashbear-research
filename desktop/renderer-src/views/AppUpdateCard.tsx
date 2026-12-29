@@ -1,3 +1,4 @@
+import { pluginLabel } from "../plugin-labels.js";
 import React, { useEffect, useRef, useState } from "react";
 import type { AppUpdateAction, AppUpdateState } from "../types.js";
 import "./AppUpdateCard.css";
@@ -131,7 +132,7 @@ export function AppUpdateCard() {
 
   if (packaged) {
     const plugin = state?.plugin;
-    const pluginName = plugin ? plugin.displayName || plugin.id : "";
+    const pluginName = plugin ? pluginLabel(plugin.id, plugin.displayName || plugin.id) : "";
     const desktopUpdate = state?.available === true;
     const pluginUpdateBundled = desktopUpdate && plugin?.action === "update";
     const checking = activeAction === "check"
@@ -243,7 +244,7 @@ export function OptionalPluginCard() {
 
   if (!showCard) return null;
 
-  const pluginName = plugin ? plugin.displayName || plugin.id : "";
+  const pluginName = plugin ? pluginLabel(plugin.id, plugin.displayName || plugin.id) : "";
   const pluginVersion = plugin ? pluginVersionLabel(plugin) : "";
   const pluginStatus = plugin ? pluginStatusLabel(plugin) : "";
   const desktopUpdate = state?.available === true;

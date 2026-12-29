@@ -244,7 +244,7 @@ async function expertSources(enabledIds,options={}) {
   const plugins = options.metadataOnly ? [] : await loadAllPlugins(options);
   return descriptors.filter(d=>enabled.has(d.manifest.id)).map(({pluginDir,manifest})=>{
     const api = plugins.find(p=>p.manifest.id===manifest.id);
-    return {pluginDir,manifest,ready:!!api && api.manifest.version===manifest.version &&
+    return {pluginDir,manifest,loaded:!!api,ready:!!api && api.manifest.version===manifest.version &&
       typeof api.registerExpertTools==="function" && typeof api.getExpertGuidanceSnapshot==="function"};
   });
 }

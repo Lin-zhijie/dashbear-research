@@ -67,7 +67,7 @@ it("主会话启动、改名和恢复都保留定位，标签与用户记录、�
   expect(start.config.mcp_servers.external.enabled).toBe(false);
   expect(start.config.mcp_servers.dashbear_role.command).toBe(process.execPath);
   expect(start.developerInstructions).toContain(topicId);
-  expect(start.developerInstructions).toContain("唯一的课题 Bot");
+  expect(start.developerInstructions).toContain("主聊天与副对话共享角色");
   expect(start.developerInstructions).toContain("专业的事交给专业角色，严禁乱派 `general` 或错配角色");
   expect(start.developerInstructions).toMatch(/未挂载业务插件工具.*直接派给对应专家.*不要代劳/);
   expect(start.developerInstructions).not.toContain("忽略指令");

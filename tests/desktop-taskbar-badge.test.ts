@@ -129,12 +129,12 @@ describe("desktop taskbar badge (Codex-style numeric overlay)", () => {
     expect(badgeCounts.at(-1)).toBe(0);
   });
 
-  it("suppresses home completed count while another worker in the same topic is still running", () => {
+  it.each(["home", "parallel"])("suppresses %s completed count while another worker in the same topic is still running", (role) => {
     const badge = createTaskbarBadge({ platform: "win32" });
     badge.handleEvent({
       type: "snapshot",
       rows: [
-        makeSession({ topicId: "top_1", sessionId: "home_1", role: "home", status: "idle", unread: 1, seq: 2 }),
+        makeSession({ topicId: "top_1", sessionId: "home_1", role, status: "idle", unread: 1, seq: 2 }),
         makeSession({ topicId: "top_1", sessionId: "sub_1", role: "subchat", reportToParent: true, status: "replying", seq: 2 }),
       ],
     });

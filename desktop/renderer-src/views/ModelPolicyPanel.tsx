@@ -299,11 +299,11 @@ export function ModelPolicyPanel() {
             <SparklesIcon size={15} />
             <div>
               <strong>模型调用倾向与策略</strong>
-              <small>按需添加偏好的 Agent、模型与调用倾向，课题 Bot 与常驻专家按场景择优派工（非固定顺序）</small>
+              <small>按需添加偏好的 Agent、模型与调用倾向，课题 Bot按场景择优派工（非固定顺序）</small>
             </div>
           </div>
           <div className="mp-head-actions">
-            <label className="mp-switch" title="开启后，课题 Bot 与常驻专家可按此策略自主指定子会话的助手与模型">
+            <label className="mp-switch" title="开启后，课题 Bot可按此策略自主指定子会话的助手与模型">
               <input
                 type="checkbox"
                 checked={routingEnabled}
@@ -472,7 +472,7 @@ export function ModelPolicyPanel() {
               />
               <div className="mp-strategy-foot">
                 <small className="wb-muted">
-                  通过会话增量实时送达课题 Bot 与常驻专家（0 断线、不破坏缓存）。优先级：本轮口头点名 &gt; 课题 SOUL.md 限制 &gt; 以上策略 &gt; 默认配置。
+                  通过会话增量实时送达课题 Bot（0 断线、不破坏缓存）。优先级：本轮口头点名 &gt; 课题 SOUL.md 限制 &gt; 以上策略 &gt; 默认配置。
                 </small>
                 <div className="mp-strategy-actions">
                   {strategyDraft && (

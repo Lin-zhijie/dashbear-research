@@ -1,4 +1,6 @@
 import { isImeKey } from "./ime.js";
+import { withPluginLabels } from "./plugin-labels.js";
+import { watchSidebarHover } from "./sidebar-hover.js";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeftIcon,
@@ -9,7 +11,6 @@ import {
   ExternalLinkIcon,
   FolderIcon,
   GridIcon,
-  ModuleIcon,
   BotIcon,
   MoonIcon,
   PinIcon,
@@ -84,7 +85,6 @@ import {
   type TopicBrowseSession,
 } from "./topic-library.js";
 import { AllTopicsView } from "./views/AllTopicsView.js";
-import { ResearchToolsNav } from "./views/ResearchToolsNav.js";
 import { AiTopicCreatorModal } from "./views/AiTopicCreatorModal.js";
 import type { TopicCreatedFrame } from "./chat-types.js";
 import { canCloseEditors, forgetEditors } from "./views/file-editors.js";
@@ -96,7 +96,7 @@ import { TasksView } from "./views/TasksView.js";
 import { GitHistoryView } from "./views/GitHistoryView.js";
 import { PluginHostView } from "./views/PluginHostView.js";
 import { useResourceNavigation, linkedLocation, type PageVisit } from "./resource-navigation.js";
-import { PageWorkspace, RightSidebarToggle } from "./views/PageWorkspace.js";
+import { PageWorkspace } from "./views/PageWorkspace.js";
 import { GuidanceView } from "./views/GuidanceView.js";
 import { SettingsModal, type SettingsSectionId } from "./views/SettingsModal.js";
 
@@ -143,7 +143,7 @@ class RenderErrorBoundary extends React.Component<
   }
 }
 
-// Re-entering a chat never issues a material jump. Plugin workspaces keep their own entry.
+// Re-entering a chat restores the pane from its session snapshot.
 function entryModule(last?: TopicModuleId): TopicModuleId {
   return last && !isTopicPage(last) ? last : "sessions";
 }
@@ -162,9 +162,7 @@ interface TopicSlotProps {
   hosts: PaneHosts;
   onOpenLocation: TopicSlotProps["onNavigateTopicLocation"];
   visit?: PageVisit;
-  openSession: (sessionId: string, messageId?:string) => void;
   openHome: () => void;
-  dismissOrigin: ()=>void;
   located: (seq:number,key?:string,error?:string)=>void;
   sessionStageRef: React.RefCallback<HTMLDivElement>;
   topic: TopicRecord;
@@ -215,7 +213,7 @@ interface TopicSlotProps {
 }
 
 const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
-  visit, openSession, openHome, dismissOrigin, located,
+  visit, openHome, located,
   hosts, onOpenLocation, sessionStageRef,
   topic,
   session,
@@ -237,32 +235,6 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
   onHistoryTrigger,
   onShortcut,
 }) => {
-  const [mountedModules, setMountedModules] = useState<Set<TopicModuleId>>(() => new Set([session.activeModule]));
-
-  useEffect(() => {
-    setMountedModules(prev => {
-      if (prev.has(session.activeModule)) return prev;
-      const next = new Set(prev);
-      next.add(session.activeModule);
-      return next;
-    });
-  }, [session.activeModule]);
-
-  const enabledPluginIds = useMemo(
-    () => new Set(plugins.filter(p => p.enabled).map(p => p.manifest.id)),
-    [plugins],
-  );
-
-  useEffect(() => {
-    if (session.activeModule.startsWith("plugin:")) {
-      const pid = session.activeModule.slice("plugin:".length);
-      if (!enabledPluginIds.has(pid)) {
-        onUpdateSession({ activeModule: "overview" });
-        onNavigateTopicLocation("overview", undefined, "replace");
-      }
-    }
-  }, [session.activeModule, enabledPluginIds, onUpdateSession, onNavigateTopicLocation]);
-
   const handleOpenRun = useCallback(
     (runId: string) => {
       onUpdateSession({ activeModule: "tasks", focusRunId: runId });
@@ -304,15 +276,6 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
   );
 
   const active = session.activeModule;
-  const page = (module: TopicModuleId) => ({
-    topic, openSession, pageId: module, visible: visible && active === module,
-    origin: visit?.module === module && visit.confirmedKey ? visit.source?.sessionId : undefined,
-    originMessageId: visit?.module === module ? visit.source?.messageId : undefined,
-    originKey: visit?.module === module ? visit.confirmedKey : undefined,
-    visitSeq: visit?.module === module ? visit.seq : undefined,
-    onDismissOrigin: dismissOrigin, onLocated: located,
-    link: visit?.module === module ? visit.link : undefined,
-  });
   // 驻留页签保留各自的刷新版本，隐藏模块不跟着当前页发请求。
   const moduleTokens = useRef(new Map<TopicModuleId, number>());
   useLayoutEffect(() => {
@@ -407,28 +370,27 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
       </DockedPage>
 
       {plugins
-        .filter(p => p.enabled && mountedModules.has(`plugin:${p.manifest.id}`))
+        .filter(p => p.enabled)
         .map(p => {
-          const modId: TopicModuleId = `plugin:${p.manifest.id}`;
+          const modId = `plugin:${p.manifest.id}` as const;
           const frameKey = topic.id + "::" + p.manifest.id;
+          const host = visible ? hosts[modId] : null;
+          const activeFrame = !!host;
+          if (!activeFrame && !alivePluginKeys.includes(frameKey)) return null;
           return (
-            <div key={p.manifest.id} className={`db-topic-slot ${active === modId ? "" : "is-hidden"}`}>
-              <PageWorkspace {...page(modId)} title={p.manifest.displayName}
-                description={p.manifest.expert?.description}
-                scenarios={p.manifest.layer1.triggerScenarios}
-                label={"问" + (p.manifest.expert?.name || p.manifest.displayName)}
-                enabled={!!pluginGeneration && !!p.manifest.expert && !p.loadError}>
+            <PageWorkspace key={p.manifest.id} pageId={modId} host={host} onLocated={located}
+              link={host && visit?.module === modId ? visit.link : undefined}>
               {!pluginGeneration ? <div className="db-empty" data-testid="plugin-paused">
                 内核未就绪，嵌入插件已暂停。内核启动后自动恢复。
               </div> : <PluginHostView key={pluginGeneration + ":" + pluginsRevision}
-                visible={visible && active === modId}
+                visible={activeFrame}
                 onOpenFile={openTopicFile}
                 plugin={p}
                 topic={topic}
                 theme={resolvedTheme}
                 accent={resolvedAccent}
                 refreshToken={tokenFor(modId)}
-                alive={alivePluginKeys.includes(frameKey)}
+                alive={activeFrame || alivePluginKeys.includes(frameKey)}
                 pluginsRevision={pluginsRevision}
                 navRequest={pluginNavRequestFor(p.manifest.id)}
                 readCachedState={() => getPluginState(topic.id, p.manifest.id)}
@@ -443,8 +405,7 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
                 onOpenRun={handleOpenRun}
                 onToast={onToast}
               />}
-              </PageWorkspace>
-            </div>
+            </PageWorkspace>
           );
         })}
     </div>
@@ -454,7 +415,8 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
 export const App: React.FC = () => {
   const [managerState, setManagerState] = useState<ManagerState | null>(null);
   const [topics, setTopics] = useState<TopicRecord[]>([]);
-  const [plugins, setPlugins] = useState<PluginDescriptor[]>([]);
+  const [pluginDescriptors, setPlugins] = useState<PluginDescriptor[]>([]);
+  const plugins = useMemo(() => pluginDescriptors.map(withPluginLabels), [pluginDescriptors]);
   // 插件清单版本：路径或启用状态变更后递增，让已挂载的插件 iframe 重新加载。
   const [pluginsRevision, setPluginsRevision] = useState(0);
   const [activeTopicId, setActiveTopicId] = useState<string | null>(null);
@@ -614,12 +576,15 @@ export const App: React.FC = () => {
   const [mountedPane, setMountedPane] = useState<{ topicId: string | null; hosts: PaneHosts }>({ topicId: null, hosts: {} });
   const hosts = mountedPane.topicId === activeTopicId ? mountedPane.hosts : {};
   const mountPage = useCallback((page: keyof PaneHosts, node: HTMLDivElement | null) => {
+    if (node && activeTopicId && page.includes(":")) {
+      touchPluginFrame(activeTopicId, page.split(":")[1]);
+    }
     setMountedPane(previous => {
       const current = previous.topicId === activeTopicId ? previous.hosts : {};
       if (!node && !current[page]) return previous;
       return { topicId: activeTopicId, hosts: { ...current, [page]: node } };
     });
-  }, [activeTopicId]);
+  }, [activeTopicId, touchPluginFrame]);
   const [sessionStage, setSessionStage] = useState<HTMLDivElement | null>(null);
   const [isResizingSide, setIsResizingSide] = useState(false);
   const sideDragging = useRef(false);
@@ -911,7 +876,7 @@ export const App: React.FC = () => {
 
   const activePage = activeTopicId ? sessions[activeTopicId]?.activeModule : undefined;
   const {visit, pending:currentVisit, start:restoreVisit, dismiss:dismissOrigin, located} = useResourceNavigation({
-    topicId:globalView ? null : activeTopicId, module:isChatSurface(activePage) ? "sessions" : activePage,
+    topicId:globalView ? null : activeTopicId, module:"sessions", activePage,
     topics,plugins:managerState?.pluginGeneration ? plugins : [],toast:showToast,
     remember:loc=>commitHistory(loc,"replace"),
     navigate:(loc,mode)=>{commitHistory(loc,mode);applyLocation(loc);},
@@ -1358,10 +1323,6 @@ export const App: React.FC = () => {
       activateTopicTab(topicId);
       return;
     }
-    if (target.residentPage && target.residentPage.startsWith("plugin:")) {
-      selectTopic(topicId, target.residentPage as TopicModuleId);
-      return;
-    }
     selectTopic(topicId, "sessions");
     routeChat({ topicId, sessionId: target.sessionId });
   }
@@ -1612,10 +1573,10 @@ export const App: React.FC = () => {
   const activeStandalonePlugin = useMemo(() => {
     if (globalView) return null;
     const moduleId = activeSession?.activeModule;
-    if (!moduleId || !moduleId.startsWith("plugin:")) return null;
+    if (!moduleId || !moduleId.startsWith("plugin:") || !hosts[moduleId as `plugin:${string}`]) return null;
     const pluginId = moduleId.slice("plugin:".length);
     return standalonePlugins.find(p => p.manifest.id === pluginId) ?? null;
-  }, [globalView, activeSession?.activeModule, standalonePlugins]);
+  }, [globalView, activeSession?.activeModule, standalonePlugins, hosts]);
   const [openingStandaloneId, setOpeningStandaloneId] = useState<string | null>(null);
 
   const handleOpenPluginStandalone = useCallback(
@@ -1675,6 +1636,15 @@ export const App: React.FC = () => {
   );
   // 没有课题或指导目录时只留全局入口，不改用户在课题页选择的宽度与折叠状态。
   const hasSidebar = !!activeTopic || inGuidance;
+  const sidebarRef = useRef<HTMLElement>(null);
+  const [floating, setFloating] = useState(false);
+  const canFloat = sidebarCollapsed && !!activeTopic && !globalView;
+  const sidebarFloating = canFloat && floating;
+  const sidebarHidden = sidebarCollapsed && !sidebarFloating;
+  const sidebarAction = sidebarFloating ? "固定侧栏" : sidebarHidden ? "展开侧栏" : "折叠侧栏";
+  useLayoutEffect(() => {
+    if (canFloat && sidebarRef.current) return watchSidebarHover(sidebarRef.current, setFloating);
+  }, [canFloat, activeTopicId]);
   const topicSearch = (
     <button type="button" className="db-quick-search" data-testid="topic-switcher-trigger"
       title="搜索切换课题 (Ctrl+K)" aria-keyshortcuts="Control+k"
@@ -1710,9 +1680,9 @@ export const App: React.FC = () => {
               className="db-icon-btn"
               data-testid="toggle-sidebar-btn"
               onClick={() => setSidebarCollapsed(value => !value)}
-              aria-label={sidebarCollapsed ? "展开侧栏" : "折叠侧栏"}
-              title={sidebarCollapsed ? "展开侧栏" : "折叠侧栏"}
-              aria-expanded={!sidebarCollapsed}
+              aria-label={sidebarAction}
+              title={sidebarAction}
+              aria-expanded={!sidebarHidden}
               aria-controls="workspace-sidebar"
             >
               <SidebarToggleIcon size={15} />
@@ -2042,61 +2012,32 @@ export const App: React.FC = () => {
               </button>
             </div>
           )}
-          <RightSidebarToggle />
         </div>
       </header>
 
       {hasSidebar && (
         <aside
-          className={`db-sidebar ${sidebarCollapsed ? "is-collapsed" : ""} ${isResizingSide ? "is-resizing" : ""}`}
+          ref={sidebarRef}
+          className={`db-sidebar ${sidebarHidden ? "is-collapsed" : ""} ${isResizingSide ? "is-resizing" : ""}`}
           data-testid="sidebar"
+          data-floating={sidebarFloating || undefined}
         >
+          {canFloat && !sidebarFloating && (
+            <div className="db-sidebar-hover-edge" data-testid="sidebar-hover-edge" aria-hidden="true" />
+          )}
           <div
             className="db-sidebar-panes"
             id="workspace-sidebar"
-            style={{ width: sidebarCollapsed ? 0 : `${sidebarWidth}px` }}
+            style={sidebarFloating ? { minWidth: sidebarWidth } : { width: sidebarHidden ? 0 : sidebarWidth }}
           >
             {activeTopic && (
               <div className="db-sidebar-scroll" hidden={inGuidance}>
                 <div data-testid="sidebar-workspace-nav">
                   <nav className="db-topic-nav" aria-label="课题导航">
-                    {enabledPlugins.length > 0 && (
-                      <ResearchToolsNav
-                        shortcutsEnabled={!inGuidance && !sidebarCollapsed && !switcherOpen && !settingsOpen}
-                      >
-                        {enabledPlugins.map(p => {
-                          const modId: TopicModuleId = `plugin:${p.manifest.id}`;
-                          const activeTopicActivity = summarizeTopicActivity(topicActivity, activeTopic.id);
-                          const pluginWorking = activeTopicActivity.workingResidentPages.includes(modId);
-                          return (
-                            <button
-                              key={p.manifest.id}
-                              type="button"
-                              className={`db-nav-item ${!globalView && activeSession?.activeModule === modId ? "is-active" : ""}`}
-                              data-nav-module={modId}
-                              data-activity={pluginWorking ? "working" : undefined}
-                              aria-current={!globalView && activeSession?.activeModule === modId ? "page" : undefined}
-                              title={pluginWorking ? `${p.manifest.displayName} · 专家工作中` : p.manifest.displayName}
-                              onClick={() => handleSelectModule(modId)}
-                            >
-                              <span className="db-nav-item-left">
-                                <span className="db-nav-icon"><ModuleIcon name={p.manifest.uiIcon} /></span>
-                                <span className="db-nav-item-label">{p.manifest.displayName}</span>
-                              </span>
-                              {pluginWorking && (
-                                <span className="db-nav-work-dot" title="专家工作中" aria-label="专家工作中" />
-                              )}
-                            </button>
-                          );
-                        })}
-                      </ResearchToolsNav>
-                    )}
-
-                    {enabledPlugins.length > 0 && <div className="db-sidebar-sep" aria-hidden="true" />}
-
                     <React.Suspense fallback={pendingBot}>
                       <TopicPane.Provider value={{
                         mount: mountPage,
+                        plugins: enabledPlugins,
                         expanded: !!activeSession?.paneExpanded,
                         setExpanded: setPaneExpanded,
                         module: globalView ? undefined : activeSession?.activeModule,
@@ -2104,7 +2045,7 @@ export const App: React.FC = () => {
                         request: paneLocation && navApply && (isTopicPage(paneLocation.module) || paneLocation.module === "sessions")
                           ? {
                               page: paneLocation.module, seq: navApply.seq, path: paneLocation.filePath,
-                              anchor: paneLocation.object?.anchor,
+                              anchor: paneLocation.object?.anchor, preview: paneLocation.preview,
                               take: () => {
                                 if (pendingPaneSeq.current !== navApply.seq) return false;
                                 pendingPaneSeq.current = null;
@@ -2128,7 +2069,7 @@ export const App: React.FC = () => {
                         topic={activeTopic}
                         active={!globalView && isChatSurface(activeSession?.activeModule)}
                         stage={sessionStage}
-                        sidebarCollapsed={sidebarCollapsed}
+                        sidebarCollapsed={sidebarHidden}
                         chatJump={chatJump?.topicId === activeTopic.id ? chatJump : undefined}
                         syncPending={activitySync.update}
                         source={readingSource}
@@ -2157,7 +2098,7 @@ export const App: React.FC = () => {
                             anchor: item.anchor,
                           });
                           if (sessionId) {
-                            commitHistory({ kind: "topic", topicId: activeTopic.id, module: "sessions", chat: { sessionId } }, "replace");
+                            commitHistory({ kind: "topic", topicId: activeTopic.id, module: "sessions", preview: { sessionId, id: item.id } }, "replace");
                             restoreVisit(loc, { sessionId });
                           } else {
                             restoreVisit(loc);
@@ -2201,15 +2142,21 @@ export const App: React.FC = () => {
               </div>
             )}
 
-            {activeTopic && !inGuidance && !sidebarCollapsed && (
+            {activeTopic && !inGuidance && !sidebarHidden && (
               <div className="db-sidebar-memory">
                 <button type="button" className="db-sidebar-settings-btn" data-testid="topic-memory-open"
                   onClick={() => setMemory({ topicId: activeTopic.id, tab: "list" })}>
                   <HistoryIcon size={15} />课题记忆
                 </button>
+                {sidebarFloating && (
+                  <button type="button" className="db-sidebar-settings-btn" data-testid="sidebar-pin"
+                    onClick={() => setSidebarCollapsed(false)}>
+                    <PinIcon size={15} />固定侧栏
+                  </button>
+                )}
               </div>
             )}
-            <div className="db-sidebar-footer" data-testid="sidebar-footer">
+            <div className="db-sidebar-footer" data-testid="sidebar-footer" hidden={sidebarCollapsed}>
               <button
                 type="button"
                 className={`db-sidebar-settings-btn ${settingsOpen ? "is-active" : ""}`}
@@ -2264,15 +2211,8 @@ export const App: React.FC = () => {
                   onOpenLocation={(module, sub) => openPage(tid, module, sub)}
                   sessionStageRef={setSessionStage}
                   visit={visit?.topicId===tid ? visit : undefined}
-                  dismissOrigin={dismissOrigin}
                   located={located}
                   openHome={() => openHomeRef.current?.()}
-                  openSession={(sessionId,messageId)=>{
-                    dismissOrigin();
-                    const loc:NavLocation = {kind:"topic",topicId:tid,module:"sessions",chat:{sessionId,messageId}};
-                    commitHistory(loc);
-                    applyLocation(loc);
-                  }}
                   topic={topic}
                   session={session}
                   visible={isVisible}

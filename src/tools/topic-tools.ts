@@ -6,7 +6,7 @@ import { visibleTopic } from "../application/topic-service.js";
 import { TraceRecorder, type TraceSink } from "../audit/trace.js";
 import type { CallerIdentity, TopicRecord } from "../domain/types.js";
 import type { PluginManifest } from "@dashbear/plugin-sdk";
-import { formatLink, linkCatalog } from "../domain/links.js";
+import { formatLink, linkCatalog, linkViews } from "../domain/links.js";
 import { ResearchError, normalizeResearchError } from "../errors/research-error.js";
 
 const topicStatusSchema = z.enum(["active", "archived"]);
@@ -52,6 +52,7 @@ const createOutputSchema = z.object({
 const key = z.string().min(1);
 const linkInput = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("catalog") }),
+  z.strictObject({ type: z.literal("view"), view: key.describe("取 linkCatalog.views 中的 view。terminal 仅显示当前课题会话的终端面板") }),
   z.strictObject({ type: z.literal("report"), path: key.describe("课题根 reports/ 下的重大报告文件或套件目录，打开右栏报告阅读页") }),
   z.strictObject({ type: z.literal("file"), path: key, anchor: key.optional() }),
   z.strictObject({ type: z.literal("run"), runId: key, path: key.optional(), anchor: key.optional() }),
@@ -65,7 +66,14 @@ const linkInput = z.discriminatedUnion("type", [
 
 function topicLink(topicId: string, input: z.infer<typeof linkInput>, manifests: readonly PluginManifest[]) {
   const plugins = linkCatalog(manifests);
-  if (input.type === "catalog") return { linkCatalog: { types: ["web", "file", "report", "run", "session", "plugin"], plugins } };
+  if (input.type === "catalog") return { linkCatalog: {
+    types: ["web", "file", "report", "run", "session", "plugin", "view"], views: linkViews(manifests), plugins,
+  } };
+  if (input.type === "view") {
+    const item = linkViews(manifests).find(entry => entry.view === input.view);
+    if (!item) throw new ResearchError("VALIDATION_ERROR", "此工作台页面不可用，请先查询 link.type=catalog。");
+    return { link: { label: item.label, href: formatLink({ type: "view", topicId, view: item.view }) } };
+  }
   const label = input.type === "plugin"
     ? plugins.find(p => p.pluginId === input.pluginId && p.kind === input.kind)?.label
     : { report: "重大报告", file: "课题文件", web: "网页", run: "任务", session: "会话" }[input.type];
@@ -95,6 +103,7 @@ const getOutputSchema = z.object({
   link: z.object({ label: z.string(), href: z.string() }).optional(),
   linkCatalog: z.object({
     types: z.array(z.string()),
+    views: z.array(z.object({ view: z.string(), label: z.string() })),
     plugins: z.array(z.object({
       pluginId: z.string(), workspaceDir: z.string(), kind: z.string(), label: z.string(), extensions: z.array(z.string()),
     })),

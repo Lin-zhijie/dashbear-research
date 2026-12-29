@@ -2,17 +2,18 @@ const { digest } = require("./roles.cjs");
 const { composeInstructions, previewDetails, systemPrefixVersion, soulInfo } = require("./bot-context.cjs");
 const { readSouls, saveSoul } = require("./soul.cjs");
 const assignment = require("./assignment.cjs");
-const { receiver } = require("./residents.cjs");
+const { receiver, topicBot } = require("./residents.cjs");
 
 function key(s) {
-  return s.role === "home" ? "core" : s.roleId || "general";
+  return topicBot(s) ? "core" : s.roleId || "general";
 }
 async function selected(host, s) {
   const roles = await host.roles.list(true);
   const role = roles.find((r) => r.id === key(s));
-  if (!role?.available || (s.role !== "home" && role.id === "core"))
+  if (!role?.available || (!topicBot(s) && role.id === "core"))
     throw Error(role?.reason || "原角色已停用，请恢复对应插件。历史仍可查看。");
   checkSource(s, role);
+  role.linkDirectory = host.roles.linkDirectory;
   if (!receiver(s)) return role;
   const experts = roles
     .filter((r) => r.available && (r.pluginRoot || r.id === "general"))
@@ -32,19 +33,17 @@ async function configure(host, op, d, cwd) {
   if (topicId !== undefined && (typeof topicId !== "string" || !topicId.trim() || !cwd))
     throw Error("请核对课题登记");
   const root = topicId === undefined ? undefined : cwd;
-  const role = roleId === "core" ? "home" : "subchat";
+  let role = roleId === "core" ? "home" : "subchat";
   let session;
   if (op === "previewRole" && sessionId !== undefined) {
     if (!root || typeof sessionId !== "string" || !sessionId) throw Error("请核对课题和会话");
     session = host.j.session({ topicId, sessionId });
+    if (roleId === "core" && session.role === "parallel") role = session.role;
     if (session.cwd !== root || session.role !== role || key(session) !== roleId)
       throw Error("课题目录或角色与会话不匹配");
   }
   const identity = session ?? { role, roleId };
-  if (!session && op === "previewRole" && d.residentPage !== undefined) {
-    identity.residentPage = d.residentPage;
-    if (role !== "subchat" || !receiver(identity)) throw Error("常驻页面与角色不匹配");
-  }
+  if (d.residentPage !== undefined) throw Error("页面身份已停用，请选择角色或原会话");
   const guidance = await selected(host, identity);
   if (op === "saveSoul") return saveSoul(host.dir, root, roleId, d);
   if (op === "readSouls") {
@@ -69,7 +68,7 @@ async function configure(host, op, d, cwd) {
     }
   }
   const view = {
-    role, roleId, residentPage: identity.residentPage,
+    role, roleId, residentPage: session?.residentPage,
     topicId, provider, cwd: sessionRoot ?? (role === "home" ? root : undefined), guidance,
   };
   const result = composeInstructions(view);
@@ -86,7 +85,7 @@ function existing(j, topic, request, d) {
       .get(topic, request);
     if (old) {
       const s = j.session({ topicId: topic, sessionId: old.session });
-      if (d && (d.parentSessionId !== s.parentSessionId || (d.assignment != null) !== !!s.assignment))
+      if (d && ((d.parallel === true) !== (s.role === "parallel") || d.parentSessionId !== s.parentSessionId || (d.assignment != null) !== !!s.assignment))
         throw Error("请求与原派工来源不匹配");
       return j.public(s);
     }
@@ -99,7 +98,7 @@ function checkAssignment(j, home, d, roles) {
   const source = j.session({ topicId: home.topicId, sessionId: d.parentSessionId });
   const current = roles.find((item) => item.id === key(source));
   if (!receiver(source) || source.archived || source.cwd !== home.cwd || !current?.available)
-    throw Error("请从当前课题的主聊天或可用页面助手发起派工");
+    throw Error("请从本课题的 Bot 发起派工");
   checkSource(source, current);
   // 建议卡确认后允许用户修改任务、材料与角色。核对原建议归属，不相信窗口传入的身份。
   const card = d.requestId && j.db.prepare("SELECT session,data FROM messages WHERE id=?").get(d.requestId);
@@ -107,9 +106,9 @@ function checkAssignment(j, home, d, roles) {
     const m = JSON.parse(card.data);
     if (card.session !== source.sessionId || m.type !== "notice" || m.inherited || !m.expertProposal)
       throw Error("委派建议与来源会话不匹配");
-  } else if (source.sessionId !== home.sessionId) {
-    // 旧版主聊天允许不带建议卡的手工派工。
-    throw Error("请核对页面助手的原委派建议");
+  } else if (!topicBot(source)) {
+    // 课题 Bot 也可从消息菜单手工派工。
+    throw Error("请核对原会话的委派建议");
   }
 }
 
@@ -120,14 +119,19 @@ function create(host, home, d, fields, roles, binding) {
   if (found) return found;
   const id = d.roleId ?? "general",
     role = roles.find((r) => r.id === id);
-  if (!role?.available || id === "core") throw Error(role?.reason || "仅可新建通用或可用专家子会话");
+  const parallel = d.parallel === true;
+  if (!role?.available) throw Error(role?.reason || "请选择可用的角色");
+  if ((id === "core") !== parallel) throw Error("请通过新建副课题 Bot 打开独立对话");
+  if (parallel && (d.parentSessionId || d.assignment != null || d.reportToParent || d.autoSend ||
+      binding?.linkedRuns?.length || binding?.linkedRunId || binding?.linkedArtifacts?.length))
+    throw Error("副课题 Bot 不能作为派工或绑定工作区的执行者");
   if (d.assignment != null && !d.internalDispatch) checkAssignment(j, home, d, roles);
   return j.transaction(() => {
     const child = j.create(topic, home.cwd, fields.title, {
       ...fields,
       ...host.roles.snapshot(role),
-      ...binding,
-    });
+      ...(parallel ? {} : binding),
+    }, parallel ? "parallel" : "subchat");
     if (d.assignment) {
       child.assignment = d.assignment;
       child.proposalId = request;
@@ -344,7 +348,6 @@ async function sync(host, { revision, sources, force }) {
         // 系统规则文本与专家目录变化均不强杀连接，同步内存快照后下一轮自动走热注入，保住 KV 缓存前缀。
         if (active) {
           g.instructions = active.instructions;
-          g.pageInstructions = active.pageInstructions;
           g.common = active.common;
           g.roleVersion = active.version;
           g.systemVersion = systemPrefixVersion(live.connection);
@@ -371,7 +374,6 @@ async function sync(host, { revision, sources, force }) {
       }
     } else if (!live.active()) {
       g.instructions = active.instructions;
-      g.pageInstructions = active.pageInstructions;
       g.common = active.common;
       g.roleVersion = active.version;
       g.systemVersion = systemPrefixVersion(live.connection);

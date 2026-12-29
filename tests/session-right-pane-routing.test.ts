@@ -1,6 +1,4 @@
 import { expect, it, vi } from "vitest";
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
 import {
   builtInTabs,
   _resetSessionPaneCacheForTests,
@@ -10,7 +8,6 @@ import {
   subscribeSessionPane,
   type SessionPaneRequest,
 } from "../desktop/renderer-src/views/sessions/session-pane-bus.js";
-import { RightSidebar } from "../desktop/renderer-src/views/page-chat/RightSidebar.js";
 import { editorsFor, forgetEditors, sessionEditableFilesFor } from "../desktop/renderer-src/views/file-editors.js";
 import { normalizeBoardRunItem, sessionsForRun } from "../desktop/renderer-src/views/sessions/SessionRightPane.js";
 import { renderMarkdownWithToc } from "../packages/document-kit/src/markdown.js";
@@ -98,49 +95,6 @@ it("normalizeBoardRunItem 正确解包 listRuns 返回的 { run, progress } 结�
     progressSummary: "已完成第一批候选核验",
     totalPatches: 2, updatedAt: "2026-12-23T13:00:00.000Z",
   });
-});
-
-it("插件页右侧栏携带原会话时，切换对象不丢失原会话页签，且显式展示双页签而非下拉菜单", () => {
-  const store = new Map<string, string>();
-  vi.stubGlobal("localStorage", {
-    getItem: store.get.bind(store),
-    setItem: store.set.bind(store),
-    removeItem: store.delete.bind(store),
-  });
-  try {
-    const htmlPaperA = renderToStaticMarkup(createElement(RightSidebar, {
-      topicId: "top_1",
-      origin: "sess_home",
-      pageId: "plugin:literature",
-      visible: true,
-      context: { key: "paper_a", title: "论文 A" },
-      toolLabel: "",
-      setToolHost: vi.fn(),
-      onOpenSession: vi.fn(),
-      onResult: vi.fn(),
-    }));
-    const htmlPaperB = renderToStaticMarkup(createElement(RightSidebar, {
-      topicId: "top_1",
-      origin: "sess_home",
-      pageId: "plugin:literature",
-      visible: true,
-      context: { key: "paper_b", title: "论文 B" },
-      toolLabel: "",
-      setToolHost: vi.fn(),
-      onOpenSession: vi.fn(),
-      onResult: vi.fn(),
-    }));
-    for (const html of [htmlPaperA, htmlPaperB]) {
-      expect(html).toContain('role="tablist"');
-      expect(html).toContain('data-testid="right-tab-session"');
-      expect(html).toContain('data-testid="right-tab-expert"');
-      expect(html).toContain("本页专家");
-      expect(html).toContain("← 回会话");
-      expect(html).not.toContain("<select");
-    }
-  } finally {
-    vi.unstubAllGlobals();
-  }
 });
 
 it("Markdown 渲染器自动剥离文首 UTF-8 BOM，首行一级标题与 TOC 正常解析", () => {

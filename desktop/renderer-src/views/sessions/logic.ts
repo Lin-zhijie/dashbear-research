@@ -21,9 +21,9 @@ export function deliveryError(error: string) {
 export function scopeOf(s: ChatSession) {
   return { topicId: s.topicId, sessionId: s.sessionId };
 }
-// 页面助手只在其接待页面出现。派出的独立会话仍可在全局导航中找到。
+// 旧专家会话保留原身份，统一在导航中找回。
 export function globalSession(s: ChatSession) {
-  return !s.residentPage;
+  return s.role !== "worker";
 }
 export const providers: Record<ChatProvider, string> = {
   codex: "Codex",
@@ -170,7 +170,7 @@ export function sessionDisplayState(s: ChatSession): SessionDisplayState {
       isActiveWorker: dispatched,
     };
   }
-  if (s.role === "home" && s.status === "idle" && s.interruptedByRestart) {
+  if ((s.role === "home" || s.role === "parallel") && s.status === "idle" && s.interruptedByRestart) {
     return {
       kind: "failed",
       label: "已中断",
@@ -228,7 +228,7 @@ export function dispatcherOf(
     if (parent) {
       return {
         id: parent.sessionId,
-        name: parent.role === "home" ? bot?.title || "课题 Bot" : parent.roleName || parent.title || "专家助手",
+        name: parent.role === "home" ? bot?.title || "课题 Bot" : parent.role === "parallel" ? parent.title : parent.roleName || parent.title || "专家助手",
         icon: parent.roleIcon,
       };
     }
@@ -243,7 +243,7 @@ export function filterSubchats(
 ) {
   const key = query.trim().toLowerCase();
   return rows.filter(
-    (s) => globalSession(s) && s.role === "subchat" && (!key || hits.has(s.sessionId) ||
+    (s) => (s.role === "parallel" || s.role === "subchat") && (!key || hits.has(s.sessionId) ||
       [s.title, s.roleName, s.preview, status(s), s.source?.title, dispatcherName?.(s)]
         .filter(Boolean)
         .join(" ")

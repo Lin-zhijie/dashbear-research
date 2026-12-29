@@ -79,7 +79,7 @@ class Journal {
           s.reportedAt = Date.now();
         } else {
           s.unread++;
-          if (s.role === "home" && !stored) {
+          if ((s.role === "home" || s.role === "parallel") && !stored) {
             s.interruptedByRestart = true;
           }
         }
@@ -213,10 +213,11 @@ class Journal {
     const { outbox, reportQueue, steerOp, cwd, draft, usage, turnId, seed, checkpoint, nativeFork, nativeTools, boundRun,
       libraryPrepared, inputsPrepared, libraryMode, libraryFolder, iconKey, roleSource, codexBinding, needsMemory,
       previousRoute, pendingHandoff, lastReportedTurnId, deliveredSoulKey, deliveredPolicyKey, nativePrefixVersion,
+      deliveredLinksHash,
       deliveredMemory, deliveredSystemVersion, pendingPrefixRefresh, approvalEscalated, userOwned, promotedFromCreator, creatorContext,
       previousCreatorTopicId,
       ...session } = s;
-    const roleId = s.role === "home" ? "core" : s.roleId || "general";
+    const roleId = s.role === "home" || s.role === "parallel" ? "core" : s.roleId || "general";
     const current = this.roleDirectory?.get(roleId);
     if (s.role === "subchat") Object.assign(session, assignment.project(s), {
       residentDir: current?.workspaceDir ?? s.residentDir,
@@ -253,7 +254,7 @@ class Journal {
       }
     } else {
       delete session.workerState;
-      if (s.role === "home" && s.status === "idle" && s.interruptedByRestart) {
+      if ((s.role === "home" || s.role === "parallel") && s.status === "idle" && s.interruptedByRestart) {
         session.interruptedByRestart = true;
       } else {
         delete session.interruptedByRestart;

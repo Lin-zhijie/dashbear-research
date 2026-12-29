@@ -1,4 +1,6 @@
+import { SideRailHandle } from "@dashbear/ui-tokens/side-rail";
 import { isImeKey } from "../ime.js";
+import { usePaneTarget, useReadingHeading } from "./sessions/PaneLocation.js";
 import React, { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { clickedMarkdownHref } from "@dashbear/document-kit/markdown";
 import { requestLink } from "../links.js";
@@ -634,6 +636,18 @@ export const TasksView: React.FC<Props> = ({
     [patches, selectedPatchId],
   );
 
+  const [readerPosition, setReaderPosition] = useState<{ key: string; anchor: string }>();
+  const heading = useReadingHeading(readerRef,
+    visible && detailTab === "files" && docObj?.kind === "markdown" ? docKey : undefined, docObj);
+  const locateReader = (anchor: string) => setReaderPosition(old =>
+    old?.key === docKey && old.anchor === anchor ? old : { key: docKey, anchor });
+  usePaneTarget(topic.id, "tasks", visible, !selectedRunId ? { title: "任务列表" }
+    : detail?.run?.id !== selectedRunId ? { title: "定位中" }
+    : detailTab === "patches" ? { title: current?.title, key: selectedRunId,
+      anchor: selectedPatch ? "补丁 " + selectedPatch.id : "补丁列表" }
+    : { title: current?.title, path: markdownPath, key: selectedRunId,
+      anchor: docLoading ? "定位中" : docObj?.kind === "markdown" ? heading : readerPosition?.key === docKey ? readerPosition.anchor : undefined });
+
   // Resolve relative path of a patch file inside detail.run.directoryPath and load its unified diff
   useEffect(() => {
     if (!visible || detailTab !== "patches" || !selectedPatch || !detail?.run || detail.run.id !== selectedRunId) {
@@ -922,7 +936,7 @@ export const TasksView: React.FC<Props> = ({
                     </div>
                     {docLoading ? <div className="db-empty">正在读取文档…</div>
                     : docObj?.kind === "pdf" ? (
-                      <PdfReader path={markdownPath} active={visible} key={docKey} className="db-run-pdf" title={docPath}
+                      <PdfReader onPageChange={page => locateReader("第 " + page + " 页")} path={markdownPath} active={visible} key={docKey} className="db-run-pdf" title={docPath}
                         src={"dashbear-run-pdf://document/?" + new URLSearchParams({ run: detail.run.id, path: docObj.relativePath })} />
                     ) : docObj?.kind === "docx" ? (
                       <Suspense fallback={<div className="db-empty">正在载入 Word 文档…</div>}>
@@ -1055,7 +1069,8 @@ export const TasksView: React.FC<Props> = ({
                         </div>
                       </div>
 
-                      <div className="db-split-index" style={{ width: 260 }}>
+                      <div className="db-split-index db-rail-index">
+                        <SideRailHandle />
                         <div className="db-list-scroll">
                           {patches.map((p: any) => {
                             const st = patchStatusLabel(p.status);
@@ -1094,6 +1109,7 @@ export const TasksView: React.FC<Props> = ({
         </div>
         </>}
         <div className={selectedRunId ? "db-task-side" : "db-task-parent"}>
+          {selectedRunId && <SideRailHandle />}
           {selectedRunId && <div className="db-task-tabs" role="tablist" aria-label="任务导航">
             <button role="tab" aria-selected={rail === "contents"} onClick={() => setRail("contents")}>目录与大纲</button>
             <button role="tab" aria-selected={rail === "list"} onClick={() => setRail("list")}>任务列表</button>

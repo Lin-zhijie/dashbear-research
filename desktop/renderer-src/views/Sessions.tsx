@@ -207,7 +207,7 @@ const ActivityTopic = React.createContext<TopicRecord | null>(null);
 const actionNames: Record<string,string> = {
   ctx_execute:"运行脚本", ctx_execute_file:"处理文件", ctx_batch_execute:"批量执行",
   ctx_search:"检索上下文", ctx_resume:"恢复上下文", ctx_index:"索引内容",
-  research_get_guidance:"读取科研指引", literature_get_guidance:"读取文献台指引",
+  research_get_guidance:"读取科研指引", literature_get_guidance:"读取文献指引",
   research_list_topics:"查看课题列表", research_list_runs:"查看任务列表",
   research_get_run:"查看任务", research_update_run_progress:"更新任务进展",
   research_get_topic:"查看课题", research_get_run_progress:"读取任务进展", research_resume_run:"接续任务",

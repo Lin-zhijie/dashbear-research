@@ -55,6 +55,7 @@ export type NavLocation =
       reportKey?: string;
       filePath?: string;
       chat?: { sessionId:string; messageId?:string };
+      preview?: { sessionId: string; id: string };
       object?: MaterialLocation;
       git?: GitSubRoute;
       pluginState?: PluginState;
@@ -111,7 +112,7 @@ export function locationsEqual(
 
   if (a.kind === "topic" && b.kind === "topic") {
     if (a.topicId !== b.topicId || a.module !== b.module) return false;
-    if (a.module === "sessions") return shallowEqualRecord(a.chat,b.chat);
+    if (a.module === "sessions") return shallowEqualRecord(a.chat,b.chat) && shallowEqualRecord(a.preview,b.preview);
     if (!shallowEqualRecord(a.object,b.object)) return false;
     if (a.module === "tasks") {
       return shallowEqualRecord(

@@ -1,3 +1,4 @@
+import { pluginLabel } from "../../plugin-labels.js";
 import React, { useEffect, useState } from "react";
 import type { ChatArtifact, ChatRun } from "../../chat-types.js";
 import { useRead } from "../RoleUI.js";
@@ -97,12 +98,14 @@ function RunSearch({
   );
 }
 
-function ArtifactSearch({
+export function ArtifactSearch({
+  cite = false,
   topicId,
   selected,
   add,
 }: {
   topicId: string;
+  cite?: boolean;
   selected: ChatArtifact[];
   add: (artifact: ChatArtifact) => void;
 }) {
@@ -157,7 +160,7 @@ function ArtifactSearch({
                         add({
                           id: item.id,
                           pluginId: item.pluginId,
-                          pluginName: item.pluginName,
+                          pluginName: item.pluginName && pluginLabel(item.pluginId, item.pluginName),
                           kind: item.kind,
                           key: item.key,
                           title: item.title,
@@ -169,11 +172,11 @@ function ArtifactSearch({
                       }
                     >
                       <span>
-                        {item.pluginName ? `[${item.pluginName}] ` : ""}
+                        {item.pluginName ? `[${pluginLabel(item.pluginId, item.pluginName)}] ` : ""}
                         {item.title}
                       </span>
                       <small>
-                        {item.key} · {linked ? "已绑定" : "＋ 绑定"}
+                        {item.key} · {linked ? "已绑定" : cite ? "引用" : "＋ 绑定"}
                       </small>
                     </button>
                   );
@@ -348,7 +351,7 @@ export function RunPicker({
                     onChange={() => change({ runs, currentRunId, artifacts, currentArtifactKey: art.id })}
                   />
                   <span>
-                    {art.pluginName ? `[${art.pluginName}] ` : ""}
+                    {art.pluginName ? `[${pluginLabel(art.pluginId, art.pluginName)}] ` : ""}
                     {art.title}
                     <small>
                       {art.relativeDir || art.key}

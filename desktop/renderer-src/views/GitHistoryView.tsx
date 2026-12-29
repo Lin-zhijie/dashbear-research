@@ -1,3 +1,5 @@
+import { SideRailHandle } from "@dashbear/ui-tokens/side-rail";
+import { usePaneTarget } from "./sessions/PaneLocation.js";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { GitSubRoute } from "../navigation-history.js";
 import type { TopicRecord } from "../types.js";
@@ -166,6 +168,10 @@ export const GitHistoryView: React.FC<Props> = ({ topic, visible = true, navRequ
     return () => { alive = false; };
   }, [topic.id, selectedHash, visible]);
 
+  usePaneTarget(topic.id, "git", visible, selectedHash ? {
+    key: selectedHash,
+    anchor: detailLoading ? "定位中" : detailError ? "不可用" : showPatch ? "提交差异" : "提交详情",
+  } : { title: "提交历史" });
   const selectedSummary = useMemo(
     () => commits.find(c => commitShaOf(c) === selectedHash) ?? null,
     [commits, selectedHash],
@@ -300,7 +306,8 @@ export const GitHistoryView: React.FC<Props> = ({ topic, visible = true, navRequ
           </div>
         </div>
 
-        <div className="db-split-index" style={{ width: 340 }}>
+        <div className="db-split-index db-rail-index">
+          <SideRailHandle />
           <div className="db-list-scroll" data-testid="commits-list">
             {loading && visibleCommits.length === 0 ? (
               <div className="db-empty"><span>正在读取 Git 提交历史...</span></div>

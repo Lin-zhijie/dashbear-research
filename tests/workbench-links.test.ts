@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { clickedMarkdownHref, markdownHref, renderMarkdown } from "@dashbear/document-kit/markdown";
 import { formatLink, parseLink, resolveReportTarget, type LinkTarget } from "../desktop/renderer-src/links.js";
 import type { PluginDescriptor } from "../desktop/renderer-src/types.js";
+import { subscribeSessionPane } from "../desktop/renderer-src/views/sessions/session-pane-bus.js";
 
 const plugin: PluginDescriptor = {
   manifest: {
@@ -18,6 +19,42 @@ function parse(href: string, plugins: PluginDescriptor[] = [plugin]) {
 }
 
 describe("工作台链接", () => {
+  it("工具页经实际链接事件进入原会话，终端只在同课题分派显示请求", async () => {
+    vi.stubGlobal("window", new EventTarget());
+    vi.doMock("react", () => ({
+      useCallback: (fn: Function) => fn, useEffect: (fn: Function) => fn(), useLayoutEffect: (fn: Function) => fn(),
+      useRef: (current: unknown) => ({ current }), useState: () => [undefined, vi.fn()],
+    }));
+    const navigate = vi.fn(), remember = vi.fn(), toast = vi.fn(), pane = vi.fn();
+    const unsubscribe = subscribeSessionPane(pane);
+    try {
+      const { useResourceNavigation } = await import("../desktop/renderer-src/resource-navigation.js");
+      const topics = ["source", "next"].map(id => ({ id, title: id, goal: "", workspaceRoot: "", status: "active", version: 1 }));
+      useResourceNavigation({ topicId: "source", module: "sessions", topics, plugins: [plugin], navigate, remember, toast });
+      const click = async (path: string) => {
+        const detail = { ...request, href: "dashbear://view/" + path };
+        window.dispatchEvent(new CustomEvent("dashbear:open-link", { detail }));
+        await Promise.resolve();
+      };
+      for (const view of ["overview", "files", "tasks", "reports", "git", "plugin:atlas"]) {
+        await click(view.replace(":", "/"));
+        expect(navigate).toHaveBeenLastCalledWith({ kind: "topic", topicId: "source", module: view }, "push");
+        expect(remember).toHaveBeenLastCalledWith({
+          kind: "topic", topicId: "source", module: "sessions", chat: { sessionId: "current", messageId: "latest" },
+        });
+      }
+      await click("terminal");
+      await click("terminal?topic=next");
+      expect(pane).toHaveBeenCalledExactlyOnceWith({ topicId: "source", kind: "terminal" });
+      expect(toast).toHaveBeenCalledWith(expect.stringContaining("当前课题"), true);
+      expect(navigate).toHaveBeenCalledTimes(6);
+    } finally {
+      unsubscribe();
+      vi.doUnmock("react");
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("按一次编码往返，来源、标题与发送权限不参与定位", () => {
     const targets: LinkTarget[] = [
       { type: "plugin", pluginId: "atlas", kind: "map", available: true, topicId: "next", key: "a(甲)/%2F#?", path: "maps/a b.svg", page: 4, anchor: "图层" },
@@ -25,6 +62,9 @@ describe("工作台链接", () => {
       { type: "run", topicId: "next", runId: "run_123", path: "docs/原文 #1.md", anchor: "L12" },
       { type: "session", topicId: "next", sessionId: "chat-1", messageId: "message-1" },
       { type: "file", topicId: "next", path: "maps/a# ?%.svg", anchor: "段落" },
+      { type: "view", topicId: "next", view: "tasks" },
+      { type: "view", topicId: "source", view: "terminal" },
+      { type: "view", topicId: "next", view: "plugin:atlas" },
       { type: "web", topicId: "source", url: "https://EXAMPLE.com/a?q=%2F&x=1#intro" },
     ];
     for (const target of targets) {
@@ -58,6 +98,13 @@ describe("工作台链接", () => {
   });
 
   it("新插件无须注册专家，冲突、停用、旧版本和卸载按当前目录处理", () => {
+    const view = "dashbear://view/plugin/atlas";
+    expect(parse(view, [{ ...plugin, manifest: { ...plugin.manifest, ui: { ...plugin.manifest.ui!, links: [] } } }])).toMatchObject({
+      type: "view", view: "plugin:atlas",
+    });
+    for (const plugins of [[], [{ ...plugin, enabled: false }], [{ ...plugin, loadError: "missing" }]]) {
+      expect(() => parse(view, plugins)).toThrow("不可用");
+    }
     const href = "dashbear://plugin/atlas/map/abc?path=maps%2Fa.svg";
     const path = "maps/A.SVG";
     expect(parse(path)).toEqual({ type: "plugin", topicId: "source", pluginId: "atlas", kind: "map", path, available: true });
@@ -87,6 +134,9 @@ describe("工作台链接", () => {
     "dashbear://plugin/atlas/map/key?page=0", "dashbear://plugin/atlas/map/key?page=1&page=2", "dashbear://plugin/atlas/map/key/extra",
     "dashbear://run/r?path=..%5Cbad", "dashbear://run/r?path=C%3Asecret", "dashbear://session/x?topic=one&topic=two",
     "dashbear://session/abc?pin=true", "dashbear://file/a?sessionId=sender", "dashbear://run/a?draft=hello",
+    "dashbear://view/terminal?command=foo", "dashbear://view/files?path=file", "dashbear://view/terminal#run",
+    "dashbear://view/plugin:atlas", "dashbear://view/plugin/atlas/extra", "dashbear://view/plugin/../files",
+    "dashbear://view/inspector/atlas", "dashbear://view/constructor", "dashbear://view/sessions",
   ])("拒绝越界或未声明的参数 %s", href => { expect(() => parse(href)).toThrow(); });
 
   it("拖选、辅助键与复制不触发导航，键盘打开保留原始链接", () => {

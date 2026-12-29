@@ -3,7 +3,7 @@
   "plugins": [
     {
       "id": "literature",
-      "displayName": "文献台",
+      "displayName": "文献",
       "version": "0.1.7",
       "minHostVersion": "0.1.1",
       "manifestSchema": 1,

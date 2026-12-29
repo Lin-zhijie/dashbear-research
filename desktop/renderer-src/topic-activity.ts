@@ -46,7 +46,7 @@ export interface TopicActivitySummary {
   completedSessions: { sessionId: string; title: string }[];
   /** 主聊天有未读的失败回执。 */
   failedSessionId?: string;
-  /** 需要研究者亲自确认/回答的请求总数（排除 asking_bot 与常驻页） */
+  /** 需要研究者亲自确认/回答的请求总数（排除已交给发起对话代审的请求） */
   pendingCount: number;
   /** 优先跳转的待答会话 ID */
   pendingSessionId?: string;
@@ -108,7 +108,7 @@ export function applySessionActivity(
 
     const dispatched = isDispatchedWorker(row);
     const decision =
-      !row.archived && row.role !== "worker" && !row.residentPage && row.pendingDecision
+      !row.archived && row.role !== "worker" && row.pendingDecision
         ? {
             decisionId: row.pendingDecision.decisionId,
             messageId: row.pendingDecision.messageId,
@@ -120,15 +120,15 @@ export function applySessionActivity(
     const working = !decision && isWorkingSession(row);
     const outcome = unreadOutcome(row);
     const completed = outcome === "completed";
-    const failed = outcome === "failed" && row.role === "home";
+    const failed = outcome === "failed" && (row.role === "home" || row.role === "parallel");
     const interrupted =
       !row.archived &&
       row.status === "idle" &&
       !row.residentPage &&
       Boolean(row.interruptedByRestart) &&
-      (row.role === "home" || dispatched);
+      (row.role === "home" || row.role === "parallel" || dispatched);
     const pendingCount =
-      row.archived || row.role === "worker" || row.residentPage || row.workerState === "asking_bot"
+      row.archived || row.role === "worker" || row.workerState === "asking_bot"
         ? 0
         : row.pendingCount || 0;
 
@@ -264,7 +264,7 @@ export function summarizeTopicActivity(map: TopicActivityMap, topicId: string): 
       if (e.residentPage) residentPages.add(e.residentPage);
     }
     // 课题页签「已完成」只认主干 Bot 向用户回报的那一轮，且与进行中、待决策、待答严格互斥。
-    if (e.role === "home" && e.completed) homeCompletedList.push(e);
+    if ((e.role === "home" || e.role === "parallel") && e.completed) homeCompletedList.push(e);
     if (e.failed) failedSessionId = e.sessionId;
     if (e.pendingCount > 0) pendingList.push(e);
   }

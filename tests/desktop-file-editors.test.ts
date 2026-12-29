@@ -137,7 +137,6 @@ it("侧栏快照与编辑器标签/展开目录/阅读模式可跨重启完整�
   tab.pdfZoom = 1.35;
   tab.docxScrollTop = 640;
   tab.docxZoom = 1.15;
-  eds.width = 280;
   eds.treeOpen = false;
   eds.treeFilter = "rdma";
   eds.changed();
@@ -162,7 +161,7 @@ it("侧栏快照与编辑器标签/展开目录/阅读模式可跨重启完整�
   });
 
   const restoredEds = sessionEditableFilesFor("t1", "s1");
-  expect(restoredEds.width).toBe(280);
+  expect(restoredEds).not.toHaveProperty("width");
   expect(restoredEds.treeOpen).toBe(false);
   expect(restoredEds.treeFilter).toBe("rdma");
   expect(restoredEds.expanded.has("reports/")).toBe(true);

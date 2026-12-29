@@ -264,7 +264,7 @@ function isWorkingSession(row) {
 function projectSessionEntry(row) {
   if (!row || typeof row.topicId !== "string" || !row.topicId || row.topicId.startsWith("__topic_creator__:")) return null;
   if (typeof row.sessionId !== "string" || !row.sessionId) return null;
-  if (row.archived || row.role === "worker" || row.residentPage) return null;
+  if (row.archived || row.role === "worker") return null;
 
   const dispatched = isDispatchedWorker(row);
   const pendingCount = row.workerState === "asking_bot" ? 0 : Math.max(0, Number(row.pendingCount) || 0);
@@ -275,6 +275,7 @@ function projectSessionEntry(row) {
   let failed = false;
   if (
     !dispatched &&
+    !row.residentPage &&
     row.status === "idle" &&
     pendingCount === 0 &&
     !hasDecision &&
@@ -282,7 +283,7 @@ function projectSessionEntry(row) {
     !row.interruptedByRestart &&
     (Number(row.unread) || 0) > 0
   ) {
-    if (row.lastTurnFailed) failed = row.role === "home";
+    if (row.lastTurnFailed) failed = row.role === "home" || row.role === "parallel";
     else completed = true;
   }
 
@@ -331,7 +332,7 @@ function summarizeBadgeAttention(entries) {
       else if (e.working) topicWorking += 1;
       if (e.pendingCount > 0) topicPending += e.pendingCount;
       if (e.completed) {
-        if (e.role === "home") topicHomeCompleted += 1;
+        if (e.role === "home" || e.role === "parallel") topicHomeCompleted += 1;
         else topicSubCompleted += 1;
       }
       if (e.failed) topicFailed += 1;

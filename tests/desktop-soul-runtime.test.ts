@@ -58,6 +58,25 @@ function checkSections(result: { text: string, sections: { id: string, title: st
   expect(result.sections.map((s) => s.text).join("\n\n")).toBe(result.text);
 }
 
+it("主聊和两位副 Bot 复用同一套偏好，增量投递记录按会话隔离", async () => {
+  const main = await home();
+  const create = () => host.call("createSession", { topicId, parallel: true, roleId: "core" }, root);
+  const [one, two] = await Promise.all([create(), create()]);
+  await save("core", "topic", "保留行号");
+  for (const s of [main, one, two]) {
+    await send(s);
+    expect(sentTurns.at(-1)?.blocks.join(" ")).toContain("保留行号");
+    expect((await details("core", s.sessionId)).text).toBe((await preview("core")));
+  }
+  await send(one);
+  expect(sentTurns.at(-1)?.blocks.join(" ")).not.toContain("保留行号");
+  await save("core", "topic", "保留行号与标题");
+  for (const s of [one, main, two]) {
+    await send(s);
+    expect(sentTurns.at(-1)?.blocks.join(" ")).toContain("保留行号与标题");
+  }
+});
+
 it("系统前缀不含 SOUL.md，SOUL.md 一律走会话增量注入，普通消息与会话库不保存偏好副本", async () => {
   const role = (await host.call("listRoles")).find((r: any) => r.id === "core");
   await save("core", "global", "全局密文甲");

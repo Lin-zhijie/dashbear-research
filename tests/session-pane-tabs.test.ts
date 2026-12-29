@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   _resetSessionPaneCacheForTests as restart,
-  closePaneTab,
+  closePaneTab, isPluginTab,
   getSessionPaneSnapshot as read,
   movePaneTab,
   openPaneTab,
@@ -140,4 +140,26 @@ it("大段 Markdown 只保存可重新读取的路径，损坏的快照回到空
   store.set(v2, "{");
   restart();
   expect(read("t", "s")).toMatchObject(empty);
+});
+
+it("任意插件的旧检视器都不能占用标签或下半区，正常分栏仍可恢复", () => {
+  for (const id of ["atlas", "sample-tool"]) {
+    const tool = "plugin:" + id, detail = "inspector:" + id;
+    const openTabs = ["files", tool, detail, "plugin:../../x", "inspector:"];
+    expect(isPluginTab(detail)).toBe(false);
+    store.set(v2, JSON.stringify({
+      ["a\0s"]: { openTabs, tab: "files", bottomTab: detail },
+      ["a\0reverse"]: { openTabs, tab: detail, bottomTab: tool },
+      ["a\0detached"]: { openTabs, tab: "files", bottomTab: tool },
+      ["a\0only"]: { openTabs: [detail], tab: detail },
+      ["a\0manual"]: { openTabs, tab: tool, bottomTab: "files" },
+    }));
+    restart();
+    expect(read("a", "s")).toMatchObject({ openTabs: ["files", tool], tab: "files", bottomTab: null });
+    expect(read("a", "reverse")).toMatchObject({ openTabs: ["files", tool], tab: tool, bottomTab: null });
+    expect(read("a", "detached")).toMatchObject({ tab: "files", bottomTab: null });
+    expect(read("a", "only")).toMatchObject({ openTabs: [tool], tab: tool, bottomTab: null });
+    expect(read("a", "manual")).toMatchObject({ openTabs: ["files", tool], tab: tool, bottomTab: "files" });
+    expect(read("b", "s")).toMatchObject(empty);
+  }
 });

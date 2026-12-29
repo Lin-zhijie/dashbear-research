@@ -106,8 +106,10 @@ export function ReadingAnnotations({ topic, active, source, jump, openBot, notif
     const stop = watchDocumentSelection(offer);
     const onPlugin = (event: Event) => {
       const data = (event as CustomEvent).detail;
-      if (!active && data.topic === topic) {
-        offer(data.selection);
+      const frame = data?.frame;
+      if (active && data.topic === topic && frame instanceof HTMLIFrameElement &&
+          frame.closest<HTMLElement>("[data-pane-page]")?.dataset.panePage === data.pageId) {
+        offer(data.selection, frame);
       }
     };
     const clear = () => setSelection(null);

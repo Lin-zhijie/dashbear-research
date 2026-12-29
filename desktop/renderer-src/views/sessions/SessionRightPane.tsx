@@ -1,6 +1,9 @@
+import { pluginLabel } from "../../plugin-labels.js";
+import { usePaneWidth } from "./pane-width.js";
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ImageReader, MarkdownReader, PdfReader, TextReader, prepareMarkdown } from "@dashbear/document-kit";
 import { clickedMarkdownHref } from "@dashbear/document-kit/markdown";
+import { usePaneSurface, usePaneTarget, useReadingHeading } from "./PaneLocation.js";
 import type { ChatSession } from "../../chat-types.js";
 import type { RunFileItem, TopicRecord } from "../../types.js";
 import {
@@ -27,6 +30,7 @@ import { RoleIcon } from "../RoleUI.js";
 import { topicImageUrl, TopicMarkdown, useTopicImages } from "../TopicMarkdown.js";
 import { compareWorkersStable, providers, sessionDisplayState } from "./logic.js";
 import {
+  isPluginTab,
   openPaneTab,
   closePaneTab,
   movePaneTab,
@@ -74,8 +78,6 @@ interface Props {
   onOpenPluginPage: (item: ArtifactTabItem) => void;
   onNotify: (message: string, error?: boolean) => void;
 }
-
-const WIDTH_KEY = "dashbear.sessionPane.width";
 
 function relativeTime(iso?: string | number): string {
   if (!iso) return "";
@@ -209,10 +211,6 @@ export function SessionRightPane({
   const filePath = editors.tabs.some(t => t.path === view.filePath) ? view.filePath : editors.tabs[0]?.path ?? "";
   const [newTab, setNewTab] = useState(false);
   const picking = !tab || newTab;
-  const [percent, setPercent] = useState(() => {
-    const saved = Number(localStorage.getItem(WIDTH_KEY));
-    return saved >= 25 && saved <= 74 ? saved : 40;
-  });
   const [fileAnchor, setFileAnchor] = useState<{ seq: number; value: string }>();
   const [fileRevealSeq, setFileRevealSeq] = useState(0);
   const [runAnchor, setRunAnchor] = useState<{ value: string }>();
@@ -230,6 +228,10 @@ export function SessionRightPane({
   });
   const activeBottomTab = split.resolved.bottomTab;
   const isSplit = split.resolved.isSplit;
+  const primary = picking || !tab ? "new" : tab;
+  const lower = !picking && isSplit ? activeBottomTab : null;
+  const size = usePaneWidth(open && active);
+  usePaneSurface({ topicId: topic.id, sessionId }, active, open ? primary : null, open ? lower : null);
   const focusBottom = useRef(false);
   const bottomPanel = useRef<HTMLDivElement>(null);
   React.useLayoutEffect(() => {
@@ -300,7 +302,10 @@ export function SessionRightPane({
     if (!request?.take()) return;
     const { page, path, anchor } = request;
     if (page === "sessions") {
-      if (open) onToggleOpen(false);
+      if (request.preview) {
+        const { sessionId: owner, id } = request.preview;
+        if (owner === sessionId && artifacts.some(a => a.id === id)) reveal(`artifact:${id}`);
+      } else if (open) onToggleOpen(false);
     } else if (page === "files" && path) {
       openFile(path, anchor, false);
     } else if (page === "overview") {
@@ -308,10 +313,10 @@ export function SessionRightPane({
     } else {
       reveal(page);
     }
-  }, [pane.request, open, reveal, openFile, onToggleOpen]);
+  }, [pane.request, open, reveal, openFile, onToggleOpen, sessionId, artifacts]);
 
   React.useLayoutEffect(() => subscribeSessionPane(req => {
-    if (req.topicId !== topic.id) return;
+    if (!active || req.topicId !== topic.id) return;
     switch (req.kind) {
       case "web":
         if (active && webAddress(req.url)) {
@@ -337,17 +342,9 @@ export function SessionRightPane({
       case "terminal":
         reveal(req.kind);
     }
-  }), [topic.id, sessionId, openFile, reveal, active, newPage]);
+  }), [topic.id, sessionId, openFile, reveal, active, newPage, update]);
 
   if (!open && !pages.length) return null;
-
-  const updatePercent = (next: number) => {
-    const clamped = Math.max(25, Math.min(74, Math.round(next * 10) / 10));
-    setPercent(clamped);
-    try {
-      localStorage.setItem(WIDTH_KEY, String(clamped));
-    } catch {}
-  };
 
   const cancelPicker = () => {
     setNewTab(false);
@@ -382,9 +379,17 @@ export function SessionRightPane({
     }
   };
 
-  const bottomInfo = activeBottomTab && paneTabInfo(activeBottomTab, artifacts, pages);
+  const bottomInfo = activeBottomTab && paneTabInfo(activeBottomTab, artifacts, pages, pane.plugins);
 
   const renderPanel = (panelTab: PaneTab) => {
+    if (isPluginTab(panelTab)) {
+      const plugin = pane.plugins.find(p => p.manifest.id === panelTab.split(":")[1]);
+      if (!plugin?.enabled) {
+        return <div className="db-empty" role="status">工具不可用，请检查插件管理中的挂载状态。</div>;
+      }
+      if (plugin.loadError) return <div className="db-empty" role="status">{plugin.loadError}</div>;
+      return <TopicPaneOutlet key={panelTab} page={panelTab} label={plugin.manifest.displayName} />;
+    }
     if (panelTab === "tasks" || panelTab === "reports" || panelTab === "git") {
       return <TopicPaneOutlet page={panelTab} />;
     }
@@ -470,16 +475,22 @@ export function SessionRightPane({
         role="separator"
         aria-label="调整工作区侧栏宽度"
         aria-orientation="vertical"
-        aria-valuemin={25}
-        aria-valuemax={74}
-        aria-valuenow={Math.round(percent)}
+        ref={size.separator}
+        title="拖动调整宽度，双击或按 Home 恢复右栏默认宽度"
+        aria-valuemin={size.min}
+        aria-valuemax={size.max}
+        aria-valuenow={size.width}
+        aria-valuetext={size.width + " 像素"}
+        onDoubleClick={() => size.resize()}
         className="srp-resize"
         style={open ? undefined : { display: "none" }}
         tabIndex={0}
         onKeyDown={(e) => {
-          if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+          if (e.key === "Home") size.resize();
+          else if (e.key === "ArrowLeft") size.resize(size.width + 32);
+          else if (e.key === "ArrowRight") size.resize(size.width - 32);
+          else return;
           e.preventDefault();
-          updatePercent(percent + (e.key === "ArrowLeft" ? 4 : -4));
         }}
         onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
         onPointerMove={(e) => {
@@ -487,18 +498,18 @@ export function SessionRightPane({
           const parent = e.currentTarget.parentElement;
           if (!parent) return;
           const rect = parent.getBoundingClientRect();
-          if (rect.width > 0) updatePercent(((rect.right - e.clientX) * 100) / rect.width);
+          if (rect.width > 0) size.resize(rect.right - e.clientX);
         }}
       />
-      <aside className={open ? `srp ${maximized ? "is-maximized" : ""}` : undefined} aria-label="会话工作区侧栏"
-        data-testid={open ? "session-right-pane" : undefined} style={{ width: `${percent}%`, display: open ? undefined : "none" }}>
+      <aside data-pane-topic={topic.id} data-pane-session={sessionId} className={open ? `srp ${maximized ? "is-maximized" : ""}` : undefined} aria-label="会话工作区侧栏"
+        data-testid={open ? "session-right-pane" : undefined} style={{ width: size.width || undefined, display: open ? undefined : "none" }}>
         {open && <div
           className={`srp-head ${split.dropZone === "top" ? "db-split-head-drop-active" : ""}`}
           onDragOver={split.onTopBarDragOver}
           onDrop={split.onTopBarDrop}
         >
           <SessionPaneTabs
-            ids={openTabs} top={tab} bottom={activeBottomTab} picking={picking}
+            plugins={pane.plugins} ids={openTabs} top={tab} bottom={activeBottomTab} picking={picking}
             artifacts={artifacts} pages={pages}
             onChoose={choose} onCancel={cancelPicker} onClose={close}
             onNew={showLauncher}
@@ -532,6 +543,7 @@ export function SessionRightPane({
 
         {open && picking && (
           <SessionPaneLauncher
+            topicId={topic.id} plugins={pane.plugins} artifacts={artifacts} onNotify={onNotify}
             ids={openTabs} hasDirtyFiles={hasDirtyFiles} files={editors.tabs.map(t => t.path)}
             onChoose={choose} onFile={openFile} onWeb={newPage} onCancel={cancelPicker}
           />
@@ -591,7 +603,7 @@ export function SessionRightPane({
 
             <SplitDockDropOverlay
               zone={split.dropZone}
-              label={split.dragging ? paneTabInfo(split.dragging.tabId, artifacts, pages).label : undefined}
+              label={split.dragging ? paneTabInfo(split.dragging.tabId, artifacts, pages, pane.plugins).label : undefined}
             />
           </div>
       </aside>
@@ -1049,6 +1061,15 @@ function RunDrillDown({
   const summary = detail?.summary;
   const runFolder = String(run?.relativeDirectory ?? "").replaceAll("\\", "/").replace(/\/+$/, "");
   const markdownPath = [runFolder, docObj?.relativePath ?? docPath].filter(Boolean).join("/");
+  const heading = useReadingHeading(documentRoot,
+    tab === "doc" && docObj?.kind === "markdown" ? markdownPath : undefined, docObj);
+  const [pageMark, markPage] = useState<{ path: string; page: number }>();
+  usePaneTarget(topic.id, "board", true, {
+    title: run?.title, key: runId, path: tab === "doc" && run?.id === runId ? markdownPath : undefined,
+    anchor: tab === "patches" ? "补丁 " + (expandedPatchId || "列表") : tab === "files" ? "文件列表"
+      : tab === "overview" ? "任务总览" : docObj?.kind === "pdf" && pageMark?.path === markdownPath
+        ? "第 " + pageMark.page + " 页" : heading || docPath,
+  });
   const markdownText = docObj?.kind === "markdown" ? (docObj.content ?? "") : "";
   const prepared = useMemo(
     () => prepareMarkdown(markdownText, markdownPath, topic.workspaceRoot),
@@ -1420,6 +1441,7 @@ function RunDrillDown({
             {docObj?.kind === "pdf" ? (
               <PdfReader
                 path={markdownPath}
+                onPageChange={page => markPage(old => old?.page === page && old.path === markdownPath ? old : { path: markdownPath, page })}
                 active
                 className="db-run-pdf"
                 title={docPath}
@@ -1697,6 +1719,21 @@ function ArtifactPreviewTab({
   const [mdText, setMdText] = useState(preview.kind === "markdown" ? (preview.markdown ?? "") : "");
   const [workspace, setWorkspace] = useState<import("../../types.js").ArtifactWorkspaceDetail | null>(null);
   const [readmeText, setReadmeText] = useState<string | null>(null);
+  const [pdf, setPdf] = useState<{ source: typeof preview; page: number }>();
+  const show = workspace ? subTab : "preview";
+  const heading = useReadingHeading(markdownRoot,
+    show === "preview" && preview.kind === "markdown" ? item.id : undefined, mdText);
+  const variant = preview.kind === "image" ? preview.variants?.find(v => v.path === imagePath) : null;
+  const pluginName = pluginLabel(item.pluginId, item.pluginName);
+  usePaneTarget(topic.id, `artifact:${item.id}`, true, {
+    title: pluginName + " · " + preview.title,
+    key: item.key,
+    path: show === "readme" ? workspace?.readmePath : show === "files" ? workspace?.relativeDir
+      : preview.kind === "image" ? imagePath || preview.path : preview.path,
+    anchor: show === "readme" ? "档案" : show === "files" ? "工作区文件"
+      : preview.kind === "pdf" ? "第 " + (pdf?.source === preview ? pdf.page : preview.page || 1) + " 页"
+      : preview.kind === "image" ? variant?.name : heading || preview.anchor,
+  });
   const [wsFiles, setWsFiles] = useState<{ relativePath: string; isDirectory?: boolean }[]>([]);
 
   useEffect(() => {
@@ -1812,10 +1849,10 @@ function ArtifactPreviewTab({
   return (
     <div className="srp-artifact-body" data-testid="session-artifact-preview">
       <div className="srp-detail-bar">
-        <span className="srp-chip is-change">{item.pluginName}</span>
+        <span className="srp-chip is-change">{pluginName}</span>
         <span className="srp-detail-title" title={preview.title}>{preview.title}</span>
         <button type="button" className="srp-ghost-btn" onClick={onOpenPluginPage}>
-          <ExternalLinkIcon size={12} />在{item.pluginName}打开
+          <ExternalLinkIcon size={12} />在{pluginName}打开
         </button>
       </div>
       {workspace && (
@@ -1926,6 +1963,7 @@ function ArtifactPreviewTab({
               key={preview.page ?? 1}
               path={preview.path}
               initialPage={preview.page ?? 1}
+              onPageChange={page => setPdf(old => old?.source === preview && old.page === page ? old : { source: preview, page })}
               active
               title={preview.title}
               className="db-run-pdf"

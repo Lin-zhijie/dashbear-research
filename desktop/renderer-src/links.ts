@@ -1,5 +1,5 @@
 import { resolveDocumentPath } from "@dashbear/document-kit/paths";
-import { linkCatalog, linkPath, parseAddress, type LinkTarget } from "../../src/domain/links.js";
+import { linkCatalog, linkPath, linkViews, parseAddress, type LinkTarget } from "../../src/domain/links.js";
 import type { PluginDescriptor } from "./types.js";
 
 export { formatLink, type LinkTarget } from "../../src/domain/links.js";
@@ -11,6 +11,8 @@ export interface LinkRequest {
   href: string;
   docPath?: string;
   workspaceRoot?: string | undefined;
+  /** Cross-plugin editor navigation stays in a full workspace. */
+  openInPlugin?: boolean;
 }
 
 export function requestLink(detail: LinkRequest) {
@@ -20,8 +22,14 @@ export function requestLink(detail: LinkRequest) {
 export function parseLink(request: LinkRequest, plugins: readonly PluginDescriptor[]): LinkTarget {
   const { topicId, docPath = "", workspaceRoot } = request;
   const href = request.href.trim();
-  const catalog = linkCatalog(plugins.filter(p => p.enabled && !p.loadError).map(p => p.manifest));
-  if (/^(?:https?|dashbear):/i.test(href)) return parseAddress(href, topicId, catalog);
+  const manifests = plugins.filter(p => p.enabled && !p.loadError).map(p => p.manifest);
+  const catalog = linkCatalog(manifests);
+  if (/^(?:https?|dashbear):/i.test(href)) {
+    const target = parseAddress(href, topicId, catalog);
+    if (target.type === "view" && !linkViews(manifests).some(item => item.view === target.view))
+      throw Error("工作台页面不可用，请检查插件加载状态。");
+    return target;
+  }
   // Legacy Markdown paths are relative to the referring document. An explicit file URI
   // always opens in Files, even when an extension would match exactly one plugin.
   const hash = href.indexOf("#");

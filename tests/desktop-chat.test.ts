@@ -1048,7 +1048,7 @@ it("旧摘要明确缺口，工作会话只读，创建普通聊天不能伪造�
   expect((await host.call("readHistory", worker)).messages[0].text).toBe("只读答复");
   for (const op of ["sendMessage", "stopAgent", "saveDraft", "respond", "selectSession", "getOptions"])
     await expect(host.call(op, worker)).rejects.toThrow(/仅供回看/);
-  await expect(host.call("createSession", { ...home, role:"worker",roleId:"core" })).rejects.toThrow(/仅可新建/);
+  await expect(host.call("createSession", { ...home, role:"worker",roleId:"core" })).rejects.toThrow(/请通过新建副课题 Bot/);
   const sub = await host.call("createSession", { topicId: home.topicId, role: "worker", parentSessionId: s.sessionId });
   expect(sub.role).toBe("subchat");
 });

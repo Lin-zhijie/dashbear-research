@@ -107,7 +107,7 @@ export interface PluginUiRegistration {
   entryHtml: string;
   /** 嵌入模式附加的查询串（如 ?mode=embedded） */
   embedQuery?: string;
-  /** 可选：将插件详情/检视面板挂靠到宿主右侧栏统一标签与上下分栏体系 */
+  /** 仅供旧版宿主兼容。当前工作台在插件内呈现详情。 */
   inspector?: PluginUiInspectorRegistration;
 }
 

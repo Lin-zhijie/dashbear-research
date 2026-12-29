@@ -182,3 +182,18 @@ describe("工作台链接的历史记录",()=>{
     expect(stepHistory(back.state,"forward",()=>true).target).toEqual(paper);
   });
 });
+
+
+it("展开完整插件后可后退到同一会话里的预览，前进仍定位到原对象", () => {
+  const preview: NavLocation = {
+    kind: "topic", topicId: "top_a", module: "sessions", preview: { sessionId: "chat", id: "atlas:map:a" },
+  };
+  const editor: NavLocation = {
+    kind: "topic", topicId: "top_a", module: "plugin:atlas", object: { kind: "map", key: "a", page: 3 },
+  };
+  const state = pushHistory(createHistoryState<NavLocation>(preview), editor);
+  const back = stepHistory(state, "back", () => true);
+  expect(back.target).toEqual(preview);
+  expect(stepHistory(back.state, "forward", () => true).target).toEqual(editor);
+  expect(locationsEqual(preview, { ...preview, preview: { sessionId: "other", id: "atlas:map:a" } })).toBe(false);
+});

@@ -75,14 +75,11 @@ it("共同偏好仅在所有 Bot 页面编辑，各角色只提供跨课题和�
   }
 });
 
-it("系统指令页按入口确定会话身份，支持常驻与独立执行者切换", () => {
-  for (const [resident, sessionId, expected] of [
-    [false, "session", "execution"], [true, "session", "resident"],
-    [undefined, undefined, "resident"], [undefined, "work", "execution"],
-  ] as const) {
-    const html = renderToStaticMarkup(React.createElement(RoleSystem, { ...systemProps, topicId: "t", resident, sessionId }));
-    expect(html).toContain("会话身份");
-    expect(html).toContain('value="' + expected + '" selected');
+it("系统指令页忽略旧插件常驻声明，仍可选择客户端", () => {
+  for (const sessionId of [undefined, "session"]) {
+    const html = renderToStaticMarkup(React.createElement(RoleSystem, { ...systemProps, topicId: "t", sessionId }));
+    expect(html).not.toMatch(/会话身份|常驻 Bot|修改后接待/);
+    expect(html).toContain("客户端");
   }
 });
 
@@ -135,7 +132,6 @@ it("系统目录逐项对应运行时来源，所有系统注入段落严格只�
   const sections = [
     { id: "common", title: "共同引导", text: "共同规则" },
     { id: "manual", title: "角色手册", text: "## 共同引导\n这句属于手册" },
-    { id: "page", title: "页面职责", text: "修改后接待" },
     { id: "bootstrap", title: "专业入口", text: "sample_get_guidance" },
     { id: "future", title: "新来源", text: "新内容" },
   ];
@@ -153,7 +149,7 @@ it("系统目录逐项对应运行时来源，所有系统注入段落严格只�
     expect(html).not.toMatch(/完整原文|临时咨询内容|全局灵魂|课题灵魂|编辑手册|编辑页面职责|恢复默认|<textarea/);
   }
   expect(view("manual")).toMatch(/随附系统文档.*这句属于手册/s);
-  expect(view("page")).toMatch(/随附系统文档.*修改后接待/s);
+  expect(view("page")).not.toContain("修改后接待");
   expect(view("bootstrap")).toMatch(/专业入口.*sample_get_guidance.*--help/);
   expect(view("future")).toContain("新内容");
   expect(view("missing")).toMatch(/共同规则.*新连接时发送/);

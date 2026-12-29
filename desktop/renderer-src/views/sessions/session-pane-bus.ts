@@ -53,10 +53,15 @@ export function dispatchSessionPane(request: SessionPaneRequest) {
 
 // "board" is the persisted key of the overview, including pre-migration snapshots.
 export const builtInTabs = ["board", "tasks", "reports", "files", "git", "terminal"] as const;
-export type PaneTab = typeof builtInTabs[number] | `artifact:${string}` | WebTab["id"];
+export type PluginTab = `plugin:${string}`;
+export function isPluginTab(id: string): id is PluginTab {
+  return /^plugin:[a-z0-9][a-z0-9-]{0,47}$/.test(id);
+}
+
+export type PaneTab = PluginTab | typeof builtInTabs[number] | `artifact:${string}` | WebTab["id"];
 
 function isPaneTab(value: unknown): value is PaneTab {
-  return typeof value === "string" && (builtInTabs.some(tab => tab === value) || value.startsWith("artifact:") || value.startsWith("web:"));
+  return typeof value === "string" && (isPluginTab(value) || builtInTabs.some(tab => tab === value) || value.startsWith("artifact:") || value.startsWith("web:"));
 }
 
 export interface SessionPaneSnapshot {
@@ -174,8 +179,17 @@ function sanitizeSnapshot(raw: unknown, legacy = false): SessionPaneSnapshot {
   const selectedRunId = typeof s.selectedRunId === "string" ? s.selectedRunId : null;
   if (legacy && opened.size === 1 && !selectedRunId) opened.delete("board");
 
-  const tab = s.tab && opened.has(s.tab) ? s.tab : opened.values().next().value ?? null;
-  const bottomTab = s.bottomTab && s.bottomTab !== tab && opened.has(s.bottomTab) ? s.bottomTab : null;
+  // An old detail may be on top, below or the only remaining tab.
+  // Recover its owner when active. Only genuine workspace tabs can split.
+  const owner = typeof s.tab === "string" && s.tab.startsWith("inspector:")
+    ? "plugin:" + s.tab.slice("inspector:".length) : null;
+  if (owner && isPluginTab(owner)) opened.add(owner);
+  const tab = owner && isPluginTab(owner) ? owner : s.tab && opened.has(s.tab) ? s.tab : opened.values().next().value ?? null;
+  const lower = s.bottomTab;
+  // The old host also swapped the workspace to the bottom on focus.
+  const detachedPair = lower && isPluginTab(lower)
+    && candidates.some(id => id === "inspector:" + lower.slice("plugin:".length));
+  const bottomTab = lower && lower !== tab && opened.has(lower) && !detachedPair ? lower : null;
   // 优先保留分栏中的预览，再从最近加入的预览中补足。标签顺序独立于淘汰顺序。
   const retained = new Set<PaneTab>();
   for (const id of [tab, bottomTab, ...[...previews.keys()].reverse()]) {
@@ -252,9 +266,12 @@ export function patchSessionPaneSnapshot(
   const key = `${topicId}\0${sessionId}`;
   const current = getSessionPaneSnapshot(topicId, sessionId);
   const next = { ...current, ...patch };
+  if (patch.openTabs) next.openTabs = patch.openTabs.filter(isPaneTab);
+  if (next.tab && !isPaneTab(next.tab)) next.tab = current.tab;
+  if (next.bottomTab && !isPaneTab(next.bottomTab)) next.bottomTab = null;
   // 兼容只指定目标页的旧调用方。显式传入的空列表始终生效。
   if (!patch.openTabs) {
-    for (const id of [patch.tab, patch.bottomTab]) {
+    for (const id of [next.tab, next.bottomTab]) {
       if (id && !next.openTabs.includes(id)) next.openTabs = [...next.openTabs, id];
     }
   }

@@ -1,0 +1,137 @@
+/* Keep the same conversation and scroll viewport in all three states.
+   Only the visible card intercepts input over the reading surface. */
+.bc-main[data-floating-chat],
+.bc .bc-float-restore {
+  --float-shadow: 0 12px 36px rgb(0 0 0 / 12%), 0 2px 8px rgb(0 0 0 / 7%),
+    0 0 0 1px color-mix(in srgb, var(--line) 85%, transparent);
+  position: absolute;
+  z-index: 32;
+  bottom: 16px;
+  background: var(--card);
+  box-shadow: var(--float-shadow);
+}
+.bc-main[data-floating-chat] {
+  inset-inline: 0;
+  margin-inline: auto;
+  width: min(596px, calc(100% - 32px));
+  height: min(660px, 74%, calc(100% - 80px));
+  min-height: 0;
+  border-radius: 20px;
+}
+.bc-main[data-floating-chat] .bc-head {
+  height: 42px;
+  padding-inline: 14px 76px;
+  gap: 5px;
+}
+.bc-main[data-floating-chat] .bc-head strong { font-size: 13px; }
+.bc-main[data-floating-chat] .bc-composer-area {
+  background: var(--card);
+  border-radius: 0 0 20px 20px;
+  border-top: 1px solid var(--line-2);
+  min-height: 88px;
+}
+.bc-main[data-floating-chat] .bc-compose {
+  width: 100%;
+  padding: 8px 12px 10px;
+  border-radius: inherit;
+}
+/* Keep the two compact controls clear of draft text, quotes and attachments. */
+.bc-main[data-floating-chat="input"] .bc-compose {
+  --control-space: 64px;
+  padding-inline-end: calc(12px + var(--control-space));
+}
+.bc-main[data-floating-chat="input"] .bc-tools {
+  margin-inline-end: calc(-1 * var(--control-space));
+}
+.bc-main[data-floating-chat] .bc-box {
+  background: transparent;
+  box-shadow: none;
+  border: 0;
+  border-radius: 12px;
+  padding: 1px 0 0;
+}
+.bc-main[data-floating-chat] .bc-box[data-drag="true"] {
+  outline: 2px dashed var(--accent);
+  background: var(--accent-soft);
+}
+.bc-main[data-floating-chat] .bc-box > textarea { min-height: 38px; padding-inline: 4px; }
+.bc-main[data-floating-chat] .bc-tools { margin-top: 5px; }
+.bc-main[data-floating-chat] .bc-popup {
+  left: 10px;
+  width: min(376px, calc(100% - 20px));
+  max-height: min(332px, calc(100cqh - 100% + 28px));
+}
+.bc-main[data-floating-chat="input"],
+.bc-main[data-floating-chat="mini"] {
+  visibility: hidden;
+  pointer-events: none;
+  background: transparent;
+  box-shadow: none;
+}
+.bc-main[data-floating-chat="input"] .bc-composer-area {
+  visibility: visible;
+  pointer-events: auto;
+  order: 2;
+  border-radius: 20px;
+  border-color: transparent;
+  box-shadow: var(--float-shadow);
+}
+.bc-main[data-floating-chat="input"] .bc-composer-area:has(.bc-box > textarea:focus),
+.bc-main[data-floating-chat="history"]:has(.bc-box > textarea:focus) {
+  outline: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+}
+.bc-float-controls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  position: absolute;
+  top: 7px;
+  right: 9px;
+  z-index: 3;
+}
+[data-floating-chat="input"] .bc-float-controls {
+  visibility: visible;
+  pointer-events: auto;
+  position: relative;
+  top: 5px;
+  margin-bottom: -28px;
+  height: 28px;
+  flex: none;
+  order: 1;
+  align-self: flex-end;
+}
+.bc .bc-float-controls .bc-float-action {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  color: var(--muted);
+  border-radius: 8px;
+}
+.bc-float-action[aria-expanded="false"] svg { rotate: 180deg; }
+.bc button.bc-float-restore {
+  right: 16px;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: 50%;
+  color: var(--fg);
+  background: var(--card);
+}
+.bc button.bc-float-restore:not(:disabled):hover { background: var(--card-2, var(--card)); color: var(--accent); }
+.bc-float-restore .bc-dot {
+  position: absolute;
+  right: 1px;
+  top: 2px;
+  width: 9px;
+  height: 9px;
+  box-shadow: 0 0 0 2px var(--card);
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-floating-chat="history"] > .bc-head,
+  [data-floating-chat="history"] .bc-stream,
+  .bc-float-restore { animation: bc-reveal 145ms ease-out; }
+}
+@keyframes bc-reveal {
+  from { opacity: 0; translate: 0 4px; }
+  to { opacity: 1; translate: 0 0; }
+}

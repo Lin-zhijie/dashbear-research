@@ -1,5 +1,6 @@
 // 用户明确授权的待发项属于会话，不依赖页面是否挂载。队首出队必须和用户行在同一事务。
 const { randomUUID, createHash } = require("node:crypto");
+const { paneLocation, paneBlock } = require("./pane-location.cjs");
 const { emptyDraft } = require("./journal.cjs");
 const { timeout } = require("./transport.cjs");
 const digest = (v) => createHash("sha256").update(JSON.stringify(v)).digest("hex");
@@ -190,6 +191,7 @@ function change(host, s, d, quote) {
         id = randomUUID();
         const next = {
           text: d.text,
+          paneLocation: paneLocation(d.paneLocation),
           attachmentIds,
           attachments,
           quote: quote(j, s, d.quote),
@@ -341,6 +343,7 @@ async function steer(host, s, d, quote, bot) {
                 text: typeof prevMsg.text === "string" ? prevMsg.text : "",
                 reading: typeof prevMsg.reading === "string" ? prevMsg.reading : undefined,
                 quote: prevMsg.quote,
+                paneLocation: paneLocation(prevMsg.paneLocation),
                 attachmentIds: prevAttachmentIds,
               };
               const priorChain = Array.isArray(live?.carryover) ? live.carryover : [];
@@ -351,6 +354,7 @@ async function steer(host, s, d, quote, bot) {
       }
       const payload = {
         text: item.text,
+        paneLocation: paneLocation(item.paneLocation),
         attachmentIds: ids,
         quote: citation,
         ...(item.confirmedReading !== undefined ? { confirmedReading: item.confirmedReading } : {}),
@@ -393,7 +397,9 @@ async function steer(host, s, d, quote, bot) {
   const readingBlock = item.confirmedReading
     ? item.confirmedReading + (item.text?.trim() ? "\n\n## 补充要求\n\n" + item.text.trim() : "")
     : item.text;
+  const position = !d.internalDispatch && !d.decisionAnswer ? paneLocation(item.paneLocation) : undefined;
   const body =
+    paneBlock(position) +
     (citation ? "引用会话消息：\n> " + citation.text.replaceAll("\n", "\n> ") + "\n\n" : "") +
     readingBlock +
     files
@@ -412,6 +418,7 @@ async function steer(host, s, d, quote, bot) {
     const row = j.message(s, {
       type: "user",
       text: item.text,
+      ...(position ? { paneLocation: position } : {}),
       ...(item.confirmedReading !== undefined ? { reading: item.confirmedReading } : {}),
       attachments: ids.map((id) => j.file(s, id, "claim")),
       quote: citation,

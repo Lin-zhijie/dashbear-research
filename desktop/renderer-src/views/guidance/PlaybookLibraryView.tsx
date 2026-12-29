@@ -395,7 +395,7 @@ export const PlaybookLibraryView: React.FC<PlaybookLibraryViewProps> = ({
               {!activePluginSnap ? (
                 <div className="db-empty">
                   <strong>未启用专业插件</strong>
-                  <span>在「插件管理」启用文献台等插件后，其专属领域 Playbook 会展示并支持在此覆写。</span>
+                  <span>在「插件管理」启用插件后，其专属领域 Playbook 会展示并支持在此覆写。</span>
                 </div>
               ) : (
                 <>
