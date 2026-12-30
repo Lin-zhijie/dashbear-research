@@ -96,10 +96,10 @@ export function FileChip({
   remove,
   annotate,
 }: {
-  annotate?: () => void;
+  annotate?: (() => void) | undefined;
   scope: ChatScope;
   file: ChatAttachment;
-  gallery?: ChatAttachment[];
+  gallery?: ChatAttachment[] | undefined;
   compact?: boolean;
   remove?: () => void;
 }) {
@@ -465,7 +465,7 @@ export function FileChip({
   );
 }
 
-const SessionMessage = memo(function SessionMessage({
+export const SessionMessage = memo(function SessionMessage({
   children,
   m,
   scope,
@@ -475,8 +475,8 @@ const SessionMessage = memo(function SessionMessage({
   children: React.ReactNode;
   m: ChatMessage;
   scope: ChatScope;
-  insert: (v: Insert) => void;
-  locate: (note: ChatNote) => void;
+  insert?: (v: Insert) => void;
+  locate?: (note: ChatNote) => void;
 }) {
   const imageAttachments = (m.attachments || []).filter(isImageAttachment);
   const otherAttachments = (m.attachments || []).filter((f) => !isImageAttachment(f));
@@ -487,9 +487,9 @@ const SessionMessage = memo(function SessionMessage({
       file={file}
       gallery={isImageAttachment(file) ? imageAttachments : undefined}
       compact={imageAttachments.length > 6}
-      annotate={() =>
-        insert({ note: { target: { kind: "image", messageId: m.id, source: file, x: -1, y: -1 } } })
-      }
+      annotate={insert && (() => {
+        insert({ note: { target: { kind: "image", messageId: m.id, source: file, x: -1, y: -1 } } });
+      })}
     />
   );
   if (m.type === "media")
@@ -571,9 +571,9 @@ const SessionMessage = memo(function SessionMessage({
                 <summary>{m.notes.length} 条批注</summary>
                 {m.notes.map((n, i) => (
                   <div className="bc-note-sent" key={i}>
-                    <button onClick={() => locate(n.messageId ? n : { ...n, messageId: m.id })}>
+                    {locate && <button onClick={() => locate(n.messageId ? n : { ...n, messageId: m.id })}>
                       批注 {i + 1} · 定位原消息
-                    </button>
+                    </button>}
                     {n.kind === "image" && <FileChip scope={scope} file={n.marked} />}
                     <small>{noteLabel(n)}</small>
                     <div>{n.comment}</div>
@@ -591,6 +591,94 @@ const SessionMessage = memo(function SessionMessage({
   }
   return children;
 });
+
+type HistoryView = ReturnType<typeof useHistory>;
+
+export function HistorySearch({ history }: { history: HistoryView }) {
+  const { find, search, position, move, matches, looking, dismissSearch } = history;
+  if (find === null) return null;
+  return (
+    <div className="bc-find">
+      <input
+        autoFocus
+        maxLength={1000}
+        placeholder="在会话中查找"
+        value={find}
+        onChange={(e) => {
+          search(e.target.value);
+          move(0);
+        }}
+        onKeyDown={(e) => {
+          if (!isImeKey(e) && e.key === "Escape") dismissSearch();
+          if (!isImeKey(e) && e.key === "Enter" && matches.length) move((position + 1) % matches.length);
+        }}
+      />
+      {looking ? "查找中…" : (matches.length ? position + 1 : 0) + " / " + matches.length}
+      <button
+        disabled={!matches.length}
+        onClick={() => move((position + matches.length - 1) % matches.length)}
+      >
+        ↑
+      </button>
+      <button disabled={!matches.length} onClick={() => move((position + 1) % matches.length)}>
+        ↓
+      </button>
+      <button onClick={dismissSearch}>关闭</button>
+    </div>
+  );
+}
+
+// 普通会话和归档共用滚动边界与消息窗口。只在接近边界时请求下一页。
+export function useHistoryEdges(history: HistoryView, scope: ChatScope) {
+  const { page, busy, pane, follow, loadError, load } = history;
+  const reader = useRef(load);
+  const topSentinelRef = useRef<HTMLDivElement>(null);
+  const bottomSentinelRef = useRef<HTMLDivElement>(null);
+  const underfillRef = useRef({ sessionId: "", pages: 0 });
+  useLayoutEffect(() => {
+    reader.current = load;
+  });
+  useEffect(() => {
+    const root = pane.current;
+    if (!root || busy || typeof IntersectionObserver === "undefined") return;
+    if (underfillRef.current.sessionId !== scope.sessionId) {
+      underfillRef.current = { sessionId: scope.sessionId, pages: 0 };
+    }
+    const cleanups: Array<() => void> = [];
+    if (page.earlier && loadError !== "before" && topSentinelRef.current) {
+      let triggered = false;
+      const obs = new IntersectionObserver(
+        (entries) => {
+          if (triggered || !entries.at(-1)?.isIntersecting) return;
+          if (follow.current) {
+            if (root.scrollHeight > root.clientHeight + 64 || underfillRef.current.pages >= 2) return;
+            underfillRef.current.pages += 1;
+          }
+          triggered = true;
+          void reader.current("before");
+        },
+        { root, rootMargin: "520px 0px 0px 0px" },
+      );
+      obs.observe(topSentinelRef.current);
+      cleanups.push(() => obs.disconnect());
+    }
+    if (page.later && loadError !== "after" && bottomSentinelRef.current) {
+      let triggered = false;
+      const obs = new IntersectionObserver(
+        (entries) => {
+          if (triggered || !entries.at(-1)?.isIntersecting) return;
+          triggered = true;
+          void reader.current("after");
+        },
+        { root, rootMargin: "0px 0px 520px 0px" },
+      );
+      obs.observe(bottomSentinelRef.current);
+      cleanups.push(() => obs.disconnect());
+    }
+    return () => cleanups.forEach((fn) => fn());
+  }, [page.earlier, page.later, busy, loadError, scope.sessionId]);
+  return { topSentinelRef, bottomSentinelRef, reader };
+}
 
 export function Timeline({
   snapshot: s,
@@ -623,6 +711,7 @@ export function Timeline({
     .filter(item => item.proposalId && item.topicId === s.session.topicId && item.parentSessionId === s.session.sessionId)
     .map(item => [item.proposalId, item])), [taskView.sessions, s.session.topicId, s.session.sessionId]);
   const scope = React.useMemo(() => scopeOf(s.session), [s.session.sessionId]);
+  const history = useHistory(s, scope, anchor, listener, fail);
   const {
     page,
     reveal,
@@ -635,14 +724,7 @@ export function Timeline({
     load,
     busy,
     loadError,
-    find,
-    search,
-    position,
-    move,
-    matches,
-    looking,
-    dismissSearch,
-  } = useHistory(s, scope, anchor, listener, fail);
+  } = history;
   const optimisticMatched =
     !!optimistic && page.messages.some((m) => m.clientOperationId === optimistic.clientOperationId);
   const showOptimistic = !!optimistic && !page.later && !optimisticMatched;
@@ -685,17 +767,11 @@ export function Timeline({
     return () => cancelAnimationFrame(raf);
   }, [showOptimistic, optimistic?.clientOperationId]);
   // 保持历史行的回调稳定，流式更新时只刷新发生变化的消息。
-  const reader = useRef(load);
+  const { topSentinelRef, bottomSentinelRef, reader } = useHistoryEdges(history, scope);
   const suppressUnpinUntil = useRef(0);
   const userScrollUpUntil = useRef(0);
   const userPointerScrollUntil = useRef(0);
   const lastScrollTopRef = useRef(0);
-  const topSentinelRef = useRef<HTMLDivElement>(null);
-  const bottomSentinelRef = useRef<HTMLDivElement>(null);
-  const underfillRef = useRef({ sessionId: "", pages: 0 });
-  useLayoutEffect(() => {
-    reader.current = load;
-  });
   const locateNote = React.useCallback(
     (note: ChatNote) => void reader.current("around", { id: note.messageId!, note }),
     [],
@@ -706,46 +782,6 @@ export function Timeline({
   );
   const unpinView = React.useCallback(() => pin(false), []);
 
-  // 双向无感自动分页（借鉴 Orca IntersectionObserver 哨兵，保持 DOM ≤ 240 条且无缝上下滚读全部历史）。
-  useEffect(() => {
-    const root = pane.current;
-    if (!root || busy || typeof IntersectionObserver === "undefined") return;
-    if (underfillRef.current.sessionId !== scope.sessionId) {
-      underfillRef.current = { sessionId: scope.sessionId, pages: 0 };
-    }
-    const cleanups: Array<() => void> = [];
-    if (page.earlier && loadError !== "before" && topSentinelRef.current) {
-      let triggered = false;
-      const obs = new IntersectionObserver(
-        (entries) => {
-          if (triggered || !entries.at(-1)?.isIntersecting) return;
-          if (follow.current) {
-            if (root.scrollHeight > root.clientHeight + 64 || underfillRef.current.pages >= 2) return;
-            underfillRef.current.pages += 1;
-          }
-          triggered = true;
-          void reader.current("before");
-        },
-        { root, rootMargin: "520px 0px 0px 0px" },
-      );
-      obs.observe(topSentinelRef.current);
-      cleanups.push(() => obs.disconnect());
-    }
-    if (page.later && loadError !== "after" && bottomSentinelRef.current) {
-      let triggered = false;
-      const obs = new IntersectionObserver(
-        (entries) => {
-          if (triggered || !entries.at(-1)?.isIntersecting) return;
-          triggered = true;
-          void reader.current("after");
-        },
-        { root, rootMargin: "0px 0px 520px 0px" },
-      );
-      obs.observe(bottomSentinelRef.current);
-      cleanups.push(() => obs.disconnect());
-    }
-    return () => cleanups.forEach((fn) => fn());
-  }, [page.earlier, page.later, busy, loadError, scope.sessionId]);
   const turn =
     s.session.activeTurnId ||
     s.messages
@@ -1091,35 +1127,7 @@ export function Timeline({
           {branchName[source.mode]} · {source.title} / 第 {source.turn} 轮 ↗
         </button>
       )}
-      {find !== null && (
-        <div className="bc-find">
-          <input
-            autoFocus
-            maxLength={1000}
-            placeholder="在会话中查找"
-            value={find}
-            onChange={(e) => {
-              search(e.target.value);
-              move(0);
-            }}
-            onKeyDown={(e) => {
-              if (!isImeKey(e) && e.key === "Escape") dismissSearch();
-              if (!isImeKey(e) && e.key === "Enter" && matches.length) move((position + 1) % matches.length);
-            }}
-          />
-          {looking ? "查找中…" : (matches.length ? position + 1 : 0) + " / " + matches.length}
-          <button
-            disabled={!matches.length}
-            onClick={() => move((position + matches.length - 1) % matches.length)}
-          >
-            ↑
-          </button>
-          <button disabled={!matches.length} onClick={() => move((position + 1) % matches.length)}>
-            ↓
-          </button>
-          <button onClick={dismissSearch}>关闭</button>
-        </div>
-      )}
+      <HistorySearch history={history} />
       <div className="bc-stream">
         <div
           className="bc-scroller"

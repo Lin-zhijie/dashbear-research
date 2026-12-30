@@ -199,7 +199,7 @@ export const SettingsView: React.FC<Props> = ({
         </div>
       )}
 
-      {/* ===== 2. AI 客户端接入 ===== */}
+      {/* ===== 2. MCP 连接 ===== */}
       {section === "mcp" && (
         <div data-testid="settings-mcp">
           <AgentConnections state={state} onStateUpdated={onStateUpdated} onToast={onToast} />

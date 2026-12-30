@@ -1,5 +1,5 @@
 // 交互参考 Orca native-chat / bots，MIT © 2026 Lovecast Inc.，详见 THIRD_PARTY_NOTICES.md。
-// 主聊天固定，子会话按最近活动排列，状态提示不改变顺序。
+// 通用列表按活动排序，左栏的身份分组与本人发言顺序由 sessionInbox 投影。
 import type {
   ChatSession,
   ChatBot,
@@ -218,13 +218,13 @@ export function dispatcherOf(
   s: ChatSession,
   bot?: ChatBot,
   dispatchers?: Record<string, { name: string; icon?: string }>,
-  allRows?: ChatSession[],
+  allRows?: ChatSession[] | ReadonlyMap<string, ChatSession>,
 ): DispatcherInfo {
   const pid = s.parentSessionId;
   if (pid) {
     if (bot && pid === bot.homeChatId) return { id: bot.homeChatId, name: bot.title || "课题 Bot" };
     if (dispatchers?.[pid]) return { id: pid, ...dispatchers[pid]! };
-    const parent = allRows?.find((row) => row.sessionId === pid);
+    const parent = Array.isArray(allRows) ? allRows.find((row) => row.sessionId === pid) : allRows?.get(pid);
     if (parent) {
       return {
         id: parent.sessionId,
@@ -244,7 +244,7 @@ export function filterSubchats(
   const key = query.trim().toLowerCase();
   return rows.filter(
     (s) => (s.role === "parallel" || s.role === "subchat") && (!key || hits.has(s.sessionId) ||
-      [s.title, s.roleName, s.preview, status(s), s.source?.title, dispatcherName?.(s)]
+      [s.title, s.roleName, s.preview, s.pendingDecision?.title, status(s), s.source?.title, dispatcherName?.(s)]
         .filter(Boolean)
         .join(" ")
         .toLowerCase()

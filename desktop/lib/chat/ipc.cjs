@@ -13,7 +13,7 @@ function loadNativeImage() {
   }
 }
 const operations = new Set(
-    "listRoles saveRole readSouls saveSoul previewRole readBackgroundAgent configureBackgroundAgent readTopicMemory editTopicMemory configureTopicMemory openOutput prepareRun setSessionRuns refreshSessionRuns listProviders listModelCatalog getModelPolicy saveModelPolicy openTopicCreator updateTopicCreatorContext discardTopicCreator listTopicActivity listBotSessions pageChat searchSessions configureBot createSession selectSession renameSession archiveSession restoreSession resumeInterruptedWorkers getSnapshot readHistory listTurnOutline listChildTasks readChildHistory findMessages getBranchOffer branchSession markRead getReceipt dismissDelivery saveDraft queueMessage steerMessage sendMessage stopTurn respond getOptions stopAgent serviceStatus setOption getContextUsage uploadAttachment readAttachment removeAttachment".split(
+    "listRoles capabilityCatalog saveRole readSouls saveSoul previewRole readBackgroundAgent configureBackgroundAgent readTopicMemory editTopicMemory configureTopicMemory openOutput prepareRun setSessionRuns refreshSessionRuns listProviders listModelCatalog getModelPolicy saveModelPolicy openTopicCreator updateTopicCreatorContext discardTopicCreator listTopicActivity listBotSessions pageChat searchSessions configureBot createSession selectSession renameSession archiveSession restoreSession resumeInterruptedWorkers getSnapshot readHistory listTurnOutline listChildTasks readChildHistory findMessages getBranchOffer branchSession markRead getReceipt dismissDelivery saveDraft queueMessage steerMessage sendMessage stopTurn respond getOptions stopAgent serviceStatus setOption getContextUsage uploadAttachment readAttachment removeAttachment".split(
     " ",
   ),
 );
@@ -242,6 +242,7 @@ function registerChat({ app, ipcMain, shell }, window, lookup, {
       if (!result?.run?.id) throw Error("未能确认任务创建结果，请在任务页核对");
       return { id: result.run.id, title: result.run.title };
     }
+    // capabilityCatalog uses the snapshot from listRoles and refreshRoles. Do not rescan on every switch.
     const registry = roleConfig || (op === "pageChat" && (input?.action !== "read" || !input.discussionId)) || [
       "listRoles",
       "saveRole",

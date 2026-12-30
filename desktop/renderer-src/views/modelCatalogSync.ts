@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChatProvider, ModelCatalogSnapshot } from "../chat-types.js";
+import { useLocalAgents } from "./localAgents.js";
 import { providers } from "./sessions/logic.js";
 import { recentModels, syncCatalogSnapshot } from "./sessions/modelCatalog.js";
 
@@ -28,7 +29,7 @@ export function useAutoModelDiscovery(
 
   const hasCached = useCallback(
     (p: ChatProvider, snap: ModelCatalogSnapshot | null) => {
-      if ((snap?.byProvider?.[p] || []).length > 0) return true;
+      if (snap) return Boolean(snap.byProvider?.[p]?.length);
       return (recentModels(p)?.models || []).length > 0;
     },
     [],
@@ -43,7 +44,7 @@ export function useAutoModelDiscovery(
         const updated = await window.dashbear.chat.listModelCatalog({ provider: p, refresh: true });
         if (!alive.current) return;
         const list = updated.byProvider?.[p] || [];
-        if (list.length) syncCatalogSnapshot(p, list);
+        syncCatalogSnapshot(p, list);
         setCatalog(updated);
         if (!silent) {
           showToast(updated.error ? `${providers[p]}：${updated.error}` : `${providers[p]} 已更新 ${list.length} 个模型`);
@@ -60,25 +61,16 @@ export function useAutoModelDiscovery(
   );
 
   // 首次拿到 catalog 后，自动检测本机已安装但尚无官方模型缓存的客户端并后台补齐。
-  const bootScanned = useRef(false);
+  const { ids } = useLocalAgents();
   useEffect(() => {
-    if (!catalog || bootScanned.current) return;
-    bootScanned.current = true;
-    void window.dashbear.chat
-      .listProviders()
-      .then((tools) => {
-        if (!alive.current) return;
-        for (const item of tools || []) {
-          if (!item?.available) continue;
-          const p = item.provider;
-          if (!hasCached(p, catalog) && !autoTried.current.has(p)) {
-            autoTried.current.add(p);
-            void probeProvider(p, { silent: true });
-          }
-        }
-      })
-      .catch(() => {});
-  }, [catalog, hasCached, probeProvider]);
+    if (!catalog) return;
+    for (const p of ids) {
+      if (!hasCached(p, catalog) && !autoTried.current.has(p)) {
+        autoTried.current.add(p);
+        void probeProvider(p, { silent: true });
+      }
+    }
+  }, [ids, catalog, hasCached, probeProvider]);
 
   const ensureProviderModels = useCallback(
     (p: ChatProvider) => {

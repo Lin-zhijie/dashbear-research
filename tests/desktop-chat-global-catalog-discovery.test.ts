@@ -50,6 +50,21 @@ describe("全站模型目录自动探测与并发去重", () => {
     expect(r3.byProvider.agy.map((m: any) => m.id)).toContain("agy-fast");
   });
 
+  it("重新探测为空或失败时移除旧目录，跳过已卸载的客户端", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "db-cat-empty-"));
+    temps.push(dir);
+    const discover = vi.fn().mockResolvedValueOnce({ models: [] }).mockRejectedValueOnce(Error("offline"));
+    const host = new Host(dir, () => {}, () => ({ discover, async close() {} }));
+    hosts.push(host);
+    host.localProviders = async () => new Set(["agy"]);
+    for (const provider of ["codex", "agy", "agy"]) {
+      host.recordModelCatalog(JSON.stringify([provider, ""]), [{ id: "old" }]);
+      const result = await host.listModelCatalog({ provider, refresh: true });
+      expect(result.byProvider).toEqual({ agy: [] });
+    }
+    expect(discover).toHaveBeenCalledTimes(2);
+  });
+
   it("warmMissingModelCatalogs 自动补齐已安装但尚无缓存的客户端，跳过已缓存与未安装客户端", async () => {
     const dir = mkdtempSync(join(tmpdir(), "db-cat-warm-"));
     temps.push(dir);

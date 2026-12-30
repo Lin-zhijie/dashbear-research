@@ -47,7 +47,7 @@ function reportSourceId(item) {
 function enqueueReport(host, s, entry) {
   const j = host.j;
   const id = entry.id || randomUUID();
-  const kind = entry.kind === "approval" ? "approval" : "report";
+  const kind = entry.kind === "approval" || entry.kind === "question" ? entry.kind : "report";
   const sourceSessionId = typeof entry.sourceSessionId === "string" && entry.sourceSessionId
     ? entry.sourceSessionId
     : reportSourceId(entry);
@@ -56,6 +56,7 @@ function enqueueReport(host, s, entry) {
     kind,
     title: String(entry.title || "子会话").slice(0, 120),
     ...(sourceSessionId ? { sourceSessionId } : {}),
+    ...(entry.sourceRequestId ? { sourceRequestId: entry.sourceRequestId } : {}),
     ...(entry.preview ? { preview: String(entry.preview).replace(/\s+/g, " ").trim().slice(0, 200) } : {}),
     text: entry.text,
     createdAt: Date.now(),
@@ -127,7 +128,7 @@ function formatBatchedReports(items) {
     header,
     ...items.map(
       (item, index) =>
-        `### ${index + 1}. ${item.kind === "approval" ? "【权限代审】" : "【执行回报】"}${item.title}\n\n${item.text}`,
+        `### ${index + 1}. ${item.kind === "approval" ? "【权限代审】" : item.kind === "question" ? "【执行提问】" : "【执行回报】"}${item.title}\n\n${item.text}`,
     ),
   ].join("\n\n---\n\n");
 }
@@ -191,6 +192,7 @@ function change(host, s, d, quote) {
         id = randomUUID();
         const next = {
           text: d.text,
+          ...(d.internalDispatch ? { internalDispatch: true } : {}),
           paneLocation: paneLocation(d.paneLocation),
           attachmentIds,
           attachments,
@@ -212,6 +214,7 @@ function change(host, s, d, quote) {
         validate(d.text, item.attachmentIds);
         host.pages?.detached(s, d.id);
         item.text = d.text;
+        delete item.internalDispatch;
         break;
       case "remove":
         host.pages?.detached(s, d.id);
@@ -362,7 +365,7 @@ async function steer(host, s, d, quote, bot) {
         bypassOutbox: true,
         replacingTurn: true,
         ...(carryover ? { carryover } : {}),
-        ...(d.internalDispatch ? { internalDispatch: true } : {}),
+        ...(d.internalDispatch || item.internalDispatch ? { internalDispatch: true } : {}),
       };
       if (queued) {
         j.transaction(() => {
@@ -380,6 +383,7 @@ async function steer(host, s, d, quote, bot) {
         if (s.status !== "idle") {
           j.transaction(() => {
             s.status = "idle";
+            host.memory?.completed(s);
             j.update(s);
           });
         }
@@ -423,6 +427,7 @@ async function steer(host, s, d, quote, bot) {
       attachments: ids.map((id) => j.file(s, id, "claim")),
       quote: citation,
       steer: true,
+      ...(d.internalDispatch || item.internalDispatch ? { internalDispatch: true } : {}),
       clientOperationId: d.clientOperationId,
       delivery: "dispatching",
     });

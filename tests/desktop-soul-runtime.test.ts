@@ -270,7 +270,7 @@ it("Codex 会话：SOUL.md 修改热注入且压缩后自动重注入；系统�
           if (method === "initialize") return { agentCapabilities: {} };
           if (method === "config/read") return { config: { mcp_servers: {} } };
           if (method === "mcpServerStatus/list") {
-            return { data: [{ name: "dashbear_role", tools: { research_get_guidance: {} } }] };
+            return { data: [] };
           }
           if (method === "thread/start") {
             threadCounter += 1;

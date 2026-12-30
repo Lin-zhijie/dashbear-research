@@ -14,6 +14,7 @@ import type {
   ChatSnapshot,
 } from "../../chat-types.js";
 import { ToolIcon } from "../ToolIcon.js";
+import { useLocalAgents } from "../localAgents.js";
 import { ModelPickerPopover, prefetchModelPicker } from "./ModelPicker.js";
 import { PermissionPicker } from "./PermissionPicker.js";
 import { effortLabel, reroutes } from "./modelChoices.js";
@@ -151,6 +152,9 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
   useEffect(() => {
     if (chosen) sessionStorage.setItem(labelKey, chosen.label);
   }, [labelKey, chosen]);
+  const { ids: localAgents, pending: detecting } = useLocalAgents();
+  const discovered = localAgents.includes(s.provider);
+  const unavailable = detecting ? "正在检测本机 CLI…" : localAgents.length ? "请选择本机 Agent" : "未发现本机 CLI";
   const label = chosen?.label || sessionStorage.getItem(labelKey) || s.model || providers[s.provider] + " · 默认模型";
   // 只在主动打开选项时探测，切换服务后丢弃旧目录的迟到结果。
   async function discover(refresh = false) {
@@ -685,6 +689,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
   }
   async function send(value = text, afterStop = false, resumeOpts?: { recovery?: string }) {
     if (editing) return;
+    if (!discovered && !detecting) return fail(unavailable + "，请点击模型按钮重新检测或选择。");
     const isResume = !!resumeOpts;
     const withReading = !isResume && included.length > 0 && !value.trimStart().startsWith("/");
     if (!isResume && notes?.length && value.trimStart().startsWith("/")) return fail("批注只能随普通消息发送");
@@ -1320,7 +1325,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
           >
             +
           </button>
-          <PermissionPicker
+          {discovered && <PermissionPicker
             provider={s.provider}
             value={s.permission}
             disabled={!permissionChangeable}
@@ -1334,7 +1339,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
                   : {}),
               })
             }
-          />
+          />}
           <button
             className="bc-model"
             ref={trigger}
@@ -1342,14 +1347,14 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
             aria-expanded={picking}
             aria-haspopup="dialog"
             aria-controls={picking ? "chat-picker" : undefined}
-            title={[providers[s.provider], s.model ? label : "默认模型", s.effort && effortLabel(s.effort)].filter(Boolean).join(" · ")}
+            title={!discovered ? unavailable : [providers[s.provider], s.model ? label : "默认模型", s.effort && effortLabel(s.effort)].filter(Boolean).join(" · ")}
             disabled={!changeable}
             onMouseEnter={() => prefetchModelPicker(s, workspaceRoot)}
             onClick={() => open(picking ? "" : "model")}
           >
-            <ToolIcon kind={s.provider} />
-            <span>{label}</span>
-            {s.effort && <small>{effortLabel(s.effort)}</small>}
+            {discovered && <ToolIcon kind={s.provider} />}
+            <span>{discovered ? label : unavailable}</span>
+            {discovered && s.effort && <small>{effortLabel(s.effort)}</small>}
             <ChevronDownIcon />
           </button>
           {s.workMode && (

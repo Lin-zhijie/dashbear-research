@@ -134,7 +134,7 @@ export interface ChatRole {
 }
 export interface QueuedReport {
   id: string;
-  kind: "report" | "approval";
+  kind: "report" | "approval" | "question";
   title: string;
   preview?: string;
   createdAt: number;
@@ -175,6 +175,7 @@ export interface ChatSession extends ChatScope, ChatSelection {
   pendingDecision?: ChatPendingDecisionSummary;
   pluginUpdateRequired?: boolean;
   createdAt?: number;
+  lastUserMessageAt?: number;
   reportedAt?: number;
   parentSessionId?: string;
   linkedRunId?: string;
@@ -477,7 +478,32 @@ export interface TopicCreatedFrame {
   existingHomeChatId?: string;
 }
 
+/** Declarations visible to one configured role, never a grant of execution rights. */
+export interface CapabilityItem {
+  name: string;
+  title: string;
+  description: string;
+  condition?: string;
+  text?: string;
+  origin?: string;
+  inputSchema?: Record<string, unknown>;
+  flags?: { name: string; description?: string; required?: boolean; type?: string }[];
+}
+
+export interface CapabilityGroup {
+  type: "平台内置" | "MCP" | "CLI";
+  heading: string;
+  source: string;
+  items: CapabilityItem[];
+}
+
+export interface CapabilityCatalog {
+  groups: CapabilityGroup[];
+  notices: string[];
+}
+
 export interface ChatBridge extends TopicMemoryBridge {
+  capabilityCatalog(input: { roleId: string }): Promise<CapabilityCatalog>;
   pageChat(input: import("./page-chat-types.js").PageAction): Promise<import("./page-chat-types.js").PageState>;
   listRoles(input: { topicId?: string }): Promise<ChatRole[]>;
   readSouls(input: RoleScope & { sharedOnly?: boolean }): Promise<RoleSouls>;

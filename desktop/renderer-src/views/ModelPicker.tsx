@@ -1,10 +1,8 @@
-import React, { useMemo, useState } from "react";
+import React from "react";
 import type { CachedCatalogModel, ChatProvider, ModelCatalogSnapshot } from "../chat-types.js";
 import { providers } from "./sessions/logic.js";
 import { recentModels } from "./sessions/modelCatalog.js";
 import "./model-policy.css";
-
-export const PROVIDER_LIST = Object.keys(providers) as ChatProvider[];
 
 const EFFORT_LABELS: Record<string, string> = {
   off: "关闭 (off)",
@@ -17,10 +15,7 @@ const EFFORT_LABELS: Record<string, string> = {
   xhigh: "超高 (xhigh)",
   max: "最高 (max)",
 };
-const DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh"];
 
-const CLAUDE_EFFORTS = [...DEFAULT_EFFORTS, "max"];
-const MANUAL_OPTION = "__manual__";
 
 export function mergeCatalogModels(
   provider: ChatProvider,
@@ -34,7 +29,8 @@ export function mergeCatalogModels(
     out.push(m);
   };
   for (const m of backendCatalog?.byProvider?.[provider] || []) push(m);
-  // 同时合并渲染层近期快照，确保刚在聊天页打开过的模型立即可选
+  // A fresh directory supersedes previous selections, including a now-empty directory.
+  if (backendCatalog) return out;
   for (const m of recentModels(provider)?.models || []) {
     push({
       id: m.id,
@@ -48,7 +44,7 @@ export function mergeCatalogModels(
 
 export function AgentSelect({
   provider,
-  options = PROVIDER_LIST,
+  options,
   allowEmpty,
   emptyLabel,
   className,
@@ -56,8 +52,8 @@ export function AgentSelect({
   disabled,
   onChange,
 }: {
-  provider?: ChatProvider;
-  options?: ChatProvider[];
+  provider?: ChatProvider | undefined;
+  options: ChatProvider[];
   allowEmpty?: boolean;
   emptyLabel?: string;
   className?: string;
@@ -70,14 +66,14 @@ export function AgentSelect({
       className={className || "db-select mp-rule-agent-sel"}
       aria-label={ariaLabel}
       disabled={disabled}
-      value={provider || ""}
+      value={provider && options.includes(provider) ? provider : ""}
       onChange={(e) => {
         const val = e.target.value;
         onChange(val ? (val as ChatProvider) : null);
       }}
     >
       {allowEmpty && <option value="">{emptyLabel || "跟随默认"}</option>}
-      {provider && !options.includes(provider) && <option value={provider}>{provider}（不可用）</option>}
+      {!allowEmpty && (!provider || !options.includes(provider)) && <option value="" disabled>请选择本机 Agent</option>}
       {options.map((p) => (
         <option key={p} value={p}>
           {providers[p]}
@@ -93,18 +89,16 @@ export function ModelSelect({
   effort,
   models,
   ariaLabel,
-  catalogOnly = false,
   probing,
   disabled,
   onEnsureModels,
   onChange,
 }: {
   provider: ChatProvider;
-  model?: string;
-  effort?: string;
+  model?: string | undefined;
+  effort?: string | undefined;
   models: CachedCatalogModel[];
   ariaLabel: string;
-  catalogOnly?: boolean;
   probing?: boolean;
   disabled?: boolean;
   onEnsureModels?: () => void;
@@ -112,21 +106,9 @@ export function ModelSelect({
 }) {
   const currentValue = model || "";
   const inCatalog = !model || models.some((m) => m.id === model);
-  const [manualOpen, setManualOpen] = useState(false);
-  const showManual = manualOpen || (!inCatalog && !!model);
-
-  const selectedMeta = useMemo(
-    () => models.find((m) => m.id === currentValue),
-    [models, currentValue],
-  );
-  const effortChoices = useMemo(() => {
-    const claude = catalogOnly && provider === "claude";
-    const fallback = claude ? CLAUDE_EFFORTS : catalogOnly ? [] : DEFAULT_EFFORTS;
-    const raw = selectedMeta?.efforts?.length ? selectedMeta.efforts : fallback;
-    const set = new Set(claude ? raw.filter(level => CLAUDE_EFFORTS.includes(level)) : raw);
-    if (effort) set.add(effort);
-    return [...set];
-  }, [selectedMeta, effort, catalogOnly, provider]);
+  const selectedMeta = models.find(item => item.id === currentValue);
+  const effortChoices = [...new Set(selectedMeta?.efforts?.filter(Boolean) ?? [])];
+  const selectedEffort = effort && effortChoices.includes(effort) ? effort : "";
 
   return (
     <div className="mp-picker-pair">
@@ -134,23 +116,15 @@ export function ModelSelect({
         className="db-select mp-model-sel"
         aria-label={`${ariaLabel}模型`}
         disabled={disabled}
-        value={showManual ? MANUAL_OPTION : currentValue}
+        value={inCatalog ? currentValue : "__unavailable__"}
         onFocus={() => onEnsureModels?.()}
         onMouseDown={() => onEnsureModels?.()}
         onChange={(e) => {
           const val = e.target.value;
-          if (val === MANUAL_OPTION) {
-            setManualOpen(true);
-            return;
-          }
-          setManualOpen(false);
-          if (!val) {
-            onChange({ effort: catalogOnly ? undefined : effort });
-            return;
-          }
+          if (!val) { onChange({ model: "", effort: "" }); return; }
           const meta = models.find((m) => m.id === val);
           const nextEffort =
-            effort && (meta?.efforts?.length ? meta.efforts.includes(effort) : !catalogOnly) ? effort : undefined;
+            effort && meta?.efforts?.includes(effort) ? effort : "";
           onChange({
             model: val,
             effort: nextEffort,
@@ -171,34 +145,18 @@ export function ModelSelect({
             ))}
           </optgroup>
         )}
-        <option value={MANUAL_OPTION}>手动输入其他模型 ID…</option>
+        {!inCatalog && <option disabled value="__unavailable__">{probing ? "正在核对原模型…" : "原模型不在当前目录"}</option>}
       </select>
-
-      {showManual && (
-        <input
-          className="db-input mp-manual-input"
-          placeholder={catalogOnly ? "输入模型 ID" : "输入模型 ID（回车保存）"}
-          aria-label={`${ariaLabel}自定义模型 ID`}
-          disabled={disabled}
-          value={model || ""}
-          onChange={(e) =>
-            onChange({
-              model: e.target.value.trim() || undefined,
-              effort: catalogOnly ? undefined : effort,
-            })
-          }
-        />
-      )}
 
       <select
         className="db-select mp-effort-sel"
         aria-label={`${ariaLabel}推理强度`}
         disabled={disabled || !effortChoices.length}
-        value={effort || ""}
+        value={selectedEffort}
         onChange={(e) =>
           onChange({
-            model,
-            effort: e.target.value || undefined,
+            model: currentValue,
+            effort: e.target.value,
           })
         }
       >

@@ -24,6 +24,7 @@ import { ToolIcon } from "./ToolIcon.js";
 import { ModelPickerPopover, prefetchModelPicker } from "./sessions/ModelPicker.js";
 import { PermissionPicker } from "./sessions/PermissionPicker.js";
 import { effortLabel } from "./sessions/modelChoices.js";
+import { useLocalAgents } from "./localAgents.js";
 import { providers } from "./sessions/logic.js";
 import "./workbench.css";
 import "./sessions/chat.css";
@@ -338,6 +339,8 @@ function CreatorChat({
   const transitionTimerRef = useRef<number | undefined>(undefined);
 
   const liveSession = snapshot?.session ?? session;
+  const { ids, pending: detecting } = useLocalAgents();
+  const discovered = ids.includes(liveSession.provider);
   const messages = snapshot?.messages ?? [];
   const isBusy = liveSession.status === "replying" || liveSession.status === "needs_you";
   const isLocked = Boolean(createdEvent);
@@ -986,18 +989,18 @@ function CreatorChat({
                   onClick={() => setModelMenuOpen((v) => !v)}
                   title="选择用于创建课题并担任主 Bot 的模型"
                 >
-                  <ToolIcon kind={liveSession.provider} />
-                  <span>{modelButtonText}</span>
+                  {discovered && <ToolIcon kind={liveSession.provider} />}
+                  <span>{discovered ? modelButtonText : detecting ? "正在检测本机 CLI…" : ids.length ? "请选择本机 Agent" : "未发现本机 CLI"}</span>
                   <ChevronDownIcon size={12} />
                 </button>
 
-                <PermissionPicker
+                {discovered && <PermissionPicker
                   provider={liveSession.provider}
                   {...(liveSession.permission ? { value: liveSession.permission } : {})}
                   disabled={isLocked}
                   onOpen={() => setModelMenuOpen(false)}
                   onChange={(permission) => void handleConfigureModel({ permission })}
-                />
+                />}
               </div>
 
               <div className="ai-tc-toolbar-right">

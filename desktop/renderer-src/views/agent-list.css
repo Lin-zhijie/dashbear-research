@@ -1,0 +1,8 @@
+
+.db-local-agents { display: grid; gap: 6px; margin-block: 12px; min-width: 0; }
+.db-local-agents > header, .db-local-agent { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 13px; }
+.db-local-agents > header { justify-content: space-between; color: var(--fg-2); }
+.db-local-agent { padding: 12px 14px; border: 1px solid var(--line-2); background: var(--card); border-radius: 10px; }
+.db-local-agent > span { margin-left: auto; font-size: 12px; overflow-wrap: anywhere; color: var(--muted); }
+.db-local-agent > .wb-mcode-account { flex-basis: 100%; flex-wrap: wrap; }
+.db-local-agents > p { background: var(--card-2); padding: 12px; margin: 0; border-radius: 8px; line-height: 1.7; }

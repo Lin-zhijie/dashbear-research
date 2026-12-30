@@ -1,0 +1,72 @@
+.db-guidance-nav { scrollbar-gutter: stable; overflow-anchor: none; }
+.db-guidance-nav .nav-caption { color: var(--muted); font: 550 12px var(--font-sans); padding: 16px 10px 10px; }
+.db-role-directory button { min-height: 58px; }
+.db-g-root-bar button:disabled { background: transparent; color: var(--muted); opacity: .63; cursor: default; }
+.db-role-directory button:disabled small { color: inherit; }
+.db-role-directory button > span { overflow: hidden; }
+.db-g-hero-title-row { gap: 19px; flex: 0 0 auto; }
+.db-g-hero-banner { min-height: 65px; padding-block: 12px; flex-wrap: nowrap; }
+.db-center-modes button { white-space: nowrap; }
+.db-bot-scroll { scrollbar-gutter: stable; }
+.catalog-view .db-bot-profile { grid-template-columns: minmax(0,1fr); gap: 21px; }
+.catalog-view .db-bot-heading > div:not(.find-entry) { flex: 1 1 250px; }
+.catalog-view .db-bot-heading small { color: var(--muted); font-size: 12.5px; }
+.catalog-switch { overflow-x: auto; scrollbar-width: thin; border-bottom: 1px solid var(--line-2); height: 38px; gap: 25px; margin-top: -3px; }
+.catalog-switch button { gap: 7px; }
+.catalog-switch span { font: 12px var(--font-sans); color: var(--muted); font-variant-numeric: tabular-nums; }
+.catalog-view .find-entry { flex: 0 1 210px; box-sizing: border-box; display: flex; align-items: center; gap: 8px; padding: 0 10px; height: 33px; width: 210px; border-radius: 8px; border: 1px solid var(--line); color: var(--muted); }
+.catalog-view .find-entry:focus-within { outline: 1px solid var(--fg-2); }
+.catalog-view .find-entry :is(input, button) { min-width: 0; outline: 0; background: none; border: none; color: var(--fg); font: 13px var(--font-sans); padding: 0; flex: 1; }
+.catalog-view .find-entry input::-webkit-search-cancel-button { display: none; }
+.catalog-view .find-entry button { flex: none; display: grid; cursor: pointer; }
+.catalog-view .group h3 { display: flex; align-items: baseline; gap: 10px; }
+.catalog-view .group h3 small { font-weight: 400; margin-left: auto; color: var(--muted); }
+.catalog-view .catalog-row + .catalog-row { border-top: 1px solid var(--line-2); }
+.catalog-view .catalog-row .db-guide-row { padding: 13px 17px; }
+.catalog-view .catalog-row .db-guide-row small { font-size: 12.5px; margin-top: 3px; white-space: normal; }
+.catalog-view .catalog-row .db-guide-row[aria-expanded=true] .db-guide-action svg { transform: rotate(90deg); }
+.catalog-view .catalog-row .db-guide-row[aria-expanded=true] { background: var(--row-bg); }
+.catalog-view .catalog-row .conditional { font-size: 12px; color: var(--muted); margin-left: 10px; }
+.catalog-view .explanation { padding: 15px 25px 18px 49px; user-select: text; font-size: 13px; line-height: 1.8; overflow-wrap: anywhere; }
+.catalog-view .explanation :is(.operation, .db-role-prose p) { font-size: 13px; color: var(--fg-2); line-height: 1.8; }
+.catalog-view .explanation .db-role-prose { overflow-wrap: anywhere; }
+.catalog-view .explanation h4 { font-size: 12px; color: var(--muted); margin: 0 0 10px; font-weight: 500; }
+.catalog-view .explanation pre { white-space: pre-wrap; word-break: break-word; font: 12px/1.7 var(--font-mono,monospace); padding: 12px; border-radius: 6px; background: var(--pill); }
+.catalog-view .explanation .condition { font-weight: 550; color: var(--fg); }
+.catalog-view .arglist { font-size: 12px; margin: 10px 0; }
+.catalog-view .arglist > div { padding: 8px 0; display: grid; grid-template-columns: minmax(126px,28%) 1fr; gap: 16px; border-top: 1px solid var(--line-2); }
+.catalog-view .arglist dd { margin: 0; color: var(--fg-2); }
+.catalog-view .arglist dt b { font: 11px var(--font-sans); color: var(--muted); margin-left: 9px; }
+.catalog-view .schema summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+.catalog-view .cat-note { font-size: 12px; }
+.catalog-view .result-empty { text-align: center; padding: 45px 12px; color: var(--muted); }
+.db-guidance-shell :is(.db-v-drawer,.db-prose) { user-select: text; }
+@container guidance (width < 825px) {
+  .db-g-hero-banner { flex-wrap: wrap; gap: 8px; }
+  .db-g-hero-title-row { flex: 1 1 auto; flex-wrap: wrap; gap: 10px; }
+  .db-g-hero-actions .db-btn { font-size: 12px; }
+  .db-g-hero-actions { gap: 3px; }
+}
+@container guidance (width < 570px) {
+  .db-g-hero-title-row h1 { display: none; }
+  .db-center-modes { max-width: 100%; overflow: auto; }
+  .db-center-modes button { padding: 5px 9px; font-size: 12.5px; }
+  .db-center-modes button svg { display: none; }
+  .db-g-hero-banner { padding-inline: 12px; min-height: 54px; }
+  .db-g-hero-title-row { width: 100%; }
+  .db-g-hero-title-row .db-center-modes { flex: 1; justify-content: space-around; }
+  .db-g-hero-title-row .db-center-modes button { flex: 1; justify-content: center; }
+  .catalog-view .find-entry { flex-basis: 100%; width: 100%; }
+  .catalog-view .db-bot-profile { gap: 16px; }
+  .catalog-switch { gap: 17px; }
+  .catalog-view .catalog-row .db-guide-row { padding: 11px 13px; }
+  .catalog-view .explanation { padding: 12px; }
+  .catalog-view .arglist > div { grid-template-columns: 1fr; gap: 2px; }
+  .db-bot-heading { gap: 8px; }
+}
+
+.db-role-directory > button > svg:first-child { display: block; width: 26px; margin-inline: 0; color: var(--muted); }
+@container sidebar (width >= 260px){.db-role-directory > button > svg:first-child{width:32px}}
+
+.catalog-view .explanation .literal { white-space: pre-wrap; color: var(--fg-2); font: 13px/1.85 var(--font-sans); overflow-wrap: anywhere; }
+.db-role-directory .db-nav-group-label { padding-left: 0; }

@@ -216,7 +216,7 @@ export function ReportQueue({
           title={[item.title, item.preview].filter(Boolean).join("\n")}
         >
           <em className={`bc-report-badge ${item.kind === "approval" ? "is-approval" : ""}`}>
-            {item.kind === "approval" ? "审批" : "回报"}
+            {item.kind === "approval" ? "审批" : item.kind === "question" ? "提问" : "回报"}
           </em>
           <span className="bc-report-item-title">{item.title}</span>
         </div>

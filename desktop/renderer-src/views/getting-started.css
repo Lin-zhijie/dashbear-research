@@ -1,0 +1,38 @@
+
+.db-guide {
+  margin: clamp(8px, 3vh, 38px) auto 28px;
+  box-sizing: border-box;
+  width: min(100%, 710px);
+  color: var(--fg);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  box-shadow: 0 8px 32px rgb(0 0 0 / 5%);
+  overflow: hidden;
+}
+.db-guide > header, .db-guide > footer, .db-guide-actions { display: flex; align-items: center; gap: 12px; }
+.db-guide > header { padding: 24px 28px; background: linear-gradient(110deg, var(--accent-soft), var(--card)); }
+.db-guide > header > button { align-self: flex-start; margin-left: auto; flex-shrink: 0; }
+.db-guide h2, .db-guide h3, .db-guide p { margin: 0; }
+.db-guide h2 { font-size: 21px; letter-spacing: -.3px; line-height: 1.35; }
+.db-guide h3 { font-size: 15px; line-height: 24px; }
+.db-guide h3 small { margin-left: 8px; font-weight: 400; color: var(--muted); font-size: 12px; }
+.db-guide p { font-size: 13px; line-height: 1.65; color: var(--muted); margin-top: 4px; }
+.db-guide ol { padding: 22px 30px 24px; margin: 0; list-style: none; }
+.db-guide li { position: relative; display: grid; grid-template-columns: 24px minmax(0,1fr); gap: 16px; }
+.db-guide li:not(:last-child) { padding-bottom: 21px; }
+.db-guide li:not(:last-child)::after { content: ""; position: absolute; top: 30px; left: 12px; bottom: 6px; width: 1px; background: var(--line); }
+.db-guide-index { border-radius: 50%; height: 24px; text-align: center; font: 600 12px/24px system-ui; color: var(--accent); background: var(--accent-soft); }
+.db-guide .is-done .db-guide-index { color: var(--green); background: var(--green-soft); }
+.db-guide-actions, .db-guide > footer { color: var(--muted); font-size: 12px; flex-wrap: wrap; overflow-wrap: anywhere; }
+.db-guide-actions { margin-top: 10px; }
+.db-guide .db-local-agents { margin: 8px 0 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.db-guide .db-local-agents > header { flex-basis: 100%; font-size: 12px; }
+.db-guide .db-local-agent { padding: 5px 10px; font-size: 12px; border-radius: 8px; }
+.db-guide .db-local-agent > span { display: none; }
+.db-guide > footer { justify-content: space-between; padding: 10px 28px; background: var(--card-2); border-top: 1px solid var(--line-2); }
+@container topic-library (max-width: 520px) {
+  .db-guide > header, .db-guide ol, .db-guide > footer { padding: 16px; }
+  .db-guide li { gap: 10px; }
+  .db-guide h2 { font-size: 18px; }
+}

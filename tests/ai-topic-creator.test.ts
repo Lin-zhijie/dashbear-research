@@ -186,7 +186,7 @@ describe("AI 建课题后端暂存会话、工具校验与原子晋升主 Bot", 
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it("建课题复用课题 Bot 稳定前缀（含 README/目录/附件归档素养），首轮热注入建课题场景且未变不重发", () => {
+  it("建课题仅说明登记职责，保留 README/目录/附件归档要求，首轮热注入建课题场景且未变不重发", () => {
     const adapter: any = {
       codex: true,
       session: {
@@ -203,8 +203,8 @@ describe("AI 建课题后端暂存会话、工具校验与原子晋升主 Bot", 
       labels: { 角色: "AI 建课题助手" },
     };
     const instr = composeInstructions(adapter.session);
-    // 统一走课题 Bot (core) 稳定系统前缀，包含长期目录/README/附件归档能力，不另建第二套人格
-    expect(instr.text).toContain("席位职责与能力清单（课题 Bot）");
+    expect(instr.text).toContain("dashbear_create_topic");
+    expect(instr.text).not.toMatch(/research_get_guidance|dashbear_propose_expert|```dashbear-html|linkCatalog/);
     expect(instr.text).toContain("维护课题 `README.md`");
     expect(instr.text).toContain("合理组织项目结构");
     expect(instr.text).toContain("将用户上传的附件纳入课题目录");
@@ -452,8 +452,8 @@ describe("AI 建课题后端暂存会话、工具校验与原子晋升主 Bot", 
     try {
       const nativeDefs = await tools.native();
       expect(nativeDefs.map((t: any) => t.name)).toEqual(["dashbear_create_topic"]);
-      expect(tools.ready(["dashbear_create_topic"])).toBe(true);
-      expect(tools.ready(["research_get_guidance"])).toBe(false);
+      expect(tools.servers).toBeUndefined();
+      expect(await tools.request({ command: "topic create", arguments: {} })).toMatchObject({ ok: false });
 
       const bad = await tools.call({
         tool: "dashbear_create_topic",

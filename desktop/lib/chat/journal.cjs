@@ -8,6 +8,10 @@ const assignment = require("./assignment.cjs");
 const { defaultPermissionFor } = require("./codex-permissions.cjs");
 const { publicTool } = require("./tool-activity.cjs");
 const emptyDraft = () => ({ text: "", attachmentIds: [] });
+function isUserMessage(m) {
+  return m.type === "user" && !m.synthetic && !m.inherited && !m.internalDispatch &&
+    m.delivery !== "stored" && m.delivery !== "dismissed";
+}
 // 队列仅持久化可公开的分类。文件系统错误可能包含本机路径，不能直接展示。
 function attachmentError(issue, message) {
   return Object.assign(Error(message), { attachmentIssue: issue });
@@ -31,6 +35,26 @@ class Journal {
       CREATE TABLE IF NOT EXISTS child_events(seq INTEGER PRIMARY KEY,session TEXT NOT NULL,card TEXT NOT NULL,data TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS by_child ON child_events(session,card,seq);
       PRAGMA user_version=1;`);
+    // 旧版没有记录派工来源，只能识别已知的派工正文和回报格式。
+    // null 表示已核对但没有本人发言。仅为缺字段的旧会话批量回填，列表始终只读 sessions。
+    db.function("legacy_user_time", (data, assignment) => {
+      const m = JSON.parse(data);
+      if (!isUserMessage(m) || !Number.isFinite(m.createdAt) || (assignment && m.text === assignment)) return null;
+      if (/^【子会话(?:自动回报|审批请求)】执行者「|^【子会话批量回报（共 \d+ 条）】/u.test(m.text)) return null;
+      if (/^【来自「.*?」的(?:续派任务|打断指令|补充指令|实时插话)】\n/u.test(m.text)) return null;
+      return m.createdAt;
+    });
+    db.exec(`
+      WITH history_times AS (
+        SELECT s.id, MAX(legacy_user_time(m.data,json_extract(s.data,'$.assignment')))
+          FILTER (WHERE m.data IS NOT NULL) AS sent
+        FROM sessions s LEFT JOIN messages m ON m.session=s.id
+          AND json_extract(m.data,'$.type')='user'
+        WHERE json_type(s.data,'$.lastUserMessageAt') IS NULL
+        GROUP BY s.id
+      )
+      UPDATE sessions SET data=json_set(data,'$.lastUserMessageAt',history_times.sent)
+      FROM history_times WHERE sessions.id=history_times.id;`);
     db.function("chat_lower", (text) => String(text ?? "").toLowerCase());
     db.function("chat_tool_text", (data) => {
       const { name, server, input, error, detail, diff } = publicTool(JSON.parse(data).tool || {});
@@ -220,6 +244,7 @@ class Journal {
       deliveredMemory, deliveredSystemVersion, pendingPrefixRefresh, approvalEscalated, userOwned, promotedFromCreator, creatorContext,
       previousCreatorTopicId,
       ...session } = s;
+    if (session.lastUserMessageAt == null) delete session.lastUserMessageAt;
     const roleId = s.role === "home" || s.role === "parallel" ? "core" : s.roleId || "general";
     const current = this.roleDirectory?.get(roleId);
     if (s.role === "subchat") Object.assign(session, assignment.project(s), {
@@ -266,7 +291,7 @@ class Journal {
     if (Array.isArray(reportQueue) && reportQueue.length) {
       session.reportQueue = reportQueue.map(({ id, kind, title, createdAt, preview }) => ({
         id,
-        kind: kind === "approval" ? "approval" : "report",
+        kind: kind === "approval" || kind === "question" ? kind : "report",
         title,
         createdAt,
         ...(preview ? { preview } : {}),
@@ -299,7 +324,7 @@ class Journal {
       this.db.prepare("DELETE FROM sessions WHERE id=?").run(sessionId);
     });
   }
-  bot(topicId, cwd) {
+  bot(topicId, cwd, initial = { provider: "codex" }) {
     const row = this.db.prepare("SELECT data FROM bots WHERE topic=?").get(topicId);
     if (row) {
       const bot = JSON.parse(row.data);
@@ -309,11 +334,11 @@ class Journal {
     }
     if (!cwd) throw Error("请先打开课题聊天");
     return this.transaction(() => {
-      const defaultPermission = defaultPermissionFor("codex");
-      const home = this.create(topicId, cwd, "主聊天", { provider: "codex", permission: defaultPermission }, "home");
+      const defaultPermission = defaultPermissionFor(initial.provider);
+      const home = this.create(topicId, cwd, "主聊天", { ...initial, permission: defaultPermission }, "home");
       const b = {
         topicId,
-        provider: "codex",
+        ...initial,
         permission: defaultPermission,
         title: "课题 Bot",
         homeChatId: home.sessionId,
@@ -341,6 +366,7 @@ class Journal {
       preview: "",
       unread: 0,
       createdAt: now,
+      lastUserMessageAt: null,
       updatedAt: now,
       seq: 0,
       generation: 0,
@@ -352,8 +378,8 @@ class Journal {
     this.cache.set(s.sessionId, s);
     return s;
   }
-  list(topicId, cwd) {
-    const bot = this.bot(topicId, cwd);
+  list(topicId, cwd, initial) {
+    const bot = this.bot(topicId, cwd, initial);
     const sessions = this.db
       .prepare("SELECT data FROM sessions WHERE topic=?")
       .all(topicId)
@@ -553,6 +579,9 @@ class Journal {
         .prepare("INSERT INTO messages VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data")
         .run(s.sessionId, message.id, JSON.stringify(message));
       if (!previous) this.pageAppend?.(s,message);
+      // 入队或仅保存还未发送的消息不计入。后续回执、工具和回答不改变发言顺序。
+      if ((!previous || previous.delivery === "stored") && isUserMessage(message))
+        s.lastUserMessageAt = message.createdAt;
       // 正文事件与摘要在同一事务落盘。状态改变和请求各自保留时间顺序。
       if (message.agent || message.request?.agentMessageId)
         require("./child-history.cjs").append(this, s, message, previous, childEvent);

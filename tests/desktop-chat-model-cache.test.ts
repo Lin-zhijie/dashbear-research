@@ -56,12 +56,14 @@ it("强制刷新及本机配置写入后，迟到旧结果不能重新生效", a
   slow.resolve(options("old"));
   await pending;
   expect(cachedModels(scope, "codex")?.models[0]?.id).toBe("fresh");
+  expect(recentModels("codex")?.models[0]?.id).toBe("fresh");
   const listener = vi.fn();
   const stop = watchModelSettings(listener);
   const next = readModels(scope, "codex", async () => options("late"), true);
   invalidateModels();
   stop();
   await next;
+  expect(recentModels("codex")).toBeUndefined();
   expect(listener).toHaveBeenCalledOnce();
   expect(cachedModels(scope, "codex")).toBeUndefined();
 });
@@ -99,6 +101,7 @@ it("打开时先展示同线路近期目录，慢请求期间仍能重开，刷�
   expect(cachedModels(scope, "codex", true)?.models[0]?.id).toBe("last");
   slow.resolve({ ...options("partial"), error: "timeout" });
   await request;
+  expect(recentModels("codex")).toBeUndefined();
   expect(cachedModels(scope, "codex", true)).toBeUndefined();
 });
 

@@ -227,7 +227,9 @@ it.each(["agy", "dsh", "opencode"])("%s 握手、方言选项、原生恢复、�
     (e: any) => events.push(e),
     async () => ({ optionId: "a", answers: { field: ["yes"] } }),
     (spec: any) => {
-      expect(spec.args).toEqual(provider === "dsh" ? ["--profile", "acp"] : ["acp"]);
+      expect(spec.args).toEqual(provider === "dsh"
+        ? ["--profile", "acp", "--patch", expect.stringContaining("chat.patch.json")]
+        : ["acp", provider === "agy" ? "--include-default-customizations=false" : "--pure"]);
       return rpc;
     },
     async () => ({ env: {} }),
@@ -530,7 +532,7 @@ it.each(["agy", "dsh", "opencode"])("%s 只在同时确认 fork 和恢复时复�
   expect(adapter.rpc.call).toHaveBeenCalledWith("session/fork", {
     sessionId: "source",
     cwd: dir,
-    mcpServers: adapter.mcpServers,
+    mcpServers: [],
   });
 });
 it("首次发送前连接就绪时保存原生身份，不能把只读权限外推到其他端", async () => {

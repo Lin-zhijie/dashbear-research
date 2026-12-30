@@ -18,10 +18,11 @@ import {
   UsersIcon,
 } from "../icons.js";
 import { ToolIcon } from "./ToolIcon.js";
+import { useLocalAgents } from "./localAgents.js";
 import { providers } from "./sessions/logic.js";
 import { watchModelSettings } from "./sessions/modelCatalog.js";
 import { useAutoModelDiscovery } from "./modelCatalogSync.js";
-import { AgentSelect, mergeCatalogModels, ModelSelect, PROVIDER_LIST } from "./ModelPicker.js";
+import { AgentSelect, mergeCatalogModels, ModelSelect } from "./ModelPicker.js";
 
 const ROLE_SLOTS = [
   { id: "core", name: "课题 Bot（主统筹）", hint: "拆解任务、方案决策与最终验收" },
@@ -45,9 +46,9 @@ const STRATEGY_TEMPLATES = [
     id: "specialty",
     label: "按专长分流",
     text:
-      "- 复杂工程实现与代码重构：优先派给 Codex。\n" +
-      "- 长文精读、文献综述与严谨写作：优先派给 Claude Code。\n" +
-      "- 界面视觉设计、绘图排版与多模态任务：优先派给 Antigravity。\n" +
+      "- 复杂工程实现与代码重构：优先选择擅长代码的模型。\n" +
+      "- 长文精读、文献综述与严谨写作：优先选择擅长长文本的模型。\n" +
+      "- 界面视觉设计、绘图排版与多模态任务：优先选择支持图像的模型。\n" +
       "- 可并行的独立子任务尽量同时派发多个子会话推进。",
   },
   {
@@ -166,13 +167,16 @@ export function ModelPolicyPanel() {
     showToast,
   );
 
+  const { ids: available, pending: detecting, failed: scanFailed } = useLocalAgents();
   const modelsByProvider = useMemo(() => {
     const map = {} as Record<ChatProvider, CachedCatalogModel[]>;
-    for (const p of PROVIDER_LIST) map[p] = mergeCatalogModels(p, catalog);
+    for (const p of available) map[p] = mergeCatalogModels(p, catalog);
     return map;
-  }, [catalog]);
+  }, [catalog, available]);
 
   const rules = policy.routing?.rules || [];
+
+  const visibleRules = rules.filter(rule => available.includes(rule.provider));
 
   function saveRules(nextRules: PolicyRule[], note = "策略已保存，下一轮生效") {
     void commit(
@@ -190,7 +194,8 @@ export function ModelPolicyPanel() {
 
   function addPolicyRule() {
     const preferredProvider =
-      PROVIDER_LIST.find((p) => (modelsByProvider[p] || []).length > 0) || "codex";
+      available.find((p) => (modelsByProvider[p] || []).length > 0) || available[0];
+    if (!preferredProvider) return;
     const firstModel = modelsByProvider[preferredProvider]?.[0];
     const nextRule: PolicyRule = {
       id: typeof crypto?.randomUUID === "function" ? crypto.randomUUID() : `rule-${Date.now()}`,
@@ -282,7 +287,7 @@ export function ModelPolicyPanel() {
 
   const routingEnabled = policy.routing?.enabled !== false;
   const strategyDirty = strategyDraft.replace(/\r\n?/g, "\n").trim() !== (policy.routing?.instructions || "");
-  const roleCount = Object.keys(policy.rolePolicies || {}).length;
+  const roleCount = Object.values(policy.rolePolicies || {}).filter(slot => slot && available.includes(slot.provider)).length;
 
   return (
     <section className="mp-root" aria-label="调度与偏好">
@@ -323,7 +328,7 @@ export function ModelPolicyPanel() {
             <button
               type="button"
               className="db-btn primary mp-add-rule-btn"
-              disabled={!routingEnabled || saving}
+              disabled={!routingEnabled || saving || !available.length}
               onClick={addPolicyRule}
             >
               ＋ 添加一条策略
@@ -331,13 +336,13 @@ export function ModelPolicyPanel() {
           </div>
         </div>
 
-        {rules.length === 0 ? (
+        {!available.length ? <p role="status">{detecting ? "正在检测本机 CLI…" : scanFailed ? "检测未完成，请在「Agent 管理」重试。" : "未发现本机 CLI，可在「Agent 管理」重新检测。"}</p> : visibleRules.length === 0 ? (
           <div className="mp-rules-empty">
             <p>还没有配置具体模型的调用倾向。点击右上角「＋ 添加一条策略」，为不同 Agent 与模型写明擅长场景或禁用说明。</p>
           </div>
         ) : (
           <div className="mp-rules-list">
-            {rules.map((rule) => {
+            {visibleRules.map((rule) => {
               const list = modelsByProvider[rule.provider] || [];
               return (
                 <div
@@ -355,7 +360,7 @@ export function ModelPolicyPanel() {
                     </label>
                     <div className="mp-rule-agent-wrap">
                       <ToolIcon kind={rule.provider} />
-                      <AgentSelect
+                      <AgentSelect options={available}
                         provider={rule.provider}
                         ariaLabel="选择 Agent"
                         disabled={!routingEnabled}
@@ -365,8 +370,8 @@ export function ModelPolicyPanel() {
                           const pool = modelsByProvider[picked] || [];
                           updatePolicyRule(rule.id, {
                             provider: picked,
-                            model: pool[0]?.id,
-                            effort: undefined,
+                            model: pool[0]?.id || "",
+                            effort: "",
                           });
                         }}
                       />
@@ -591,8 +596,8 @@ export function ModelPolicyPanel() {
               }
             />
             <div>
-              <strong>课题 Bot 自动代审子会话权限（推荐）</strong>
-              <small>子会话触发操作确认时先转呈课题 Bot 在任务边界内把关，高危操作仍提醒研究者确认。</small>
+              <strong>由派工 Bot 回答执行问题并代审权限（推荐）</strong>
+              <small>Bot 在任务范围内回答执行者的提问、审查操作。敏感表单和未解决的请求留给你确认。</small>
             </div>
           </label>
         </div>
@@ -635,10 +640,11 @@ export function ModelPolicyPanel() {
           </div>
         </div>
         <div className="mp-grid">
-          {PROVIDER_LIST.map((p) => {
+          {available.map((p) => {
             const def = policy.agentDefaults[p] || {};
             const list = modelsByProvider[p] || [];
-            const memories = Object.entries(def.effortByModel || {});
+            const memories = Object.entries(def.effortByModel || {}).filter(([id, level]) =>
+              list.some(m => m.id === id && m.efforts?.includes(level)));
             const isProbing = !!probing[p];
             return (
               <div key={p} className="mp-row-card">
@@ -710,9 +716,9 @@ export function ModelPolicyPanel() {
           {rolesOpen && (
             <div className="mp-grid mp-fold-body">
               {ROLE_SLOTS.map((slot) => {
-                const bound = policy.rolePolicies[slot.id];
-                const slotProvider: ChatProvider = bound?.provider || "codex";
-                const list = modelsByProvider[slotProvider] || [];
+                const saved = policy.rolePolicies[slot.id];
+                const bound = saved && available.includes(saved.provider) ? saved : undefined;
+                const list = bound ? modelsByProvider[bound.provider] || [] : [];
                 return (
                   <div key={slot.id} className="mp-row-card mp-role-row">
                     <div className="mp-role-meta">
@@ -720,10 +726,10 @@ export function ModelPolicyPanel() {
                       <small>{slot.hint}</small>
                     </div>
                     <div className="mp-controls">
-                      <AgentSelect
+                      <AgentSelect options={available}
                         provider={bound?.provider}
                         allowEmpty
-                        emptyLabel="跟随课题默认"
+                        emptyLabel={saved && !bound && !detecting ? "原选择不可用" : "跟随课题默认"}
                         className="db-select mp-agent-sel"
                         ariaLabel={`${slot.name} 使用的助手`}
                         onChange={(picked) => {
@@ -735,6 +741,8 @@ export function ModelPolicyPanel() {
                           updateRolePolicy(slot.id, { provider: picked });
                         }}
                       />
+                      {saved && !bound && !detecting && <button type="button" className="db-btn db-btn-ghost"
+                        onClick={() => updateRolePolicy(slot.id, null)}>恢复默认</button>}
                       {bound && (
                         <ModelSelect
                           provider={bound.provider}
@@ -747,7 +755,8 @@ export function ModelPolicyPanel() {
                           onChange={(next) =>
                             updateRolePolicy(slot.id, {
                               provider: bound.provider,
-                              ...next,
+                              ...(next.model ? { model: next.model } : {}),
+                              ...(next.effort ? { effort: next.effort } : {}),
                             })
                           }
                         />

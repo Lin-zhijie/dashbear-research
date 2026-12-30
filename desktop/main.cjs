@@ -25,7 +25,7 @@ const { discoverAgents } = require("./lib/agent-discovery.cjs");
 const { prepareMcodeRegistration } = require("./lib/mcode-registration.cjs");
 const { installSelectedPlugins } = require("./lib/plugin-install.cjs");
 const { KernelProcess } = require("./lib/kernel-process.cjs");
-const { callTool: requestTool, listTools, resetClients } = require("./lib/mcp-client.cjs");
+const { listTools, resetClients } = require("./lib/mcp-client.cjs");
 const { createBackground, digest } = require("./lib/background.cjs");
 const { listActiveTopics } = require("./lib/topic-list.cjs");
 const { createAgentUsageService } = require("./lib/agent-usage.cjs");
@@ -60,6 +60,10 @@ const { getPluginGuidanceSnapshots, listPlugins, reloadPlugins } = embeddedPlugi
 let refreshChatRoles, closeChatHost, background;
 const { ipc: ipcMain, run: monitorTool, frame: onChatFrame } =
   require("./lib/tool-monitor.cjs").monitorTools(rawIpc, () => background);
+async function requestTool(endpoint, token, name, input) {
+  const { invokeDesktopOperation } = await import("../dist/protocol/operation-client.js");
+  return invokeDesktopOperation(endpoint, token, name, input);
+}
 function callTool(endpoint, token, name, input) {
   return monitorTool("工作台", name, input, () => requestTool(endpoint, token, name, input));
 }
@@ -188,8 +192,8 @@ async function inspectCandidateDirectory(rawPath, mode) {
   }
   let existingTopic;
   try {
-    const credentials = await getRuntimeCredentials();
-    const { items } = await listActiveTopics(credentials.endpoint, credentials.token);
+    const credentials = await getUserUiRuntimeCredentials();
+    const { items } = await listActiveTopics(input => requestTool(credentials.endpoint, credentials.token, "research_list_topics", input));
     const key = canonicalPath.toLowerCase();
     const matched = (items || []).find((t) => {
       if (!t?.workspaceRoot) return false;
@@ -758,7 +762,7 @@ async function runSmokeCapture(trayMenu) {
     smokeScreenshot,
     configSummary,
     kernelProcess,
-    getRuntimeCredentials,
+    getRuntimeCredentials: getUserUiRuntimeCredentials,
     callTool,
     snapshot,
     showWindow,
@@ -985,7 +989,7 @@ function registerIpc() {
     return { name, content: await fs.readFile(target, "utf8") };
   });
   ipcMain.handle("manager:list-topics", async () => {
-    const credentials = await getRuntimeCredentials();
+    const credentials = await getUserUiRuntimeCredentials();
     return listActiveTopics(input => callTool(credentials.endpoint, credentials.token, "research_list_topics", { ...input, includeActivity: true }));
   });
   // 管理端不传路径、模板或插件清单，内核以运行态快照核对课题身份。
@@ -1037,7 +1041,7 @@ function registerIpc() {
     });
   });
   ipcMain.handle("manager:delete-topic", async (_event, topic) => {
-    const credentials = await getRuntimeCredentials();
+    const credentials = await getUserUiRuntimeCredentials();
     return callTool(credentials.endpoint, credentials.token, "research_delete_topic", {
       topicId: topic.topicId,
       expectedVersion: topic.version,
@@ -1165,7 +1169,7 @@ function registerIpc() {
     if (typeof topicId !== "string" || !/^top_[0-9a-f-]{36}$/i.test(topicId)) {
       throw new Error("非法课题 ID");
     }
-    const credentials = await getRuntimeCredentials();
+    const credentials = await getUserUiRuntimeCredentials();
     return callTool(credentials.endpoint, credentials.token, "research_topic_handoff", {
       direction: "in",
       topicId,

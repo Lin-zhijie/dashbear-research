@@ -25,7 +25,7 @@ describe("服务状态和原连接子任务", () => {
               case "config/read":
                 return { config: {} };
               case "mcpServerStatus/list":
-                return { data: [{ name: "dashbear_role", tools: { research_get_guidance: {} } }] };
+                return { data: [] };
               case "thread/start":
               case "thread/resume":
                 return {

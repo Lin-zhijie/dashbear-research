@@ -1,9 +1,10 @@
+import { detectLocalAgents, useLocalAgents } from "../localAgents.js";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { CloseIcon, SidebarToggleIcon, TerminalIcon } from "../../icons.js";
 import type { ChatSession, ChatBot, ChatSelection } from "../../chat-types.js";
 import type { TopicRecord } from "../../types.js";
-import { status, displaySession, sortedSessions, mergeSessions, upsert, scopeOf, globalSession } from "./logic.js";
+import { status, displaySession, sortedSessions, mergeSessions, upsert, scopeOf, globalSession, isDispatchedWorker } from "./logic.js";
 import { ChatNavigation } from "./ChatNavigation.js";
 import { useReading } from "../../annotations/Annotations.js";
 import { TaskContext } from "./ChildTasks.js";
@@ -23,6 +24,7 @@ import { forgetHistory, recentTopicSessions, rememberTopicSessions } from "./rec
 
 const loadConversation = () => import("./Conversation.js");
 const Conversation = React.lazy(loadConversation);
+const ArchivedConversation = React.lazy(() => import("./ArchivedConversation.js"));
 const chat = window.dashbear.chat;
 
 export type Actions = {
@@ -44,6 +46,7 @@ export default function Workbench({
   refreshToken = 0,
   stage,
   sidebarCollapsed,
+  archiveSlot,
   active,
   legacy,
   activate,
@@ -59,6 +62,7 @@ export default function Workbench({
   topic: TopicRecord;
   stage: HTMLDivElement | null;
   sidebarCollapsed: boolean;
+  archiveSlot?: HTMLDivElement | null;
   active: boolean;
   legacy: boolean;
   terminal: () => void;
@@ -85,12 +89,24 @@ export default function Workbench({
     );
     return preferred?.sessionId || cachedTopic.bot.homeChatId || "";
   });
+  // 归档只借用聊天的阅读区，原会话仍持有选中记录、草稿和右栏。
+  const [previewId, preview] = useState<string>();
   const id = slot?.sessionId ?? selectedId;
   const wantsHome = useRef(false);
   const [anchor, locate] = useState<string>();
   const [pendingJump, jump] = useState<Target>();
   const [error, setError] = useState("");
   const [retry, reload] = useState(0);
+  const { ids, pending: detecting } = useLocalAgents();
+  const lastRetry = useRef<typeof ids | null>(null);
+  const needsAgent = !bot && error.includes("未发现本机 CLI");
+  useEffect(() => {
+    if (needsAgent && ids.length && !detecting && lastRetry.current !== ids) {
+      lastRetry.current = ids;
+      setError("");
+      reload(n => n + 1);
+    }
+  }, [needsAgent, ids, detecting]);
   const [creating, begin] = useState<NewChat>();
   const [workspace, manageFiles] = useState("");
   const [returned, deliver] = useState<{ sessionId: string; text: string }>();
@@ -214,6 +230,7 @@ export default function Workbench({
 
   useLayoutEffect(() => {
     if (!visible) {
+      preview(undefined);
       dismiss();
       begin(undefined);
       manageFiles("");
@@ -235,7 +252,14 @@ export default function Workbench({
     [items, bot],
   );
   const selected = rows.find((s) => s.topicId === topicId && s.sessionId === id && !s.archived && s.role !== "worker");
-  const title = selected?.title;
+  const archivedPreview = visible && previewId
+    ? rows.find(s => s.topicId === topicId && s.sessionId === previewId && s.archived)
+    : undefined;
+  // 其他窗口恢复后，稍后再次归档同一条记录也不应重新打开预览。
+  useLayoutEffect(() => {
+    if (visible && previewId && !archivedPreview) preview(undefined);
+  }, [visible, previewId, archivedPreview]);
+  const title = archivedPreview?.title ?? selected?.title;
   const homeSession = rows.find((s) => s.sessionId === bot?.homeChatId);
 
   async function select(sessionId: string, at?: string, pending?: Target, fromLink = false) {
@@ -244,6 +268,7 @@ export default function Workbench({
     const archived = known?.archived;
     if (fromLink && archived) {
       ++version.current;
+      preview(undefined);
       pick("");
       setError("会话已归档，请从会话列表手动恢复。");
       return;
@@ -256,6 +281,7 @@ export default function Workbench({
         setItems((old) => upsert(old, restored));
       }
       if (ticket !== version.current) return;
+      preview(undefined);
       const result = chat.selectSession({ topicId, sessionId });
       // 先切到已知目标，避免进入模块时短暂订阅上一次打开的聊天。
       pick(sessionId);
@@ -337,7 +363,8 @@ export default function Workbench({
   }
 
   async function archiveMany(targets: ChatSession[]) {
-    const idleTargets = targets.filter((s) => !s.archived && s.role !== "home" && s.status === "idle" && !s.queuedCount);
+    const idleTargets = targets.filter((s) => !s.archived && isDispatchedWorker(s) && s.status === "idle" &&
+      !s.queuedCount && !s.pendingCount && !s.pendingDecision);
     if (!idleTargets.length) return;
     const ticket = version.current;
     let failed = 0;
@@ -355,8 +382,15 @@ export default function Workbench({
   }
 
   function open(s: ChatSession) {
-    if (s.archived && !visible) pick("");
-    void select(s.sessionId, undefined, s.pendingCount ? { sessionId: s.sessionId } : undefined);
+    if (s.archived) {
+      version.current++;
+      dismiss();
+      setMaximized(false);
+      setError("");
+      preview(s.sessionId);
+    } else {
+      void select(s.sessionId, undefined, s.pendingCount ? { sessionId: s.sessionId } : undefined);
+    }
     if (!visible) activate();
   }
   const destination = visible && stage?.dataset.sessionTopic === topicId ? stage : slot?.host;
@@ -369,14 +403,19 @@ export default function Workbench({
         bot={bot}
         rows={rows}
         dispatchers={dispatchers}
-        current={visible ? id : undefined}
+        current={visible ? archivedPreview?.sessionId ?? id : undefined}
         legacy={legacy}
         annotations={reading.notes.length}
         hidden={sidebarCollapsed}
+        archiveSlot={archiveSlot}
         home={home}
         open={open}
+        restore={(s) => {
+          void select(s.sessionId);
+          if (!visible) activate();
+        }}
+        onLeaveArchive={() => preview(undefined)}
         create={() => void create()}
-        createParallel={() => start({ roleId: "core" })}
         archive={archive}
         archiveMany={archiveMany}
         fail={fail}
@@ -407,10 +446,18 @@ export default function Workbench({
                 saved={(next) => setItems((old) => upsert(old, next))}
               />
             )}
-            <SessionSurface floating={paneOpen && maximized && !!selected} title={title || topic.title}
+            <SessionSurface floating={paneOpen && maximized && !!selected && !archivedPreview} title={title || topic.title}
               focusRequest={reading.composerFocusSeq} status={selected?.status}>
               {slot ? selected && <SessionCaption slot={slot} session={selected}
                 previous={rows.find(s => s.sessionId === slot.pinned)} />
+              : archivedPreview ? <div className={`bc-head ${!paneOpen ? "has-pane-pin" : ""}`}>
+                  <strong title={title}>{title}</strong>
+                  <span className="bc-archive-label">已归档 · 只读</span>
+                  <span className="bc-spacer" />
+                  <button aria-label="关闭归档预览" title="关闭归档预览" onClick={() => preview(undefined)}>
+                    <CloseIcon />
+                  </button>
+                </div>
               : <div className={`bc-head ${!paneOpen ? "has-pane-pin" : ""}`}>
                 {selected && <RoleIcon icon={selected.roleIcon} name={selected.roleName} size={26} />}
                 <strong title={title}>{title || topic.title}</strong>
@@ -463,7 +510,12 @@ export default function Workbench({
                   </SessionMenu>
                 )}
               </div>}
-              {error && (
+              {needsAgent && <div className="bc-center" role="status">
+                未发现本机 CLI。请先安装并登录所用的 AI 工具，再重新检测。
+                <button type="button" className="db-btn" disabled={detecting}
+                  onClick={() => void detectLocalAgents(true)}>{detecting ? "正在检测…" : "重新检测"}</button>
+              </div>}
+              {error && !needsAgent && (
                 <div role="alert" className="bc-error">
                   {error}
                   {!bot && (
@@ -483,12 +535,18 @@ export default function Workbench({
                   )}
                 </div>
               )}
-              {!selected && !error && (slot && bot ? <div className="bc-center" role="alert">
+              {!archivedPreview && !selected && !error && (slot && bot ? <div className="bc-center" role="alert">
                 {rows.find(s => s.sessionId === id)?.archived ? "会话已归档" : "会话不存在或已无权访问"}
                 {slot.pinned === id && <button onClick={() => slot.pin(undefined, true)}>取消固定</button>}
               </div> : <div className="bc-center">{bot && (!id || rows.some(s => s.sessionId === id && s.archived))
                 ? "会话不可用，请从列表选择其他会话。" : "正在打开会话…"}</div>)}
-              {selected && bot && (
+              {archivedPreview ? (
+                <ChatWorkspace.Provider value={topic.workspaceRoot}>
+                  <React.Suspense fallback={<div className="bc-center">正在读取归档…</div>}>
+                    <ArchivedConversation key={archivedPreview.sessionId} session={archivedPreview} />
+                  </React.Suspense>
+                </ChatWorkspace.Provider>
+              ) : selected && bot && (
                 <TaskContext.Provider value={{ sessions: rows, target: targetTask, open: openTask }}>
                   <RoleActions.Provider
                     value={{

@@ -33,6 +33,7 @@ function start() {
           emit({ type: "compacted" });
         }
         if (text === "模拟失败") throw Error("未完成");
+        if (text === "模拟等待") return new Promise<void>(() => {});
         emit({ type: "text", delta: "已确认", phase: "final_answer" });
       },
       async close() {},
@@ -53,6 +54,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await host.close();
+  vi.useRealTimers();
   await rm(dir, { recursive: true, force: true });
 });
 
@@ -162,6 +164,98 @@ it("提炼只采新完成主聊天，空闲合批；本机句子不进入子会�
   expect(view.preview).toContain("面积用公顷");
   expect(JSON.stringify(view)).not.toContain("体积用升");
   expect(state().data.q.refs).toEqual([]);
+});
+
+it("主聊天连续空闲 90 秒即提炼，同课题的子会话和并行对话不影响计时", async () => {
+  await configure({ autoExtract: true });
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  await send("按面积加权");
+  vi.advanceTimersByTime(60_000);
+  const child = await host.call("createSession", { topicId, roleId: "general" }, root);
+  const parallel = await host.call("createSession", { topicId, roleId: "core", parallel: true }, root);
+  await send("模拟等待", child.sessionId);
+  await send("模拟等待", parallel.sessionId);
+  expect(host.live.get(child.sessionId).active()).toBe(true);
+  expect(host.live.get(parallel.sessionId).active()).toBe(true);
+  vi.advanceTimersByTime(29_999);
+  await drain();
+  expect(cli).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  await drain();
+  expect(cli).toHaveBeenCalledTimes(1);
+  expect(cli.mock.calls[0]![0].turns).toMatchObject([{ user: "按面积加权" }]);
+});
+
+it("忙碌的主聊天只推迟自己，停止后重新计时，到点仍与另一个课题串行", async () => {
+  await configure({ autoExtract: true });
+  const other = { topicId: "top_other" };
+  const otherRoot = join(dir, "other");
+  await mkdir(otherRoot);
+  host.memory.checkRoot = async (id: string) => id === topicId ? root : otherRoot;
+  const bot = (await host.call("listBotSessions", other.topicId, otherRoot)).bot;
+  const v = await host.call("readTopicMemory", other, otherRoot);
+  await host.call("configureTopicMemory", {
+    ...other, settingsVersion: v.settingsVersion, settings: { ...v.settings, enabled: true, autoExtract: true, provider: "claude" },
+  }, otherRoot);
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  await send("本课题的待办");
+  await send("模拟等待");
+  const pending = host.live.get(home);
+  expect(pending.active()).toBe(true);
+  await host.call("sendMessage", {
+    ...other, sessionId: bot.homeChatId, text: "另一个课题的待办", clientOperationId: randomUUID(),
+  }, otherRoot);
+  await drain();
+  let release!: (changes: any[]) => void;
+  cli.mockImplementationOnce(() => new Promise(done => { release = done; }));
+  try {
+    vi.advanceTimersByTime(90_000);
+    await vi.waitFor(() => expect(cli).toHaveBeenCalledTimes(1));
+    expect(cli.mock.calls[0]![0].turns).toMatchObject([{ user: "另一个课题的待办" }]);
+    await host.call("stopTurn", { topicId, sessionId: home, turnId: pending.s.turnId }, root);
+    expect(state().data.q.idleAt).toBe(Date.now() + 90_000);
+    vi.advanceTimersByTime(90_000);
+    host.memory.wake();
+    await next();
+    expect(cli).toHaveBeenCalledTimes(1);
+  } finally {
+    release?.([]);
+    await drain();
+  }
+  await drain();
+  expect(cli).toHaveBeenCalledTimes(2);
+  expect(cli.mock.calls[1]![0].turns).toMatchObject([{ user: "本课题的待办" }]);
+});
+
+it("失败和命令轮次只重新计算空闲时间，不混入待提炼的问答", async () => {
+  await configure({ autoExtract: true });
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  await send("仅这一轮参与提炼");
+  for (const text of ["模拟失败", "/compact"]) {
+    vi.advanceTimersByTime(60_000);
+    await send(text);
+    expect(state().data.q.idleAt).toBe(Date.now() + 90_000);
+  }
+  vi.advanceTimersByTime(89_999);
+  await drain();
+  expect(cli).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  await drain();
+  expect(cli.mock.calls.map(([t]) => t.turns)).toMatchObject([[{ user: "仅这一轮参与提炼" }]]);
+});
+
+it("提炼启动前主聊天重新活跃，保留原待办且不记为后台失败", async () => {
+  await configure({ autoExtract: true });
+  await send("稍后处理");
+  host.memory.checkRoot = vi.fn(async () => root).mockImplementationOnce(async () => {
+    await send("模拟等待");
+    return root;
+  });
+  await extractNow();
+  expect(cli).not.toHaveBeenCalled();
+  expect(state().data.q.refs).toHaveLength(1);
+  expect(state().data.q.retry).toBeUndefined();
+  expect(state().data.lastRunAt).toBeUndefined();
 });
 
 it("收藏不占额度，严格超过 160/200 才调度，补最近一次凌晨且无循环", () => {

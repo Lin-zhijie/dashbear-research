@@ -240,6 +240,10 @@ async function connection(host, s, live) {
     checkTurn();
     return host.reviewWorkerApproval(s, input);
   };
+  output.onAnswerWorkerQuestion = async (input) => {
+    checkTurn();
+    return host.answerWorkerQuestion(s, input);
+  };
   output.onSteerWorker = async (input) => {
     checkTurn();
     return host.steerWorker(s, input);

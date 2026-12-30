@@ -22,6 +22,11 @@ function runtimeFilter(source, name) {
     const info = fs.lstatSync(file);
     if (info.isSymbolicLink()) return false;
     if (info.isFile() && notice.test(base)) return true;
+    if (name === "node-pty") {
+      return relative === "package.json" || relative === "lib" || (relative.startsWith("lib/") && (info.isDirectory() || base.endsWith(".js"))) ||
+        relative === "prebuilds" || relative === "prebuilds/win32-x64" ||
+        (relative.startsWith("prebuilds/win32-x64/") && !base.endsWith(".pdb"));
+    }
     if (name === "better-sqlite3") {
       return relative === "package.json" || relative === "lib" || relative.startsWith("lib/") ||
         relative === "prebuilds" || relative === "prebuilds/win32-x64.node";

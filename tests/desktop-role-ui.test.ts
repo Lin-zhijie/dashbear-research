@@ -15,6 +15,8 @@ import { Handbook, RoleText, SoulEditor } from "../desktop/renderer-src/views/gu
 import { InstructionList, RoleSystem } from "../desktop/renderer-src/views/guidance/RoleSystem.js";
 import { PluginArchitectureOverview } from "../desktop/renderer-src/views/guidance/PluginArchitectureOverview.js";
 
+vi.mock("../desktop/renderer-src/views/localAgents.js", () => ({ useLocalAgents: () => ({ ids: ["opencode"] }) }));
+
 const custom: ChatRole = {
   id: "fourth",
   name: "第四位专家",
@@ -80,6 +82,8 @@ it("系统指令页忽略旧插件常驻声明，仍可选择客户端", () => {
     const html = renderToStaticMarkup(React.createElement(RoleSystem, { ...systemProps, topicId: "t", sessionId }));
     expect(html).not.toMatch(/会话身份|常驻 Bot|修改后接待/);
     expect(html).toContain("客户端");
+    expect(html).toContain("OpenCode");
+    expect(html).not.toMatch(/Codex|Claude Code/);
   }
 });
 

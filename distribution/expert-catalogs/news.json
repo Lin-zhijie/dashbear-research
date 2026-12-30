@@ -1,0 +1,108 @@
+{
+  "schemaVersion": 1,
+  "pluginId": "news",
+  "pluginVersion": "0.1.3",
+  "tools": [
+    {
+      "name": "news_get_guidance",
+      "title": "新闻采编方法与本次任务",
+      "description": "先取 category=bootstrap。用 entryId 选读方法，mode=all 读全部，可从 tasks 选取 taskId，用 plan、section、step 或 bundle 按序读取。",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "entryId": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "bootstrap",
+              "all"
+            ]
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "bootstrap",
+              "all",
+              "plan",
+              "section",
+              "step",
+              "bundle"
+            ]
+          },
+          "section": {
+            "type": "string",
+            "enum": [
+              "constraints",
+              "requirements",
+              "feedback",
+              "sources",
+              "steps",
+              "extras"
+            ]
+          },
+          "stepId": {
+            "type": "string"
+          },
+          "includeExtras": {
+            "type": "boolean"
+          },
+          "taskId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "news_record_feedback",
+      "title": "保留本次任务的读者反馈",
+      "description": "把原话和错题写入课题内对应任务的反馈收件箱。可用 taskId 选择启用的任务。",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "taskId": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "rawText": {
+            "type": "string",
+            "minLength": 1
+          },
+          "issueRef": {
+            "type": "string"
+          },
+          "problemTag": {
+            "type": "string"
+          },
+          "group": {
+            "type": "string"
+          },
+          "examples": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "title",
+          "rawText"
+        ],
+        "additionalProperties": false
+      },
+      "condition": "关联课题与插件常驻目录，或已绑定任务时可见。"
+    }
+  ],
+  "commands": [],
+  "files": {
+    "dashbear-plugin.json": "3ca3fc8ef1c689cd96c8e84cd507b83bfef247e10036fbecb75626db08864b91",
+    "dist/dashbear-entry.js": "3863ac0466e05c563cb70bcc2b1c509c42d676ff19fc853a704d845eaf916ec7"
+  }
+}

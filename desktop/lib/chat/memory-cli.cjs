@@ -142,7 +142,7 @@ async function isolatedProposal(task, prompt, input) {
   const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "dashbear-memory-"));
   try {
     const options = provider === "claude" ? { args: claudeArgs(task, prompt) }
-      : provider === "codex" ? { args: ["app-server", "--listen", "stdio://"] }
+      : provider === "codex" ? { args: ["-c", "features.apps=false", "-c", "features.plugins=false", "-c", "features.skill_mcp_dependency_install=false", "app-server", "--listen", "stdio://"] }
         : await require("./memory-acp.cjs").acpSpec({ task, cwd });
     const spec = {
       file: launch.file, args: [...(launch.prefix ?? []), ...options.args],

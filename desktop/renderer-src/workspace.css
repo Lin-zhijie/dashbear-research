@@ -129,38 +129,12 @@
 .db-shell .db-files-rows .db-tree-row.is-active { background: var(--sel); color: var(--fg); font-weight: 600; }
 .db-shell .db-reader-main .db-prose, .db-shell .db-reader-main.db-prose { max-width: 960px; margin-inline: auto; }
 .db-shell .db-edit-pair .db-prose { padding-block: 26px 60px; }
-.db-shell :is(.db-reader-main,.db-list-scroll,.wb-history,.db-files-rows) { scrollbar-color: color-mix(in srgb,var(--muted) 35%, transparent) transparent; }
-.db-shell :is(.db-reader-main,.db-list-scroll,.wb-history,.db-files-rows):hover { scrollbar-color: color-mix(in srgb,var(--muted) 58%, transparent) transparent; }
+.db-shell :is(.db-reader-main,.db-list-scroll,.db-files-rows) { scrollbar-color: color-mix(in srgb,var(--muted) 35%, transparent) transparent; }
+.db-shell :is(.db-reader-main,.db-list-scroll,.db-files-rows):hover { scrollbar-color: color-mix(in srgb,var(--muted) 58%, transparent) transparent; }
 
 .wb-page .wb-toolbar { gap: 8px; padding-block: 9px; border-bottom: 1px solid var(--line-2); }
 .wb-page .wb-title strong { font-size: 14px; font-weight: 600; }
-.wb-toolbar .wb-tabs { padding: 3px; border-radius: 10px; background: var(--seg-track); }
-.wb-toolbar .wb-tabs button { padding: 4px 12px; }
-.wb-toolbar .wb-tabs button[aria-pressed=true] { background: var(--seg-thumb); box-shadow: var(--seg-edge); }
 .wb-split .wb-files { background: var(--card-2); }
-.wb-page .wb-history :is(.wb-body,.wb-body.db-prose) { font-size: 15px; line-height: 1.72; }
-.wb-page .wb-message.user .wb-body {
-  border: 1px solid var(--line);
-  border-radius: 16px;
-  background: color-mix(in srgb, var(--fg) 4.5%, var(--bg));
-  padding: 9px 15px;
-}
-.wb-page .wb-activity > button { gap: 7px; font-size: 14px; font-variant-numeric: tabular-nums; }
-.wb-page .wb-activity > button:is(:hover,:focus-visible) { color: var(--fg); }
-.wb-page .wb-composer {
-  padding: 14px 12px 11px 16px;
-  border-radius: 18px;
-  box-shadow: 0 2px 4px #00000008, 0 6px 18px #00000006;
-  transition: border-color .16s ease, box-shadow .16s ease;
-}
-.wb-page .wb-composer:focus-within { box-shadow: 0 2px 8px #0000000e; border-color: var(--db-border-strong); }
-.wb-page .wb-composer textarea { font-size: 15px; }
-.wb-page .wb-jump { bottom: calc(100% - 12px); }
-.wb-page .wb-send { width: 32px; height: 32px; }
-.wb-page .wb-send:disabled { background: var(--pill); color: var(--muted); opacity: 1; }
-.wb-page .wb-send:enabled:hover { background: var(--accent-hover); }
-.wb-page .wb-send:enabled:active { transform: scale(.94); }
-.wb-page .wb-rate-options button { border-radius: 10px; padding: 10px 12px; }
 .db-shell .db-toast {
   top: 54px;
   left: 50%;

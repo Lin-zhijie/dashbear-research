@@ -163,7 +163,7 @@ it("仅允许工作台主框架发起登录请求", () => {
     guests,
   });
   for (const fn of handlers.values()) {
-    expect(() => fn({ sender: owner, senderFrame: {} })).toThrow("Agent 配置");
-    expect(() => fn({ sender: {}, senderFrame: owner.mainFrame })).toThrow("Agent 配置");
+    expect(() => fn({ sender: owner, senderFrame: {} })).toThrow("Agent 管理");
+    expect(() => fn({ sender: {}, senderFrame: owner.mainFrame })).toThrow("Agent 管理");
   }
 });

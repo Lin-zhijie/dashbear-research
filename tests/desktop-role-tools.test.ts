@@ -1,6 +1,4 @@
-// 用真实宿主、SQLite、HTTP 内核和 stdio 客户端，替换最后一步付费模型。
-import { Client } from "@modelcontextprotocol/client";
-import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+// 用真实宿主、SQLite、HTTP 内核和 本地分派器，替换最后一步付费模型。
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -27,7 +25,7 @@ const manifest = {
 };
 const topicId = "top_hidden";
 let host: any, root: string, pluginRoot: string, config: string, kernel: TestKernel | undefined;
-const sessions = new Map<string, { client: Client; cwd: string; names: string[]; instructions: string; roots: string[] }>();
+const sessions = new Map<string, { client: { request(input: object): Promise<any> }; cwd: string; names: string[]; instructions: string; roots: string[] }>();
 async function configure(enabled = ["fourth"]) {
   await writeFile(config, JSON.stringify({
     callers: [{ token: TOKEN_A, kind: "external-agent" }],
@@ -60,31 +58,29 @@ beforeEach(async () => {
   vi.stubEnv("DASHBEAR_KERNEL_CONFIG", config);
   await configure();
   host = new Host(join(root, "ui"), () => {}, (s: any, dir: string, emit: Function, ask: Function) => {
-    const client = new Client({ name: "desktop-role-test", version: "1" });
-    return new RpcAdapter(s, dir, emit, ask, () => ({
+    const adapter = new RpcAdapter(s, dir, emit, ask, () => ({
       async call(method: string, p: any) {
         if (method === "config/read") return { config: { mcp_servers: { other: { enabled: true } } } };
         if (method === "thread/start") {
           expect(p.config.mcp_servers.other.enabled).toBe(false);
-          const spec = p.config.mcp_servers.dashbear_role;
-          expect(JSON.stringify(spec)).not.toContain(TOKEN_A);
-          await client.connect(new StdioClientTransport(spec));
-          const names = (await client.listTools()).tools.map(t => t.name);
+          expect(p.config.mcp_servers.dashbear_role).toBeUndefined();
+          const client = adapter.roleTools;
+          const names = (await client.request({ list: true })).tools.map((t: { name: string }) => t.name);
           sessions.set(s.sessionId, { client, names, cwd: p.cwd, instructions: p.developerInstructions,
             roots: p.runtimeWorkspaceRoots });
           return { thread: { id: s.sessionId, cwd: p.cwd }, runtimeWorkspaceRoots: p.runtimeWorkspaceRoots,
             approvalPolicy: p.approvalPolicy, sandbox: { type: p.sandbox === "danger-full-access" ? "dangerFullAccess" : "readOnly" } };
         }
         if (method === "mcpServerStatus/list") {
-          const names = sessions.get(s.sessionId)!.names;
-          return { data: [{ name: "dashbear_role", tools: Object.fromEntries(names.map(n => [n, {}])) }] };
+          return { data: [] };
         }
         if (method === "turn/start") return { turn: { id: randomUUID() } };
         return {};
       },
       notify() {},
-      async close() { await client.close(); },
+      async close() {},
     }), async () => ({ args: [], env: {} }));
+    return adapter;
   });
   const sources = await expertSources(undefined, { pluginPaths: [pluginRoot] });
   await host.syncRoles({ revision: 1, sources });
@@ -116,10 +112,10 @@ it("同课题两个专家共享常驻目录和主干，私有目录各自独立�
     expect(entry.instructions).toContain("专家正文");
     expect(entry.instructions).toContain(topicId);
     for (const name of ["fourth_external", "dashbear_propose_expert"]) {
-      const result = await entry.client.callTool({ name, arguments: { topicId } }).catch(() => ({ isError: true }));
+      const result = await entry.client.request({ name, arguments: { topicId } }).catch(() => ({ isError: true }));
       expect(result.isError).toBe(true);
     }
-    const result = await entry.client.callTool({
+    const result = await entry.client.request({
       name: "fourth_get_guidance", arguments: { topicId, workspaceRoot: root, residentRoot: root },
     });
     expect(result.isError).not.toBe(true);
@@ -130,8 +126,8 @@ it("同课题两个专家共享常驻目录和主干，私有目录各自独立�
   expect(await readFile(join(two!.cwd, "output", "answer.txt"), "utf8")).toBe(resident);
   expect(await readFile(join(resident, "live.txt"), "utf8")).toBe(root);
   await configure([]);
-  await expect(one!.client.listTools()).rejects.toThrow();
-  await expect(two!.client.callTool({ name: "fourth_get_guidance" })).rejects.toThrow();
+  await expect(one!.client.request({ list: true })).rejects.toThrow();
+  await expect(two!.client.request({ name: "fourth_get_guidance" })).rejects.toThrow();
   await host.syncRoles({ revision: 2, sources: [] });
   await expect(call("createSession", { roleId: "fourth" })).rejects.toThrow();
 });
@@ -156,9 +152,9 @@ it.each(["general", "fourth"])("%s 可直接完成 Run、进展、工作树和 P
   const { names, client } = sessions.get(sessionId)!;
   expect(names.sort()).toEqual([...mcpNames, ...(roleId === "general" ? [] : ["fourth_get_guidance"])].sort());
   const invoke = async (name: string, args: object) =>
-    structuredContent<any>(await client.callTool({ name, arguments: { ...args } }));
+    structuredContent<any>(await client.request({ name, arguments: { ...args } }));
   if (roleId === "fourth") {
-    const result = await client.callTool({ name: "fourth_get_guidance", arguments: {} });
+    const result = await client.request({ name: "fourth_get_guidance", arguments: {} });
     expect(result.isError).not.toBe(true);
   }
   // 直接执行，无需在第一次任务操作前调用主干 bootstrap 或先找课题 Bot。
@@ -201,7 +197,7 @@ it.each(["general", "fourth"])("%s 可直接完成 Run、进展、工作树和 P
 it("Bot 可用主干与委派建议，外部连接仍可使用原插件，建议交由聊天宿主去重并等待确认", async () => {
   kernel = await startTestKernel({ pluginPaths: [pluginRoot] });
   await configure();
-  const external = (await kernel.client.listTools()).tools.map(t => t.name);
+  const external = (await kernel.client.listTools()).tools.map((t: { name: string }) => t.name);
   expect(external).toContain("fourth_external");
   expect(external).not.toContain("dashbear_propose_expert");
   const { bot } = await host.call("listBotSessions", topicId, root);
@@ -210,7 +206,7 @@ it("Bot 可用主干与委派建议，外部连接仍可使用原插件，建议
   expect(instructions).toContain("dashbear_propose_expert");
   expect(instructions).toContain("专业的事交给专业角色");
   expect(instructions).not.toContain("专家正文");
-  const toolList = (await client.listTools()).tools;
+  const toolList = (await client.request({ list: true })).tools;
   const proposeTool = toolList.find((t: any) => t.name === "dashbear_propose_expert");
   expect(proposeTool?.description).toContain("专业的事必须交给专业角色");
   expect((proposeTool?.inputSchema as any)?.properties?.roleId?.description).toContain("严禁图省事乱派 general 或错配角色");
@@ -222,20 +218,21 @@ it("Bot 可用主干与委派建议，外部连接仍可使用原插件，建议
     "dashbear_propose_expert",
     "dashbear_ask_user",
     "dashbear_review_worker_approval",
+    "dashbear_answer_worker_question",
     "dashbear_steer_worker",
     "dashbear_collaborate",
   ]);
-  const called = await client.callTool({ name: "research_get_guidance", arguments: { category: "bootstrap" } });
+  const called = await client.request({ name: "research_get_guidance", arguments: { category: "bootstrap" } });
   expect(called.isError).not.toBe(true);
-  expect((await client.callTool({ name: "fourth_external", arguments: {} })).isError).toBe(true);
-  const suggest = (roleId: string) => client.callTool({ name: "dashbear_propose_expert",
+  expect((await client.request({ name: "fourth_external", arguments: {} })).isError).toBe(true);
+  const suggest = (roleId: string) => client.request({ name: "dashbear_propose_expert",
     arguments: { roleId, task: "验收交付物" } });
   expect((await suggest("missing")).isError).toBe(true);
   expect((await suggest("fourth")).isError).not.toBe(true);
   await suggest("fourth");
   const runId = "run_" + randomUUID();
   const inputs = ["data/reviews.tsv"];
-  const withInput = (files: string[]) => client.callTool({ name: "dashbear_propose_expert",
+  const withInput = (files: string[]) => client.request({ name: "dashbear_propose_expert",
     arguments: { roleId: "fourth", task: "核验综述", runId, inputs: files } });
   expect((await withInput(["../unassigned.txt"])).isError).toBe(true);
   expect((await withInput(Array(13).fill("extra.txt"))).isError).toBe(true);
@@ -253,30 +250,30 @@ it("主干单次失联不阻断下一次调用，离线时插件仍可独立使�
   await configure();
   const noAgent = () => writeFile(config, JSON.stringify({
     port: kernel!.running.port, plugins: { paths: [pluginRoot] },
-    callers: [{ kind: "user-ui", token: TOKEN_A }],
+    callers: [{ kind: "user-ui" }],
   }));
   await host.call("listBotSessions", topicId, root);
   const a = await call("createSession", { roleId: "fourth" });
   await send(a.sessionId);
   const { client } = sessions.get(a.sessionId)!;
-  const list = () => client.callTool({ name: "research_list_runs", arguments: {} });
+  const list = () => client.request({ name: "research_list_runs", arguments: {} });
   await noAgent();
   expect((await list()).isError).toBe(true);
   await configure();
   expect((await list()).isError).not.toBe(true);
   await noAgent();
-  expect((await client.listTools()).tools.map(t => t.name)).toContain("fourth_get_guidance");
-  expect((await client.callTool({ name: "fourth_get_guidance" })).isError).not.toBe(true);
+  expect((await client.request({ list: true })).tools.map((t: { name: string }) => t.name)).toContain("fourth_get_guidance");
+  expect((await client.request({ name: "fourth_get_guidance" })).isError).not.toBe(true);
   const b = await call("createSession", { roleId: "general" });
   await send(b.sessionId);
   const another = sessions.get(b.sessionId)!.client;
-  const query = () => another.callTool({ name: "research_list_runs", arguments: {} });
+  const query = () => another.request({ name: "research_list_runs", arguments: {} });
   const offline = await query();
   expect(offline.isError).toBe(true);
   expect(offline.content).toMatchObject([{ text: expect.stringContaining("未发送操作") }]);
   await configure();
   expect((await query()).isError).not.toBe(true);
-  expect((await client.listTools()).tools.some(t => t.name === "research_list_runs")).toBe(true);
+  expect((await client.request({ list: true })).tools.some((t: { name: string }) => t.name === "research_list_runs")).toBe(true);
   expect((await list()).isError).not.toBe(true);
 });
 
@@ -293,7 +290,8 @@ it("旧插件、版本不匹配及冒充入口不能回退到外部工具", asyn
 });
 
 it("本机 CLI 获得本角色的真实目录和覆写，不继承其他插件或主干凭据", async () => {
-  await writeFile(join(root, "tools.json"), JSON.stringify({ claude: process.execPath }));
+  await writeFile(join(root, process.platform === "win32" ? "claude.exe" : "claude"), "", { mode: 0o700 });
+  vi.stubEnv("PATH", root);
   vi.stubEnv("DASHBEAR_FOURTH_GUIDANCE_OVERRIDES_PATH", "chosen.json");
   vi.stubEnv("DASHBEAR_OTHER_GUIDANCE_OVERRIDES_PATH", "other.json");
   vi.stubEnv("DASHBEAR_EXPERT_ROOT", "stale");
@@ -316,7 +314,7 @@ it("本机 CLI 获得本角色的真实目录和覆写，不继承其他插件�
   expect(env.DASHBEAR_KERNEL_CONFIG).toBeUndefined();
   expect(env.DASHBEAR_KERNEL_TOKEN).toBeUndefined();
   expect(Object.keys((await command("general")).env).filter(k => k.startsWith("DASHBEAR_EXPERT_"))).toEqual([]);
-  expect((await command("core")).env.DASHBEAR_KERNEL_CONFIG).toBe(config);
+  expect((await command("core")).env.DASHBEAR_KERNEL_CONFIG).toBeUndefined();
 });
 
 it.each(["codex", "agy", "opencode", "dsh"])("%s 保留私有 cwd 和权限，只提交客户端支持的目录参数", async (provider) => {
@@ -336,7 +334,7 @@ it.each(["codex", "agy", "opencode", "dsh"])("%s 保留私有 cwd 和权限，�
         async call(method: string, p: any) {
           if (method === "config/read") return { config: {} };
           if (method === "mcpServerStatus/list")
-            return { data: [{ name: "dashbear_role", tools: { research_get_guidance: {}, fourth_get_guidance: {} } }] };
+            return { data: [] };
           if (method === "thread/start" || method === "session/new") {
             request = p;
             return { thread: { id: "example", cwd }, sessionId: "example", runtimeWorkspaceRoots: p.runtimeWorkspaceRoots,
@@ -352,8 +350,10 @@ it.each(["codex", "agy", "opencode", "dsh"])("%s 保留私有 cwd 和权限，�
     expect(request.cwd).toBe(cwd);
     if (provider === "codex")
       expect(request).toMatchObject({ runtimeWorkspaceRoots: [cwd, ...dirs], approvalPolicy: "on-request", sandbox: "read-only" });
-    else if (provider === "agy") expect(args).toEqual(["acp", ...dirs.flatMap(dir => ["--add-dir", dir])]);
-    else expect(args).toEqual(provider === "opencode" ? ["acp"] : ["--profile", "acp"]);
+    else if (provider === "agy") expect(args).toEqual(["acp", "--include-default-customizations=false", ...dirs.flatMap(dir => ["--add-dir", dir])]);
+    else if (provider === "opencode") expect(args).toEqual(["acp", "--pure"]);
+    else expect(args.slice(0, 3)).toEqual(["--profile", "acp", "--patch"]);
+    if (provider !== "codex") expect(request.mcpServers).toEqual([]);
   } finally {
     await adapter.close();
   }

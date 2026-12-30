@@ -22,6 +22,8 @@ describe("AI 建课题会话绑定的创建方式与位置", () => {
     mkdirSync(folderPath);
     create.mockClear();
     host = new Host(dir, undefined, undefined, undefined, undefined, create);
+    clearTimeout(host.warmTimer);
+    host.listProvidersCached = vi.fn().mockResolvedValue([{ provider: "codex", available: true }]);
   });
 
   afterEach(async () => {

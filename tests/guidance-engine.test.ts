@@ -41,6 +41,33 @@ afterEach(async () => {
 });
 
 describe("Guidance Engine: manifest sync, override/reset, and real-time flow", () => {
+  it("keeps legacy previews out of the AI window and topic counts without erasing history", async () => {
+    kernel = await startTestKernel();
+    const service = kernel.guidanceService;
+    const repository = new GuidanceRepository(kernel.database.connection);
+    const bootstrap = { category: "bootstrap", entryIds: [] };
+    await service.query(agentA, { ...bootstrap, topicId: "research" }, trace);
+    // Reusing an ID simulates a caller changing kind. Only the authenticated kind identifies a preview.
+    const preview = { ...ui, id: agentA.id };
+    await service.query(preview, { ...bootstrap, topicId: "preview" }, trace);
+    await service.query(agentA, { ...bootstrap, entryId: "gent_wf_code_change" }, trace);
+    const reads = repository.listRecentQueries();
+    expect(reads.map(row => row.topicId)).toEqual(["research", "research"]);
+    const latest = reads[0]!;
+    for (const [id, category] of ["entry", "bootstrap", "admin"].entries()) {
+      repository.insertQuery({
+        ...latest, id: `legacy-${id}`, category, callerKind: "user-ui", topicId: "preview",
+      });
+    }
+    const flow = await service.getGuidanceFlow(ui, { limit: 1, callerId: agentA.id }, trace);
+    expect(flow.events).toMatchObject([{ callerId: agentA.id, mode: "entry", topicId: "research" }]);
+    expect(flow.topics).toMatchObject([{ topicId: "research", queryCount: 2 }]);
+    expect(repository.listRecentQueries()).toHaveLength(5);
+    expect(repository.listTopicQueryStats({})).toContainEqual(expect.objectContaining({
+      topicId: "preview", queryCount: 3,
+    }));
+  });
+
   it("syncs multi-entry manifest.json idempotently without overwriting user-edited categories or overridden entries", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "dashbear-guidance-manifest-"));
     tempRoots.push(root);

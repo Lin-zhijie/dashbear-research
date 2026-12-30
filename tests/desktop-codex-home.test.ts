@@ -26,6 +26,7 @@ afterEach(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
 test("独立配置跟随日常偏好与模型设置，原文件、登录、旧会话与数据库不共享", () => {
   const config = 'model = "custom"' + '\nsqlite_home="external-store"\nlog_dir="external-log"\n' +
     'model_catalog_json="catalog.json"\n[profiles.pro]\nsqlite_home="elsewhere"\n' +
+    '[mcp_servers.dashbear-research]\nurl="private"\n[profiles.pro.mcp_servers.other]\ncommand="test"\n' +
     '[model_providers.custom]\nname="custom"\nbase_url="http://127.0.0.1:2222"';
   writeFileSync(join(sourceHome, "config.toml"), config);
   writeFileSync(join(sourceHome, "AGENTS.md"), "hello");
@@ -34,6 +35,8 @@ test("独立配置跟随日常偏好与模型设置，原文件、登录、旧�
   mkdirSync(join(sourceHome, "sessions"));
   prepareCodexHome({ sourceHome, targetHome });
   const read = () => parse(readFileSync(join(targetHome, "config.toml"), "utf8"));
+  expect(read()).not.toHaveProperty("mcp_servers");
+  expect(read()).not.toHaveProperty("profiles.pro.mcp_servers");
   expect(read()).toMatchObject({
     model: "custom", model_catalog_json: join(sourceHome, "catalog.json"),
     cli_auth_credentials_store: "ephemeral", model_providers: { custom: { name: "custom" } },

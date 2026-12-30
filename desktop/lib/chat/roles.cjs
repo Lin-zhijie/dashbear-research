@@ -86,6 +86,8 @@ async function pluginRole({ pluginDir, manifest: m, ready }, fallback) {
     bootstrapTool: m.layer1.bootstrapTool,
     entry: m.entry,
     pluginRoot: pluginDir,
+    // Keep the matching manifest on the private snapshot only, never on a session.
+    catalogManifest: m,
   };
   if (!e) return { ...base, reason: "旧版插件尚未提供专家" };
   try {
@@ -171,7 +173,7 @@ class Roles {
   }
   resolve(defaults, internal = false) {
     // 系统注入（角色手册）由 DashBear 与插件托管，不允许用户覆写；个人偏好请走 SOUL.md。
-    return defaults.map(({ pluginRoot, entry, ...item }) => {
+    return defaults.map(({ pluginRoot, entry, catalogManifest, ...item }) => {
       const instructions = item.defaultInstructions;
       const version = digest([
         item.id,

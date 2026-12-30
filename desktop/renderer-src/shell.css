@@ -382,10 +382,12 @@
 }
 
 /* Unified bottom footer bar inside single-column sidebar */
-.db-sidebar-memory { display: flex; padding: 2px 10px; }
-.db-sidebar[data-floating] .db-sidebar-memory {
+.db-sidebar-shortcuts { padding: 5px 10px; border-top: 1px solid var(--db-border-subtle); }
+.db-sidebar-memory, .db-sidebar-archive { display: flex; }
+.db-sidebar-archive .db-sidebar-settings-btn[aria-pressed="true"] { background: var(--pill-hover); color: var(--fg); }
+.db-sidebar-archive .db-sidebar-settings-btn span { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+.db-sidebar[data-floating] .db-sidebar-shortcuts {
   padding-block: 7px 9px;
-  border-top: 1px solid var(--db-border-subtle);
 }
 .db-sidebar-footer {
   flex: none;

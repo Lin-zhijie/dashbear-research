@@ -172,7 +172,7 @@ class Live {
       if (this.lastAnswer)
         this.j.message(s, { settled: true, checkpoint: s.checkpoint, turnDurationMs }, this.lastAnswer);
       this.j.delivery(s, "dispatching", "completed", "deliveryOp", turnDurationMs);
-      if (this.memoryCandidate) this.host.memory?.completed(s, this.memoryCandidate, this.lastAnswer);
+      this.host.memory?.completed(s, this.memoryCandidate, this.lastAnswer);
     });
     // 若此会话是主 Bot 派出的异步执行子会话，完成后自动向父会话发回执并唤醒核验。
     if (s.parentSessionId && s.reportToParent && !s.userOwned) {
@@ -232,23 +232,37 @@ class Live {
       const agent = { ...agentMessage.agent, requestId: request.requestId };
       this.items.set("agent:" + agent.id, this.j.message(this.s, { agent }, agentMessage));
     }
+    // 仅原生任务问答可以交给发起人。插件表单、密钥与任意权限选项不能冒充任务问题。
+    const question = request.kind === "question" && request.taskQuestion === true &&
+      request.questions?.length > 0 && request.questions.length <= 32 && !request.options?.length;
     const shouldEscalate =
-      request.kind === "approval" &&
-      !request.questions &&
-      Boolean(this.s.parentSessionId && this.s.reportToParent && !this.s.userOwned) &&
+      ((request.kind === "approval" && !request.questions) || question) &&
+      Boolean(this.s.role === "subchat" && !this.s.residentPage && this.s.parentSessionId &&
+        this.s.reportToParent && !this.s.userOwned) &&
       this.host.policy?.dispatch?.botApproval !== false;
     this.s.status = "needs_you";
     this.s.pendingCount = this.requests.size + 1;
-    if (shouldEscalate) this.s.approvalEscalated = true;
-    else delete this.s.approvalEscalated;
-    this.j.update(this.s);
     const promise = new Promise((resolve, reject) =>
-      this.requests.set(request.requestId, { id, resolve, reject, message }),
+      this.requests.set(request.requestId, { id, resolve, reject, message, reviewing: shouldEscalate }),
     );
+    this.syncReview();
+    this.j.update(this.s);
     if (shouldEscalate) {
       void this.host.escalateWorkerApproval?.(this.s, request);
     }
     return promise;
+  }
+  syncReview() {
+    if (this.requests.size && [...this.requests.values()].every((entry) => entry.reviewing))
+      this.s.approvalEscalated = true;
+    else delete this.s.approvalEscalated;
+  }
+  releaseReview(requestId) {
+    const entry = this.requests.get(requestId);
+    if (!entry?.reviewing) return;
+    entry.reviewing = false;
+    this.syncReview();
+    this.j.update(this.s);
   }
   async stopAgent(input) {
     const key = "agent:" + input.agentID;
@@ -307,10 +321,8 @@ class Live {
     this.j.message(this.s, { request }, message);
     if (input) resolve(input);
     else reject(Error("请求已失效"));
-    if (!this.requests.size) {
-      delete this.s.approvalEscalated;
-      this.s.status = "replying";
-    }
+    this.syncReview();
+    if (!this.requests.size) this.s.status = "replying";
     this.j.update(this.s);
   }
   expire() {
@@ -657,7 +669,7 @@ class Live {
                 ? "上下文已满，本轮课题记忆未确认送达。请先压缩上下文。若仍超出窗口，请换用更大窗口、手动精简记忆或暂时停用注入。"
                 : "上下文已满。请先压缩上下文，或从已完成的回复分支。",
               auth: s.provider === "mcode"
-                ? "请在「设置 → Agent 配置」中核对 MiniMax 独立账号。登录后可继续本会话。"
+                ? "请在「设置 → Agent 管理」中核对 MiniMax 独立账号。登录后可继续本会话。"
                 : "当前登录或权限不可用。请先在原客户端核对授权。",
             }[recovery] || "连接已结束，请核对上一轮结果，未自动重发。",
         });
@@ -668,6 +680,7 @@ class Live {
         Boolean(s.parentSessionId && s.reportToParent && !s.userOwned);
       if (!silent) {
         s.status = "idle";
+        this.host.memory?.completed(s);
         const fromError = Boolean(opts?.fromError);
         const managedWorker = Boolean(s.parentSessionId && s.reportToParent && !s.userOwned);
         if (managedWorker) {

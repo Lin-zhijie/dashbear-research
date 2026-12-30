@@ -1,3 +1,4 @@
+import { useLocalAgents } from "./localAgents.js";
 import { useDialogFocus } from "../useDialogFocus.js";
 import React, { useState } from "react";
 import { TopicCollection, type TopicCollectionProps } from "./TopicCollection.js";
@@ -29,7 +30,9 @@ interface Props extends TopicCollectionProps {
 
 const EMPTY_DRAFT: TopicDraft = { title: "", goal: "", workspaceRoot: "" };
 
-export const AllTopicsView: React.FC<Props> = ({ onCreateTopic, onCreateWithAi, ...collection }) => {
+export const AllTopicsView: React.FC<Props> = ({ onCreateTopic, onCreateWithAi: startWithAi, ...collection }) => {
+  const { ids } = useLocalAgents();
+  const onCreateWithAi = ids.length ? startWithAi : undefined;
   const [categoryId, setCategoryId] = useState(UNCATEGORIZED);
   const [createOpen, setCreateOpen] = useState(false);
   const [draft, setDraft] = useState<TopicDraft>(EMPTY_DRAFT);

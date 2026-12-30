@@ -234,10 +234,6 @@ export const AgentUsageWidget: React.FC = () => {
     () => items.filter((it) => it.installed || it.status === "ok"),
     [items],
   );
-  const uninstalledItems = useMemo(
-    () => items.filter((it) => !it.installed && it.status !== "ok"),
-    [items],
-  );
 
   const overallDot = useMemo<OverallUsageDot>(
     () => computeOverallUsageDot(activeItems),
@@ -426,11 +422,7 @@ export const AgentUsageWidget: React.FC = () => {
           </div>
 
           <footer className="db-usage-foot">
-            <span>
-              {uninstalledItems.length > 0
-                ? `未安装：${uninstalledItems.map((i) => i.name).join("、")}`
-                : "已检测全部支持 CLI"}
-            </span>
+            <span>已发现 {activeItems.length} 个用量来源</span>
             <span>仅本机只读查询</span>
           </footer>
         </section>

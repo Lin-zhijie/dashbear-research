@@ -144,16 +144,25 @@ async function main() {
   }
   const { data, out } = name ? await parse(command, CLI_CATALOG[name]!, args) : { data: {}, out: undefined };
   process.exitCode = 3;
-  const token = process.env.DASHBEAR_KERNEL_TOKEN;
-  if (!token) fail(3, "缺少 DASHBEAR_KERNEL_TOKEN，请配置当前 Agent 的连接环境");
-  const url = new URL(process.env.DASHBEAR_KERNEL_URL || "http://127.0.0.1:37621/cli");
-  if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.username || url.password ||
-      !["/", "/mcp", "/cli"].includes(url.pathname) || url.search || url.hash) {
-    fail(3, "DASHBEAR_KERNEL_URL 需要本机 127.0.0.1 的内核地址");
+  let endpoint = "workbench";
+  let result: Awaited<ReturnType<typeof postCommand>>;
+  if (process.env.DASHBEAR_ROLE_PIPE || process.env.DASHBEAR_ROLE_KEY) {
+    if (!doctor) process.exitCode = 5;
+    const workbenchRequest = require("../../shared/workbench-request.cjs");
+    result = await workbenchRequest({ command, arguments: data });
+  } else {
+    const token = process.env.DASHBEAR_KERNEL_TOKEN;
+    if (!token) fail(3, "缺少 DASHBEAR_KERNEL_TOKEN，请配置当前 Agent 的连接环境");
+    const url = new URL(process.env.DASHBEAR_KERNEL_URL || "http://127.0.0.1:37621/cli");
+    if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.username || url.password ||
+        !["/", "/mcp", "/cli"].includes(url.pathname) || url.search || url.hash) {
+      fail(3, "DASHBEAR_KERNEL_URL 需要本机 127.0.0.1 的内核地址");
+    }
+    url.pathname = "/cli";
+    if (!doctor) process.exitCode = 5;
+    endpoint = url.href;
+    result = await postCommand(url.href, token, command, data);
   }
-  url.pathname = "/cli";
-  if (!doctor) process.exitCode = 5;
-  const result = await postCommand(url.href, token, command, data);
   if (!result.ok) {
     print({ ...result, command });
     process.exitCode = 4;
@@ -163,7 +172,7 @@ async function main() {
   if (doctor) {
     const names = payload.commands as string[];
     const missing = [...commands.keys()].filter(v => !names.includes(v));
-    print({ ok: !missing.length, endpoint: url.href, version: CLI_VERSION, commands: names.length, missing });
+    print({ ok: !missing.length, endpoint, version: CLI_VERSION, commands: names.length, missing });
     process.exitCode = missing.length ? 4 : 0;
     return;
   }

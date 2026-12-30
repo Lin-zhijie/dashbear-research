@@ -9,7 +9,7 @@ const ELICITATION = "mcpServer/elicitation/request";
 const DYNAMIC_CALL = "item/tool/call";
 const { pathToFileURL } = require("node:url");
 const path = require("node:path");
-const commands = { agy: ["acp"], mcode: ["acp"], dsh: ["--profile", "acp"], opencode: ["acp"] };
+const commands = { agy: ["acp", "--include-default-customizations=false"], mcode: ["acp"], dsh: ["--profile", "acp"], opencode: ["acp", "--pure"] };
 const EFFORT_ORDER = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 const EFFORT_SUFFIX_RE = /^(.*?)([-:])(none|minimal|low|medium|high|xhigh|max|ultra)$/i;
 
@@ -212,8 +212,9 @@ class RpcAdapter {
       spec = await this.resolve(s, this.dir);
     const homeRoute = this.codex && (s.role === "home" || s.role === "parallel") && { args: spec.args, env: spec.env, codexProfile: spec.codexProfile };
     if (s.provider === "opencode")
-      Object.assign(spec.env, { OPENCODE_CLIENT: "acp", OPENCODE_ENABLE_QUESTION_TOOL: "false" });
-    this.roleTools = await roleTools(s, { deferTransport: this.codex });
+      Object.assign(spec.env, { OPENCODE_CLIENT: "acp", OPENCODE_ENABLE_QUESTION_TOOL: "false",
+        OPENCODE_CONFIG_CONTENT: JSON.stringify({ mcp: { "dashbear-research": { enabled: false } } }) });
+    this.roleTools = await roleTools(s, { localCommand: true });
     if (this.closed) {
       this.roleTools?.close?.();
       throw Error("已取消启动");
@@ -221,9 +222,6 @@ class RpcAdapter {
     this.roleTools?.configure?.(spec.env);
     const dirs = additionalDirectories(s);
     if (this.codex && dirs.length) this.runtimeWorkspaceRoots = [s.cwd, ...dirs];
-    this.mcpServers = Object.entries(this.roleTools?.servers || {}).map(([name, config]) => ({
-      ...config, name, env: Object.entries(config.env).map(([name, value]) => ({ name, value })),
-    }));
     const codexRouteArgs = [];
     if (this.codex && Array.isArray(spec.args)) {
       for (let i = 0; i < spec.args.length; i++) {
@@ -250,17 +248,18 @@ class RpcAdapter {
             ...dirs.flatMap((dir) => ["--add-dir", dir]),
           ]
         : commands[s.provider];
-    if (s.provider === "dsh" && s.discovery) {
+    if (s.provider === "dsh") {
       // 探测会话独立保存，避免写入用户历史。参考 Orca 的 dsh-acp-launch-spec。
       const fs = require("node:fs");
       const base = path.join(this.dir, "chat", "dsh-probe");
       fs.mkdirSync(path.join(base, "sessions"), { recursive: true });
-      const patch = path.join(base, "sessions.patch.json");
+      const patch = path.join(base, s.discovery ? "sessions.patch.json" : "chat.patch.json");
       fs.writeFileSync(
         patch,
         JSON.stringify([
-          { id: "session-persistence-jsonl", config: { root: path.join(base, "sessions") } },
-          { id: "session-query-sqlite", disabled: true },
+          { id: "dashbear-research-kernel", disabled: true },
+          ...(s.discovery ? [{ id: "session-persistence-jsonl", config: { root: path.join(base, "sessions") } },
+          { id: "session-query-sqlite", disabled: true }] : []),
         ]),
       );
       spec.args = [...spec.args, "--patch", patch];
@@ -286,18 +285,17 @@ class RpcAdapter {
         this.refreshLogin = await require("./codex-login.cjs").loginCodex(spec, this.rpc, config);
       }
       if (this.roleTools) {
-        // Codex 对配置做深合并。只传新表不会清空全局或项目级配置，逐项关停后再按线程注入。
-        if (!config || config.mcp_servers?.dashbear_role) throw Error("无法确认 Codex 的会话工具配置。");
+        // Codex 对配置做深合并。只传新表不会清空全局或项目级配置，仅在线程内逐项关闭。
+        if (!config) throw Error("无法确认 Codex 的会话工具配置。");
         if (homeRoute) this.route = routeKey(s, homeRoute, config);
         // Dynamic tools are a thread/start property, persisted by app-server.
         // An existing thread created with stdio cannot be upgraded on resume.
         const version = hello?.userAgent?.match(/\/(\d+)\.(\d+)\.\d+/);
         const supported = version && (+version[1] > 0 || +version[2] >= 179);
         this.nativeTools = !!(supported && (!s.nativeId || s.nativeTools));
-        if (!this.nativeTools) await this.roleTools.compatibility();
         const disabled = Object.keys(config.mcp_servers || {}).map(name => [name, { enabled: false }]);
         this.threadConfig = {
-          mcp_servers: { ...Object.fromEntries(disabled), ...this.roleTools.servers },
+          mcp_servers: Object.fromEntries(disabled),
         };
       }
     } else {
@@ -370,7 +368,7 @@ class RpcAdapter {
       !(this.caps.sessionCapabilities.resume || this.caps.loadSession)
     )
       throw Error("CLI 未确认分支及恢复能力");
-    return (await this.rpc.call("session/fork", { sessionId: nativeId, cwd, mcpServers: this.mcpServers })).sessionId;
+    return (await this.rpc.call("session/fork", { sessionId: nativeId, cwd, mcpServers: [] })).sessionId;
   }
   async codexModes() {
     // 空目录与调用失败有不同含义。模型列表成功也不能证明模式查询成功。
@@ -494,7 +492,7 @@ class RpcAdapter {
       if (!method) throw Error("该 CLI 未声明可恢复能力，请另建子会话");
       const out = await this.rpc.call("session/" + method, {
         cwd: s.cwd,
-        mcpServers: this.mcpServers,
+        mcpServers: [],
         sessionId: s.nativeId,
       });
       this.id = s.nativeId || out.sessionId;
@@ -558,21 +556,13 @@ class RpcAdapter {
     });
   }
   async checkCodexTools() {
-    let cursor, ready = false;
+    let cursor;
     do {
       const page = await this.rpc.call("mcpServerStatus/list", { threadId: this.id, cursor });
-      for (const row of page.data) {
-        const tools = Object.keys(row.tools || {});
-        if (this.nativeTools || row.name !== "dashbear_role") {
-          if (tools.length) throw Error("Codex 仍有其他 MCP 工具可用，未发送消息。");
-          continue;
-        }
-        ready = this.roleTools.ready(tools) && !row.toolsError;
-      }
+      if (page.data.some(row => Object.keys(row.tools || {}).length))
+        throw Error("Codex 仍有外部工具可用，未发送消息。请核对工作台的会话隔离配置。");
       cursor = page.nextCursor;
     } while (cursor);
-    if (this.roleTools?.servers && !ready)
-      throw Error("Codex 未能加载本次会话工具，请检查内核与插件的运行版本。");
   }
   configure(data) {
     const mode = data.configOptions?.find((o) => o.id === "mode" && o.category === "mode");
@@ -1055,6 +1045,7 @@ class RpcAdapter {
         id,
         agentID,
         kind: "question",
+        taskQuestion: !p.questions.some((q) => q.isSecret),
         title: "需要回答",
         questions,
         options: [],
@@ -1075,6 +1066,7 @@ class RpcAdapter {
       const { optionId } = await this.ask({
         id,
         kind: "approval",
+        nativeOnce: true,
         agentID,
         title: p.command || p.reason || "允许文件变更？",
         options,

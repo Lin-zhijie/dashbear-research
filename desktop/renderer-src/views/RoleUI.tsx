@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { ChatRole } from "../chat-types.js";
 import { BotIcon, ChevronRightIcon, UsersIcon } from "../icons.js";
+import type { GuidanceMode } from "./guidance/navigation.js";
 import "./roles.css";
 
 // 请求键只包含影响读结果的参数。切换范围时立即隐藏旧结果，忽略迟到的读取和写入回执。
@@ -64,23 +65,25 @@ export function RoleList({
   configuring = false,
   directory = false,
   mode,
+  preferred = selected,
 }: {
   roles: ChatRole[];
   selected: string;
   choose: (id: string) => void;
   configuring?: boolean;
   directory?: boolean;
-  mode?: "bots" | "standards";
+  mode?: GuidanceMode;
+  preferred?: string;
 }) {
   const list = useRef<HTMLDivElement>(null);
+  const subtitle = mode === "standards" ? "按角色查看工作规范" : mode === "catalog" ? "所有角色共有的能力" : "共同引导与偏好";
   useEffect(() => {
-    // 前进、后退或收起侧栏时，选中的行可能不在可视区域内。
+    // 只跟随主动选择滚动。进入规范页临时恢复的角色不移动侧栏。
     if (configuring) list.current?.querySelector("button[aria-pressed=true]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [configuring, directory, selected, roles.length]);
+  }, [configuring, directory, preferred, roles.length]);
 
   function option(role: ChatRole) {
     const current = role.id === selected;
-    const standards = mode === "standards";
     const source = role.available ? role.source : role.reason || "暂不可用";
     return (
       <button
@@ -95,8 +98,8 @@ export function RoleList({
       >
         <RoleIcon icon={role.icon} size={configuring ? 32 : 36} />
         <span>
-          <strong>{standards ? role.source : role.name}</strong>
-          <small>{standards ? (isPluginRole(role) ? "插件规范" : "通用规范") : source}</small>
+          <strong>{role.name}</strong>
+          <small>{source}</small>
         </span>
         {directory && current && <ChevronRightIcon />}
       </button>
@@ -114,16 +117,17 @@ export function RoleList({
 
   return (
     <div ref={list} className={directory ? "db-role-directory" : "db-role-list"}
-      role="group" aria-label={mode === "standards" ? "工作规范来源" : configuring ? "指导角色" : "选择身份"}>
-      {mode === "bots" && <button type="button" data-testid="guidance-root-shared"
+      role="group" aria-label={configuring ? "指导角色" : "选择身份"}>
+      {mode && <button type="button" data-testid="guidance-root-shared"
+        disabled={mode === "standards"} title={subtitle}
         aria-pressed={selected === "@all"} onClick={() => choose("@all")}>
-        <UsersIcon size={22} /><span><strong>所有 Bot</strong><small>共同引导与偏好</small></span>
+        <UsersIcon size={22} /><span><strong>所有 Bot</strong><small>{subtitle}</small></span>
         {directory && selected === "@all" && <ChevronRightIcon />}
       </button>}
       {directory ? (
         <>
-          {group(mode === "standards" ? "平台" : "内置角色", roles.filter(role => !isPluginRole(role)))}
-          {group(mode === "standards" ? "插件" : "插件专家", roles.filter(isPluginRole))}
+          {group("内置角色", roles.filter(role => !isPluginRole(role)))}
+          {group("插件专家", roles.filter(isPluginRole))}
         </>
       ) : roles.map(option)}
     </div>

@@ -258,12 +258,17 @@ class TopicMemory {
   }
 
   completed(s, candidate, answer) {
+    if (this.closed || s.role !== "home" || s.topicCreator) return;
     const t = this.topics.get(s.topicId);
-    if (!answer || candidate.revision !== (t?.data.extractRevision ?? t?.data.revision) || answer.turnId !== s.turnId) return;
+    if (!t || t.root !== s.cwd) return;
     const q = t.data.q;
-    q.refs.push({ session: s.sessionId, user: candidate.user, answer: answer.id });
+    if (candidate && answer && candidate.revision === (t.data.extractRevision ?? t.data.revision) && answer.turnId === s.turnId)
+      q.refs.push({ session: s.sessionId, user: candidate.user, answer: answer.id });
+    // 停止、失败和非候选轮也会打断主聊天的空闲时间，但不提供提炼材料。
+    if (!q.refs.length) return;
     q.idleAt = Date.now() + idleMs;
     this.save(t);
+    this.wake();
   }
 
   boundary(s) {
@@ -340,7 +345,17 @@ class TopicMemory {
     t.controller?.abort();
   }
 
-  // 整个宿主只运行一个后台 CLI。立即越线无需等空闲批次，提炼避开前台推理。
+  extractAt(t) {
+    const { config, q } = t.data;
+    if (!config.autoExtract || !q.refs.length || !targetFor(config, "extract", this.background.target).provider)
+      return Infinity;
+    // 只有本课题的主聊天能入队。会话状态在插话换连接时也保持忙碌。
+    const home = this.host.j.cache.get(q.refs[0].session);
+    if (home && home.status !== "idle") return Infinity;
+    return Math.max(q.idleAt, q.retry?.at ?? 0);
+  }
+
+  // 宿主只运行一个后台 CLI。整理优先，提炼按各课题主聊天的空闲时间调度。
   wake() {
     if (this.closed || this.task || this.soon) return;
     this.soon = setImmediate(() => {
@@ -352,11 +367,21 @@ class TopicMemory {
       });
       const tidy = ready.find(({ data: { config, q } }) =>
         q.tidy && !(q.tidyRetry?.at > now) && targetFor(config, "tidy", this.background.target).provider);
-      if (!tidy && [...this.host.live.values()].some(live => live.active())) return;
-      const t = tidy ?? ready.find(({ data: { config, q } }) =>
-        config.autoExtract && q.refs.length && q.idleAt <= now && !(q.retry?.at > now) &&
-          targetFor(config, "extract", this.background.target).provider);
-      if (!t) return;
+      let nextAt = Infinity;
+      const t = tidy ?? ready.find(topic => {
+        const at = this.extractAt(topic);
+        if (at <= now) return true;
+        nextAt = Math.min(nextAt, at);
+        return false;
+      });
+      clearTimeout(this.idleTimer);
+      if (!t) {
+        if (Number.isFinite(nextAt)) {
+          this.idleTimer = setTimeout(() => this.wake(), nextAt - now);
+          this.idleTimer.unref();
+        }
+        return;
+      }
       this.task = this.run(t, tidy ? "tidy" : "extract").finally(() => {
         delete this.task;
         this.wake();
@@ -381,6 +406,11 @@ class TopicMemory {
     let view = t.view;
     const request = async (items, turns = []) => {
       await this.verify(t, signal);
+      // 异步复核期间主聊天可能又开始或结束了一轮。保留待办，等下次空闲。
+      if (!reason && this.extractAt(t) > Date.now()) {
+        controller.abort();
+        return [];
+      }
       calls++;
       const changes = await this.runCli({
         ...target, kind, signal,
@@ -464,6 +494,7 @@ class TopicMemory {
   async close() {
     this.closed = true;
     clearInterval(this.timer);
+    clearTimeout(this.idleTimer);
     clearImmediate(this.boot);
     clearImmediate(this.soon);
     for (const t of this.topics.values()) this.abort(t);

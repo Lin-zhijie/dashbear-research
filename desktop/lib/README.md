@@ -3,10 +3,9 @@
 | 资产 | 用途 |
 |---|---|
 | [chat/](chat/README.md) | 本机课题 Bot、原生 CLI 协议、消息记录与 Electron 通道。 |
-| [workbench.cjs](workbench.cjs) | 只向主窗口提供课题会话和本机工具操作，按需连接。 |
-| [herdr.cjs](herdr.cjs) | 每课题使用命名 Herdr 服务，启动、核对和控制窗格。 |
-| [workbench-transcript.cjs](workbench-transcript.cjs) | 按原生 ID 读取近期消息。Codex 缺少 ID 时交叉核对输入索引、会话元数据和可见回答，无法确定则只转译窗格。 |
-| [workbench-tools.cjs](workbench-tools.cjs) | 本机命令发现、版本选择和 WinGet 管理。 |
+| [workbench.cjs](workbench.cjs) | 仅向主窗口提供课题终端的创建、连接和关闭操作。 |
+| [workbench-shell.cjs](workbench-shell.cjs) | 通过 node-pty 启动本机 Shell。切页可重连，退出桌面时结束进程，输出只保留在内存中。 |
+| [workbench-tools.cjs](workbench-tools.cjs) | Windows PowerShell 调用辅助函数。 |
 | [config.cjs](config.cjs) | 本机配置读取、公开摘要、管理台 `user-ui` caller 安全补齐。 |
 | [kernel-process.cjs](kernel-process.cjs) | 连接独立后台内核、真实状态监测、串行启动停止重启与停止意图管理。 |
 | [kernel-runtime.cjs](kernel-runtime.cjs) | 每配置运行目录、持久状态、进程存活与有界认证 MCP 握手的公共约定。 |
@@ -20,7 +19,7 @@
 | [dsh-registration.cjs](dsh-registration.cjs) | 读取并按标记增删 DeepSeek Harness 用户 patch 层的 MCP 条目，密钥只走环境变量表达式。 |
 | [mcode-registration.cjs](mcode-registration.cjs) | 只读检查 MiniMax Code 的 MCP 登记状态并生成可粘贴配置片段（请求头内嵌当前内核 token），不写入其文件。 |
 | [antigravity-registration.cjs](antigravity-registration.cjs) | 读写并解绑 Antigravity 全局 `mcp_config.json` 中的 `dashbear-research` 条目，保留其他服务器并分开报告登记、请求头与连通状态。 |
-| [mcp-client.cjs](mcp-client.cjs) | 自动协商新版或旧版协议，从运行内核读取工具并执行调用。 |
+| [mcp-client.cjs](mcp-client.cjs) | 外部 MCP 的协议兼容性与工具目录检查。桌面操作由内核的 operation-client 直连。 |
 | [mcp-readiness.cjs](mcp-readiness.cjs) | 独立旧版 HTTP 报文验证握手、工具发现及 bootstrap 调用，返回失败阶段与超时。 |
 | [interactions.cjs](interactions.cjs) | 读取 MCP wire 与应用调用历史。 |
 | [topic-agents.cjs](topic-agents.cjs) | 兼容旧 Node 调用方的共享 AGENTS 模块导出。桌面读写由内核管理端执行。 |

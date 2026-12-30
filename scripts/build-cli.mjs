@@ -2,7 +2,7 @@ import { dirname, join } from "node:path";
 import { commands, kebab, isRequired } from "../src/cli/commands.ts";
 import { build } from "esbuild";
 import { z } from "zod";
-import { readFile, writeFile, chmod } from "node:fs/promises";
+import { readFile, writeFile, chmod, mkdir, readdir, copyFile } from "node:fs/promises";
 import { registerOperations } from "../src/protocol/kernel-operations.ts";
 import { agentCatalog } from "../src/protocol/agent-operations.ts";
 import { cliOperations } from "../src/protocol/core-commands.ts";
@@ -52,3 +52,13 @@ await writeFile(join(dirname(outfile), "catalog.json"), JSON.stringify({ schemaV
 
 // New native threads can load definitions even if the service is temporarily offline.
 await writeFile(join(dirname(outfile), "agent-tools.json"), JSON.stringify(agentCatalog({ workspaceService: {} })) + "\n");
+
+// Copy data only. Building the desktop app must never load or run a plugin.
+const catalogs = new URL("../distribution/expert-catalogs/", import.meta.url);
+const destination = join(dirname(outfile), "experts");
+await mkdir(destination, { recursive: true });
+for (const file of (await readdir(catalogs)).sort()) {
+  if (/^[a-z0-9][a-z0-9-]{0,47}\.json$/.test(file)) {
+    await copyFile(new URL(file, catalogs), join(destination, file));
+  }
+}

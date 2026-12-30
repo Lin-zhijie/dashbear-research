@@ -1,3 +1,4 @@
+import { GettingStarted, type GuideProps } from "./GettingStarted.js";
 import { isImeKey } from "../ime.js";
 import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BotIcon, ChevronDownIcon, FolderIcon, GridIcon, OutlineIcon, PencilIcon, PinIcon, RefreshIcon, SearchIcon } from "../icons.js";
@@ -12,6 +13,7 @@ import { useTopicReorder } from "./useTopicReorder.js";
 import "./topic-collection.css";
 
 export interface TopicCollectionProps {
+  guide?: GuideProps;
   entries: TopicEntry[];
   library: TopicLibrary;
   session: TopicBrowseSession;
@@ -32,7 +34,7 @@ const colors = ["var(--blue)", "var(--green)", "var(--purple)", "var(--amber)"];
 const reorderHint = "拖动排序，或按 Alt + ↑ / ↓。置顶项单独排序。";
 
 export function TopicCollection({
-  entries, library, session, readFailed, pinnedTopicIds, openTabIds, onLibraryChange, onOpenTopic,
+  guide, entries, library, session, readFailed, pinnedTopicIds, openTabIds, onLibraryChange, onOpenTopic,
   onTogglePin, onRefresh, onOpenMcp, onCreate, onCreateWithAi, onRenameTopic,
 }: TopicCollectionProps & {
   onCreate: (categoryId: string) => void;
@@ -59,6 +61,9 @@ export function TopicCollection({
     node.scrollTop = session.scrollTop;
     return () => { session.scrollTop = node.scrollTop; };
   }, [session]);
+  useLayoutEffect(() => {
+    if (guide) page.current?.scrollTo({ top: 0 });
+  }, [!!guide]);
   useLayoutEffect(() => {
     session.query = query;
     session.filter = filter;
@@ -110,6 +115,8 @@ export function TopicCollection({
 
   return (
     <div className="db-page-scroll db-topic-library" ref={page} data-testid="all-topics-page">
+      {guide && <GettingStarted {...guide} manual={() => onCreate(UNCATEGORIZED)}
+        withAi={onCreateWithAi && (() => onCreateWithAi(UNCATEGORIZED))} />}
       {!empty && <div className="db-page-header">
         <div className="db-library-title">
           <h1>全部课题</h1>
@@ -209,9 +216,9 @@ export function TopicCollection({
       </div>
       </>}
       {empty ? (
-        !readFailed && <div className="db-empty" data-testid="empty-no-topics">
+        !guide && !readFailed && <div className="db-empty" data-testid="empty-no-topics">
           <strong>欢迎使用 DashBear 科研工作台</strong>
-          <span>选择已有项目文件夹新建课题，或在「{globalViewTitles.mcp}」连接 AI 客户端后登记课题。</span>
+          <span>选择已有项目文件夹新建课题。工作台会自动发现本机 CLI。</span>
           <div className="db-library-actions">
             {onCreateWithAi && (
               <button
@@ -232,7 +239,7 @@ export function TopicCollection({
             >
               选择已有文件夹
             </button>
-            <button type="button" className="db-btn" onClick={onOpenMcp}>连接 AI</button>
+            <button type="button" className="db-btn" onClick={onOpenMcp}>{globalViewTitles.mcp}</button>
           </div>
         </div>
       ) : !visible.length ? (

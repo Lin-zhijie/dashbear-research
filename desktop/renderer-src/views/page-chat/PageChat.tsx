@@ -17,6 +17,7 @@ import {
 import { RoleIcon } from "../RoleUI.js";
 import { ToolIcon } from "../ToolIcon.js";
 import { PermissionPicker } from "../sessions/PermissionPicker.js";
+import { useLocalAgents } from "../localAgents.js";
 import { providers } from "../sessions/logic.js";
 import { effortLabel, reroutes } from "../sessions/modelChoices.js";
 import { Messages } from "./Messages.js";
@@ -163,6 +164,9 @@ function Discussion({ scope, ...props }: PageChatProps & { scope: string }) {
         ? { ...effectiveSession, sessionId: residentInfo.bot.homeChatId }
         : effectiveSession)
     : undefined;
+  const { ids, pending: detecting } = useLocalAgents();
+  const discovered = effectiveSession && ids.includes(effectiveSession.provider);
+  const placeholder = detecting ? "正在检测本机 CLI…" : ids.length ? "请选择本机 Agent" : "未发现本机 CLI";
   const modelText = effectiveSession ? displayModel(effectiveSession) : "";
 
   async function configureOption(
@@ -462,7 +466,7 @@ function Discussion({ scope, ...props }: PageChatProps & { scope: string }) {
           />
           <div className="pc-compose-foot">
             <div className="pc-compose-controls">
-              {effectiveSession?.provider === "codex" && (
+              {discovered && effectiveSession?.provider === "codex" && (
                 <PermissionPicker
                   value={effectiveSession.permission}
                   disabled={!canConfigure}
@@ -479,7 +483,7 @@ function Discussion({ scope, ...props }: PageChatProps & { scope: string }) {
                   aria-expanded={picking}
                   aria-haspopup="dialog"
                   disabled={!canOpenModel}
-                  title={[
+                  title={!discovered ? placeholder : [
                     providers[effectiveSession.provider],
                     effectiveSession.model ? modelText : "默认模型",
                     effectiveSession.effort && effortLabel(effectiveSession.effort),
@@ -489,9 +493,9 @@ function Discussion({ scope, ...props }: PageChatProps & { scope: string }) {
                   }}
                   onClick={() => setPicking((v) => !v)}
                 >
-                  <ToolIcon kind={effectiveSession.provider} />
-                  <span className="pc-clip">{modelText}</span>
-                  {effectiveSession.effort && <small>{effortLabel(effectiveSession.effort)}</small>}
+                  {discovered && <ToolIcon kind={effectiveSession.provider} />}
+                  <span className="pc-clip">{discovered ? modelText : placeholder}</span>
+                  {discovered && effectiveSession.effort && <small>{effortLabel(effectiveSession.effort)}</small>}
                   <ChevronDownIcon size={12} />
                 </button>
               )}

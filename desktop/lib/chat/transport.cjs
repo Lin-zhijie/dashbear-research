@@ -52,16 +52,32 @@ function env() {
       delete out[k];
   return out;
 }
-async function binary(provider, dir) {
+// A desktop process may predate a CLI installation. Refresh the user's Windows
+// PATH once per scan, keeping the same lookup for probes and actual launches.
+let extraPath = [];
+async function refreshSearchPath() {
+  if (!win) return;
+  const raw = await require("../workbench-tools.cjs").powershell(
+    "[Environment]::GetEnvironmentVariable('Path','User')+';'+[Environment]::GetEnvironmentVariable('Path','Machine')",
+    { timeout: 2500 },
+  ).catch(() => "");
+  if (raw) extraPath = raw.split(path.delimiter);
+}
+function claudeScript(shim) {
+  return path.join(path.dirname(shim), "node_modules/@anthropic-ai/claude-code/cli.js");
+}
+async function binary(provider) {
   if (!providers.includes(provider)) throw Error("未知 CLI");
-  let picks = {};
-  try {
-    picks = JSON.parse(fs.readFileSync(path.join(dir, "tools.json"), "utf8"));
-  } catch {}
   const home = os.homedir(),
     local = process.env.LOCALAPPDATA || path.join(home, "AppData/Local");
   const dirs = [
-    ...process.env.PATH.split(path.delimiter),
+    ...(process.env.PATH || "").split(path.delimiter),
+    ...extraPath,
+    path.join(local, "Microsoft/WinGet/Links"),
+    path.join(local, "Programs/Claude"),
+    path.join(home, ".npm-global/bin"),
+    path.join(home, ".bun/bin"),
+    ...(!win ? ["/usr/local/bin", "/opt/homebrew/bin", "/usr/bin"] : []),
     path.join(home, ".local/bin"),
     path.join(home, ".opencode/bin"),
     path.join(home, ".dsh/bin"),
@@ -70,12 +86,12 @@ async function binary(provider, dir) {
     path.join(home, ".cargo/bin"),
   ];
   const candidates = dirs
-    .filter((d) => path.isAbsolute(d))
+    .filter((d) => path.isAbsolute(d) && !d.startsWith("\\\\"))
     .flatMap((d) =>
       win ? [path.join(d, provider + ".exe"), path.join(d, provider + ".cmd")] : [path.join(d, provider)],
     );
-  if (picks[provider] && path.isAbsolute(picks[provider])) candidates.unshift(picks[provider]);
-  for (let file of candidates) {
+  if (provider === "codex" && path.isAbsolute(process.env.DASHBEAR_CODEX_EXE || "")) candidates.unshift(process.env.DASHBEAR_CODEX_EXE);
+  for (let file of new Set(candidates)) {
     if (!fs.existsSync(file)) continue;
     if (provider === "codex") file = await nativeCodex(file);
     if (win && provider === "opencode" && file?.endsWith(".cmd"))
@@ -83,6 +99,9 @@ async function binary(provider, dir) {
         path.dirname(file),
         "node_modules/opencode-ai/node_modules/opencode-windows-" + process.arch + "/bin/opencode.exe",
       );
+    if (win && provider === "claude" && file?.endsWith(".cmd")) {
+      if (fs.existsSync(claudeScript(file)) && resolveSystemNode(file)) return file;
+    }
     if (win && provider === "mcode" && file?.endsWith(".cmd")) {
       if (resolveMcodeCli(file)) return file;
     }
@@ -97,8 +116,11 @@ async function binary(provider, dir) {
 }
 // Windows 桌面版只附带 dsh.cmd。固定参数直启它指向的 Node 入口，避免通过 cmd 转义聊天内容。
 async function invocation(provider, dir) {
-  const file = await binary(provider, dir),
+  const file = await binary(provider),
     childEnv = env();
+  if (provider === "claude" && win && file?.endsWith(".cmd")) {
+    return { file: resolveSystemNode(file), env: childEnv, prefix: [claudeScript(file)] };
+  }
   if (provider === "mcode" && file) require("./mcode-home.cjs").isolateMcode(childEnv, dir);
   if (provider === "mcode" && win && file?.endsWith(".cmd")) {
     const cliJs = resolveMcodeCli(file);
@@ -141,24 +163,20 @@ async function invocation(provider, dir) {
   return { file, env: childEnv, prefix: [] };
 }
 async function listProviders(dir) {
+  await refreshSearchPath();
   return Promise.all(
     providers.map(async (provider) => {
-      const { file, prefix, env: childEnv } = await invocation(provider, dir).catch(error => {
-        if (provider !== "mcode") throw error;
-        return {};
-      });
+      const { file, prefix, env: childEnv } = await invocation(provider, dir).catch(() => ({}));
       if (!file) return { provider, available: false };
       return new Promise((resolve) =>
         execFile(
           file,
           [...prefix, "--version"],
           { timeout: 6000, windowsHide: true, env: childEnv },
-          (e, out) =>
-            resolve({
-              provider,
-              available: !e,
-              version: e ? undefined : out.trim().split(/\r?\n/)[0].slice(0, 100),
-            }),
+          (e, out, err) => {
+            const version = !e && (out.trim() || err.trim()).split(/\r?\n/)[0].slice(0, 100);
+            resolve({ provider, available: Boolean(version), version: version || undefined });
+          },
         ),
       );
     }),
@@ -176,7 +194,7 @@ async function launch(session, dir) {
   const { provider } = session,
     spec = await invocation(provider, dir),
     file = spec.file;
-  if (!file) throw Error(provider + " 未找到原生可执行程序，请检查安装或使用传统终端");
+  if (!file) throw Error(provider + " 未找到可运行的 CLI，请在「Agent 管理」重新检测");
   if (provider === "codex") require("./codex-home.cjs").isolateCodex(spec, dir);
   const args = [];
   if (session.guidance && !session.discovery) {
@@ -184,8 +202,6 @@ async function launch(session, dir) {
     const id = session.guidance.id;
     const override = "DASHBEAR_" + id.toUpperCase().replaceAll("-", "_") + "_GUIDANCE_OVERRIDES_PATH";
     for (const key of Object.keys(spec.env)) {
-      // Bot 的主干 CLI 必须跟随同一个内核实例，尤其在指定独立配置时。
-      if (id === "core" && /^DASHBEAR_KERNEL_CONFIG$/i.test(key)) continue;
       if (key.toUpperCase() === override) continue;
       if (/^(DASHBEAR_|CODEX_THREAD_ID$|OLDPWD$)/i.test(key)) delete spec.env[key];
     }

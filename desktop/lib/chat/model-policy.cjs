@@ -187,7 +187,7 @@ async function writePolicy(dir, next) {
  * L2: topicBot（本课题 Bot 默认线路）
  * L1: agentDefaults[provider]（各 Agent 全局默认模型与强度 + effortByModel 记忆）
  */
-function resolveSelection(policy, { explicit, roleId, tier, topicBot } = {}) {
+function resolveSelection(policy, { explicit, roleId, tier, topicBot, availableProviders } = {}) {
   const p = sanitizePolicy(policy);
   const hasExplicitRoute = !!(explicit && (explicit.provider || explicit.model));
   const roleSlot =
@@ -209,6 +209,13 @@ function resolveSelection(policy, { explicit, roleId, tier, topicBot } = {}) {
           effort: topicBot?.effort,
         };
 
+  if (availableProviders && !availableProviders.has(base.provider)) {
+    const replacement = [topicBot?.provider, ...availableProviders].find(id => availableProviders.has(id));
+    if (!replacement) throw Error("未发现本机 CLI，请在「Agent 管理」重新检测。");
+    base.provider = replacement;
+    base.model = replacement === topicBot?.provider ? topicBot.model : undefined;
+    base.effort = replacement === topicBot?.provider ? topicBot.effort : undefined;
+  }
   const agentDef = p.agentDefaults[base.provider];
   if (!base.model && agentDef?.model) {
     base.model = agentDef.model;
@@ -252,7 +259,7 @@ function resolveDispatchSelection(
   { roleId, tier, topicBot, requested, availableProviders } = {},
 ) {
   const p = sanitizePolicy(policy);
-  const fallbackBase = resolveSelection(p, { roleId, tier, topicBot });
+  const fallbackBase = resolveSelection(p, { roleId, tier, topicBot, availableProviders });
   const hasRequest = !!(requested && (requested.provider || requested.model || requested.effort));
   if (!hasRequest || !p.routing.enabled) {
     return { route: fallbackBase };
@@ -309,7 +316,7 @@ function buildRoutingContext({ policy, providerStatuses = [], catalogsByProvider
   );
   const poolLines = [];
   for (const prov of providers) {
-    if (readySet.size > 0 && !readySet.has(prov)) continue;
+    if (!readySet.has(prov)) continue;
     const models = (catalogsByProvider[prov] || [])
       .filter((m) => m && m.id)
       .slice(0, 8)
@@ -321,7 +328,7 @@ function buildRoutingContext({ policy, providerStatuses = [], catalogsByProvider
     }
   }
 
-  const activeRules = (p.routing.rules || []).filter((r) => r.enabled);
+  const activeRules = (p.routing.rules || []).filter((r) => r.enabled && readySet.has(r.provider));
   const compiledRules = activeRules.map((r) => {
     const provLabel = PROVIDER_LABELS[r.provider] || r.provider;
     const params = [
@@ -334,7 +341,7 @@ function buildRoutingContext({ policy, providerStatuses = [], catalogsByProvider
   });
   const hasRules = Boolean(p.routing.enabled && compiledRules.length > 0);
   const hasStrategy = Boolean(p.routing.enabled && p.routing.instructions);
-  const brief = policyBrief(p);
+  const brief = policyBrief(p, {}, readySet);
   if (!hasRules && !hasStrategy && !brief && !poolLines.length) {
     return { key: "empty", text: "", empty: true };
   }
@@ -366,13 +373,13 @@ function buildRoutingContext({ policy, providerStatuses = [], catalogsByProvider
 }
 
 /** 为主 Bot 生成精简的 1-2 行模型偏好提示（绝不含密钥），动态兼容任意已注册插件角色。 */
-function policyBrief(policy, roleNames = {}) {
+function policyBrief(policy, roleNames = {}, readySet) {
   const p = sanitizePolicy(policy);
   const parts = [];
   const builtinNames = { core: "课题Bot", general: "通用执行", fast: "快速核查" };
   const mergedNames = { ...builtinNames, ...(roleNames && typeof roleNames === "object" ? roleNames : {}) };
   for (const [k, r] of Object.entries(p.rolePolicies || {})) {
-    if (!r || typeof r !== "object" || !r.provider) continue;
+    if (!r || typeof r !== "object" || !r.provider || (readySet && !readySet.has(r.provider))) continue;
     const label = mergedNames[k] || k;
     parts.push(`${label}=${r.provider}/${r.model || "默认"}${r.effort ? `(${r.effort})` : ""}`);
   }

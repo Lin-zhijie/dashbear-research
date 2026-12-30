@@ -21,6 +21,7 @@ function harness(overrides = {}, notifications = events) {
     notify: vi.fn(),
     onNotification: (_method: string, _params: object) => {},
     call: vi.fn(async (method: string, _params: object) => {
+      if (method === "config/read") return { config: { mcp_servers: { dashbear: {} } } };
       if (method === "initialize") return {};
       if (method === "thread/start") return { ...session, ...overrides };
       if (method !== "turn/start") throw Error("unexpected method");
@@ -43,11 +44,12 @@ it("opens a tool-free temporary Codex thread before sending input and binds earl
   expect(rpc.notify).toHaveBeenCalledWith("initialized");
   expect(rpc.call.mock.calls).toMatchObject([
     ["initialize", { capabilities: { experimentalApi: true } }],
+    ["config/read", { cwd: "tmp" }],
     ["thread/start", {
       cwd: "tmp", model: task.model, ephemeral: true, isolatedDynamicTools: true, dynamicTools: [],
       environments: [], baseInstructions: expect.any(String), developerInstructions: "rules",
       allowProviderModelFallback: false, sandbox: "read-only", approvalPolicy: "never",
-      config: { web_search: "disabled" },
+      config: { web_search: "disabled", mcp_servers: { dashbear: { enabled: false } } },
     }],
     ["turn/start", {
       threadId: "thread", effort: task.effort, input: [{ type: "text", text: input }],
@@ -63,8 +65,8 @@ it("uses CLI defaults and accepts a single unphased final answer after turn/star
   const { rpc, run } = harness({}, []);
   const result = run({ kind: "tidy", model: "", effort: "" });
   await new Promise(resolve => setImmediate(resolve));
-  expect(rpc.call.mock.calls[1]?.[1]).not.toHaveProperty("model");
-  const params = rpc.call.mock.calls[2]?.[1];
+  expect(rpc.call.mock.calls[2]?.[1]).not.toHaveProperty("model");
+  const params = rpc.call.mock.calls[3]?.[1];
   expect(params).not.toHaveProperty("effort");
   expect(params).toMatchObject({ outputSchema: { properties: { changes: { items: { anyOf: [
     { required: ["op", "id", "text"], properties: { op: { enum: ["edit"] } } },
@@ -83,7 +85,7 @@ it.each([
 ])("withholds memory input on unconfirmed Codex settings %j", async overrides => {
   const { rpc, run } = harness(overrides);
   await expect(run()).rejects.toThrow("未发送记忆材料");
-  expect(rpc.call.mock.calls.map(([method]) => method)).toEqual(["initialize", "thread/start"]);
+  expect(rpc.call.mock.calls.map(([method]) => method)).toEqual(["initialize", "config/read", "thread/start"]);
   expect(JSON.stringify(rpc.call.mock.calls)).not.toContain("private-data");
 });
 

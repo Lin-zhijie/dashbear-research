@@ -19,7 +19,7 @@ function developmentEnvironment(checkout, parent) {
   const paths = profilePaths(root);
   const env = { ...parent };
   for (const k of Object.keys(env)) {
-    if (/^(DASHBEAR_|HERDR_|ELECTRON_|CODEX_|CLAUDE_|ANTHROPIC_|OPENCODE_|OPENAI_|GEMINI_|DSH_|QWEN_|KIMI_|COPILOT_|MCODE_|GIT_(DIR|WORK_TREE|INDEX_FILE|CONFIG)|npm_config_(prefix|userconfig|cache)|NODE_OPTIONS$|NODE_PATH$|XDG_(CONFIG|DATA|CACHE|STATE)_HOME$|HOME$|HOMEDRIVE$|HOMEPATH$|USERPROFILE$|APPDATA$|LOCALAPPDATA$|TEMP$|TMPDIR$|TMP$)/i.test(k)) delete env[k];
+    if (/^(DASHBEAR_|ELECTRON_|CODEX_|CLAUDE_|ANTHROPIC_|OPENCODE_|OPENAI_|GEMINI_|DSH_|QWEN_|KIMI_|COPILOT_|MCODE_|GIT_(DIR|WORK_TREE|INDEX_FILE|CONFIG)|npm_config_(prefix|userconfig|cache)|NODE_OPTIONS$|NODE_PATH$|XDG_(CONFIG|DATA|CACHE|STATE)_HOME$|HOME$|HOMEDRIVE$|HOMEPATH$|USERPROFILE$|APPDATA$|LOCALAPPDATA$|TEMP$|TMPDIR$|TMP$)/i.test(k)) delete env[k];
   }
   if (process.platform === "win32") {
     env.HOMEDRIVE = path.parse(paths.HOME).root.slice(0, -1);

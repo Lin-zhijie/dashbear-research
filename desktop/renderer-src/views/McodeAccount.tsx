@@ -22,8 +22,8 @@ function AuthorizationPage({ challenge }: { challenge?: Challenge }) {
 }
 
 // Start only on an explicit click. Lifecycle effects never initiate a login.
-export function useMcodeAccount() {
-  const api = window.dashbear.mcodeAccount;
+export function useMcodeAccount(enabled = true) {
+  const api = enabled ? window.dashbear.mcodeAccount : undefined;
   const [account, setAccount] = useState<Account>();
   const [region, setRegion] = useState<Account["region"]>("cn");
   const [notice, setNotice] = useState("");
@@ -51,7 +51,7 @@ export function useMcodeAccount() {
   useEffect(() => { if (pending) cancel.current?.focus(); }, [pending]);
 
   async function login() {
-    if (request.current) return;
+    if (!api || request.current) return;
     const id = crypto.randomUUID();
     request.current = id;
     setNotice("");
@@ -94,7 +94,7 @@ export function useMcodeAccount() {
         {signedIn ? account.region === region ? "重新验证" : "切换并登录" : "登录 MiniMax"}
       </button>
     </div>,
-    panel: pending && <div className="wb wb-auth-panel">
+    panel: api && pending && <div className="wb wb-auth-panel">
       <div className="wb-row">
         <button type="button" className="db-btn" ref={cancel}
           onClick={() => void api.cancel(request.current).catch(() => {})}>取消登录</button>

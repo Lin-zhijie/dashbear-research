@@ -1,7 +1,7 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 // 先接收帧再读水位。快照覆盖的旧帧去重，切页时调用返回的清理函数。
-const chat = Object.fromEntries("listRoles saveRole readSouls saveSoul previewRole readBackgroundAgent configureBackgroundAgent readTopicMemory editTopicMemory configureTopicMemory openOutput setSessionRuns refreshSessionRuns prepareRun listProviders listModelCatalog getModelPolicy saveModelPolicy openTopicCreator updateTopicCreatorContext discardTopicCreator listTopicActivity listBotSessions pageChat searchSessions configureBot createSession selectSession renameSession archiveSession restoreSession resumeInterruptedWorkers getSnapshot readHistory listTurnOutline listChildTasks readChildHistory findMessages getBranchOffer branchSession markRead getReceipt dismissDelivery saveDraft queueMessage steerMessage sendMessage stopTurn respond getOptions stopAgent serviceStatus setOption getContextUsage uploadAttachment readAttachment removeAttachment"
+const chat = Object.fromEntries("listRoles capabilityCatalog saveRole readSouls saveSoul previewRole readBackgroundAgent configureBackgroundAgent readTopicMemory editTopicMemory configureTopicMemory openOutput setSessionRuns refreshSessionRuns prepareRun listProviders listModelCatalog getModelPolicy saveModelPolicy openTopicCreator updateTopicCreatorContext discardTopicCreator listTopicActivity listBotSessions pageChat searchSessions configureBot createSession selectSession renameSession archiveSession restoreSession resumeInterruptedWorkers getSnapshot readHistory listTurnOutline listChildTasks readChildHistory findMessages getBranchOffer branchSession markRead getReceipt dismissDelivery saveDraft queueMessage steerMessage sendMessage stopTurn respond getOptions stopAgent serviceStatus setOption getContextUsage uploadAttachment readAttachment removeAttachment"
   .split(" ").map(op => [op, input => ipcRenderer.invoke("chat:request", op, input)]));
 chat.readBackgroundHistory = () => ipcRenderer.invoke("manager:background-history");
 chat.subscribe = (scope, receive, onError) => {
@@ -100,16 +100,6 @@ contextBridge.exposeInMainWorld("dashbear", {
   chat,
   desk: (op, data) => ipcRenderer.invoke("desk:request", op, data),
   terminal: (token, data) => ipcRenderer.send("desk:terminal", token, data),
-  onInstallProgress(callback) {
-    const handler = (_, id, progress) => callback(id, progress);
-    ipcRenderer.on("desk:install-progress", handler);
-    return () => ipcRenderer.removeListener("desk:install-progress", handler);
-  },
-  onSessionOpened(token, callback) {
-    const handler = (_, id, session) => { if (id === token) callback(session); };
-    ipcRenderer.on("desk:session-opened", handler);
-    return () => ipcRenderer.removeListener("desk:session-opened", handler);
-  },
   onTerminal(token, callback) {
     const handler = (_, id, frame) => { if (id === token) callback(frame); };
     ipcRenderer.on("desk:frame", handler);

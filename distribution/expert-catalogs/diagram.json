@@ -1,0 +1,2495 @@
+{
+  "schemaVersion": 1,
+  "pluginId": "diagram",
+  "pluginVersion": "0.1.3",
+  "tools": [
+    {
+      "name": "diagram_get_guidance",
+      "title": "绘图指导",
+      "description": "论文配图先用 category=bootstrap 读取绘图原则，entryId 阅读专题。cli.commands 列出当前身份的全部命令，首次使用或版本变化时按 cli.help 核对配套目录。",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "entryId": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  ],
+  "commands": [
+    {
+      "command": "guide",
+      "title": "读取绘图指导",
+      "description": "读取绘图指导",
+      "examples": [
+        "dashbear-diagram guide bootstrap --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--category",
+          "type": "string",
+          "required": false,
+          "description": "category"
+        },
+        {
+          "name": "--entry-id",
+          "type": "string",
+          "required": false,
+          "description": "entryId"
+        }
+      ]
+    },
+    {
+      "command": "schema",
+      "title": "查看命令参数",
+      "description": "查看命令参数",
+      "examples": [
+        "dashbear-diagram schema variant add --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--command",
+          "type": "string",
+          "required": true,
+          "description": "command"
+        }
+      ]
+    },
+    {
+      "command": "create",
+      "title": "新建源图",
+      "description": "新建源图",
+      "examples": [
+        "dashbear-diagram create --key fig1 --file main.drawio --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--key",
+          "type": "string",
+          "required": true,
+          "description": "稳定图示标识"
+        },
+        {
+          "name": "--file",
+          "type": "string",
+          "required": true,
+          "description": "UTF-8 未压缩 XML 文件"
+        },
+        {
+          "name": "--chapter",
+          "type": "string",
+          "required": false,
+          "description": "chapter"
+        },
+        {
+          "name": "--title",
+          "type": "string",
+          "required": false,
+          "description": "title"
+        },
+        {
+          "name": "--diagram-type",
+          "type": "string",
+          "required": false,
+          "description": "architecture | pipeline | comparison | mechanism | hardware-timeline | other"
+        },
+        {
+          "name": "--palette",
+          "type": "string",
+          "required": false,
+          "description": "主题 / 色板 ID"
+        },
+        {
+          "name": "--note",
+          "type": "string",
+          "required": false,
+          "description": "note"
+        },
+        {
+          "name": "--tone",
+          "type": "string",
+          "required": false,
+          "description": "一句话绘图基调（一图一精灵）"
+        },
+        {
+          "name": "--profile",
+          "type": "string",
+          "required": false,
+          "description": "科研图类 profile（8 精细分型 + flow/structure 兼容别名）"
+        },
+        {
+          "name": "--track",
+          "type": "string",
+          "required": false,
+          "description": "发表视觉赛道（proposal-clean | paper-arch | journal-mechanism）"
+        },
+        {
+          "name": "--pattern-id",
+          "type": "string",
+          "required": false,
+          "description": "参考三维样板 ID（如 sci-paper/hardware-microarch/journal-layered）"
+        },
+        {
+          "name": "--layout-archetype",
+          "type": "string",
+          "required": false,
+          "description": "构图原型标签（供 audit-deck 跨图防撞）"
+        },
+        {
+          "name": "--series",
+          "type": "string",
+          "required": false,
+          "description": "批次或版本系列名（如 v4-展厅定稿）"
+        },
+        {
+          "name": "--supersedes",
+          "type": "string",
+          "required": false,
+          "description": "替代/升级自哪张旧图的 key（画廊自动折叠旧代形成版本演进链；空串解除关联）"
+        },
+        {
+          "name": "--archived",
+          "type": "boolean",
+          "required": false,
+          "description": "是否归档移出主画廊（不删文件、不断引用）"
+        },
+        {
+          "name": "--group",
+          "type": "string",
+          "required": false,
+          "description": "分组名"
+        },
+        {
+          "name": "--expect",
+          "type": "string",
+          "required": false,
+          "description": "expect"
+        },
+        {
+          "name": "--base-sha256",
+          "type": "string",
+          "required": false,
+          "description": "乐观锁：覆写已验收主图时必须匹配当前 actualSha256"
+        },
+        {
+          "name": "--fallback-variant",
+          "type": "string",
+          "required": false,
+          "description": "若主图已验收保护，自动降级保存为该名称的候选变体而不报错"
+        },
+        {
+          "name": "--force",
+          "type": "boolean",
+          "required": false,
+          "description": "先备份并记录历史再替换"
+        }
+      ]
+    },
+    {
+      "command": "add",
+      "title": "收录已有图",
+      "description": "收录已有图",
+      "examples": [
+        "dashbear-diagram add --key fig1 --file main.drawio --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--key",
+          "type": "string",
+          "required": true,
+          "description": "稳定图示标识"
+        },
+        {
+          "name": "--file",
+          "type": "string",
+          "required": true,
+          "description": "UTF-8 未压缩 XML 文件"
+        },
+        {
+          "name": "--chapter",
+          "type": "string",
+          "required": false,
+          "description": "chapter"
+        },
+        {
+          "name": "--title",
+          "type": "string",
+          "required": false,
+          "description": "title"
+        },
+        {
+          "name": "--diagram-type",
+          "type": "string",
+          "required": false,
+          "description": "architecture | pipeline | comparison | mechanism | hardware-timeline | other"
+        },
+        {
+          "name": "--palette",
+          "type": "string",
+          "required": false,
+          "description": "主题 / 色板 ID"
+        },
+        {
+          "name": "--note",
+          "type": "string",
+          "required": false,
+          "description": "note"
+        },
+        {
+          "name": "--tone",
+          "type": "string",
+          "required": false,
+          "description": "一句话绘图基调（一图一精灵）"
+        },
+        {
+          "name": "--profile",
+          "type": "string",
+          "required": false,
+          "description": "科研图类 profile（8 精细分型 + flow/structure 兼容别名）"
+        },
+        {
+          "name": "--track",
+          "type": "string",
+          "required": false,
+          "description": "发表视觉赛道（proposal-clean | paper-arch | journal-mechanism）"
+        },
+        {
+          "name": "--pattern-id",
+          "type": "string",
+          "required": false,
+          "description": "参考三维样板 ID（如 sci-paper/hardware-microarch/journal-layered）"
+        },
+        {
+          "name": "--layout-archetype",
+          "type": "string",
+          "required": false,
+          "description": "构图原型标签（供 audit-deck 跨图防撞）"
+        },
+        {
+          "name": "--series",
+          "type": "string",
+          "required": false,
+          "description": "批次或版本系列名（如 v4-展厅定稿）"
+        },
+        {
+          "name": "--supersedes",
+          "type": "string",
+          "required": false,
+          "description": "替代/升级自哪张旧图的 key（画廊自动折叠旧代形成版本演进链；空串解除关联）"
+        },
+        {
+          "name": "--archived",
+          "type": "boolean",
+          "required": false,
+          "description": "是否归档移出主画廊（不删文件、不断引用）"
+        },
+        {
+          "name": "--group",
+          "type": "string",
+          "required": false,
+          "description": "分组名"
+        },
+        {
+          "name": "--expect",
+          "type": "string",
+          "required": false,
+          "description": "expect"
+        },
+        {
+          "name": "--base-sha256",
+          "type": "string",
+          "required": false,
+          "description": "乐观锁：覆写已验收主图时必须匹配当前 actualSha256"
+        },
+        {
+          "name": "--fallback-variant",
+          "type": "string",
+          "required": false,
+          "description": "若主图已验收保护，自动降级保存为该名称的候选变体而不报错"
+        },
+        {
+          "name": "--force",
+          "type": "boolean",
+          "required": false,
+          "description": "先备份并记录历史再替换"
+        }
+      ]
+    },
+    {
+      "command": "import",
+      "title": "以副本导入图",
+      "description": "以副本导入图",
+      "examples": [
+        "dashbear-diagram import --key fig1 --file main.drawio --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--key",
+          "type": "string",
+          "required": true,
+          "description": "稳定图示标识"
+        },
+        {
+          "name": "--file",
+          "type": "string",
+          "required": true,
+          "description": "UTF-8 未压缩 XML 文件"
+        },
+        {
+          "name": "--chapter",
+          "type": "string",
+          "required": false,
+          "description": "chapter"
+        },
+        {
+          "name": "--title",
+          "type": "string",
+          "required": false,
+          "description": "title"
+        },
+        {
+          "name": "--diagram-type",
+          "type": "string",
+          "required": false,
+          "description": "architecture | pipeline | comparison | mechanism | hardware-timeline | other"
+        },
+        {
+          "name": "--palette",
+          "type": "string",
+          "required": false,
+          "description": "主题 / 色板 ID"
+        },
+        {
+          "name": "--note",
+          "type": "string",
+          "required": false,
+          "description": "note"
+        },
+        {
+          "name": "--tone",
+          "type": "string",
+          "required": false,
+          "description": "一句话绘图基调（一图一精灵）"
+        },
+        {
+          "name": "--profile",
+          "type": "string",
+          "required": false,
+          "description": "科研图类 profile（8 精细分型 + flow/structure 兼容别名）"
+        },
+        {
+          "name": "--track",
+          "type": "string",
+          "required": false,
+          "description": "发表视觉赛道（proposal-clean | paper-arch | journal-mechanism）"
+        },
+        {
+          "name": "--pattern-id",
+          "type": "string",
+          "required": false,
+          "description": "参考三维样板 ID（如 sci-paper/hardware-microarch/journal-layered）"
+        },
+        {
+          "name": "--layout-archetype",
+          "type": "string",
+          "required": false,
+          "description": "构图原型标签（供 audit-deck 跨图防撞）"
+        },
+        {
+          "name": "--series",
+          "type": "string",
+          "required": false,
+          "description": "批次或版本系列名（如 v4-展厅定稿）"
+        },
+        {
+          "name": "--supersedes",
+          "type": "string",
+          "required": false,
+          "description": "替代/升级自哪张旧图的 key（画廊自动折叠旧代形成版本演进链；空串解除关联）"
+        },
+        {
+          "name": "--archived",
+          "type": "boolean",
+          "required": false,
+          "description": "是否归档移出主画廊（不删文件、不断引用）"
+        },
+        {
+          "name": "--group",
+          "type": "string",
+          "required": false,
+          "description": "分组名"
+        },
+        {
+          "name": "--expect",
+          "type": "string",
+          "required": false,
+          "description": "expect"
+        },
+        {
+          "name": "--base-sha256",
+          "type": "string",
+          "required": false,
+          "description": "乐观锁：覆写已验收主图时必须匹配当前 actualSha256"
+        },
+        {
+          "name": "--fallback-variant",
+          "type": "string",
+          "required": false,
+          "description": "若主图已验收保护，自动降级保存为该名称的候选变体而不报错"
+        },
+        {
+          "name": "--force",
+          "type": "boolean",
+          "required": false,
+          "description": "先备份并记录历史再替换"
+        }
+      ]
+    },
+    {
+      "command": "update",
+      "title": "更新或写入备选",
+      "description": "更新或写入备选",
+      "examples": [
+        "dashbear-diagram update --key fig1 --file main.drawio --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--key",
+          "type": "string",
+          "required": true,
+          "description": "稳定图示标识"
+        },
+        {
+          "name": "--file",
+          "type": "string",
+          "required": true,
+          "description": "UTF-8 未压缩 XML 文件"
+        },
+        {
+          "name": "--chapter",
+          "type": "string",
+          "required": false,
+          "description": "chapter"
+        },
+        {
+          "name": "--title",
+          "type": "string",
+          "required": false,
+          "description": "title"
+        },
+        {
+          "name": "--diagram-type",
+          "type": "string",
+          "required": false,
+          "description": "architecture | pipeline | comparison | mechanism | hardware-timeline | other"
+        },
+        {
+          "name": "--palette",
+          "type": "string",
+          "required": false,
+          "description": "主题 / 色板 ID"
+        },
+        {
+          "name": "--note",
+          "type": "string",
+          "required": false,
+          "description": "note"
+        },
+        {
+          "name": "--tone",
+          "type": "string",
+          "required": false,
+          "description": "一句话绘图基调（一图一精灵）"
+        },
+        {
+          "name": "--profile",
+          "type": "string",
+          "required": false,
+          "description": "科研图类 profile（8 精细分型 + flow/structure 兼容别名）"
+        },
+        {
+          "name": "--track",
+          "type": "string",
+          "required": false,
+          "description": "发表视觉赛道（proposal-clean | paper-arch | journal-mechanism）"
+        },
+        {
+          "name": "--pattern-id",
+          "type": "string",
+          "required": false,
+          "description": "参考三维样板 ID（如 sci-paper/hardware-microarch/journal-layered）"
+        },
+        {
+          "name": "--layout-archetype",
+          "type": "string",
+          "required": false,
+          "description": "构图原型标签（供 audit-deck 跨图防撞）"
+        },
+        {
+          "name": "--series",
+          "type": "string",
+          "required": false,
+          "description": "批次或版本系列名（如 v4-展厅定稿）"
+        },
+        {
+          "name": "--supersedes",
+          "type": "string",
+          "required": false,
+          "description": "替代/升级自哪张旧图的 key（画廊自动折叠旧代形成版本演进链；空串解除关联）"
+        },
+        {
+          "name": "--archived",
+          "type": "boolean",
+          "required": false,
+          "description": "是否归档移出主画廊（不删文件、不断引用）"
+        },
+        {
+          "name": "--group",
+          "type": "string",
+          "required": false,
+          "description": "分组名"
+        },
+        {
+          "name": "--expect",
+          "type": "string",
+          "required": false,
+          "description": "expect"
+        },
+        {
+          "name": "--base-sha256",
+          "type": "string",
+          "required": false,
+          "description": "乐观锁：覆写已验收主图时必须匹配当前 actualSha256"
+        },
+        {
+          "name": "--fallback-variant",
+          "type": "string",
+          "required": false,
+          "description": "若主图已验收保护，自动降级保存为该名称的候选变体而不报错"
+        },
+        {
+          "name": "--force",
+          "type": "boolean",
+          "required": false,
+          "description": "先备份并记录历史再替换"
+        },
+        {
+          "name": "--variant",
+          "type": "string",
+          "required": false,
+          "description": "变体名"
+        }
+      ]
+    },
+    {
+      "command": "patch",
+      "title": "按 cellId 增量局部修图",
+      "description": "按 cellId 增量局部修图",
+      "examples": [
+        "dashbear-diagram patch --key fig1 --ops patch.json --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--key",
+          "type": "string",
+          "required": true,
+          "description": "稳定图示标识"
+        },
+        {
+          "name": "--ops",
+          "type": "string",
+          "required": true,
+          "description": "PatchOp JSON 数组字符串或 JSON 文件路径"
+        },
+        {
+          "name": "--base-sha256",
+          "type": "string",
+          "required": false,
+          "description": "乐观锁：源图 actualSha256"
+        },
+        {
+          "name": "--variant",
+          "type": "string",
+          "required": false,
+          "description": "写入变体而非覆盖主图"
+        },
+        {
+          "name": "--force",
+          "type": "boolean",
+          "required": false,
+          "description": "先备份并记录历史再替换"
+        }
+      ]
+    },
+    {
+      "command": "check",
+      "title": "按图类差异化硬门禁体检并统计课题分布",
+      "description": "按图类差异化硬门禁体检并统计课题分布",
+      "examples": [
+        "dashbear-diagram check --key fig1 --strict --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--key",
+          "type": "string",
+          "required": false,
+          "description": "稳定图示标识"
+        },
+        {
+          "name": "--file",
+          "type": "string",
+          "required": false,
+          "description": "UTF-8 未压缩 XML 文件"
+        },
+        {
+          "name": "--palette",
+          "type": "string",
+          "required": false,
+          "description": "主题 / 色板 ID"
+        },
+        {
+          "name": "--profile",
+          "type": "string",
+          "required": false,
+          "description": "科研图类 profile（8 精细分型 + flow/structure 兼容别名）"
+        },
+        {
+          "name": "--track",
+          "type": "string",
+          "required": false,
+          "description": "发表视觉赛道（proposal-clean | paper-arch | journal-mechanism）"
+        },
+        {
+          "name": "--target-width-mm",
+          "type": "number",
+          "required": false,
+          "description": "目标排版栏宽 mm（89 单栏 / 160 A4 通栏 / 183 双栏）"
+        },
+        {
+          "name": "--strict",
+          "type": "boolean",
+          "required": false,
+          "description": "严格门禁模式：gate=fail 时退出码为 2"
+        }
+      ]
+    },
+    {
+      "command": "audit-deck",
+      "title": "跨图系列防撞体检（检测连续构图原型或主题色板同质化）",
+      "description": "跨图系列防撞体检（检测连续构图原型或主题色板同质化）",
+      "examples": [
+        "dashbear-diagram audit-deck --max-consecutive 3 --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--group",
+          "type": "string",
+          "required": false,
+          "description": "按分组过滤"
+        },
+        {
+          "name": "--chapter",
+          "type": "string",
+          "required": false,
+          "description": "按章节关键字过滤"
+        },
+        {
+          "name": "--max-consecutive",
+          "type": "integer",
+          "required": false,
+          "description": "触发连续同质告警的阈值（默认 3）"
+        }
+      ]
+    },
+    {
+      "command": "asset crop-pdf",
+      "title": "从公开论文/白皮书 PDF 裁剪 300 DPI 高清 PNG 并登记溯源清单",
+      "description": "从公开论文/白皮书 PDF 裁剪 300 DPI 高清 PNG 并登记溯源清单",
+      "examples": [
+        "dashbear-diagram asset crop-pdf --pdf paper.pdf --page 1 --dpi 300 --out fig.png --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--pdf",
+          "type": "string",
+          "required": true,
+          "description": "源 PDF 文件路径"
+        },
+        {
+          "name": "--page",
+          "type": "integer",
+          "required": false,
+          "description": "1-based 页码（默认 1）"
+        },
+        {
+          "name": "--rect",
+          "type": "string",
+          "required": false,
+          "description": "裁剪区域 x0,y0,x1,y1（0-1 归一化比例或 PDF pt 坐标）"
+        },
+        {
+          "name": "--dpi",
+          "type": "integer",
+          "required": false,
+          "description": "输出 DPI（默认 300）"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "输出 PNG 路径（提供 --key 时可省略）"
+        },
+        {
+          "name": "--key",
+          "type": "string",
+          "required": false,
+          "description": "关联图示标识，自动写入 sources/assets-manifest.json"
+        },
+        {
+          "name": "--source-note",
+          "type": "string",
+          "required": false,
+          "description": "公开出处/论文年份说明"
+        }
+      ]
+    },
+    {
+      "command": "asset embed-pack",
+      "title": "将位图优化压缩为 <1.8 MB 的无分号 draw.io data-URI 样式串（自动锁 aspect=fixed）",
+      "description": "将位图优化压缩为 <1.8 MB 的无分号 draw.io data-URI 样式串（自动锁 aspect=fixed）",
+      "examples": [
+        "dashbear-diagram asset embed-pack --image figure.png --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--image",
+          "type": "string",
+          "required": true,
+          "description": "源图片文件路径（PNG/JPG/WEBP）"
+        },
+        {
+          "name": "--max-width",
+          "type": "integer",
+          "required": false,
+          "description": "最大像素宽（默认 1800）"
+        },
+        {
+          "name": "--key",
+          "type": "string",
+          "required": false,
+          "description": "关联图示标识，自动登记 sources/assets-manifest.json"
+        },
+        {
+          "name": "--source-note",
+          "type": "string",
+          "required": false,
+          "description": "出处或说明"
+        },
+        {
+          "name": "--out-style-file",
+          "type": "string",
+          "required": false,
+          "description": "可选：将 draw.io style 串写出到文件"
+        }
+      ]
+    },
+    {
+      "command": "list",
+      "title": "列出图示",
+      "description": "列出图示",
+      "examples": [
+        "dashbear-diagram list --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--group",
+          "type": "string",
+          "required": false,
+          "description": "分组名"
+        },
+        {
+          "name": "--diagram-type",
+          "type": "string",
+          "required": false,
+          "description": "architecture | pipeline | comparison | mechanism | hardware-timeline | other"
+        },
+        {
+          "name": "--query",
+          "type": "string",
+          "required": false,
+          "description": "query"
+        }
+      ]
+    },
+    {
+      "command": "find",
+      "title": "按关键词搜索",
+      "description": "按关键词搜索",
+      "examples": [
+        "dashbear-diagram find --query fig --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--group",
+          "type": "string",
+          "required": false,
+          "description": "分组名"
+        },
+        {
+          "name": "--diagram-type",
+          "type": "string",
+          "required": false,
+          "description": "architecture | pipeline | comparison | mechanism | hardware-timeline | other"
+        },
+        {
+          "name": "--query",
+          "type": "string",
+          "required": true,
+          "description": "query"
+        }
+      ]
+    },
+    {
+      "command": "show",
+      "title": "读取源图和体检",
+      "description": "读取源图和体检",
+      "examples": [
+        "dashbear-diagram show --key fig1 --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--key",
+          "type": "string",
+          "required": true,
+          "description": "稳定图示标识"
+        }
+      ]
+    },
+    {
+      "command": "sync",
+      "title": "按磁盘重建索引",
+      "description": "按磁盘重建索引",
+      "examples": [
+        "dashbear-diagram sync --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        }
+      ]
+    },
+    {
+      "command": "annotate",
+      "title": "修改图示元数据（支持章节、版本链与归档）",
+      "description": "修改图示元数据（支持章节、版本链与归档）",
+      "examples": [
+        "dashbear-diagram annotate --key fig1 --note draft --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--key",
+          "type": "string",
+          "required": true,
+          "description": "稳定图示标识"
+        },
+        {
+          "name": "--chapter",
+          "type": "string",
+          "required": false,
+          "description": "chapter"
+        },
+        {
+          "name": "--title",
+          "type": "string",
+          "required": false,
+          "description": "title"
+        },
+        {
+          "name": "--diagram-type",
+          "type": "string",
+          "required": false,
+          "description": "architecture | pipeline | comparison | mechanism | hardware-timeline | other"
+        },
+        {
+          "name": "--palette",
+          "type": "string",
+          "required": false,
+          "description": "主题 / 色板 ID"
+        },
+        {
+          "name": "--note",
+          "type": "string",
+          "required": false,
+          "description": "note"
+        },
+        {
+          "name": "--tone",
+          "type": "string",
+          "required": false,
+          "description": "一句话绘图基调（一图一精灵）"
+        },
+        {
+          "name": "--profile",
+          "type": "string",
+          "required": false,
+          "description": "科研图类 profile（8 精细分型 + flow/structure 兼容别名）"
+        },
+        {
+          "name": "--track",
+          "type": "string",
+          "required": false,
+          "description": "发表视觉赛道（proposal-clean | paper-arch | journal-mechanism）"
+        },
+        {
+          "name": "--pattern-id",
+          "type": "string",
+          "required": false,
+          "description": "参考三维样板 ID（如 sci-paper/hardware-microarch/journal-layered）"
+        },
+        {
+          "name": "--layout-archetype",
+          "type": "string",
+          "required": false,
+          "description": "构图原型标签（供 audit-deck 跨图防撞）"
+        },
+        {
+          "name": "--series",
+          "type": "string",
+          "required": false,
+          "description": "批次或版本系列名（如 v4-展厅定稿）"
+        },
+        {
+          "name": "--supersedes",
+          "type": "string",
+          "required": false,
+          "description": "替代/升级自哪张旧图的 key（画廊自动折叠旧代形成版本演进链；空串解除关联）"
+        },
+        {
+          "name": "--archived",
+          "type": "boolean",
+          "required": false,
+          "description": "是否归档移出主画廊（不删文件、不断引用）"
+        },
+        {
+          "name": "--group",
+          "type": "string",
+          "required": false,
+          "description": "分组名"
+        }
+      ]
+    },
+    {
+      "command": "archive",
+      "title": "归档图示移出主画廊（不删文件、不断文稿引用）",
+      "description": "归档图示移出主画廊（不删文件、不断文稿引用）",
+      "examples": [
+        "dashbear-diagram archive --key old-fig1 --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--key",
+          "type": "string",
+          "required": true,
+          "description": "稳定图示标识"
+        }
+      ]
+    },
+    {
+      "command": "unarchive",
+      "title": "取消归档，恢复图示至主画廊",
+      "description": "取消归档，恢复图示至主画廊",
+      "examples": [
+        "dashbear-diagram unarchive --key old-fig1 --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--key",
+          "type": "string",
+          "required": true,
+          "description": "稳定图示标识"
+        }
+      ]
+    },
+    {
+      "command": "pattern list",
+      "title": "浏览三维绘图样板库（写作场景 × 功能小类 × 表现风格）",
+      "description": "浏览三维绘图样板库（写作场景 × 功能小类 × 表现风格）",
+      "examples": [
+        "dashbear-diagram pattern list --scene key-rd-grant --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--scene",
+          "type": "string",
+          "required": false,
+          "description": "写作场景：sci-paper | key-rd-grant | nsfc-grant | thesis-ppt | tech-survey"
+        },
+        {
+          "name": "--category",
+          "type": "string",
+          "required": false,
+          "description": "功能小类 ID（如 overall-panorama / system-arch）"
+        },
+        {
+          "name": "--style",
+          "type": "string",
+          "required": false,
+          "description": "表现风格：topconf-mono | journal-layered | solemn-blueprint | exhibition-real | survey-mosaic | anchor-hybrid | clean-flow | pub-chart"
+        },
+        {
+          "name": "--engine",
+          "type": "string",
+          "required": false,
+          "description": "引擎类型过滤"
+        },
+        {
+          "name": "--profile",
+          "type": "string",
+          "required": false,
+          "description": "科研图类 profile（8 精细分型 + flow/structure 兼容别名）"
+        }
+      ]
+    },
+    {
+      "command": "pattern search",
+      "title": "按关键词检索三维绘图样板库",
+      "description": "按关键词检索三维绘图样板库",
+      "examples": [
+        "dashbear-diagram pattern search --query 展厅 --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--query",
+          "type": "string",
+          "required": true,
+          "description": "关键词（如 重点研发 展厅 / 芯片 微架构 / 国自然 路线）"
+        },
+        {
+          "name": "--scene",
+          "type": "string",
+          "required": false,
+          "description": "scene"
+        },
+        {
+          "name": "--style",
+          "type": "string",
+          "required": false,
+          "description": "style"
+        },
+        {
+          "name": "--engine",
+          "type": "string",
+          "required": false,
+          "description": "drawio | matplotlib"
+        }
+      ]
+    },
+    {
+      "command": "pattern show",
+      "title": "读取指定样板的专属提示词、可执行约束与骨架详情",
+      "description": "读取指定样板的专属提示词、可执行约束与骨架详情",
+      "examples": [
+        "dashbear-diagram pattern show --id key-rd-grant/overall-panorama/exhibition-real --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--id",
+          "type": "string",
+          "required": true,
+          "description": "样板 ID（<scene>/<category>/<style>）"
+        },
+        {
+          "name": "--include-template",
+          "type": "boolean",
+          "required": false,
+          "description": "是否一并返回完整模板源码"
+        }
+      ]
+    },
+    {
+      "command": "pattern init",
+      "title": "基于样板初始化可编辑图示或定量图表脚本（请按真实内容深度重构，勿照抄）",
+      "description": "基于样板初始化可编辑图示或定量图表脚本（请按真实内容深度重构，勿照抄）",
+      "examples": [
+        "dashbear-diagram pattern init --id sci-paper/system-arch/journal-layered --key fig-arch --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--id",
+          "type": "string",
+          "required": true,
+          "description": "样板 ID（<scene>/<category>/<style>）"
+        },
+        {
+          "name": "--key",
+          "type": "string",
+          "required": false,
+          "description": "直接入库建图时的稳定图示标识"
+        },
+        {
+          "name": "--title",
+          "type": "string",
+          "required": false,
+          "description": "图示标题"
+        },
+        {
+          "name": "--tone",
+          "type": "string",
+          "required": false,
+          "description": "一句话绘图基调（一图一精灵）"
+        },
+        {
+          "name": "--theme",
+          "type": "string",
+          "required": false,
+          "description": "覆盖推荐主题 ID"
+        },
+        {
+          "name": "--profile",
+          "type": "string",
+          "required": false,
+          "description": "科研图类 profile（8 精细分型 + flow/structure 兼容别名）"
+        },
+        {
+          "name": "--track",
+          "type": "string",
+          "required": false,
+          "description": "发表视觉赛道（proposal-clean | paper-arch | journal-mechanism）"
+        },
+        {
+          "name": "--chapter",
+          "type": "string",
+          "required": false,
+          "description": "所属章节"
+        },
+        {
+          "name": "--group",
+          "type": "string",
+          "required": false,
+          "description": "所属集合/分组名"
+        },
+        {
+          "name": "--supersedes",
+          "type": "string",
+          "required": false,
+          "description": "替代/升级自哪张旧图的 key"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "写出到指定文件路径（.drawio 或 .py）"
+        }
+      ]
+    },
+    {
+      "command": "template list",
+      "title": "列出科研骨架模板",
+      "description": "列出科研骨架模板",
+      "examples": [
+        "dashbear-diagram template list --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--profile",
+          "type": "string",
+          "required": false,
+          "description": "科研图类 profile（8 精细分型 + flow/structure 兼容别名）"
+        }
+      ]
+    },
+    {
+      "command": "template init",
+      "title": "从科研骨架模板初始化可编辑 draw.io",
+      "description": "从科研骨架模板初始化可编辑 draw.io",
+      "examples": [
+        "dashbear-diagram template init --template hardware-bus-microarch --theme paper-arch --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--template",
+          "type": "string",
+          "required": true,
+          "description": "模板 ID"
+        },
+        {
+          "name": "--theme",
+          "type": "string",
+          "required": false,
+          "description": "ThemeSpec v2 主题 ID"
+        },
+        {
+          "name": "--tone",
+          "type": "string",
+          "required": false,
+          "description": "一句话绘图基调"
+        },
+        {
+          "name": "--profile",
+          "type": "string",
+          "required": false,
+          "description": "科研图类 profile（8 精细分型 + flow/structure 兼容别名）"
+        },
+        {
+          "name": "--track",
+          "type": "string",
+          "required": false,
+          "description": "发表视觉赛道（proposal-clean | paper-arch | journal-mechanism）"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "写出到指定 .drawio 文件路径"
+        },
+        {
+          "name": "--key",
+          "type": "string",
+          "required": false,
+          "description": "直接入库建图时的稳定图示标识"
+        },
+        {
+          "name": "--title",
+          "type": "string",
+          "required": false,
+          "description": "图示标题"
+        },
+        {
+          "name": "--chapter",
+          "type": "string",
+          "required": false,
+          "description": "所属论文章节"
+        },
+        {
+          "name": "--group",
+          "type": "string",
+          "required": false,
+          "description": "所属集合/分组名（不存在时自动创建）"
+        },
+        {
+          "name": "--supersedes",
+          "type": "string",
+          "required": false,
+          "description": "替代/升级自哪张旧图的 key"
+        }
+      ]
+    },
+    {
+      "command": "primitive list",
+      "title": "列出可编辑科研软装原语",
+      "description": "列出可编辑科研软装原语",
+      "examples": [
+        "dashbear-diagram primitive list --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--category",
+          "type": "string",
+          "required": false,
+          "description": "按类别过滤：flow|hardware|structure|mechanism|annotation"
+        }
+      ]
+    },
+    {
+      "command": "primitive emit",
+      "title": "生成单个科研软装原语 XML",
+      "description": "生成单个科研软装原语 XML",
+      "examples": [
+        "dashbear-diagram primitive emit --name blockArrow --theme proposal-clean --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--name",
+          "type": "string",
+          "required": true,
+          "description": "原语名称（如 blockArrow / systemBus / microGrid）"
+        },
+        {
+          "name": "--theme",
+          "type": "string",
+          "required": false,
+          "description": "主题 ID"
+        },
+        {
+          "name": "--label",
+          "type": "string",
+          "required": false,
+          "description": "主标签文字"
+        },
+        {
+          "name": "--params",
+          "type": "string",
+          "required": false,
+          "description": "JSON 格式扩展参数"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "可选输出文件路径"
+        },
+        {
+          "name": "--fragment",
+          "type": "boolean",
+          "required": false,
+          "description": "仅输出 mxCell 片段而非完整 mxfile"
+        }
+      ]
+    },
+    {
+      "command": "compile",
+      "title": "将 DiagramIR v1 经 ELK/专用布局引擎编译为可编辑 draw.io",
+      "description": "将 DiagramIR v1 经 ELK/专用布局引擎编译为可编辑 draw.io",
+      "examples": [
+        "dashbear-diagram compile --ir spec.ir.json --out draft.drawio --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--ir",
+          "type": "string",
+          "required": true,
+          "description": "DiagramIR v1 JSON 文件路径或内联 JSON"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "输出 .drawio 文件路径"
+        },
+        {
+          "name": "--engine",
+          "type": "string",
+          "required": false,
+          "description": "布局引擎选择"
+        },
+        {
+          "name": "--strict-budget",
+          "type": "boolean",
+          "required": false,
+          "description": "字数超预算时直接中止编译"
+        }
+      ]
+    },
+    {
+      "command": "variant list",
+      "title": "列出变体",
+      "description": "列出变体",
+      "examples": [
+        "dashbear-diagram variant list --key fig1 --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--key",
+          "type": "string",
+          "required": true,
+          "description": "稳定图示标识"
+        }
+      ]
+    },
+    {
+      "command": "variant add",
+      "title": "排他保存变体",
+      "description": "排他保存变体",
+      "examples": [
+        "dashbear-diagram variant add --key fig1 --name v2 --file alt.drawio --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--key",
+          "type": "string",
+          "required": true,
+          "description": "稳定图示标识"
+        },
+        {
+          "name": "--file",
+          "type": "string",
+          "required": true,
+          "description": "UTF-8 未压缩 XML 文件"
+        },
+        {
+          "name": "--name",
+          "type": "string",
+          "required": true,
+          "description": "变体名"
+        },
+        {
+          "name": "--base-sha256",
+          "type": "string",
+          "required": false,
+          "description": "候选所依据的源图 actualSha256，主图变化后只供对照"
+        },
+        {
+          "name": "--rationale",
+          "type": "string",
+          "required": false,
+          "description": "本次改版原因，记录到 variantSources 并追加至 README.md"
+        }
+      ]
+    },
+    {
+      "command": "variant promote",
+      "title": "从变体恢复主图",
+      "description": "从变体恢复主图",
+      "examples": [
+        "dashbear-diagram variant promote --key fig1 --name v2 --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--key",
+          "type": "string",
+          "required": true,
+          "description": "稳定图示标识"
+        },
+        {
+          "name": "--name",
+          "type": "string",
+          "required": true,
+          "description": "变体名"
+        },
+        {
+          "name": "--force",
+          "type": "boolean",
+          "required": false,
+          "description": "先备份并记录历史再替换"
+        },
+        {
+          "name": "--expect",
+          "type": "string",
+          "required": false,
+          "description": "expect"
+        }
+      ]
+    },
+    {
+      "command": "group list",
+      "title": "列出分组/集合",
+      "description": "列出分组/集合",
+      "examples": [
+        "dashbear-diagram group list --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        }
+      ]
+    },
+    {
+      "command": "group create",
+      "title": "新增集合或按类型的智能组",
+      "description": "新增集合或按类型的智能组",
+      "examples": [
+        "dashbear-diagram group create --group paper --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--group",
+          "type": "string",
+          "required": true,
+          "description": "分组名"
+        },
+        {
+          "name": "--diagram-type",
+          "type": "string",
+          "required": false,
+          "description": "architecture | pipeline | comparison | mechanism | hardware-timeline | other"
+        }
+      ]
+    },
+    {
+      "command": "group delete",
+      "title": "删除空或手动集合（不删图示）",
+      "description": "删除空或手动集合（不删图示）",
+      "examples": [
+        "dashbear-diagram group delete --group paper --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--group",
+          "type": "string",
+          "required": true,
+          "description": "分组名"
+        }
+      ]
+    },
+    {
+      "command": "group add",
+      "title": "加入集合（不存在时自动创建）",
+      "description": "加入集合（不存在时自动创建）",
+      "examples": [
+        "dashbear-diagram group add --group paper --key fig1 --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--group",
+          "type": "string",
+          "required": true,
+          "description": "分组名"
+        },
+        {
+          "name": "--key",
+          "type": "string",
+          "required": true,
+          "description": "稳定图示标识"
+        }
+      ]
+    },
+    {
+      "command": "group remove",
+      "title": "移除组内关联",
+      "description": "移除组内关联",
+      "examples": [
+        "dashbear-diagram group remove --group paper --key fig1 --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--group",
+          "type": "string",
+          "required": true,
+          "description": "分组名"
+        },
+        {
+          "name": "--key",
+          "type": "string",
+          "required": true,
+          "description": "稳定图示标识"
+        }
+      ]
+    },
+    {
+      "command": "palette list",
+      "title": "列出学术配色与 Theme v2 主题",
+      "description": "列出学术配色与 Theme v2 主题",
+      "examples": [
+        "dashbear-diagram palette list --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        }
+      ]
+    },
+    {
+      "command": "palette show",
+      "title": "查看色位与语义 Token",
+      "description": "查看色位与语义 Token",
+      "examples": [
+        "dashbear-diagram palette show --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--palette",
+          "type": "string",
+          "required": false,
+          "description": "主题 / 色板 ID"
+        }
+      ]
+    },
+    {
+      "command": "palette set",
+      "title": "设置新图默认色板",
+      "description": "设置新图默认色板",
+      "examples": [
+        "dashbear-diagram palette set --palette paper-arch --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--palette",
+          "type": "string",
+          "required": true,
+          "description": "主题 / 色板 ID"
+        }
+      ]
+    },
+    {
+      "command": "render",
+      "title": "离线生成 PNG、SVG、PDF 及灰度/栏宽评审图",
+      "description": "离线生成 PNG、SVG、PDF 及灰度/栏宽评审图",
+      "examples": [
+        "dashbear-diagram render fig1 --formats png,svg,pdf --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--key",
+          "type": "string",
+          "required": false,
+          "description": "稳定图示标识"
+        },
+        {
+          "name": "--formats",
+          "type": "string",
+          "required": false,
+          "description": "png,svg,pdf 的逗号分隔子集"
+        },
+        {
+          "name": "--variant",
+          "type": "string",
+          "required": false,
+          "description": "变体名"
+        },
+        {
+          "name": "--all-stale",
+          "type": "boolean",
+          "required": false,
+          "description": "批量补齐缺失和过期导出"
+        },
+        {
+          "name": "--grayscale",
+          "type": "boolean",
+          "required": false,
+          "description": "同步输出灰度核验 PNG 至 reviews/"
+        },
+        {
+          "name": "--target-width-mm",
+          "type": "number",
+          "required": false,
+          "description": "按目标栏宽 mm 300 DPI 缩印核验图至 reviews/"
+        }
+      ]
+    },
+    {
+      "command": "review record",
+      "title": "记录 PaperBanana 四维目视评审与双测结论",
+      "description": "记录 PaperBanana 四维目视评审与双测结论",
+      "examples": [
+        "dashbear-diagram review record --key fig1 --faithfulness 5 --conciseness 4 --readability 5 --aesthetics 4 --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--key",
+          "type": "string",
+          "required": true,
+          "description": "稳定图示标识"
+        },
+        {
+          "name": "--faithfulness",
+          "type": "number",
+          "required": true,
+          "description": "忠实度 1-5"
+        },
+        {
+          "name": "--conciseness",
+          "type": "number",
+          "required": true,
+          "description": "简洁度 1-5"
+        },
+        {
+          "name": "--readability",
+          "type": "number",
+          "required": true,
+          "description": "可读性 1-5"
+        },
+        {
+          "name": "--aesthetics",
+          "type": "number",
+          "required": true,
+          "description": "美学一致性 1-5"
+        },
+        {
+          "name": "--three-second-scan",
+          "type": "boolean",
+          "required": false,
+          "description": "3 秒扫读测试通过"
+        },
+        {
+          "name": "--text-strip-test",
+          "type": "boolean",
+          "required": false,
+          "description": "文字剥离测试通过"
+        },
+        {
+          "name": "--grayscale-check",
+          "type": "boolean",
+          "required": false,
+          "description": "灰度可读核验通过"
+        },
+        {
+          "name": "--round",
+          "type": "integer",
+          "required": false,
+          "description": "当前评审轮次（建议 T<=3）"
+        },
+        {
+          "name": "--reviewer",
+          "type": "string",
+          "required": false,
+          "description": "agent-self | vlm-critic | human"
+        },
+        {
+          "name": "--verdict",
+          "type": "string",
+          "required": false,
+          "description": "approve | revise"
+        },
+        {
+          "name": "--notes",
+          "type": "string",
+          "required": false,
+          "description": "notes"
+        },
+        {
+          "name": "--action-items",
+          "type": "string",
+          "required": false,
+          "description": "待修项 JSON 数组或分号分隔列表"
+        }
+      ]
+    },
+    {
+      "command": "review show",
+      "title": "查看图示视觉评审记录",
+      "description": "查看图示视觉评审记录",
+      "examples": [
+        "dashbear-diagram review show --key fig1 --json"
+      ],
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "工作区，专家默认使用当前课题，独立使用默认当前目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "机器可读输出"
+        },
+        {
+          "name": "--help",
+          "type": "boolean",
+          "required": false,
+          "description": "help"
+        },
+        {
+          "name": "--key",
+          "type": "string",
+          "required": true,
+          "description": "稳定图示标识"
+        }
+      ]
+    }
+  ],
+  "files": {
+    "dashbear-plugin.json": "90edb1d137dfa60c75a8b91d130e2b4c8a4185ad1f049ffd68c4d231685ae4f6",
+    "dist/plugin.js": "cd4a7f2b8e6a11260005782386e31f23386c53532852d9fc9d9032ee04786673",
+    "package.json": "28aa879075e8f673b4b11ea4320f84ea9f463f34a420953fcc15b2820e92631a",
+    "dist/cli/catalog.json": "52c01cbb259906149a847a065934e6d1568ec9d1d552d28c645cd084cc810a03",
+    "dist/cli/main.js": "c49aa83f8aba30197f0029e8b942495af3376fabc9beaaf19ea51c2f847729a9"
+  }
+}

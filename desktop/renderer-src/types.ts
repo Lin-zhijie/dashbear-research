@@ -22,8 +22,8 @@ export type AccentMode = "graphite" | "indigo" | "emerald";
 export type TopicModuleId = "overview" | "tasks" | "reports" | "files" | "git" | "sessions" | `plugin:${string}`;
 export const globalViewTitles = {
   kernel: "内核服务",
-  mcp: "AI 客户端接入",
-  agents: "Agent 配置",
+  mcp: "MCP 连接",
+  agents: "Agent 管理",
   policy: "调度与偏好",
   plugins: "插件管理",
   guidance: "AI 指导中心",
@@ -316,10 +316,8 @@ export interface DashBearBridge {
   openTopicFile: (request: TopicFileRequest & { action: "default" | "choose" }) => Promise<void>;
   revealTopicFile: (request: TopicFileRequest) => Promise<void>;
   desk: (op: string, data?: Record<string,unknown>) => Promise<any>;
-  terminal: (token: string, data: {text:string} | {cols:number;rows:number} | {scroll:number}) => void;
-  onInstallProgress: (callback: (id: string, progress: InstallProgress) => void) => () => void;
-  onSessionOpened: (token:string, callback:(session:import("./views/session-pages.js").Session)=>void) => () => void;
-  onTerminal: (token:string, callback:(frame:{bytes?:Uint8Array;error?:string;localScroll?:number;capture?:{key:string;screens:string[]}})=>void) => () => void;
+  terminal: (token: string, data: {text:string} | {cols:number;rows:number}) => void;
+  onTerminal: (token:string, callback:(frame:{text?:string;error?:string})=>void) => () => void;
   sendFeedback: (data: { id: string; text: string; contact: string; images: Uint8Array[] }) =>
     Promise<{ receipt: string } | { error: string }>;
   getState: () => Promise<ManagerState>;
@@ -531,11 +529,6 @@ export interface RunSettings {
   cleanupEnabled: boolean;
   retentionDays: number;
 }
-
-export type InstallProgress = {
-  stage: "prepare" | "winget" | "download" | "install" | "verify";
-  percent?: number;
-};
 
 export type GuidanceStatus = "active" | "disabled" | "archived";
 

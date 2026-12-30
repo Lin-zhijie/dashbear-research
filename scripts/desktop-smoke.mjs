@@ -214,7 +214,7 @@ const assertions = paneOnly ? [
 ] : [
   ...chatAssertions,
   ["自动发现、开关回读、手动例外及只读复查", state?.agentChecks?.ok === true],
-  ["课题会话、终端和供应商入口", state?.workspaceAudit?.ok === true],
+  ["课题会话、终端和本机 Agent 管理", state?.workspaceAudit?.ok === true],
   ["文件、README 和 AGENTS 双栏双向同步滚动", state?.filesUi?.fileScroll && state.filesUi.agentsScroll && state.filesUi.readmeScroll],
   ["集中工具目录显示全部主干 MCP", state?.catalog?.total === expectedToolTotal && state.catalog.coreRows === 15 && state.catalog.noProfiles],
   ["集中 CLI 目录、对账示例与说明", state?.catalog?.preview && state.catalog.guide && state.catalog.reference && state.catalog.commands === 12
@@ -233,7 +233,7 @@ const assertions = paneOnly ? [
     && state.designAudit.runSettings
     && state.designAudit.globalNavs.join(",") === "kernel,mcp,agents,plugins,guidance,tools,diagnostics,appearance"
     && JSON.stringify(state.designAudit.globalGroups) === JSON.stringify([
-      ["内核服务"], ["AI 客户端接入", "AI 工具管理", "插件管理"], ["AI 指导中心", "命令与接口"], ["诊断与日志"],
+      ["内核服务"], ["MCP 连接", "Agent 管理", "插件管理"], ["AI 指导中心", "命令与接口"], ["诊断与日志"],
     ])
     && state?.designAudit?.navModules?.includes("sessions")
     && state.designAudit.navModules.every(m => m === "sessions" || m.startsWith("plugin:"))
@@ -302,53 +302,8 @@ const assertions = paneOnly ? [
     "课题 Bot 待发批注按课题隔离，切回后恢复数量",
     state?.pluginUi?.isolated,
   ], [
-    "额度提示显示三项选择并保留模型名",
-    state?.pluginUi?.rate && state.pluginUi.guidedRate && state.pluginUi.manualRate && state.pluginUi.returnRate,
-  ], [
-    "传统终端只发送普通消息，失败后保留原文重试，不带走主聊天批注",
-    state?.pluginUi?.terminalRetry,
-  ], [
-    "传统终端工作过程分组、逐项详情和窄屏布局",
-    state?.pluginUi?.activity && state?.pluginUi?.workspace && state.pluginUi.narrow?.fits && state.pluginUi.narrow.sidebar === 200,
-  ], [
-    "会话侧栏分别保留 Markdown 阅读位置和 PDF 页码",
-    state?.pluginUi?.side?.independent && state?.pluginUi?.batch?.count === 6,
-  ], [
-    "两条会话的回复、侧栏 Markdown 和 PDF 选文均带来源进入主聊天",
-    state?.pluginUi?.batch?.quotes,
-  ], [
     "从批注跳转到课题文件并选中来源文字",
     state?.pluginUi?.source,
-  ], [
-    "主聊天批注保留嵌入报告和 PDF 页码，传统终端可回看历史批注",
-    state?.pluginUi?.batch?.documents && state.pluginUi.echo && state.pluginUi.failedEcho,
-  ], [
-    "输入区模型菜单包含原生目录和供应商，并预选目标",
-    state?.pluginUi?.modelPicker && state.pluginUi.modelChoice && state.pluginUi.permissionPicker && state.pluginUi.effortPicker,
-  ], [
-    "Codex 搜索 MiniMax 并正确预选供应商和模型",
-    state?.pluginUi?.filterModels && state.pluginUi.miniMax,
-  ], [
-    "归档独立入口、跨组固定顺序与组内最近访问",
-    state?.pluginUi?.archives && state.pluginUi.restoreArchived,
-  ], [
-    "Hooks 三项选择、信任二次确认与取消",
-    state?.pluginUi?.hookDialog,
-  ], [
-    "分支加载更早对话，重复 Hook 提示收进执行步骤",
-    state?.pluginUi?.hookNotice,
-  ], [
-    "自动加载历史、慢响应切换、顶部连续滚动去重及阅读位置保持",
-    state?.pluginUi?.historyReads?.join() === "recent,recent,first",
-  ], [
-    "Claude 会话页合并跨页步骤，显示工具详情、用时和当前模型",
-    state?.pluginUi?.claudeDetails,
-  ], [
-    "新建会话首帧反馈、提前起草、防重复、不抢焦点、失败保留草稿",
-    state?.pluginUi?.creation && state.pluginUi.created,
-  ], [
-    "认证失败后切换会话供应商，接续并保留未发送草稿",
-    state?.pluginUi?.recoveryConsent && state.pluginUi.sessionRecovered,
   ], [
     "嵌入插件随内核暂停和重启，恢复草稿",
     state?.pluginUi?.draft && state.pluginUi.paused && state.pluginUi.restarted && state.pluginUi.restored,

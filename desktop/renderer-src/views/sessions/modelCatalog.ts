@@ -47,8 +47,11 @@ function persistSnapshots() {
 }
 
 function saveSnapshot(provider: ChatProvider, models: ChatOptions["models"]) {
-  if (!models.length) return;
   loadSnapshots();
+  if (!models.length) {
+    if (recentSnapshots.delete(provider)) persistSnapshots();
+    return;
+  }
   const entry: SnapshotEntry = { models, updatedAt: Date.now() };
   recentSnapshots.set(provider, entry);
   persistSnapshots();
@@ -59,7 +62,7 @@ export function syncCatalogSnapshot(
   provider: ChatProvider,
   models: { id: string; label?: string; group?: string; efforts?: string[] }[],
 ) {
-  if (!Array.isArray(models) || !models.length) return;
+  if (!Array.isArray(models)) return;
   saveSnapshot(
     provider,
     models.map((m) => ({
@@ -135,8 +138,8 @@ export function readModels(
     if (!result.error) {
       entry.ready = catalog;
       entry.expires = Date.now() + freshMs;
-      if (result.models.length) saveSnapshot(provider, result.models);
     }
+    if (entries.get(key) === entry) saveSnapshot(provider, result.error ? [] : result.models);
     return catalog;
   }).finally(() => {
     delete entry.request;

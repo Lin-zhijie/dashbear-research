@@ -14,4 +14,10 @@ function receiver(s) {
     (s.role === "subchat" && !!s.residentPage && !!s.roleId && pageRole(s.residentPage) === s.roleId);
 }
 
-module.exports = { receiver, topicBot };
+// 旁问和分支也有父会话。只有承担回报职责的派工才由发起人管理。
+function ownsWorker(parent, child) {
+  return child.role === "subchat" && !child.residentPage && !child.userOwned &&
+    child.reportToParent === true && child.parentSessionId === parent.sessionId;
+}
+
+module.exports = { receiver, topicBot, ownsWorker };

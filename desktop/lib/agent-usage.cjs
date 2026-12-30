@@ -509,7 +509,7 @@ function parseMiniMaxRemainsResponse(payload, updatedAt = Date.now()) {
   if (!payload || typeof payload !== "object") return { error: "MiniMax 返回格式无效" };
   const code = payload.base_resp?.status_code;
   if (code !== undefined && code !== 0) {
-    if (code === 1004) return { error: "MiniMax 登录凭证已失效，请在「Agent 配置」重新登录。" };
+    if (code === 1004) return { error: "MiniMax 登录凭证已失效，请在「Agent 管理」重新登录。" };
     return { error: String(payload.base_resp?.status_msg || "MiniMax 额度查询失败") };
   }
   const items = Array.isArray(payload.model_remains) ? payload.model_remains : [];
@@ -605,7 +605,7 @@ async function fetchMiniMaxUsage(workbenchDir) {
   const creds = await readMiniMaxCredentials(inv?.env?.MINIMAX_DATA_DIR);
   if (!creds) {
     if (!installed) return { ...base, installed: false, status: "unavailable", message: "未安装 MiniMax Code CLI" };
-    return { ...base, installed: true, status: "unavailable", message: "请在「Agent 配置」登录 MiniMax 独立账号。" };
+    return { ...base, installed: true, status: "unavailable", message: "请在「Agent 管理」登录 MiniMax 独立账号。" };
   }
   try {
     const resp = await fetch(creds.endpoint, {
@@ -614,7 +614,7 @@ async function fetchMiniMaxUsage(workbenchDir) {
       signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
     });
     if (resp.status === 401 || resp.status === 403) {
-      return { ...base, installed, status: "error", message: "MiniMax 登录凭证已失效，请在「Agent 配置」重新登录。" };
+      return { ...base, installed, status: "error", message: "MiniMax 登录凭证已失效，请在「Agent 管理」重新登录。" };
     }
     if (!resp.ok) {
       return { ...base, installed, status: "error", message: `MiniMax 额度接口返回 HTTP ${resp.status}` };

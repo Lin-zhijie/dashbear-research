@@ -28,151 +28,10 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 // Isolated smoke profile only. No prompt from this test reaches a real session.
 function mockTerminal(topic, ipc) {
   if (!process.env.DASHBEAR_SMOKE_WORKSPACE) throw Error("Requires the isolated desktop smoke workspace");
-  const sessions = ["codex","claude"].map(kind => ({ kind, id: "fixture-" + kind, label: "test-" + kind, nativeTitle: kind === "codex" ? "梳理近期研究方向" : "核对报告与实验设置", status:"idle" }));
   const calls = [];
-  let count = 0;
   ipc.handle("desk:request", (_event, op, d) => {
-    if (op === "tools") return [{ id:"herdr", selected:"fixture" }];
-    if (op === "release") return;
-    if (op === "provider" && d.action === "list") return {
-      items: [{id:"test-provider", name:"示例服务", urls:{codex:"https://example.org/v1"}, models:["alpha","beta"]},
-        {id:"test-minimax",name:"MiniMax（国内）",urls:{codex:"https://api.minimaxi.com/v1",claude:"https://api.minimaxi.com/anthropic"},models:["MiniMax-M4"]}],
-    };
-    if (d.topic !== topic) throw Error("Unexpected topic");
-    if (op === "catalog") return ["gpt-6.3-astra","gpt-6.2-astra","gpt-6.2-sol","gpt-6.1-terra","gpt-6.1-sol"];
-    if (op === "permission" && !d.mode) return { current:"Ask for approval",modes:["Read Only","Ask for approval","Approve for me","Full Access"] };
-    if (calls.claudeDetails && d.id === "fixture-claude" && (op === "view" || op === "history")) {
-      const { decode } = require("./workbench-transcript.cjs");
-      const { groupActivity } = require("./workbench-activity.cjs");
-      const metadata = {};
-      const tool = (name,input) => ({type:"assistant",message:{role:"assistant",model:"MiniMax-M4",
-        content:[{type:"tool_use",name,input}]}});
-      const rows = op === "view" ? [
-        tool("ToolSearch",{query:"dashbear research_get_guidance bootstrap"}),
-        tool("ToolSearch",{query:"research guidance",max_results:5}),
-        tool("mcp__dashbear-research__research_get_guidance",{category:"bootstrap",private:"private-argument"}),
-        {type:"assistant",message:{role:"assistant",model:"MiniMax-M4",content:"已读取科研指引，可以接着检查实验记录。"}},
-        {type:"system",subtype:"turn_duration",durationMs:11237}
-      ] : [
-        {type:"user",message:{role:"user",content:"请读取科研指引。"}},
-        tool("ToolSearch",{query:"select:mcp__dashbear-research__research_get_guidance"}),
-      ];
-      const messages = groupActivity(decode(rows.map(r=>JSON.stringify(r)).join("\n"),"claude",false,100,undefined,metadata),false);
-      if (op === "history") return { messages };
-      return {...sessions[1],ready:true,choices:[],more:true,cursor:"claude-history",model:metadata.model,messages};
-    }
-    if (calls.hookNotice && d.id === "recovered" && (op === "view" || op === "history")) {
-      if (op === "history") (calls.historyReads ??= []).push(d.cursor);
-      if (op === "history" && calls.historyReads.length === 1) {
-        return sleep(400).then(() => ({messages:Array(6).fill({role:"assistant",text:"旧窗口延迟返回"})}));
-      }
-      const { chatMessages } = require("./workbench-transcript.cjs");
-      const { groupActivity } = require("./workbench-activity.cjs");
-      const warning = "• Hook failed\n  └ plugin contents changed; hook approval required";
-      const pane = ["› 能接着聊吗？",warning,warning,"• 可以，上一轮的研究记录还在。"].join("\n");
-      const native = [{role:"user",text:"能接着聊吗？"},{role:"assistant",text:"可以，上一轮的研究记录还在。",durationMs:7000}];
-      const messages = groupActivity(chatMessages(native,pane,"codex"), false);
-      if (op === "history") {
-        const older = d.cursor === "first";
-        const rows = Array.from({length:40}, (_,i)=>({
-          role:i%2?"assistant":"user", text:"实验记录 " + (i + (older ? 0 : 40)),
-        }));
-        if (!older) rows.push({role:"user",text:"之前做了什么？"},{role:"assistant",text:"已核对分叉前的实验设置。"});
-        return sleep(140).then(() => ({messages:rows, cursor:older ? undefined : "first"}));
-      }
-      return {...sessions.find(s=>s.id===d.id), ready:true, more:true, cursor:"recent", choices:[], messages};
-    }
-    if (calls.effort && op==="view") {
-      const screen = require("./herdr.cjs").screenInfo({kind:"codex",status:"idle"}, [
-        "Select Reasoning Level for GPT-6.3-Astra","","  1. Minimal","  2. Low",
-        "› 3. Medium (default)","  4. High","  5. Extra High","enter default · s session · esc back"
-      ].join("\n"));
-      return {...sessions.find(s=>s.id===d.id), ...screen, messages:[]};
-    }
-    if (calls.hooks && op === "view") {
-      const screen = require("./herdr.cjs").screenInfo({kind:"codex",status:"idle"}, [
-        "Hooks need review","4 hooks are new or changed.","Hooks can run outside the sandbox after you trust them.",
-        "","› 1. Review hooks","  2. Trust all and continue","  3. Continue without trusting (hooks won't run)","",
-        "  enter confirm · esc skip"
-      ].join("\n"));
-      return {...sessions.find(s=>s.id===d.id), ...screen, messages:[]};
-    }
-    if (op === "recovery") return { native:"00000000-1111-2222-3333-444444444444", seq:7, ready:true, fork:true };
-    if (op === "resume") {
-      if (d.kind !== "codex" || d.provider !== "test-provider" || d.model !== "beta" ||
-        !d.fork || !d.consent || d.seq !== 7 || d.label !== "test-codex") throw Error("Incorrect route");
-      sessions.push({ ...sessions[0], id:"recovered", label:"new-codex", nativeTitle:"接续验证" });
-      calls.echo = false;
-      calls.limit = false;
-      return {id:"recovered", ready:true, linked:true};
-    }
-    if (op === "create") {
-      calls.creations = (calls.creations || 0) + 1;
-      if (calls.creations > 1) throw Error("模拟创建失败");
-      calls.beforeCreate = count;
-      const session = {kind:d.kind,id:"created",label:"new-session",nativeTitle:"新会话测试",status:"idle"};
-      return sleep(250).then(() => {
-        sessions.push(session);
-        _event.sender.send("desk:session-opened", d.token, session);
-        return new Promise(resolve => { calls.finishCreate = () => resolve({id:session.id,session}); });
-      });
-    }
-    if (op === "view" && d.id === "created") {
-      calls.earlyRead ||= !!calls.finishCreate;
-      return {...sessions.find(s => s.id === d.id), ready:true, choices:[], messages:[]};
-    }
-    if (op === "list") {
-      if (calls.beforeCreate) calls.extraLists = count + 1 - calls.beforeCreate;
-      const visible=sessions.slice();
-      count++;
-      return count>2 && count%2===0 ? visible.reverse() : visible;
-    }
-    if (calls.echo && op === "view") {
-      const { paneMessages } = require("./workbench-transcript.cjs");
-      const { intro } = require("./annotation-format.json");
-      const rows = ["› " + intro, "", "  ## 批注 1", "", "  来源：报告.md", "",
-        "  > 研究边界", "", "  ## 补充要求", "", "  请重新梳理研究方向。"];
-      if (calls.echo === "failed") rows.push("", "■ Your access token could not be refreshed because you have since logged out or signed in to another account.");
-      const messages = paneMessages(rows.join("\n"), "codex");
-      return { ...sessions.find(s => s.id === d.id), ready:true, choices:[], messages,
-        model:"gpt-6.3-astra",effort:"high",provider:"official", permission:"Ask for approval", more:messages.some(m => m.partial) };
-    }
-    if (calls.limit && (op === "view" || op === "attach")) {
-      const session = sessions.find(s => s.id === d.id);
-      const menu = [
-        "  Worked for 2m 7s • 19:52", " ", " ",
-        "  Approaching rate limits", "  Switch to gpt-6-luna for lower credit usage?", " ", " ",
-        "› 1. Switch to gpt-6-luna                   Fast and affordable model for easier tasks.",
-        "  2. Keep current model", "  3. Keep current model (never show again)  Hide future rate limit reminders about switching models",
-        " ", "  enter select · esc back",
-      ];
-      if (op === "attach") {
-        calls.limit = "attached";
-        _event.sender.send("desk:frame", d.token, { bytes: Buffer.from("\r\n".repeat(Math.max(0, d.rows - menu.length)) + menu.join("\r\n")) });
-        return;
-      }
-      if (calls.limit === "guided" && session.kind === "codex")
-        return {...session, blocked:true, ready:false, choices:[], messages:[]};
-      const screen = require("./herdr.cjs").screenInfo({kind:"codex",status:"idle"}, menu.join("\n"));
-      return {...session, ...screen, messages:[{role:"assistant",text:"已核对实验设置。"}]};
-    }
-    if (op === "view") return { ...sessions.find(s => s.id === d.id), ready:true, choices:[],
-      messages: calls.length < 2 ? [{role:"assistant",text:"可以边读边添加批注，最后一起讨论。"}] : [
-        {role:"user",text:calls[1].text},
-        {role:"progress",text:"",turnId:"smoke",finished:true,durationMs:142500,steps:[
-          {role:"assistant",text:"我先核对报告中的实验设置和 PDF 原文。"},
-          {role:"tool",text:"dashbear-research · research_get_guidance",summary:"bootstrap",detail:"分类  bootstrap\n用时 34 ms"},
-          {role:"tool",text:"context-mode · ctx_execute",summary:"提取对照组的实验参数",detail:"目标  提取对照组的实验参数\n用时 1.4 s"},
-          {role:"assistant",text:"两处引用对应同一个实验，接下来检查数据单位。"},
-          {role:"tool",text:"运行命令",summary:"git diff --stat",detail:"git diff --stat\n退出码 0\n用时 21 ms"},
-        ]},
-        {role:"assistant",text:"两份材料采用了相同的观测窗口。建议在报告中补充样本量，方便读者核对。"},
-      ] };
-    if (op === "send") {
-      calls.push(d);
-      if (calls.length === 1) throw Error("模拟发送失败");
-      return true;
-    }
+    if (op === "list" && d.topic === topic) return [];
+    calls.push(op);
     throw Error("Unexpected operation " + op);
   });
   return calls;
@@ -633,45 +492,6 @@ async function checkReading(action) {
     }
     throw Error("Reading smoke missing " + selector + " " + document.body.innerText.slice(-230));
   };
-  if (action === "creating") {
-    (await wait('.wb-chat[title="接续验证"]')).click();
-    await wait('.wb-title strong[title="接续验证"]');
-    await wait('.wb-more:enabled');
-    (await wait(".wb-add")).click();
-    const button = await wait('.wb-pop [data-create="claude"]');
-    const start = performance.now();
-    button.click();
-    button.click();
-    await new Promise(requestAnimationFrame);
-    const prompt = document.querySelector(".wb-nav .wb-launch");
-    if (!prompt?.textContent.includes("Claude Code") || !document.querySelector(".wb-add:disabled"))
-      throw Error("Missing first frame feedback");
-    const feedbackMs = Math.round(performance.now() - start);
-    await wait(".wb-history .wb-launch");
-    const input = await wait('.wb-composer textarea');
-    const draftMs = Math.round(performance.now() - start);
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input, "先核对一下实验设置");
-    input.dispatchEvent(new Event("input",{bubbles:true}));
-    await sleep();
-    await wait(".wb-send:disabled");
-    return {feedbackMs,draftMs};
-  }
-  if (action === "leaveCreating") {
-    (await wait('.wb-chat[title="接续验证"]:enabled')).click();
-    await wait('.wb-title strong[title="接续验证"]');
-    return !!document.querySelector(".wb-add:disabled");
-  }
-  if (action === "created") {
-    await wait(".wb-add:enabled");
-    if (!document.querySelector('.wb-title strong[title="接续验证"]')) throw Error("Stole selection");
-    (await wait('.wb-chat[title="新会话测试"]')).click();
-    await wait(".wb-send:enabled");
-    (await wait(".wb-add")).click();
-    (await wait('.wb-pop [data-create="codex"]')).click();
-    const notice = await wait('.wb-page .wb-layout > [role=status]');
-    return notice.textContent.includes("模拟创建失败") && document.querySelector(".wb-add:enabled") !== null &&
-      document.querySelector(".wb-composer textarea").value === "先核对一下实验设置";
-  }
   if (action === "report" || action === "pdf") {
     const el = await wait(action === "report" ? ".db-prose h1" : "[data-testid=topic-file-preview] .textLayer span");
     const range = document.createRange();
@@ -704,82 +524,6 @@ async function checkReading(action) {
     await wait('[data-nav-module=sessions][data-pending-annotations="1"]');
     return;
   }
-  const openTerminal = async () => {
-    (await wait('[aria-label="更多会话操作"]')).click();
-    (await wait(".bc-legacy")).click();
-    await wait(".wb-composer");
-    if (document.querySelector(".ld-batch,.ld-ball,.ld-panel,.ld-flag")) throw Error("Unexpected terminal annotation controls");
-  };
-  const quote = async (selector, total) => {
-    const el = await wait(selector);
-    const range = document.createRange();
-    range.selectNodeContents(el);
-    const selection = getSelection();
-    selection.removeAllRanges();
-    selection.addRange(range);
-    el.dispatchEvent(new PointerEvent("pointerup", {bubbles:true,button:0}));
-    (await wait(".ld-picker button:enabled")).click();
-    (await wait(".ld-editor [type=submit]")).click();
-    await wait('[data-nav-module=sessions][data-pending-annotations="' + total + '"]');
-  };
-  const openFile = async name => {
-    (await wait(".wb-file-button")).click();
-    (await wait('.wb-files [data-topic-file="课题资料"]')).click();
-    (await wait('.wb-files [data-topic-file="课题资料/' + name + '"]')).click();
-  };
-  const choose = async n => {
-    const title = n === 1 ? "梳理近期研究方向" : "核对报告与实验设置";
-    (await wait('.wb-page-row .wb-chat[title="' + title + '"]')).click();
-    await wait('[data-reply-source^="' + title + '"] [data-annotation-reply]');
-  };
-  if (action === "side") {
-    (await wait("[data-nav-module=sessions]")).click();
-    await wait("[data-nav-module=sessions][aria-current=true]");
-    await openTerminal();
-    await choose(2);
-    await quote(".wb-history [data-annotation-reply]", 3);
-    await choose(1);
-    await quote(".wb-history [data-annotation-reply]", 4);
-    const start = performance.now();
-    await openFile("说明.md");
-    await wait(".wb-files .db-prose h1");
-    const firstMs = performance.now() - start;
-    await quote(".wb-files .db-prose h1", 5);
-    if (document.querySelector(".wb-files [data-file-save],.ld-ball,.ld-panel")) throw Error("Unexpected editor or overlay");
-    const reader = await wait(".wb-files .db-reader-main");
-    reader.scrollTop = 144;
-    await sleep();
-    await choose(2);
-    if (document.querySelector(".wb-files")) throw Error("Shared session files");
-    await openFile("样例.pdf");
-    (await wait('.wb-files button[title="下一页"]:enabled')).click();
-    await wait('.wb-files .db-pdf-tools input[value="2"]');
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    await quote('.wb-files [data-pdf-page="2"] .textLayer span', 6);
-    const switched = performance.now();
-    await choose(1);
-    const restored = await wait(".wb-files .db-reader-main");
-    const switchMs = performance.now() - switched;
-    const independent = restored.scrollTop > 100 && !!restored.querySelector(".db-prose");
-    restored.scrollTop = 0;
-    await sleep();
-    return { firstMs, switchMs, independent };
-  }
-  if (action === "reviewFiles") {
-    await choose(2);
-    await wait('.wb-files [data-pdf-page="2"] .textLayer span');
-    if (document.querySelector(".wb-files .db-pdf-tools input")?.value !== "2") throw Error("会话未恢复 PDF 页码");
-    (await wait("[data-return-bot]")).click();
-    (await wait('.ld-batch .ld-count[aria-expanded=false]')).click();
-    await wait(".ld-batch .ld-note:nth-child(6)");
-    const batch = document.querySelector(".ld-batch");
-    const sources = [...batch.querySelectorAll(".ld-reference")].map(el => el.title);
-    const quotes = ["梳理近期研究方向 · AI 回复", "核对报告与实验设置 · AI 回复",
-      "课题资料/说明.md", "课题资料/样例.pdf · 第 2 页"].every(label => sources.some(s => s.includes(label)));
-    const documents = batch.innerText.includes("请比较两处论据。") && sources.some(s => s.includes("modular-kernels.md"))
-      && sources.some(s => s.includes("示例.pdf · 第 1 页")) && batch.innerText.includes("DashBear Desktop Smoke");
-    return { quotes, documents, count: sources.length };
-  }
   if (action === "origin") {
     (await wait(".ld-batch .ld-note .ld-reference")).click();
     for (let n=0; n<100; n++) {
@@ -789,262 +533,6 @@ async function checkReading(action) {
     }
     return false;
   }
-  if (action === "activity") {
-    (await wait(".wb-activity > button[aria-expanded=false]")).click();
-    (await wait(".wb-action-toggle[aria-expanded=false]")).click();
-    (await wait(".wb-actions .wb-action:nth-child(2) summary")).click();
-    (await wait(".wb-steps > .wb-action summary")).click();
-    await wait(".wb-action-detail pre");
-    await new Promise(r => setTimeout(r,220));
-    return document.querySelectorAll(".wb-action[open]").length === 2;
-  }
-  if (action === "workspace") {
-    await wait(".wb-toolbar .wb-file-button");
-    document.querySelector(".wb-file-button[aria-expanded=true]")?.click();
-    await wait(".wb-activity > button[aria-expanded=false]");
-    await new Promise(r => setTimeout(r,300));
-    const icons = [...document.querySelectorAll(".wb-tool-label img")];
-    const active = document.querySelector(".wb-page-row.is-selected");
-    const menu = await wait(".wb-page-row.is-selected .wb-more");
-    menu.click();
-    (await wait(".wb-pop button")).click();
-    const input = await wait('input[aria-label="会话名称"]');
-    const alias = "临时阅读笔记与实验设置".repeat(5);
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, alias);
-    input.dispatchEvent(new Event("input", {bubbles:true}));
-    await sleep();
-    input.form.requestSubmit();
-    await sleep();
-    const title = active?.querySelector(".wb-chat span");
-    const renamed = title?.textContent === alias && title.scrollWidth > title.clientWidth &&
-      getComputedStyle(title).textOverflow === "ellipsis" && active.scrollWidth <= active.clientWidth;
-    menu.click();
-    await wait(".wb-pop button");
-    const follow = [...document.querySelectorAll(".wb-pop button")].find(b => b.textContent === "跟随原会话名称");
-    follow?.click();
-    await sleep();
-    return renamed && !!follow && !document.querySelector(".ld-panel,.ld-ball,.wb-files") &&
-      icons.map(i=>i.dataset.kind).join() === "codex,claude" && icons.every(i=>i.naturalWidth > 0) &&
-      active?.querySelector(".wb-chat")?.textContent.includes("核对报告与实验设置") &&
-      !document.querySelector(".wb-chat img,.wb-chat svg") &&
-      document.querySelector(".wb-history").scrollWidth <= document.querySelector(".wb-history").clientWidth;
-  }
-  if (action === "backToFiles") {
-    await wait("[data-testid=srp-tab-files].is-active");
-    return;
-  }
-  if (action === "limit") {
-    await wait(".wb-rate-options button:nth-child(3)");
-    await new Promise(r => setTimeout(r,200));
-    return document.querySelector(".wb-rate-options").textContent.includes("gpt-6-luna");
-  }
-  if (action === "echo" || action === "failedEcho") {
-    await wait(action === "echo" ? ".wb-history .ld-sent" : ".wb-agent-alert");
-    const thread = document.querySelector(".wb-history");
-    return thread.querySelectorAll(".wb-message").length === 1 &&
-      thread.querySelector(".ld-sent summary")?.textContent.includes("1 条批注") &&
-      thread.querySelector(".wb-message.user .wb-body")?.innerText === "请重新梳理研究方向。" &&
-      !thread.querySelector(".wb-earlier, [data-annotation-reply]") &&
-      !/以下是阅读批注|## 批注|来源：|补充要求/.test(thread.innerText);
-  }
-  if (action === "models") {
-    (await wait(".wb-composer .wb-model-picker:enabled")).click();
-    await wait(".wb-model-menu [data-model=beta]");
-    await new Promise(r=>setTimeout(r,175));
-    const menu = document.querySelector(".wb-model-menu");
-    const r = menu.getBoundingClientRect();
-    return menu.querySelector('[aria-checked=true]')?.textContent==="GPT-6.3 Astra" &&
-      document.activeElement?.type==="search" && menu.textContent.includes("beta") && r.top>0 && r.bottom<=innerHeight;
-  }
-  if (action === "modelChoice") {
-    const search=await wait(".wb-model-search input");
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(search,"BeTa");
-    search.dispatchEvent(new Event("input",{bubbles:true}));
-    await sleep();
-    if (document.querySelectorAll(".wb-model-list button").length!==1) throw Error("Model filtering failed");
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(search,"mini max");
-    search.dispatchEvent(new Event("input",{bubbles:true}));
-    await wait('[data-model="MiniMax-M4"]');
-    return document.querySelectorAll(".wb-model-list button").length===1;
-  }
-  if (action === "selectMiniMax") {
-    (await wait('[data-model="MiniMax-M4"]')).click();
-    await wait(".wb-resume .primary:enabled");
-    const select = document.querySelectorAll(".wb-resume select");
-    const ok = select[0].value==="test-minimax" && select[1].value==="MiniMax-M4";
-    document.querySelector('.wb-resume button[type="button"]').click();
-    await sleep();
-    return ok;
-  }
-  if (action === "selectBeta") {
-    (await wait(".wb-composer .wb-model-picker:enabled")).click();
-    (await wait('[data-model=beta]')).click();
-    await wait(".wb-resume .primary:enabled");
-    const select = document.querySelectorAll(".wb-resume select");
-    const ok = select[0].value==="test-provider" && select[1].value==="beta";
-    document.querySelector('.wb-resume button[type="button"]').click();
-    await sleep();
-    return ok;
-  }
-  if (action === "permissions") {
-    (await wait(".wb-permission:enabled")).click();
-    const selected=await wait(".wb-permission-menu [aria-checked=true]");
-    await new Promise(r=>setTimeout(r,175));
-    return selected.getBoundingClientRect().height<80 && selected.textContent.includes("按需审批") && document.querySelectorAll(".wb-permission-menu button").length===4;
-  }
-  if (action === "closePermissions") {
-    (await wait(".wb-permission-menu [aria-checked=true]")).click();
-    await sleep();
-    return;
-  }
-  if (action === "effort") {
-    const input=await wait(".wb-effort-track input");
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(input,"3");
-    input.dispatchEvent(new Event("input",{bubbles:true}));
-    await new Promise(r=>setTimeout(r,175));
-    const width = input.getBoundingClientRect().width - input.parentElement.getBoundingClientRect().width;
-    return Math.abs(width-26)<1 && input.getAttribute("aria-valuetext")==="高" && document.querySelector(".wb-effort-title span").textContent==="GPT-6.3 Astra";
-  }
-  if (action === "hooks") {
-    const title = await wait(".wb-choice-title");
-    const buttons = document.querySelectorAll(".wb-choice");
-    if (buttons.length!==3 || !title.textContent.includes("审查")) return false;
-    buttons[1].click();
-    await wait(".wb-hook-confirm");
-    document.querySelector(".wb-hook-confirm button").click();
-    await sleep();
-    return !document.querySelector(".wb-hook-confirm") &&
-      document.querySelector(".wb-choice-panel").innerText.includes("沙箱外");
-  }
-  if (action === "recover") {
-    const input = await wait(".wb-composer textarea");
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input, "保留我的草稿");
-    input.dispatchEvent(new Event("input",{bubbles:true}));
-    (await wait(".wb-agent-alert .primary")).click();
-    const option = await wait('.wb-resume select:has(option[value="test-provider"])');
-    option.value = "test-provider";
-    option.dispatchEvent(new Event("change", { bubbles:true }));
-    const model = await wait('.wb-resume select:has(option[value="beta"])');
-    model.value = "beta";
-    model.dispatchEvent(new Event("change", { bubbles:true }));
-    await sleep();
-    return document.querySelector(".wb-resume").textContent.includes("会话历史发给 示例服务");
-  }
-  if (action === "recovered") {
-    (await wait(".wb-resume .primary:enabled")).click();
-    await wait(".wb-title strong[title=接续验证]");
-    return document.querySelector(".wb-composer textarea")?.value === "保留我的草稿" &&
-      !document.querySelector(".wb-resume");
-  }
-  if (action === "archives") {
-    const button = await wait(".wb-nav-head .wb-archive-button");
-    button.click();
-    await wait(".wb-archive-entry");
-    await new Promise(r=>setTimeout(r,185));
-    return !document.querySelector(".wb-nav .wb-archived,.wb-nav [data-archived=true]") &&
-      document.querySelector(".wb-archive-entry button")?.textContent.includes("梳理近期研究方向");
-  }
-  if (action === "claudeDetails") {
-    (await wait('.wb-chat[title="核对报告与实验设置"]')).click();
-    await wait('.wb-model-picker[title="切换模型 · MiniMax-M4"]');
-    await wait(".wb-message.user");
-    (await wait('.wb-activity > button[aria-expanded=false]')).click();
-    (await wait('.wb-action-toggle[aria-expanded=false]')).click();
-    (await wait(".wb-action:nth-child(4) summary")).click();
-    await new Promise(r=>setTimeout(r,200));
-    const pane=document.querySelector(".wb-history");
-    const labels=[...pane.querySelectorAll(".wb-action-name")].map(n=>n.innerText);
-    return labels.join() === "查找工具,查找工具,查找工具,读取科研指引" &&
-      pane.querySelectorAll(".wb-activity").length===1 && pane.innerText.includes("11 秒") &&
-      pane.innerText.includes("分类") && pane.innerText.includes("bootstrap") &&
-      !/private-argument|当前记录只提供/.test(pane.innerText) &&
-      pane.scrollWidth<=pane.clientWidth && document.querySelector(".wb-model-picker span").innerText==="MiniMax-M4";
-  }
-  if (action === "hookNotice") {
-    for (let n = 0; n < 90 && !document.querySelector(".wb-history")?.innerText.includes("Hooks 待复核"); n++)
-      await sleep();
-    const toggle = await wait('.wb-activity[data-live=false] > button[aria-expanded=false]');
-    if (!toggle.innerText.includes("Hooks 待复核")) return false;
-    await new Promise(r=>setTimeout(r,185));
-    if (document.querySelector(".wb-earlier") || !document.querySelector(".wb-history").innerText.includes("上一轮的研究记录还在")) return false;
-    (await wait('.wb-chat[title="梳理近期研究方向"]')).click();
-    await wait('.wb-title strong[title="梳理近期研究方向"]');
-    await new Promise(r => setTimeout(r,470));
-    if (document.querySelector(".wb-history").innerText.includes("旧窗口延迟返回")) return false;
-    (await wait('.wb-chat[title="接续验证"]')).click();
-    await wait('.wb-title strong[title="接续验证"]');
-    const pane = await wait(".wb-history");
-    for (let n=0; n<50 && !pane.innerText.includes("已核对分叉前"); n++) await sleep();
-    if (pane.scrollHeight - pane.scrollTop - pane.clientHeight > 3 || pane.querySelector(".wb-earlier")) return false;
-    pane.scrollTop=120;
-    const anchor = pane.querySelectorAll(".wb-message")[3];
-    if (!anchor) return false;
-    const y = anchor.getBoundingClientRect().top;
-    for (let n=0;n<8;n++) pane.dispatchEvent(new WheelEvent("wheel",{bubbles:true,deltaY:-20}));
-    for (let n=0; n<50 && !pane.innerText.includes("实验记录 0"); n++) await sleep();
-    if (!anchor.isConnected || Math.abs(anchor.getBoundingClientRect().top-y)>2 ||
-        pane.querySelectorAll(".wb-message").length!==84 || !pane.innerText.includes("实验记录 0")) return false;
-    pane.scrollTop=0;
-    await sleep();
-    pane.scrollTop=pane.scrollHeight;
-    await sleep();
-    (await wait(".wb-activity > button")).click();
-    (await wait(".wb-action summary")).click();
-    await sleep();
-    const thread = document.querySelector(".wb-history").innerText;
-    return thread.includes("已核对分叉前的实验设置") && thread.includes("上一轮的研究记录还在") &&
-      thread.includes("2 次未执行") && thread.includes("核对变更") && !thread.includes("Hook failed");
-  }
-  if (action === "restoreArchived") {
-    const order=()=>[...document.querySelectorAll(".wb-nav .wb-tool-label img")].map(el=>el.dataset.kind).join();
-    (await wait(".wb-archive-entry button:last-child")).click();
-    (await wait(".wb-pop:not(.wb-archive-menu) > button[data-keep]")).click();
-    (await wait(".wb-archive-entry button:first-child")).click();
-    await wait('.wb-title strong[title="梳理近期研究方向"]');
-    const first=()=>document.querySelector(".wb-nav .wb-chat span")?.textContent;
-    await sleep();
-    if (first()!=="梳理近期研究方向" || document.querySelector(".wb-archive-button") || order()!=="codex,claude") return false;
-    (await wait('.wb-chat[title="接续验证"]')).click();
-    await wait('.wb-title strong[title="接续验证"]');
-    await sleep();
-    return first()==="接续验证" && order()==="codex,claude" && !document.querySelector(".wb-archive-menu");
-  }
-  if (action === "guidedRate") {
-    (await wait(".wb-tool-group .wb-chat")).click();
-    (await wait(".wb-history .wb-muted button")).click();
-    await wait(".wb-console .xterm");
-    await wait(".wb-rate-options button:nth-child(3)");
-    const thread = document.querySelector(".wb-history");
-    return !document.querySelector(".wb-console") && thread.innerText.includes("已核对实验设置") &&
-      thread.innerText.includes("继续使用当前模型，以后不再提醒");
-  }
-  if (action === "manualRate") {
-    (await wait(".wb-toolbar .wb-tabs button:last-child")).click();
-    await wait(".wb-rate-hint button");
-    return !!document.querySelector(".wb-console .xterm");
-  }
-  if (action === "returnRate") {
-    (await wait(".wb-rate-hint button")).click();
-    await wait(".wb-rate-options button:nth-child(3)");
-    return !document.querySelector(".wb-console");
-  }
-  if (action === "submit") {
-    await openTerminal();
-    (await wait('.wb-chat[title="核对报告与实验设置"]')).click();
-    await wait('.wb-title strong[title="核对报告与实验设置"]');
-    document.querySelector(".wb-file-button[aria-expanded=true]")?.click();
-    const compose = await wait(".wb-composer textarea");
-    const text = "核对报告中的实验设置。";
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(compose, text);
-    compose.dispatchEvent(new Event("input",{bubbles:true}));
-    (await wait(".wb-send:enabled")).click();
-    await wait(".wb-layout [role=alert]");
-    if (compose.value !== text) throw Error("发送失败后丢失终端草稿");
-    (await wait(".wb-send:enabled")).click();
-    await wait(".wb-activity");
-    await wait('[data-nav-module=sessions][data-pending-annotations="6"]');
-    return text;
-  }
   throw Error("Unknown reading check: " + action);
 }
 
@@ -1053,23 +541,13 @@ async function capture(mainWindow, basePng, suffix = "") {
   await fs.mkdir(path.dirname(target), { recursive: true });
   const page = await mainWindow.webContents.capturePage();
   await fs.writeFile(target, page.toPNG());
-  const picker = ["-minimax","-archives","-models","-permissions","-effort"].includes(suffix);
-  if (suffix==="-tool-order" || suffix==="-archives") {
-    const rect=await mainWindow.webContents.executeJavaScript(`(() => {
-      const a=document.querySelector(".wb-nav").getBoundingClientRect();
-      const b=document.querySelector(".wb-archive-menu")?.getBoundingClientRect() ?? a;
-      const x=Math.max(0,Math.floor(Math.min(a.x,b.x))-12), y=Math.max(0,Math.floor(Math.min(a.y,b.y))-15);
-      return {x,y,width:Math.ceil(Math.max(a.right,b.right)-x)+16,height:Math.min(innerHeight-y, Math.ceil(Math.max(a.bottom,b.bottom)-y)+18)};
-    })()`);
-    await fs.writeFile(target.replace(".png","-sidebar.png"),page.crop(rect).toPNG());
-  }
-  if (picker || ["-inline-comment","-workspace-steps","-rate-menu"].includes(suffix)) {
-    const selector = picker ? ".wb-session-picker" : suffix === "-inline-comment" ? ".ld-editor" : ".wb-history";
+  if (suffix === "-inline-comment") {
+    const selector = ".ld-editor";
     const rect = await mainWindow.webContents.executeJavaScript(`(() => {
       const r = document.querySelector("${selector}").getBoundingClientRect();
       const x = Math.max(0, Math.floor(r.x)-14), y = Math.max(0, Math.floor(r.y)-14);
       return { x,y,width:Math.min(innerWidth-x,Math.ceil(r.width)+28),height:Math.min(innerHeight-y,
-        Math.ceil(r.height)+ (${picker} || r.height < 200 ? 84 : 28)) };
+        Math.ceil(r.height)+ (r.height < 200 ? 84 : 28)) };
     })()`);
     await fs.writeFile(target.replace(".png","-detail.png"), page.crop(rect).toPNG());
   }
@@ -1088,8 +566,8 @@ async function captureAgentConnections(win, basePng) {
   }
   await evaluate("document.querySelector('[data-nav-global=mcp]').click()");
   await wait(match(false));
-  const scoped = await evaluate(`document.querySelector('[data-nav-global=mcp]').textContent.trim() === "AI 客户端接入" &&
-    document.querySelector('[data-testid=settings-mcp] h1').textContent === "AI 客户端接入" &&
+  const scoped = await evaluate(`document.querySelector('[data-nav-global=mcp]').textContent.trim() === "MCP 连接" &&
+    document.querySelector('[data-testid=settings-mcp] h1').textContent === "MCP 连接" &&
     document.querySelectorAll('[data-agent]').length === 6 &&
     !document.querySelector('[data-agent=codex], [data-agent=mcode] [role=switch]') &&
     !!document.querySelector('[data-agent=mcode] button')`);
@@ -1956,55 +1434,16 @@ async function runDesktopSmoke({
       await wait('.wb-layout');
       const firstMs = Math.round(performance.now()-start);
       if (document.querySelector('.wb-page aside, .wb-page header') || !document.querySelector('.db-sidebar .wb-add')) throw Error("会话没有合并到主侧栏");
-      document.querySelector('.wb-page [aria-label="AI 工具管理"],.wb-page .wb-get-runtime').click();
-      (await wait('.wb-dialog[open] .wb-tabs button:last-child')).click();
-      await wait('.wb-dialog .mp-root');
-      const ok=document.querySelector('.wb-dialog .wb-tabs button').textContent==='Agent 配置'
-        && !document.querySelector('.wb-dialog .wb-model,.wb-dialog .wb-pick');
-      return {firstMs,ok};
-    })()`);
-    await capture(mainWindow, smokeScreenshot, "-policy");
-    await mainWindow.webContents.executeJavaScript(`document.querySelector('.wb-dialog h2 + button').click()`);
-    await mainWindow.webContents.executeJavaScript(`(async()=>{
+      if (document.querySelector('.wb-layout textarea,.wb-composer,[data-create]')) throw Error("终端不应提供旧聊天入口");
       document.querySelector('[data-nav-global="agents"]').click();
-      for(let i=0;i<200&&!document.querySelector('.wb-manager .wb-item');i++) await new Promise(r=>setTimeout(r,50));
-      if(!document.querySelector('.wb-manager .wb-item')) throw Error('未找到全局 AI 工具管理列表');
-      const check=document.querySelector('.wb-manager .wb-check-all');
-      if(!check)throw Error("缺少统一检查更新入口");
-      if(!document.querySelector('.wb-manager .wb-runtime [data-tool="herdr"]')
-        || document.querySelector('.wb-manager .wb-agents [data-tool="herdr"]')
-        || !document.querySelector('.wb-manager .wb-agents [data-tool="codex"]')
-        || !document.querySelector('.wb-manager .wb-agents [data-tool="claude"]')) throw Error("Herdr 与 Agent 没有分区");
-      // 冷启动时 WinGet 允许等待 60 秒，避免 L1 检查尚未开始就提前失败。
-      for(let i=0;i<1400&&check.disabled;i++) await new Promise(r=>setTimeout(r,50));
-      if(check.disabled||check.textContent!=="检查更新")throw Error("自动检查更新未结束");
-      for(const b of document.querySelectorAll('.wb-manager .wb-update-button')){
-        if(b.disabled ? b.textContent !== "已是最新版本" : !(b.textContent.startsWith("更新至 ") || (b.textContent === "重新检查" && b.title)))throw Error("版本状态和更新按钮不匹配");
-      }
-      if(document.querySelector('.wb-manager .wb-pick')) throw Error('Agent 配置页不应再显示模型下拉框');
-      await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+      await wait('.wb-manager [data-testid=local-agents]');
+      const expected = (await window.dashbear.chat.listProviders()).filter(p => p.available).map(p => p.provider).sort();
+      await wait(expected.length ? '.wb-manager [data-tool]' : '[data-testid=no-local-agents]');
+      const actual = [...document.querySelectorAll('.wb-manager [data-tool]')].map(el => el.dataset.tool).sort();
+      if (actual.join() !== expected.join()) throw Error("Agent 管理未按本机可用性显示");
+      return { firstMs, ok: true };
     })()`);
     await capture(mainWindow, smokeScreenshot, "-agent-manager");
-    await mainWindow.webContents.executeJavaScript(`(async()=>{
-      document.querySelector('.wb-manager .wb-tabs button:last-child').click();
-      for(let i=0;i<60&&!document.querySelector('.wb-manager .wb-config-head button:not(:disabled)');i++) await new Promise(r=>setTimeout(r,50));
-      const page=document.querySelector('.wb-manager');
-      if(page.querySelector('.wb-tabs button').textContent!=='Agent 配置'||!page.querySelector('.wb-config-head'))throw Error("Agent 配置或供应商列表缺失");
-      if(page.querySelector('.wb-pick,.wb-model,[aria-label="配置目标"],[aria-label="默认模型 ID"]')||page.textContent.includes('仅改模型'))throw Error("供应商管理页仍显示切换控件");
-    })()`);
-    await capture(mainWindow, smokeScreenshot, "-agent-models");
-    await mainWindow.webContents.executeJavaScript(`(async()=>{
-      document.querySelector('.wb-manager .wb-config-head button').click();
-      await new Promise(r=>setTimeout(r,80));
-      const target=document.querySelector('.wb-provider-edit[open] select');
-      if(!target) throw Error('供应商选择框缺失');
-      target.value='DeepSeek';target.dispatchEvent(new Event("change",{bubbles:true}));
-      await new Promise(r=>setTimeout(r,80));
-      const dialog=document.querySelector('.wb-provider-edit');
-      if(!dialog.querySelector('input[type=password]')||!dialog.textContent.includes('自动获取')||!dialog.querySelector('[aria-label="手动添加模型"]'))throw Error('DeepSeek 模型编辑入口缺失');
-    })()`);
-    await capture(mainWindow, smokeScreenshot, "-provider-new");
-    await mainWindow.webContents.executeJavaScript(`document.querySelector('.wb-provider-edit [aria-label="关闭"]').click()`);
     workspaceAudit.switchMs = await mainWindow.webContents.executeJavaScript(`(async () => {
       const samples = [];
       const wait = ms => new Promise(r=>setTimeout(r,ms));
@@ -2020,7 +1459,8 @@ async function runDesktopSmoke({
         await ${workspaceTabScript("board")};
         await wait(60);
         const t = performance.now();
-        (await find('[data-terminal-nav]')).click();
+        (await find('[aria-label="更多会话操作"]')).click();
+        (await find('.bc-legacy')).click();
         await find('.wb-layout');
         samples.push(Math.round(performance.now()-t));
       }
@@ -2198,7 +1638,6 @@ async function runDesktopSmoke({
       })()`);
       await capture(mainWindow, smokeScreenshot, "-plugin-document");
       const runCheck = async (action, target = mainWindow.webContents) => {
-        if (action === "backToFiles") await target.executeJavaScript(workspaceTabScript("files"));
         return target.executeJavaScript("(" + checkReading.toString() + ")(" + JSON.stringify(action) + ")");
       };
       const calls = mockTerminal(topicA.topic.id, mainWindow.webContents.ipc);
@@ -2220,102 +1659,7 @@ async function runDesktopSmoke({
       await runCheck("pdf");
       await capture(mainWindow, smokeScreenshot, "-bot-sources");
       pluginUi.source = await runCheck("origin");
-      pluginUi.side = await runCheck("side");
-      await capture(mainWindow, smokeScreenshot, "-session-files");
-      pluginUi.batch = await runCheck("reviewFiles");
-      await capture(mainWindow, smokeScreenshot, "-bot-batch");
-      const text = await runCheck("submit");
-      pluginUi.terminalRetry = calls.length === 2 && calls.every(d => d.text === text && d.label === "test-claude");
-      pluginUi.workspace = await runCheck("workspace");
-      await capture(mainWindow, smokeScreenshot, "-workspace");
-      pluginUi.activity = await runCheck("activity");
-      await capture(mainWindow, smokeScreenshot, "-workspace-steps");
-      const wc = mainWindow.webContents;
-      const wasMaximized = mainWindow.isMaximized();
-      const normal = mainWindow.getNormalBounds();
-      const toggleTheme = () => wc.executeJavaScript('document.querySelector("[data-testid=topbar-theme-toggle]").click()');
-      const sidebarWidth = await wc.executeJavaScript('document.querySelector(".db-sidebar").style.width');
-      if (wasMaximized) { mainWindow.unmaximize(); await sleep(300); }
-      mainWindow.setSize(1000, 750);
-      await wc.executeJavaScript('document.querySelector(".db-sidebar").style.width = "200px"');
-      await toggleTheme();
-      await sleep(400);
-      pluginUi.narrow = await wc.executeJavaScript(`(() => {
-        const side = document.querySelector('.db-sidebar');
-        const history = document.querySelector('.wb-history');
-        const nav = side.querySelector('.db-topic-nav');
-        const topicNav = !nav.querySelector('.db-workspace-grid, .db-nav-context')
-          && [...nav.querySelectorAll('[data-nav-module]')].every(b =>
-            b.dataset.navModule === 'sessions' || b.dataset.navModule.startsWith('plugin:'))
-          && nav.querySelector('.bc-home[data-return-bot][data-pending-annotations="6"]')
-          && nav.scrollWidth <= nav.clientWidth;
-        const label = document.querySelector('.wb-page-row.is-selected .wb-chat');
-        const button = document.querySelector('.wb-page-row.is-selected .wb-more');
-        return { width:innerWidth, height:innerHeight, sidebar:side.offsetWidth,
-          topicNav, fits: !!topicNav && history.scrollWidth <= history.clientWidth && label.getBoundingClientRect().right <=
-            button.getBoundingClientRect().left && button.getBoundingClientRect().right <= side.getBoundingClientRect().right };
-      })()`);
-      await capture(mainWindow, smokeScreenshot, "-workspace-dark");
-      await toggleTheme();
-      await wc.executeJavaScript('document.querySelector(".db-sidebar").style.width = ' + JSON.stringify(sidebarWidth));
-      mainWindow.setBounds(normal);
-      if (wasMaximized) mainWindow.maximize();
-      await sleep(400);
-      calls.limit = true;
-      pluginUi.rate = await runCheck("limit");
-      await capture(mainWindow, smokeScreenshot, "-rate-menu");
-      calls.limit = "guided";
-      pluginUi.guidedRate = await runCheck("guidedRate");
-      await capture(mainWindow, smokeScreenshot, "-guided-rate");
-      pluginUi.manualRate = await runCheck("manualRate");
-      await capture(mainWindow, smokeScreenshot, "-terminal-rate");
-      pluginUi.returnRate = await runCheck("returnRate");
-      calls.echo = "pending";
-      pluginUi.echo = await runCheck("echo");
-      calls.echo = "failed";
-      pluginUi.failedEcho = await runCheck("failedEcho");
-      await capture(mainWindow, smokeScreenshot, "-annotation-echo");
-      pluginUi.permissionPicker = await runCheck("permissions");
-      await capture(mainWindow, smokeScreenshot, "-permissions");
-      await runCheck("closePermissions");
-      pluginUi.modelPicker = await runCheck("models");
-      await capture(mainWindow, smokeScreenshot, "-models");
-      pluginUi.filterModels = await runCheck("modelChoice");
-      await capture(mainWindow, smokeScreenshot, "-minimax");
-      pluginUi.miniMax = await runCheck("selectMiniMax");
-      pluginUi.modelChoice = await runCheck("selectBeta");
-      pluginUi.recoveryConsent = await runCheck("recover");
-      await capture(mainWindow, smokeScreenshot, "-recovery");
-      pluginUi.sessionRecovered = await runCheck("recovered");
-      calls.effort = true;
-      pluginUi.effortPicker = await runCheck("effort");
-      await capture(mainWindow, smokeScreenshot, "-effort");
-      calls.effort = false;
-      calls.hooks = true;
-      pluginUi.hookDialog = await runCheck("hooks");
-      await capture(mainWindow, smokeScreenshot, "-hooks");
-      calls.hooks = false;
-      pluginUi.archives = await runCheck("archives");
-      await capture(mainWindow, smokeScreenshot, "-archives");
-      pluginUi.restoreArchived = await runCheck("restoreArchived");
-      await capture(mainWindow, smokeScreenshot, "-tool-order");
-      calls.hookNotice = true;
-      pluginUi.hookNotice = await runCheck("hookNotice");
-      pluginUi.historyReads = calls.historyReads;
-      await capture(mainWindow, smokeScreenshot, "-hook-notice");
-      calls.hookNotice = false;
-      calls.claudeDetails = true;
-      pluginUi.claudeDetails = await runCheck("claudeDetails");
-      await capture(mainWindow, smokeScreenshot, "-claude-details");
-      calls.claudeDetails = false;
-      pluginUi.creation = await runCheck("creating");
-      await sleep(350); // Let the compositor paint the new pane before taking the screenshot.
-      await capture(mainWindow, smokeScreenshot, "-creating");
-      const left = await runCheck("leaveCreating");
-      calls.finishCreate();
-      calls.finishCreate = undefined;
-      pluginUi.created = left && await runCheck("created") && calls.creations === 2 && !calls.earlyRead && !calls.extraLists;
-      await runCheck("backToFiles");
+      if (calls.length) throw Error("批注误投到了终端");
       mainWindow.webContents.ipc.removeHandler("desk:request");
       await mainWindow.webContents.executeJavaScript(
         "document.querySelector(" + JSON.stringify(pluginNavSelector) + ")?.click()");
@@ -2344,7 +1688,7 @@ async function runDesktopSmoke({
       const slotA = document.querySelector('[data-topic-slot="${topicA.topic.id}"]');
       const editor = slotA?.querySelector('[data-testid="topic-agents-editor"]');
       return {
-        batchRestored: !!document.querySelector('[data-nav-module=sessions][data-pending-annotations="6"]'),
+        batchRestored: !!document.querySelector('[data-nav-module=sessions][data-pending-annotations="2"]'),
         preservedDraft: (editor?.value ?? '').includes('课题 A 跨切换保活草稿'),
         slotsMounted: document.querySelectorAll('[data-topic-slot]').length,
       };

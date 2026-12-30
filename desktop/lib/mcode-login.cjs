@@ -106,7 +106,7 @@ function registerMcodeLogin({ app, ipcMain, getWindow, dir, guests }) {
   const handle = (method, action) => ipcMain.handle("manager:mcode-" + method, (event, ...args) => {
     const owner = getWindow()?.webContents;
     if (!owner || owner.isDestroyed() || event.sender !== owner || event.senderFrame !== owner.mainFrame)
-      throw Error("请从 DashBear 的 Agent 配置操作。");
+      throw Error("请从 DashBear 的 Agent 管理操作。");
     return action(owner, ...args);
   });
   handle("status", auth.status);

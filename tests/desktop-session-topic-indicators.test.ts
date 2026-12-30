@@ -419,7 +419,7 @@ describe("会话与课题标签：工作中 vs 工作完成双态提示", () => 
     expect(summarizeTopicActivity(map, "top_a").completedCount).toBe(0);
   });
 
-  it("ChatNavigation 渲染高辨识度「已完成」与动态「工作中」胶囊，派工完工不亮完成标", () => {
+  it("主 Bot 与自建会话原位提示完成，完工派工只进最近完成", () => {
     const html = renderNav(
       [
         { ...baseHome, unread: 1 },
@@ -432,7 +432,7 @@ describe("会话与课题标签：工作中 vs 工作完成双态提示", () => 
           status: "replying",
         }),
         makeSession("w-done", {
-          title: "后台已完成派工",
+          title: "后台归集数据",
           parentSessionId: "home-a",
           assignment: "归集数据",
           status: "idle",
@@ -442,19 +442,15 @@ describe("会话与课题标签：工作中 vs 工作完成双态提示", () => 
       "sub-working",
     );
 
-    expect(html).toContain('data-activity="completed"');
-    expect(html).toContain("bc-status-pill is-completed");
-    expect(html).toContain("已完成");
-    expect(html).not.toContain("未读");
-
+    const text = html.replace(/<[^>]*>/g, "");
+    expect(html.match(/data-activity="completed"/g)).toHaveLength(2);
+    expect(text).toContain("已完成");
+    expect(text).not.toContain("未读");
     expect(html).toContain('data-activity="working"');
-    expect(html).toContain("bc-status-pill is-working");
-    expect(html).toContain("工作中");
-
-    // 派工已完成仍归入折叠区，不产生完成提示
-    expect(html).toContain("当前派工");
-    expect(html.replace(/<[^>]*>/g, "")).toContain("已完成派工1");
-    expect(html).not.toContain("后台已完成派工");
+    expect(text).toContain("工作中");
+    expect(text).toContain("进行中");
+    expect(text).not.toContain("新回复");
+    expect(text).toMatch(/我的会话.*论文润色.*正在推进.*最近完成.*后台归集数据/s);
   });
 
   it("后端 listTopicActivity 跨课题轻查询返回活跃与未读完成会话，且 stopTurn 主动停止不误增未读", async () => {

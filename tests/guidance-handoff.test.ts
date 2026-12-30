@@ -19,6 +19,39 @@ afterEach(async () => {
 });
 
 describe("Guidance Registry and handoff MCP", () => {
+  it("audits desktop previews while keeping only agent reads in the learning trace", async () => {
+    kernel = await startTestKernel();
+    const ui = await connectTestClient(kernel.running.endpoint, TOKEN_UI);
+    const name = "research_get_guidance";
+    const entryId = "gent_wf_code_change";
+    try {
+      await kernel.client.invoke({ name, arguments: { category: "bootstrap", topicId: "a" } });
+      for (const topicId of ["a", "b"]) {
+        const preview = async (args: Record<string, unknown>) =>
+          structuredContent(await ui.invoke({ name, arguments: { ...args, topicId } }));
+        expect(await preview({ category: "bootstrap" })).toMatchObject({
+          mode: "bootstrap", philosophy: expect.any(String),
+        });
+        expect(await preview({ category: "entry", entryId })).toMatchObject({
+          mode: "entry", entry: { id: entryId, content: expect.any(String) },
+        });
+        expect(await preview({ category: "workflow" })).toMatchObject({ mode: "category" });
+        expect(await preview({ entryIds: [entryId] })).toMatchObject({ mode: "entries" });
+      }
+      expect(kernel.traceSink.records.filter(record =>
+        record.tool === name && record.callerKind === "user-ui")).toHaveLength(8);
+      await kernel.client.invoke({ name, arguments: { entryId } });
+      expect(structuredContent(await ui.invoke({
+        name: "research_get_guidance_flow", arguments: { limit: 2 },
+      }))).toMatchObject({
+        topics: [{ topicId: "a", queryCount: 2 }],
+        events: [{ mode: "entry", callerId: "agent-a" }, { mode: "bootstrap", callerId: "agent-a" }],
+      });
+    } finally {
+      await ui.close();
+    }
+  });
+
   it("returns bootstrap without all entry bodies and enforces UI-only administration", async () => {
     kernel = await startTestKernel();
     const ui = await connectTestClient(kernel.running.endpoint, TOKEN_UI);

@@ -85,6 +85,7 @@ import {
   type TopicBrowseSession,
 } from "./topic-library.js";
 import { AllTopicsView } from "./views/AllTopicsView.js";
+import { hasResearchTopics, showOnFirstVisit, rememberDismissal } from "./views/GettingStarted.js";
 import { AiTopicCreatorModal } from "./views/AiTopicCreatorModal.js";
 import type { TopicCreatedFrame } from "./chat-types.js";
 import { canCloseEditors, forgetEditors } from "./views/file-editors.js";
@@ -459,6 +460,8 @@ export const App: React.FC = () => {
   const [pinnedTopicIds, setPinnedTopicIds] = useState<string[]>([]);
   const [topicLibrary, setTopicLibrary] = useState(() => parseTopicLibrary(localStorage.getItem(TOPIC_LIBRARY_KEY)));
   const topicBrowse = useRef<TopicBrowseSession>({ query: "", filter: null, scrollTop: 0 });
+  const [guideOpen, setGuideOpen] = useState<boolean>();
+  const dismissGuide = useCallback(() => { rememberDismissal(); setGuideOpen(false); }, []);
   const [topicReadFailed, setTopicReadFailed] = useState(false);
   const [aiCreator, setAiCreator] = useState<{ open: boolean; minimized: boolean; categoryId: string }>({
     open: false,
@@ -574,6 +577,7 @@ export const App: React.FC = () => {
     } catch {}
   }, [sessions]);
   const [guidanceSidebar, setGuidanceSidebar] = useState<HTMLDivElement | null>(null);
+  const [archiveSlot, setArchiveSlot] = useState<HTMLDivElement | null>(null);
   const [mountedPane, setMountedPane] = useState<{ topicId: string | null; hosts: PaneHosts }>({ topicId: null, hosts: {} });
   const hosts = mountedPane.topicId === activeTopicId ? mountedPane.hosts : {};
   const mountPage = useCallback((page: keyof PaneHosts, node: HTMLDivElement | null) => {
@@ -1109,6 +1113,7 @@ export const App: React.FC = () => {
 
   const applyTopics = useCallback((list: TopicRecord[]) => {
     setTopicReadFailed(false);
+    setGuideOpen(open => open ?? showOnFirstVisit(hasResearchTopics(list)));
     setTopics(list);
 
     const validIds: string[] = list.map((t: TopicRecord) => t.id);
@@ -1376,6 +1381,7 @@ export const App: React.FC = () => {
       const topic = created?.topic;
       if (topic === undefined) throw new Error("内核未返回课题记录");
       // 新登记的课题已有权威记录。即使随后的分页刷新中断，也能正常打开它。
+      dismissGuide();
       setTopics(prev => prev.some(t => t.id === topic.id) ? prev : [topic, ...prev]);
       // 已登记目录只打开原有课题，不因从其他分类进入而改变归属。
       if (!created.reused && categoryId) {
@@ -1392,6 +1398,7 @@ export const App: React.FC = () => {
     (frame: TopicCreatedFrame, { autoEnter }: { autoEnter: boolean }) => {
       const topic = frame.topic;
       if (!topic?.id) return;
+      dismissGuide();
       setTopics(prev => (prev.some(t => t.id === topic.id) ? prev : [topic, ...prev]));
       if (!frame.reused && frame.categoryId) {
         setTopicLibrary(prev => ({
@@ -1425,6 +1432,7 @@ export const App: React.FC = () => {
     (frame: TopicCreatedFrame) => {
       const topic = frame.topic;
       if (!topic?.id) return;
+      dismissGuide();
       setTopics(prev => (prev.some(t => t.id === topic.id) ? prev : [topic, ...prev]));
       setAiCreator({ open: false, minimized: false, categoryId: UNCATEGORIZED });
       selectTopic(topic.id, "sessions");
@@ -2084,6 +2092,7 @@ export const App: React.FC = () => {
                         active={!globalView && isChatSurface(activeSession?.activeModule)}
                         stage={sessionStage}
                         sidebarCollapsed={sidebarHidden}
+                        archiveSlot={archiveSlot}
                         chatJump={chatJump?.topicId === activeTopic.id ? chatJump : undefined}
                         syncPending={activitySync.update}
                         source={readingSource}
@@ -2157,17 +2166,20 @@ export const App: React.FC = () => {
             )}
 
             {activeTopic && !inGuidance && !sidebarHidden && (
-              <div className="db-sidebar-memory">
-                <button type="button" className="db-sidebar-settings-btn" data-testid="topic-memory-open"
-                  onClick={() => setMemoryTopic(activeTopic.id)}>
-                  <HistoryIcon size={15} />课题记忆
-                </button>
-                {sidebarFloating && (
-                  <button type="button" className="db-sidebar-settings-btn" data-testid="sidebar-pin"
-                    onClick={() => setSidebarCollapsed(false)}>
-                    <PinIcon size={15} />固定侧栏
+              <div className="db-sidebar-shortcuts">
+                <div ref={setArchiveSlot} className="db-sidebar-archive" />
+                <div className="db-sidebar-memory">
+                  <button type="button" className="db-sidebar-settings-btn" data-testid="topic-memory-open"
+                    onClick={() => setMemoryTopic(activeTopic.id)}>
+                    <HistoryIcon size={15} />课题记忆
                   </button>
-                )}
+                  {sidebarFloating && (
+                    <button type="button" className="db-sidebar-settings-btn" data-testid="sidebar-pin"
+                      onClick={() => setSidebarCollapsed(false)}>
+                      <PinIcon size={15} />固定侧栏
+                    </button>
+                  )}
+                </div>
               </div>
             )}
             <div className="db-sidebar-footer" data-testid="sidebar-footer" hidden={sidebarCollapsed}>
@@ -2252,6 +2264,10 @@ export const App: React.FC = () => {
 
             {showingAll && (
               <AllTopicsView
+                guide={guideOpen ? {
+                  state: managerState, settingsOpen, hasTopics: hasResearchTopics(topics), dismiss: dismissGuide,
+                  openSettings: section => { setSettingsSection(section); setSettingsOpen(true); },
+                } : undefined}
                 entries={topicIndex}
                 library={topicLibrary}
                 onLibraryChange={setTopicLibrary}
@@ -2320,6 +2336,7 @@ export const App: React.FC = () => {
           if (next === "agents") setAgentTarget("");
           setSettingsSection(next);
         }}
+        onOpenGuide={() => { openAllTopicsPage(); setGuideOpen(true); }}
         onOpenFeedback={() => setShowFeedback(true)}
         onClose={() => { setSettingsOpen(false); setMemorySettings(undefined); }}
         onPluginsUpdated={next => {

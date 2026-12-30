@@ -43,7 +43,7 @@ describe("主聊天 Codex 归档线程恢复", () => {
               case "config/read":
                 return { config: {} };
               case "mcpServerStatus/list":
-                return { data: [{ name: "dashbear_role", tools: { research_get_guidance: {} } }] };
+                return { data: [] };
               case "thread/start":
               case "thread/resume": {
                 const id =

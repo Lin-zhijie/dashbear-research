@@ -1,7 +1,7 @@
 // 讨论只保存关联。会话消息、原生身份、草稿和执行回执仍由 Journal 独立维护。
 const { randomUUID } = require("node:crypto");
 const { context, checked, fingerprint, prompt } = require("./page-context.cjs");
-const { receiver } = require("./residents.cjs");
+const { receiver, ownsWorker } = require("./residents.cjs");
 const outputs = require("./output-history.cjs");
 const NONE = new Set();
 const mutations = new Set(["new", "send", "queue", "invite", "switch", "remove", "consult", "dispatch",
@@ -147,7 +147,7 @@ class Discussions {
         roleId: t.roleId,
         status: t.status,
         ...(t.workerState ? { workerState: t.workerState } : {}),
-        ownedByMe: raw.parentSessionId === s.sessionId,
+        ownedByMe: ownsWorker(s, raw),
         ...(ratio !== undefined ? { contextUsageRatio: ratio } : {}),
         ...(t.currentRunId ? { currentRunId: t.currentRunId } : {}),
         ...(t.artifactRefs?.length ? { artifactRefs: t.artifactRefs } : {}),

@@ -28,7 +28,7 @@ async function fixture() {
         if (method === "initialize") return { agentCapabilities: {} };
         if (method === "config/read") return { config: { mcp_servers: { external: { enabled: true } } } };
         if (method === "mcpServerStatus/list") return {
-          data: [{ name: "dashbear_role", tools: { research_get_guidance: {} } }],
+          data: [],
         };
         if (method === "session/new") return { sessionId: "acp" };
         if (method === "session/prompt") return { stopReason: "end_turn" };
@@ -65,7 +65,7 @@ it("主会话启动、改名和恢复都保留定位，标签与用户记录、�
   await send("继续");
   const start = all("thread/start")[0];
   expect(start.config.mcp_servers.external.enabled).toBe(false);
-  expect(start.config.mcp_servers.dashbear_role.command).toBe(process.execPath);
+  expect(start.config.mcp_servers.dashbear_role).toBeUndefined();
   expect(start.developerInstructions).toContain(topicId);
   expect(start.developerInstructions).toContain("主聊天与副对话共享角色");
   expect(start.developerInstructions).toContain("专业的事交给专业角色，严禁乱派 `general` 或错配角色");
@@ -97,7 +97,7 @@ it("子会话和分支有独立身份，自动标题不替换手工名称或主�
   expect(all("thread/start")[0].developerInstructions).toContain("独立子会话");
   const start = all("thread/start")[0];
   expect(start.config.mcp_servers).toMatchObject({
-    external: { enabled: false }, dashbear_role: { command: process.execPath },
+    external: { enabled: false },
   });
   expect(start.developerInstructions).toContain(topicId);
   expect(start.developerInstructions).not.toContain("run_demo");
@@ -160,6 +160,13 @@ it("Claude 保留预设，核查员可读不可写，探测、工作会话都不
   expect(instructions({ ...identity, role: "worker" })).toBe("");
 });
 
+it("Claude 满权限会话拒绝外部 MCP 工具，但允许正常的终端命令", async () => {
+  const adapter = new ClaudeAdapter({ ...identity, provider: "claude", permission: "fullAccess" }, "", vi.fn());
+  adapter.active = {};
+  expect(await adapter.permission("mcp__dashbear__lookup", {}, {})).toMatchObject({ behavior: "deny" });
+  expect(await adapter.permission("Bash", { command: "dashbear-tool list" }, {})).toMatchObject({ behavior: "allow" });
+});
+
 it.each([false, true])("Claude 后台回报早于首次 result 为 %s，等待自动续答，保留原生运行归属", async (early) => {
   const events: any[] = [];
   const adapter = new ClaudeAdapter({ ...identity, provider: "claude" }, "", (e: any) => events.push(e));
@@ -196,10 +203,10 @@ it.each(["opencode", "agy", "dsh"])("%s 仅在首个普通请求附加角色，�
   await send("/local-skill");
   await send("核对样本");
   await send("继续");
-  expect(all("session/new")[0].mcpServers).toMatchObject([{ name: "dashbear_role", command: process.execPath }]);
+  expect(all("session/new")[0].mcpServers).toEqual([]);
   const prompts = all("session/prompt").map((v) => v.prompt.map((block: any) => block.text));
   expect(prompts[0]).toEqual(["/local-skill"]);
-  expect(prompts[1][0]).toContain("DashBear");
+  expect(prompts[1][0]).toContain("dashbear-tool list");
   expect(prompts[1].at(-1)).toBe("核对样本");
   expect(prompts[2]).toEqual(["继续"]);
 });

@@ -8,7 +8,7 @@ import { category, elapsed, turnTime, toolKind, conversationTurns, type Entry, t
 import "./conversation.css";
 
 type ParsedReceipt = {
-  kind: "report" | "approval";
+  kind: "report" | "approval" | "question";
   ok: boolean;
   title: string;
   sessionId?: string;
@@ -39,15 +39,17 @@ function parseSubsessionReceipt(text: string): ParsedReceipt | null {
     const count = Number(batchMatch[1]) || 0;
     const body = (batchMatch[2] || "").trim();
     const hasApproval = body.includes("【子会话审批请求】");
+    const hasQuestion = body.includes("【子会话提问】");
     const errCount = (body.match(/已中断出错。/g) || []).length;
     const okCount = (body.match(/已完成本轮执行。/g) || []).length;
     const summaryParts = [
       okCount ? `${okCount} 条已完成` : "",
       errCount ? `${errCount} 条中断` : "",
       hasApproval ? "含权限代审" : "",
+      hasQuestion ? "含派工提问" : "",
     ].filter(Boolean);
     return {
-      kind: hasApproval ? "approval" : "report",
+      kind: hasApproval ? "approval" : hasQuestion ? "question" : "report",
       ok: errCount === 0,
       title: `子会话批量回报 · ${count} 条`,
       preview: summaryParts.join(" · ") || "点击展开查看合并回报详情",
@@ -76,6 +78,19 @@ function parseSubsessionReceipt(text: string): ParsedReceipt | null {
     };
   }
 
+  const questionMatch = /^【子会话提问】执行者「(.+?)」（sessionId: ([^）]+)）/.exec(trimmed);
+  if (questionMatch) {
+    try {
+      const questions: { text: string }[] = JSON.parse(/^问题清单：(.+)$/m.exec(trimmed)?.[1] || "");
+      const body = questions.map((q) => q.text).join("\n\n");
+      return {
+        kind: "question", ok: true, title: questionMatch[1]!, sessionId: questionMatch[2]!,
+        preview: stripMarkdownPreview(body), body,
+      };
+    } catch {
+      return null;
+    }
+  }
   const approvalMatch = /^【子会话审批请求】执行者「([^」]+)」(?:（([^）]+)）)?在推进任务时触发操作确认：\s*([\s\S]*)$/.exec(trimmed);
   if (approvalMatch) {
     const title = approvalMatch[1]!.trim();
@@ -105,7 +120,8 @@ const SubsessionReceiptCard = memo(function SubsessionReceiptCard({
 }) {
   const state = receipt.kind === "approval" ? "approval" : receipt.ok ? "ok" : "error";
   const badgeLabel =
-    receipt.kind === "approval" ? "权限代审" : receipt.ok ? "子会话回报" : "执行中断";
+    receipt.kind === "approval" ? "权限代审" : receipt.kind === "question" ? "派工提问" :
+    receipt.ok ? "子会话回报" : "执行中断";
   return (
     <details className="ct-receipt" data-state={state}>
       <summary>
@@ -331,6 +347,7 @@ const actionNames: Record<string, string> = {
   dashbear_propose_expert: "提出专家派工建议",
   dashbear_ask_user: "推送待决策选项",
   dashbear_review_worker_approval: "代审子会话权限请求",
+  dashbear_answer_worker_question: "回复派工提问",
   literature_get_guidance: "读取文献指导",
 };
 

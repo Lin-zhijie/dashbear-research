@@ -1,4 +1,4 @@
-// 每条工作台连接只提供一个 Root。原生回调和兼容管道共用角色与目录，模型参数不参与身份解析。
+// 每条工作台连接只提供一个 Root。原生回调和会话命令共用角色与目录，模型参数不参与身份解析。
 const fs = require("node:fs");
 const net = require("node:net");
 const os = require("node:os");
@@ -20,7 +20,7 @@ const proposal = {
       roleId: {
         type: "string",
         description:
-          "当前可委派角色目录中的稳定专业 ID（如 literature/diagram/news/paper/writing 等；凡属专业领域任务必须选对应专业角色以获得该域插件工具与引导）；仅无对应专业角色覆盖的通用代码/实验/综合整理才选 general，严禁图省事乱派 general 或错配角色",
+          "当前可委派角色目录中的稳定专业 ID（凡属专业领域任务必须选对应专业角色以获得该域插件工具与引导）；仅无对应专业角色覆盖的通用代码/实验/综合整理才选 general，严禁图省事乱派 general 或错配角色",
       },
       title: { type: "string", description: "简短清晰的子会话标题（选填，便于任务看板识别）" },
       task: { type: "string", description: "交付目标、材料要求与验收标准。" },
@@ -115,6 +115,31 @@ const reviewApproval = {
     additionalProperties: false,
   },
 };
+const answerQuestion = {
+  name: "dashbear_answer_worker_question",
+  description: "回答你派出的执行者发来的【子会话提问】。只回答任务范围内的工作问题，每题按原 ID 提交答案，选项需原样返回。涉及授权、凭据或研究者取舍时不要推断，先请研究者决定。",
+  inputSchema: {
+    type: "object",
+    properties: {
+      sessionId: { type: "string" },
+      requestId: { type: "string" },
+      answers: {
+        type: "array", minItems: 1, maxItems: 32,
+        items: {
+          type: "object",
+          properties: {
+            id: { type: "string" },
+            values: { type: "array", minItems: 1, items: { type: "string" } },
+          },
+          required: ["id", "values"],
+          additionalProperties: false,
+        },
+      },
+    },
+    required: ["sessionId", "requestId", "answers"],
+    additionalProperties: false,
+  },
+};
 const steerWorker = {
   name: "dashbear_steer_worker",
   description:
@@ -190,26 +215,38 @@ async function collaborate(s, args) {
     return fail("当前轮次或讨论不可用。请先核对原处的回执，勿重复发起。");
   }
 }
-// A session has a single dispatcher. Native tools and client compatibility
-// adapters use the exact same role checks and return the same receipts.
+// A session has a single dispatcher. Native tools and local
+// commands use the exact same role checks and return the same receipts.
 async function definitions(s, binding, signal) {
   if (s.guidance?.id === "topic-creator") {
     return s.onCreateTopic ? [CREATE_TOPIC_TOOL] : [];
   }
   const tools = await internal.catalog(binding, signal);
+  tools.push(...collaborationTools(s));
+  if (binding.expert) tools.push(...binding.expert.list());
+  return tools;
+}
+
+// No session means the configured role preview. Actual connections require their callbacks.
+function collaborationTools(s = {
+  role: "home", onProposeExpert: true, onAskUser: true, onReviewWorkerApproval: true,
+  onAnswerWorkerQuestion: true, onSteerWorker: true, onPageCollaboration: true,
+}) {
+  const tools = [];
   if (receiver(s) && s.onProposeExpert) tools.push(proposal);
   if (receiver(s) && s.onAskUser) tools.push(askUser);
   if (receiver(s) && s.onReviewWorkerApproval) tools.push(reviewApproval);
+  if (receiver(s) && s.onAnswerWorkerQuestion) tools.push(answerQuestion);
   if (receiver(s) && s.onSteerWorker) tools.push(steerWorker);
   if (receiver(s) && s.onPageCollaboration) tools.push(collaboration);
-  if (binding.expert) tools.push(...binding.expert.list());
   return tools;
 }
 
 async function dispatch(s, binding, params, signal) {
   const args = params.arguments ?? {};
   if (!args || typeof args !== "object" || Array.isArray(args)) return fail("工具参数应为对象。");
-  if (params.name === CREATE_TOPIC_TOOL.name && s.guidance?.id === "topic-creator" && s.onCreateTopic) {
+  if (s.guidance?.id === "topic-creator") {
+    if (params.name !== CREATE_TOPIC_TOOL.name || !s.onCreateTopic) return fail("登记课题前只可使用建课题工具。");
     let validated;
     try {
       validated = validateCreateTopicArgs(args);
@@ -302,6 +339,16 @@ async function dispatch(s, binding, params, signal) {
       };
     } catch (err) {
       return fail(err?.message || "推送待决策卡片失败，请稍后重试。");
+    }
+  }
+  if (params.name === answerQuestion.name && receiver(s) && s.onAnswerWorkerQuestion) {
+    if (Object.keys(args).some((key) => !Object.hasOwn(answerQuestion.inputSchema.properties, key)))
+      return fail("只接受 sessionId、requestId 和 answers。");
+    try {
+      const res = await s.onAnswerWorkerQuestion(args);
+      return { content: [{ type: "text", text: res.alreadySettled ? "该提问已结束。" : "答案已交回执行者。" }] };
+    } catch (err) {
+      return fail(err?.message || "无法回复子会话。");
     }
   }
   if (params.name === reviewApproval.name && receiver(s) && s.onReviewWorkerApproval) {
@@ -551,17 +598,6 @@ async function dispatch(s, binding, params, signal) {
   return fail("当前会话没有此工具。");
 }
 
-// Only models whose tool API requires MCP need a stdio endpoint.
-function roleServer(s, binding) {
-  const { Server } = require("@modelcontextprotocol/server");
-  const server = new Server({ name: "dashbear-role", version: "1.0" }, { capabilities: { tools: {} } });
-  server.setRequestHandler("tools/list", async (_, { mcpReq }) => ({
-    tools: await definitions(s, binding, mcpReq.signal),
-  }));
-  server.setRequestHandler("tools/call", ({ params }, { mcpReq }) => dispatch(s, binding, params, mcpReq.signal));
-  return server;
-}
-
 const loaded = new Map();
 function clearLoadedPlugins() {
   loaded.clear();
@@ -626,6 +662,10 @@ function expertCommand(descriptor) {
   const bin = pkg.bin?.[name];
   if (typeof bin !== "string") return;
   const file = assertInside(root, fs.realpathSync(assertInside(root, path.resolve(root, bin))));
+  return command(name, file, "EXPERT");
+}
+
+function command(name, file, prefix) {
   const windows = process.platform === "win32";
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dashbear-cli-"));
   const wrapper = path.join(dir, name + (windows ? ".cmd" : ""));
@@ -633,7 +673,9 @@ function expertCommand(descriptor) {
     ? '@echo off\r\nsetlocal\r\nset "ELECTRON_RUN_AS_NODE=1"\r\n"%DASHBEAR_EXPERT_NODE%" "%DASHBEAR_EXPERT_CLI%" %*\r\n'
     : '#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec "$DASHBEAR_EXPERT_NODE" "$DASHBEAR_EXPERT_CLI" "$@"\n';
   try {
-    fs.writeFileSync(wrapper, script, { mode: 0o700, flag: "wx" });
+    fs.writeFileSync(wrapper, script.replaceAll("DASHBEAR_EXPERT_", "DASHBEAR_" + prefix + "_"), {
+      mode: 0o700, flag: "wx",
+    });
   } catch (error) {
     fs.rmdirSync(dir);
     throw error;
@@ -642,8 +684,8 @@ function expertCommand(descriptor) {
     configure(env) {
       const key = Object.keys(env).find((k) => k.toUpperCase() === "PATH") || "PATH";
       env[key] = [dir, env[key]].filter(Boolean).join(path.delimiter);
-      env.DASHBEAR_EXPERT_CLI = file;
-      env.DASHBEAR_EXPERT_NODE = process.execPath;
+      env["DASHBEAR_" + prefix + "_CLI"] = file;
+      env["DASHBEAR_" + prefix + "_NODE"] = process.execPath;
     },
     close() {
       try {
@@ -654,32 +696,28 @@ function expertCommand(descriptor) {
   };
 }
 
-function serve(socket, binding, session) {
-  const { StdioServerTransport, serveStdio } = require("@modelcontextprotocol/server/stdio");
-  const wire = new StdioServerTransport(socket, socket, { maxBufferSize: 1_048_576 });
-  const handle = serveStdio(() => roleServer(session, binding), { transport: wire });
-  const dispatch = wire.onmessage;
-  wire.onmessage = async (message) => {
-    if (!["tools/list", "tools/call"].includes(message.method)) return dispatch(message);
-    try {
-      await binding.verify?.();
-    } catch {
-      await wire
-        .send({
-          jsonrpc: "2.0",
-          id: message.id,
-          error: { code: -32603, message: "专家连接已失效，请重新核对分配。" },
-        })
-        .catch(() => {});
-      socket.end();
-      return;
-    }
-    if (!socket.destroyed) dispatch(message);
-  };
-  socket.once("close", () => handle.close().catch(() => {}));
+// One authenticated request per invocation, with no kernel credentials.
+function serve(socket, api) {
+  const controller = new AbortController();
+  socket.once("close", () => controller.abort());
+  let data = "";
+  socket.setTimeout(5000, () => socket.destroy());
+  socket.setEncoding("utf8");
+  socket.on("data", function receive(chunk) {
+    data += chunk;
+    if (Buffer.byteLength(data) > 1_048_576) return socket.destroy();
+    if (!data.includes("\n")) return;
+    socket.off("data", receive);
+    socket.setTimeout(0);
+    let params;
+    try { params = JSON.parse(data); } catch { return socket.destroy(); }
+    api.request(params, controller.signal)
+      .then(reply => socket.end(JSON.stringify(reply)))
+      .catch(() => socket.destroy());
+  });
 }
 
-async function pipe(s, binding) {
+async function pipe(api) {
   const key = randomUUID();
   const address =
     process.platform === "win32"
@@ -697,7 +735,7 @@ async function pipe(s, binding) {
       socket.off("readable", authenticate);
       if (header.toString() !== key + "\n") return socket.destroy();
       socket.setTimeout(0);
-      serve(socket, binding, s);
+      serve(socket, api);
       socket.resume();
     }
     socket.on("readable", authenticate);
@@ -706,60 +744,77 @@ async function pipe(s, binding) {
     listener.once("error", reject);
     listener.listen(address, resolve);
   });
+  let cli, core;
+  try {
+    cli = command("dashbear-tool", path.join(__dirname, "role-command.cjs"), "ROLE");
+    const bundled = path.join(__dirname, "../../../dist/cli/dashbear.cjs");
+    if (fs.existsSync(bundled)) core = command("dashbear", bundled, "CORE");
+  } catch (error) {
+    cli?.close();
+    listener.close();
+    throw error;
+  }
   return {
-    servers: {
-      dashbear_role: {
-        command: process.execPath,
-        args: [path.join(__dirname, "role-tools-stdio.cjs")],
-        env: { ELECTRON_RUN_AS_NODE: "1", DASHBEAR_ROLE_PIPE: address, DASHBEAR_ROLE_KEY: key },
-      },
+    configure(env) {
+      cli.configure(env);
+      core?.configure(env);
+      Object.assign(env, { DASHBEAR_ROLE_PIPE: address, DASHBEAR_ROLE_KEY: key });
     },
     close() {
       listener.close();
       for (const socket of sockets) socket.destroy();
+      cli.close();
+      core?.close();
     },
   };
 }
 
-async function roleTools(s, { deferTransport = false } = {}) {
+async function roleTools(s, { localCommand = false } = {}) {
   if (s.discovery || !s.guidance) return;
   const binding = ["core", "general", "topic-creator"].includes(s.guidance.id) ? {} : await expertBinding(s);
   const cli = expertCommand(binding.descriptor);
-  const bootstrap = binding.descriptor?.manifest.layer1.bootstrapTool.split("(")[0].trim();
   const lifetime = new AbortController();
   let transport, notified = false;
   const api = {
-    configure: cli?.configure,
-    async compatibility() {
-      transport = await pipe(s, binding);
-      if (lifetime.signal.aborted) {
-        transport.close();
-        throw Error("连接已关闭");
+    configure(env) {
+      cli?.configure(env);
+      transport?.configure(env);
+    },
+    async request({ name, arguments: args, list, command }, signal) {
+      const { turnId, generation } = s;
+      const current = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
+      await binding.verify?.();
+      current.throwIfAborted();
+      if (list === true) {
+        const tools = await definitions(s, binding, AbortSignal.any([current, AbortSignal.timeout(5000)]));
+        return { tools, ...(binding.coreUnavailable && { warning: binding.problem }) };
       }
-      api.servers = transport.servers;
+      if (s.status === "idle" || s.generation !== generation || s.turnId !== turnId)
+        return fail("无效请求");
+      if (typeof command === "string") {
+        if (s.guidance.id === "topic-creator") return { ok: false, error: "登记课题前只可使用建课题工具。" };
+        return internal.command(command, args, s.permission === "readOnly", current);
+      }
+      if (typeof name !== "string") return fail("无效请求");
+      return dispatch(s, binding, { name, arguments: args }, current);
     },
     async native() {
-      await binding.verify?.();
-      const tools = await definitions(s, binding, AbortSignal.any([lifetime.signal, AbortSignal.timeout(5000)]));
+      const { tools } = await api.request({ list: true });
       if (binding.coreUnavailable) throw Error(binding.problem);
       return tools.map(({ name, description, title, inputSchema }) => ({
         type: "function", name, description: description || title || name, inputSchema,
       }));
     },
     async call(params, signal) {
-      // 验证插件期间可能已经进入下一轮，旧请求不能沿用新轮的身份。
-      const { turnId, generation } = s;
-      const current = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
       let result;
       try {
-        await binding.verify?.();
-        current.throwIfAborted();
-        if (params.namespace || s.status === "idle" || s.generation !== generation || s.turnId !== turnId) throw Error("无效请求");
-        result = await dispatch(s, binding, { name: params.tool, arguments: params.arguments }, current);
+        if (params.namespace) throw Error("无效请求");
+        result = await api.request({ name: params.tool, arguments: params.arguments }, signal);
       } catch {
         result = fail("工具不可用或调用已中断，请先核对原操作。");
       }
-      current.throwIfAborted();
+      signal?.throwIfAborted();
+      lifetime.signal.throwIfAborted();
       const contentItems = [];
       for (const item of result.content ?? []) {
         if (item.type === "text") contentItems.push({ type: "inputText", text: item.text });
@@ -769,11 +824,6 @@ async function roleTools(s, { deferTransport = false } = {}) {
       if (!contentItems.length && result.structuredContent)
         contentItems.push({ type: "inputText", text: JSON.stringify(result.structuredContent) });
       return { success: !result.isError, contentItems };
-    },
-    ready(names) {
-      if (s.guidance.id === "topic-creator") return names.includes(CREATE_TOPIC_TOOL.name);
-      if (bootstrap && !names.includes(bootstrap)) return false;
-      return names.includes("research_get_guidance") || (s.guidance.id !== "core" && binding.coreUnavailable);
     },
     notify(emit) {
       if (!binding.coreUnavailable || notified) return;
@@ -787,11 +837,11 @@ async function roleTools(s, { deferTransport = false } = {}) {
     },
   };
   try {
-    if (!deferTransport) await api.compatibility();
+    if (localCommand) transport = await pipe(api);
     return api;
   } catch (error) {
     api.close();
     throw error;
   }
 }
-module.exports = { roleTools, collaboration, proposal, clearLoadedPlugins };
+module.exports = { roleTools, collaborationTools, collaboration, proposal, clearLoadedPlugins };

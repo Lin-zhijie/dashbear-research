@@ -1,6 +1,4 @@
 // 宿主和持久化、MCP 通道与角色装配使用真实实现。只替换模型和页面讨论回调。
-import { Client } from "@modelcontextprotocol/client";
-import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -189,18 +187,16 @@ it("插件停用保留讨论，旧连接失效，重启用后接待身份不变�
   expect(() => active.onProposeExpert({ roleId: "probe", task: "核对" })).toThrow();
 });
 
-it("真实 MCP 只有接待者可以咨询、邀请和建议派工，咨询轮不再转派", async () => {
+it("工作台只有接待者可以咨询、邀请和建议派工，咨询轮不再转派", async () => {
   const kernel = await startTestKernel();
   const close: (() => Promise<void>)[] = [];
   async function connect(sessionId: string) {
     const conn = await start(sessionId);
     const tools = await roleTools(conn);
-    const client = new Client({ name: "resident-test", version: "1" });
-    close.push(async () => { await client.close(); tools.close(); });
-    await client.connect(new StdioClientTransport(tools.servers.dashbear_role));
-    const names = (await client.listTools()).tools.map(t => t.name);
+    close.push(async () => { tools.close(); });
+    const names = (await tools.request({ list: true })).tools.map((t: { name: string }) => t.name);
     const call = (name: string, args: object) =>
-      client.callTool({ name, arguments: { ...args } }).catch(() => ({ isError: true }));
+      tools.request({ name, arguments: { ...args } }).catch(() => ({ isError: true }));
     return { names, call };
   }
   try {

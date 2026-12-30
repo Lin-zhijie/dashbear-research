@@ -1,27 +1,29 @@
 import { isImeKey } from "../../ime.js";
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { ChatBot, ChatSession } from "../../chat-types.js";
 import { RoleIcon } from "../RoleUI.js";
-import { BotIcon, ChevronDownIcon, ChevronRightIcon, SearchIcon, CloseIcon, GitBranchIcon } from "../../icons.js";
+import { ChevronDownIcon, ChevronRightIcon, SearchIcon, CloseIcon, GitBranchIcon, PlusIcon, ArrowLeftIcon } from "../../icons.js";
 import { SessionMenu } from "../SessionMenu.js";
 import {
-  compareWorkersStable,
   dispatcherOf,
   filterSubchats,
   isCompletedNoticeSession,
   isDispatchedWorker,
-  isLiveWorker,
   isWorkingSession,
   scopeOf,
   sessionDisplayState,
   type SessionDisplayState,
 } from "./logic.js";
+import { inboxSections, personalTime, reviewTargets, sessionInbox, workerTitle, type InboxRow } from "./sessionInbox.js";
+import "./sessionInbox.css";
 
 const shortDate = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric" });
 const weekday = new Intl.DateTimeFormat("zh-CN", { weekday: "short" });
 const dateTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" });
 const batch = 40;
-const doneBatch = 8;
+const recentLimit = 4;
+const noHits = new Set<string>();
 
 function age(time: number) {
   const today = new Date();
@@ -33,14 +35,6 @@ function age(time: number) {
   if (time >= today.setDate(today.getDate() - 1)) return "昨天";
   if (time >= today.setDate(today.getDate() - 5)) return weekday.format(time);
   return shortDate.format(time);
-}
-
-function PlusIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
-      <path d="M12 3v18M3 12h18" />
-    </svg>
-  );
 }
 
 function DoneCheckIcon() {
@@ -60,107 +54,107 @@ function activityAttr(st?: SessionDisplayState): string | undefined {
   return undefined;
 }
 
-function StatusPill({ state, compact }: { state?: SessionDisplayState; compact?: boolean }) {
-  if (!state) return null;
-  if (state.kind === "needs_you") {
-    return <span className="bc-status-pill is-warn" data-state="needs_you">待处理</span>;
-  }
-  if (state.kind === "asking_bot") {
-    return <span className="bc-status-pill is-asking" data-state="asking_bot">请示中</span>;
-  }
-  if (state.kind === "running") {
-    return (
-      <span className={"bc-status-pill is-working" + (compact ? " is-compact" : "")} data-state="replying">
-        <i aria-hidden="true" />
-        工作中
-      </span>
-    );
-  }
-  if (state.kind === "completed") {
-    return (
-      <span className="bc-status-pill is-completed" data-state="completed">
-        <DoneCheckIcon />
-        已完成
-      </span>
-    );
-  }
-  if (state.kind === "failed") {
-    return <span className="bc-status-pill is-failed" data-state="failed">{state.label}</span>;
-  }
-  if (state.kind === "queued") {
-    return <span className="bc-status-pill is-queued" data-state="queued">{state.label}</span>;
-  }
-  return null;
+function hasStatusPill(state?: SessionDisplayState) {
+  return !!state && state.kind !== "idle" && state.kind !== "archived";
 }
 
-function hasStatusPill(st?: SessionDisplayState) {
-  return Boolean(
-    st && (st.kind === "needs_you" || st.kind === "asking_bot" || st.kind === "running" || st.kind === "completed" || st.kind === "failed" || st.kind === "queued"),
+function StatusPill({ state, dispatched }: { state: SessionDisplayState | undefined; dispatched?: boolean }) {
+  if (!state || !hasStatusPill(state)) return null;
+  const text = state.kind === "running" && dispatched ? "进行中" : state.label;
+  const tone = state.kind === "running" ? "working" : state.kind === "completed" ? "completed" :
+    state.kind === "needs_you" ? "warn" : state.kind === "asking_bot" ? "asking" : state.kind;
+  return (
+    <span className={"bc-status-pill is-" + tone} data-state={state.kind}>
+      {state.kind === "running" && <i aria-hidden="true" />}
+      {state.kind === "completed" && <DoneCheckIcon />}
+      {text}
+    </span>
   );
 }
 
 type Navigation = {
   bot?: ChatBot;
   rows: ChatSession[];
-  dispatchers?: Record<string, { name: string; icon?: string }>;
+  dispatchers?: Record<string, { name: string; icon?: string }> | undefined;
   current: string | undefined;
   legacy: boolean;
   annotations: number;
   hidden?: boolean;
+  archiveSlot?: HTMLDivElement | null;
   home: () => void;
   create: () => void;
-  createParallel?: () => void;
   open: (s: ChatSession) => void;
   archive: (s: ChatSession) => void;
-  archiveMany?: (targets: ChatSession[]) => void | Promise<void>;
+  restore?: ((s: ChatSession) => void) | undefined;
+  onLeaveArchive?: () => void;
+  archiveMany?: ((targets: ChatSession[]) => void | Promise<void>) | undefined;
   fail: (e: unknown) => void;
 };
 
+function ReviewLinks({ targets, open }: { targets: ChatSession[] | undefined; open: Navigation["open"] }) {
+  if (!targets?.length) return null;
+  return (
+    <div className="bc-reviews">
+      {targets.map((s) => (
+        <button type="button" key={s.sessionId} title={"查看原请求 · " + s.title} onClick={() => open(s)}>
+          <span>待确认</span><b>{s.title}</b><ChevronRightIcon size={13} />
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function Row({
-  s,
+  entry: { session: s, state, dispatched },
+  targets,
   chosen,
   originLabel,
   showOriginTag,
-  workerStyle,
+  compact,
+  restore,
   open,
   archive,
   fail,
 }: {
-  s: ChatSession;
+  entry: InboxRow;
+  targets: ChatSession[] | undefined;
   chosen: boolean;
-  originLabel?: string;
+  originLabel: string | undefined;
   showOriginTag?: boolean;
-  workerStyle?: boolean;
-} & Pick<Navigation, "open" | "archive" | "fail">) {
+  compact: boolean;
+} & Pick<Navigation, "open" | "archive" | "restore" | "fail">) {
   const [editing, edit] = useState(false);
   const [menu, show] = useState<HTMLButtonElement>();
   const close = useCallback(() => show(undefined), []);
-  const displayState = sessionDisplayState(s);
-  const activity = s.archived ? undefined : activityAttr(displayState);
   const origin = s.source && (s.source.aside ? "旁问来自 " : "分支来自 ") + s.source.title;
-  const stateNote =
-    displayState.kind === "completed"
-      ? "工作已完成，点击查看"
-      : displayState.kind === "running"
-        ? "工作中"
-        : displayState.kind === "needs_you"
-          ? "待处理"
-          : workerStyle ? displayState.label : undefined;
-  // 短前缀和说明分行排版，搜索、重命名和无障碍名称始终使用完整原文。
-  const parts = workerStyle && s.title.match(/^([^：]{2,10})：(.{6,})$/u);
+  const parts = dispatched && !compact ? workerTitle(s.title) : undefined;
+  const recent = dispatched && state.kind === "idle" && !compact;
+  const personal = !s.archived && !dispatched && !s.residentPage;
+  const decision = personal && state.needsUserAttention ? s.pendingDecision?.title.trim() : undefined;
+  const time = personal ? personalTime(s) : s.updatedAt;
+  const forwarded = !personal && state.needsUserAttention;
+  const stateNote = forwarded ? "已转交发起人" : state.kind === "running" ? "工作中" : state.kind === "idle" && !dispatched ? undefined : state.label;
+  const artifact = s.linkedArtifacts?.[0];
+  const showStatus = hasStatusPill(state) && !forwarded;
+  const context = [
+    parts?.context ?? (recent ? parts?.detail : undefined),
+    showOriginTag ? originLabel : undefined,
+    forwarded ? "已转交发起人" : undefined,
+    artifact?.key,
+  ].filter(Boolean).join(" · ");
   const label = [
     s.title,
     stateNote,
+    decision,
     s.linkedArtifacts?.map((item) => item.title || item.key).join("、"),
     originLabel ? "由 " + originLabel + " 派发" : undefined,
     s.roleName,
     origin,
-    dateTime.format(s.updatedAt),
-  ]
-    .filter(Boolean)
-    .join(" · ");
+    s.archived ? "只读查看" : undefined,
+    time && (personal && s.lastUserMessageAt ? "最近发言 " : "") + dateTime.format(time),
+  ].filter(Boolean).join(" · ");
   return (
-    <div className={"bc-entry" + (workerStyle ? " is-worker" : "")}>
+    <div className="bc-entry" data-personal={personal || undefined} data-compact={compact || undefined}>
       {editing ? (
         <input
           autoFocus
@@ -186,66 +180,56 @@ function Row({
       ) : (
         <>
           <button
-            className={"bc-row" + (workerStyle ? " is-worker" : "")}
+            type="button"
+            className="bc-row"
             data-role={s.role}
             aria-current={chosen}
-            data-activity={activity}
+            data-activity={forwarded ? undefined : activityAttr(state)}
+            data-session={s.sessionId}
             title={label}
-            aria-label={workerStyle ? label : undefined}
+            aria-label={label}
             onClick={() => open(s)}
           >
-            <span className="bc-row-top">
-              {workerStyle ? (
-                <span className="bc-worker-avatar" aria-hidden="true">
-                  <RoleIcon name={s.roleName} icon={s.roleIcon} size={20} />
-                  {displayState.dotState !== "idle" && (
-                    <span className="bc-worker-dot" data-state={displayState.dotState} />
-                  )}
-                </span>
-              ) : s.roleIcon || isDispatchedWorker(s) ? (
+            <span className="bc-worker-avatar" aria-hidden="true">
+              {s.roleIcon || dispatched || s.role === "parallel" ? (
                 <RoleIcon name={s.roleName} icon={s.roleIcon} size={18} />
               ) : origin ? (
-                <span className="bc-chat-icon" aria-label={origin}><GitBranchIcon size={14} /></span>
+                <GitBranchIcon size={15} />
               ) : (
-                <svg className="bc-chat-icon" width="14" height="14" viewBox="0 0 24 24"
-                  fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round">
                   <path d="M7 19l-4 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4Z" />
                 </svg>
               )}
+              {dispatched && !forwarded && state.dotState !== "idle" && <span className="bc-worker-dot" data-state={state.dotState} />}
+            </span>
+            <span className="bc-row-content">
               {parts ? (
                 <>
-                  <b className="bc-worker-title">{parts[1]}</b>
-                  <span className="bc-worker-detail">{parts[2]}</span>
+                  <b className="bc-worker-title">{parts.title}</b>
+                  {!recent && parts.detail && <span className="bc-worker-detail">{parts.detail}</span>}
                 </>
               ) : (
                 <b>{s.title}</b>
               )}
-              <span className="bc-row-meta">
-                {!s.archived && s.linkedArtifacts && s.linkedArtifacts.length > 0 && (
-                  <span
-                    className="bc-origin-tag"
-                    title={"产物工作区：" + s.linkedArtifacts.map((a) => a.title || a.key).join("、")}
-                  >
-                    {s.linkedArtifacts[0].key}
-                  </span>
-                )}
-                {showOriginTag && originLabel && !s.archived && (
-                  <span className="bc-origin-tag" title={"由 " + originLabel + " 派发"}>
-                    {originLabel}
-                  </span>
-                )}
-                {s.archived ? (
-                  <em>恢复</em>
-                ) : hasStatusPill(displayState) && !(workerStyle && displayState.kind === "running") ? (
-                  <StatusPill state={displayState} compact={workerStyle} />
-                ) : (
-                  <time>{age(s.updatedAt)}</time>
-                )}
-              </span>
+              {decision && decision !== s.title && <span className="bc-worker-detail">{decision}</span>}
+              {!compact && ((!personal && showStatus) || context) && (
+                <span className="bc-row-meta">
+                  {!personal && showStatus && <StatusPill state={state} dispatched={dispatched} />}
+                  {context && <span className="bc-origin-tag" title={context}>{context}</span>}
+                </span>
+              )}
             </span>
+            {personal && showStatus && <StatusPill state={state} />}
+            {!s.archived && !showStatus && !forwarded && !!time && <time>{age(time)}</time>}
           </button>
+          {s.archived && restore && (
+            <button type="button" className="bc-restore" aria-label={"恢复会话 · " + s.title}
+              onClick={() => restore(s)}>恢复</button>
+          )}
+          <ReviewLinks targets={targets} open={open} />
           {!s.archived && !s.residentPage && (
             <button
+              type="button"
               aria-label={s.title + " 的操作"}
               className="db-icon-btn bc-more"
               aria-expanded={!!menu}
@@ -259,7 +243,7 @@ function Row({
               <div className="bc-row-actions">
                 <button onClick={() => edit(true)}>重命名</button>
                 <button
-                  disabled={s.status !== "idle"}
+                  disabled={s.status !== "idle" || !!s.queuedCount || state.needsUserAttention || !!targets?.length}
                   onClick={() => {
                     menu.closest(".db-topic-nav")?.querySelector<HTMLButtonElement>(".bc-fold")?.focus();
                     archive(s);
@@ -276,50 +260,153 @@ function Row({
   );
 }
 
+type RenderRow = (row: InboxRow) => React.ReactNode;
+
+type Directory = "main" | "done" | "archived";
+
+// 列表摘要已在本地。接近当前批次的末尾时再挂载下一批，长目录不需要额外一次点击。
+function Page({ entries, current, render }: {
+  entries: InboxRow[];
+  current?: string | undefined;
+  render: RenderRow;
+}) {
+  const [limit, setLimit] = useState(batch);
+  const tail = useRef<HTMLDivElement>(null);
+  const more = entries.length > limit;
+  useEffect(() => {
+    const node = tail.current;
+    if (!node || !more) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry?.isIntersecting) setLimit(limit + batch);
+    }, { root: node.closest(".db-sidebar-scroll"), rootMargin: "0px 0px 480px" });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [more, limit]);
+  const selected = more && current && entries.find((row, i) => i >= limit && row.session.sessionId === current);
+  return (
+    <>
+      {entries.slice(0, limit).map(render)}
+      {selected && render(selected)}
+      {more && <div ref={tail} className="bc-list-tail" aria-hidden="true" />}
+    </>
+  );
+}
+
+function Recent({
+  entries, current, render, searching, showAll,
+}: {
+  entries: InboxRow[];
+  current?: string | undefined;
+  render: RenderRow;
+  searching: boolean;
+  showAll: () => void;
+}) {
+  const older = current && entries.find(({ session }, i) => i >= recentLimit && session.sessionId === current);
+  return (
+    <section className="bc-inbox-group bc-done" aria-label="已完成派工">
+      <div className="bc-group-head">
+        <span>{searching ? "已完成派工" : "最近完成"}</span>
+        {searching ? <span>{entries.length}</span> : (
+          <button type="button" className="bc-done-fold" onClick={showAll}
+            aria-label={"查看全部 " + entries.length + " 条已完成派工"}>
+            全部 {entries.length}<ChevronRightIcon />
+          </button>
+        )}
+      </div>
+      {searching ? <Page entries={entries} current={current} render={render} /> : (
+        <>
+          {entries.slice(0, recentLimit).map(render)}
+          {older && render(older)}
+        </>
+      )}
+    </section>
+  );
+}
+
+function CompletedDirectory({
+  entries, render, origin, archiveMany, fail, query, hits, empty,
+}: Pick<Navigation, "archiveMany" | "fail"> & {
+  entries: InboxRow[];
+  render: RenderRow;
+  origin: (s: ChatSession) => ReturnType<typeof dispatcherOf>;
+  query: string;
+  hits: Set<string>;
+  empty: React.ReactNode;
+}) {
+  const [filter, setFilter] = useState("");
+  const [archiving, setArchiving] = useState(false);
+  const origins = useMemo(() => {
+    const sources = new Map<string, string>();
+    for (const { session } of entries) {
+      const info = origin(session);
+      sources.set(info.id, info.name);
+    }
+    return sources;
+  }, [entries, origin]);
+  const active = origins.size > 1 && origins.has(filter) ? filter : "";
+  const filtered = useMemo(() => {
+    const source = active ? entries.filter(({ session }) => origin(session).id === active) : entries;
+    if (!query) return source;
+    const matches = new Set(filterSubchats(source.map((row) => row.session), query, hits, (s) => origin(s).name));
+    return source.filter(({ session }) => matches.has(session));
+  }, [entries, active, origin, query, hits]);
+  const archiveFiltered = async () => {
+    if (!archiveMany || archiving || query || !filtered.length) return;
+    const scope = active ? "由「" + origins.get(active) + "」派发的" : "全部";
+    if (!window.confirm("归档" + scope + " " + filtered.length + " 条已完成派工？可从「已归档」逐条恢复。")) return;
+    setArchiving(true);
+    try {
+      await archiveMany(filtered.map(({ session }) => session));
+    } catch (e) {
+      fail(e);
+    } finally {
+      setArchiving(false);
+    }
+  };
+  return (
+    <section className="bc-done bc-directory" aria-label="已完成派工">
+      {entries.length > 0 && (
+        <div className="bc-done-tools">
+          {origins.size > 1 && (
+            <select aria-label="按发起人筛选" value={active} onChange={(e) => {
+              setFilter(e.target.value);
+              e.currentTarget.closest(".db-sidebar-scroll")?.scrollTo(0, 0);
+            }}>
+              <option value="">全部发起人</option>
+              {Array.from(origins, ([id, name]) => <option key={id} value={id}>{name}</option>)}
+            </select>
+          )}
+          {archiveMany && !query ? (
+            <button type="button" className="bc-done-archive" disabled={archiving} onClick={archiveFiltered}>
+              {archiving ? "正在归档…" : "归档这 " + filtered.length + " 条"}
+            </button>
+          ) : <span>{filtered.length} 条</span>}
+        </div>
+      )}
+      {filtered.length ? <Page key={active + "\n" + query} entries={filtered} render={render} /> : empty}
+    </section>
+  );
+}
+
 function Results({
-  bot,
-  rows,
-  allRows,
-  dispatchers,
-  current,
-  open,
-  archive,
-  archiveMany,
-  fail,
-  search,
-  closeSearch,
-}: Pick<Navigation, "rows" | "dispatchers" | "current" | "open" | "archive" | "archiveMany" | "fail"> & {
+  bot, rows, allRows, dispatchers, current, open, archive, restore, archiveMany, fail, query, clear, reviews, directory, showAll,
+}: Pick<Navigation, "rows" | "dispatchers" | "current" | "open" | "archive" | "restore" | "archiveMany" | "fail"> & {
   bot: ChatBot;
   allRows: ChatSession[];
-  search: boolean;
-  closeSearch: () => void;
+  reviews: Map<string, ChatSession[]>;
+  directory: Directory;
+  showAll: () => void;
+  query: string;
+  clear: () => void;
 }) {
-  const [value, filter] = useState("");
-  const [shown, reveal] = useState(batch);
-  const [doneShown, revealDone] = useState(doneBatch);
-  const [restorable, revealArchive] = useState(batch);
-  const [dispatchOpen, setDispatchOpen] = useState(true);
-  const [doneOpen, setDoneOpen] = useState(() =>
-    Boolean(
-      current &&
-        rows.some(
-          (s) => s.sessionId === current && !s.archived && isDispatchedWorker(s) && !isLiveWorker(s),
-        ),
-    ),
-  );
-  const [originFilter, setOriginFilter] = useState("all");
-  const query = search ? value.trim() : "";
   const [result, update] = useState<{ query: string; hits: Set<string> }>();
+  const [reloading, setReloading] = useState(false);
   const [, tick] = useState(0);
   useEffect(() => {
     const timer = setInterval(() => tick((v) => v + 1), 60000);
     return () => clearInterval(timer);
   }, []);
   useEffect(() => {
-    reveal(batch);
-    revealDone(doneBatch);
-    revealArchive(batch);
-    update(undefined);
     if (!query) return;
     let live = true;
     const timer = setTimeout(() => {
@@ -328,7 +415,10 @@ function Results({
           if (live) update({ query, hits: new Set(ids) });
         },
         (err) => {
-          if (live) fail(err);
+          if (live) {
+            update({ query, hits: noHits });
+            fail(err);
+          }
         },
       );
     }, 220);
@@ -337,406 +427,282 @@ function Results({
       clearTimeout(timer);
     };
   }, [query, bot.topicId]);
-  const resolveOrigin = useCallback(
-    (s: ChatSession) => dispatcherOf(s, bot, dispatchers, allRows),
-    [bot, dispatchers, allRows],
-  );
-  const visible = filterSubchats(
-    rows,
-    query,
-    result?.query === query ? result.hits : new Set(),
-    (s) => (isDispatchedWorker(s) ? resolveOrigin(s).name : ""),
-  );
-  const active = visible.filter((s) => !s.archived);
-  const archived = visible.filter((s) => s.archived);
 
-  // 自建对话、历史专家与派工执行分别呈现。
-  // 已完工子会话即使被点开查看，仍留在「已完成派工」内并自动展开该分组，绝不再误归为活跃动工。
-  const legacyExperts = active.filter((s) => s.residentPage);
-  const personal = active.filter((s) => !s.residentPage && !isDispatchedWorker(s));
-  const dispatched = active.filter((s) => isDispatchedWorker(s));
-  const liveWorkers = dispatched
-    .filter((s) => isLiveWorker(s) || !!query)
-    .sort(compareWorkersStable);
-  const doneWorkers = dispatched
-    .filter((s) => !isLiveWorker(s) && !query)
-    .sort(compareWorkersStable);
-  const pluginReloadWorkers = dispatched.filter((s) => Boolean(s.pluginUpdateRequired));
-  const showDispatch = liveWorkers.length > 0 || pluginReloadWorkers.length > 0;
-  const [reloadingPlugins, setReloadingPlugins] = useState(false);
-  const handleReloadPlugins = useCallback(async () => {
-    if (reloadingPlugins) return;
-    setReloadingPlugins(true);
-    try {
-      await window.dashbear.reloadPlugins?.();
-    } catch (err) {
-      fail(err);
-    } finally {
-      setReloadingPlugins(false);
-    }
-  }, [fail, reloadingPlugins]);
-  const currentInDone = Boolean(current && doneWorkers.some((s) => s.sessionId === current));
-  useEffect(() => {
-    if (currentInDone) {
-      setDoneOpen(true);
-    }
-  }, [current, currentInDone]);
+  const origin = useMemo(() => {
+    const byId = new Map(allRows.map((s) => [s.sessionId, s]));
+    return (s: ChatSession) => dispatcherOf(s, bot, dispatchers, byId);
+  }, [bot, dispatchers, allRows]);
+  const hits = result?.query === query ? result.hits : noHits;
+  const { groups, reloadCount } = useMemo(() => {
+    // 已完成目录先从全部派工收集发起人，再在目录内组合筛选与正文检索。
+    if (directory === "done") return sessionInbox(rows);
+    const scope = directory === "archived" ? rows.filter((s) => s.archived)
+      : query ? rows : rows.filter((s) => !s.archived && (!s.residentPage || s.sessionId === current));
+    return sessionInbox(query ? filterSubchats(scope, query, hits, (s) => isDispatchedWorker(s) ? origin(s).name : "") : scope);
+  }, [rows, query, hits, origin, directory, current]);
 
-  const replyingWorkers = dispatched.filter((s) => {
-    const k = sessionDisplayState(s).kind;
-    return k === "running" || k === "asking_bot";
-  }).length;
-  const waitingWorkers = dispatched.filter((s) => sessionDisplayState(s).needsUserAttention).length;
-  const failedWorkers = dispatched.filter((s) => sessionDisplayState(s).kind === "failed").length;
-
-  // 若历史派工来自 ≥2 位不同发起者（如课题 Bot + 文献专家），展开时提供轻筛选胶囊。
-  const doneOrigins = Array.from(
-    new Map(doneWorkers.map((s) => {
-      const info = resolveOrigin(s);
-      return [info.id, info];
-    })).values(),
-  );
-  const activeOriginFilter =
-    originFilter !== "all" && doneOrigins.some((o) => o.id === originFilter) ? originFilter : "all";
-  const filteredDone =
-    activeOriginFilter === "all"
-      ? doneWorkers
-      : doneWorkers.filter((s) => resolveOrigin(s).id === activeOriginFilter);
-
-  // 从待答或来源进入旧自建会话时，单独补上选中行，避免为显示一条加载全部历史。
-  const selectedDone = filteredDone.find((s, index) => index >= doneShown && s.sessionId === current);
-  const selectedPersonal = personal.find((s, index) => index >= shown && s.sessionId === current);
-
-  function row(s: ChatSession, opts?: { workerStyle?: boolean }) {
-    const dispatchedItem = isDispatchedWorker(s);
-    const originInfo = dispatchedItem ? resolveOrigin(s) : undefined;
-    const isForeignDispatcher = Boolean(originInfo && originInfo.id !== bot.homeChatId);
+  const render = (entry: InboxRow) => {
+    const info = entry.dispatched ? origin(entry.session) : undefined;
     return (
       <Row
-        key={s.sessionId}
-        s={s}
-        chosen={current === s.sessionId}
-        originLabel={originInfo?.name}
-        showOriginTag={isForeignDispatcher}
-        workerStyle={opts?.workerStyle}
+        key={entry.session.sessionId}
+        entry={entry}
+        compact={entry.session.archived || directory === "done"}
+        restore={restore}
+        targets={reviews.get(entry.session.sessionId)}
+        chosen={current === entry.session.sessionId}
+        originLabel={info?.name}
+        showOriginTag={!!info && info.id !== bot.homeChatId}
         open={open}
         archive={archive}
         fail={fail}
       />
     );
-  }
+  };
+  const reloadPlugins = async () => {
+    if (reloading) return;
+    setReloading(true);
+    try {
+      await window.dashbear.reloadPlugins?.();
+    } catch (err) {
+      fail(err);
+    } finally {
+      setReloading(false);
+    }
+  };
+
+  const empty = query
+    ? result?.query === query
+      ? <button className="bc-empty" onClick={clear}>无结果 · 清除筛选</button>
+      : <span className="bc-empty" role="status">正在搜索正文…</span>
+    : <span className="bc-empty">{directory === "archived" ? "暂无归档会话" : "暂无已完成派工"}</span>;
+  if (directory === "done") return (
+    <div className="bc-nav"><div className="bc-tree">
+      <CompletedDirectory entries={groups.done} render={render} origin={origin} query={query} hits={hits}
+        archiveMany={archiveMany} fail={fail} empty={empty} />
+    </div></div>
+  );
   return (
-    <div className="bc-tree">
-      {search && (
-        <input
-          autoFocus
-          className="bc-filter"
-          type="search"
-          aria-label="搜索子会话"
-          placeholder="搜索会话、专家来源与归档"
-          value={value}
-          maxLength={160}
-          onKeyDown={(e) => {
-            if (e.key === "Escape" && !isImeKey(e)) {
-              e.stopPropagation();
-              filter("");
-              closeSearch();
-            }
-          }}
-          onChange={(e) => filter(e.target.value)}
-        />
-      )}
-      {!visible.length && query && result?.query === query && (
-        <button className="bc-empty" onClick={() => filter("")}>
-          无结果 · 清除筛选
-        </button>
-      )}
-      {personal.slice(0, shown).map((s) => row(s))}
-      {personal.length > shown + Number(!!selectedPersonal) && (
-        <button className="bc-empty" onClick={() => reveal(shown + batch)}>
-          显示更早会话
-        </button>
-      )}
-      {selectedPersonal && row(selectedPersonal)}
-
-      {dispatched.length > 0 && (
-        <section
-          className={"bc-dispatch-section" + (personal.length > 0 ? " has-sep" : "")}
-          aria-label="派工执行"
-        >
-          {showDispatch && (
-            <button
-              type="button"
-              className="bc-dispatch-head"
-              aria-expanded={dispatchOpen}
-              onClick={() => setDispatchOpen((v) => !v)}
-            >
-              <span className="bc-dispatch-title">
-                {dispatchOpen ? <ChevronDownIcon size={14} /> : <ChevronRightIcon size={14} />}
-                <span>{query ? "派工结果" : "当前派工"}</span>
-              </span>
-              <span className="bc-dispatch-pills">
-                {waitingWorkers > 0 && (
-                  <span className="bc-dispatch-pill is-warn">{waitingWorkers} 待处理</span>
-                )}
-                {failedWorkers > 0 && (
-                  <span className="bc-dispatch-pill is-failed">{failedWorkers} 出错</span>
-                )}
-                {replyingWorkers > 0 && (
-                  <span className="bc-dispatch-pill is-live">
-                    {replyingWorkers} 进行中
-                  </span>
-                )}
-                {waitingWorkers === 0 && failedWorkers === 0 && replyingWorkers === 0 && (
-                  <span className="bc-dispatch-count">{liveWorkers.length}</span>
-                )}
-              </span>
-            </button>
-          )}
-
-          {showDispatch && dispatchOpen && (
-            <div className="bc-dispatch-body">
-              {pluginReloadWorkers.length > 0 && (
-                <div className="bc-resume-actions">
-                  <button
-                    type="button"
-                    className="bc-resume-bar"
-                    disabled={reloadingPlugins}
-                    title="检测到已更新的插件入口或清单导致派工被拦截，点击立即重载插件并刷新角色"
-                    onClick={() => void handleReloadPlugins()}
-                  >
-                    <span>
-                      {reloadingPlugins ? "正在重载插件…" : `插件已更新被拦截（${pluginReloadWorkers.length}）· 一键重载`}
-                    </span>
-                  </button>
-                </div>
-              )}
-              {liveWorkers.map((s) => row(s, { workerStyle: true }))}
-            </div>
-          )}
-
-          {doneWorkers.length > 0 && (
-            <div className="bc-done-wrap">
-              <div className="bc-done-head">
-                <button
-                  type="button"
-                  className="bc-done-fold"
-                  aria-expanded={doneOpen}
-                  onClick={() => setDoneOpen((v) => !v)}
-                >
-                  <ChevronRightIcon size={14} className={doneOpen ? "is-open" : ""} />
-                  <span>已完成派工</span>
-                  <span className="bc-history-count">{doneWorkers.length}</span>
-                </button>
-                {archiveMany && (
-                  <button
-                    type="button"
-                    className="bc-done-archive"
-                    aria-label={`归档全部 ${doneWorkers.length} 条已完成派工`}
-                    title={`将全部 ${doneWorkers.length} 条已完成派工收纳进「已归档」`}
-                    onClick={() => void archiveMany(doneWorkers)}
-                  >
-                    归档
-                  </button>
-                )}
+    <div className="bc-nav">
+      <div className="bc-tree" key={query}>
+        {(query || directory === "archived") && !Object.values(groups).some((group) => group.length) && empty}
+        {groups.parallel.length > 0 && (
+          <div className="bc-parallel" role="group" aria-label="副课题 Bot">
+            <Page entries={groups.parallel} current={current} render={render} />
+          </div>
+        )}
+        {reloadCount > 0 && (
+          <button type="button" className="bc-resume-bar" disabled={reloading} onClick={reloadPlugins}>
+            {reloading ? "正在重载插件…" : "插件更新阻止了 " + reloadCount + " 项派工 · 重新加载"}
+          </button>
+        )}
+        {inboxSections.map(([key, title]) => {
+          const entries = groups[key];
+          if (!entries.length) return null;
+          return (
+            <section key={key} className="bc-inbox-group" data-group={key} aria-label={title}>
+              <div className="bc-group-head" title={key === "personal" ? "按你最后发言的时间排序" : "派工任务"}>
+                <span>{title}</span><span>{entries.length}</span>
               </div>
-              {doneOpen && (
-                <div className="bc-done-list">
-                  {doneOrigins.length >= 2 && (
-                    <div className="bc-dispatcher-filters" role="group" aria-label="按发起者筛选派工">
-                      <button
-                        type="button"
-                        className={activeOriginFilter === "all" ? "is-active" : ""}
-                        onClick={() => setOriginFilter("all")}
-                      >
-                        全部
-                      </button>
-                      {doneOrigins.map((o) => (
-                        <button
-                          key={o.id}
-                          type="button"
-                          className={activeOriginFilter === o.id ? "is-active" : ""}
-                          onClick={() => setOriginFilter(o.id)}
-                        >
-                          {o.name}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  {filteredDone.slice(0, doneShown).map((s) => row(s, { workerStyle: true }))}
-                  {selectedDone && row(selectedDone, { workerStyle: true })}
-                  {filteredDone.length > doneShown + Number(!!selectedDone) && (
-                    <button
-                      type="button"
-                      className="bc-empty bc-done-more"
-                      onClick={() => revealDone(doneShown + doneBatch)}
-                    >
-                      显示更多派工（还有 {filteredDone.length - doneShown - Number(!!selectedDone)} 条）
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-        </section>
-      )}
-
-      {!!legacyExperts.length && (
-        <details open={!!query || legacyExperts.some((s) => s.sessionId === current || s.status !== "idle" || s.pendingDecision) || undefined}>
-          <summary><ChevronRightIcon size={14} />历史专家对话 <span className="bc-history-count">{legacyExperts.length}</span></summary>
-          {legacyExperts.map((s) => row(s))}
-        </details>
-      )}
-      {!!archived.length && (
-        <details key={query ? "matches" : "all"} open={query ? true : undefined}>
-          <summary>
-            <ChevronRightIcon size={14} />
-            已归档 <span className="bc-history-count">{archived.length}</span>
-          </summary>
-          {archived.slice(0, restorable).map((s) => row(s))}
-          {archived.length > restorable && (
-            <button className="bc-empty" onClick={() => revealArchive(restorable + batch)}>
-              显示更多归档
-            </button>
-          )}
-        </details>
-      )}
+              <Page entries={entries} current={current} render={render} />
+            </section>
+          );
+        })}
+        {groups.done.length > 0 && (
+          <Recent entries={groups.done} current={current} render={render} searching={!!query} showAll={showAll} />
+        )}
+        {groups.legacy.length > 0 && <Page entries={groups.legacy} current={current} render={render} />}
+        {groups.archived.length > 0 && (
+          <section className="bc-archived" aria-label="已归档">
+            {directory === "main" && <div className="bc-group-head"><span>已归档</span><span>{groups.archived.length}</span></div>}
+            <Page entries={groups.archived} render={render} />
+          </section>
+        )}
+      </div>
     </div>
   );
 }
 
-export function ChatNavigation({ bot, rows, dispatchers, current, legacy, annotations, hidden, home, create, createParallel, ...actions }: Navigation) {
+export function ChatNavigation({ bot, rows, dispatchers, current, legacy, annotations, hidden, home, create, archiveSlot, onLeaveArchive, ...actions }: Navigation) {
   const [collapsed, collapse] = useState(false);
-  const [search, toggle] = useState(false);
-  const searchButton = useRef<HTMLButtonElement>(null);
+  const [directory, setDirectory] = useState<Directory>("main");
+  const archived = directory === "archived";
+  const mainView = directory === "main";
+  const mainScroll = useRef(0);
+  const [value, filter] = useState("");
+  const input = useRef<HTMLInputElement>(null);
+  const nav = useRef<HTMLDivElement>(null);
   const main = rows.find((s) => s.topicId === bot?.topicId && s.sessionId === bot?.homeChatId);
   const chosen = !!main && current === main.sessionId;
-  const children = rows.filter((s) => (s.role === "subchat" || s.role === "parallel") && s.topicId === bot?.topicId);
-  const hasChildren = !!bot && children.length > 0;
+  const children = useMemo(() => rows.filter((s) =>
+    (s.role === "subchat" || s.role === "parallel") && s.topicId === bot?.topicId,
+  ), [rows, bot?.topicId]);
+  const reviews = useMemo(() => reviewTargets(children, bot?.homeChatId ?? ""), [children, bot?.homeChatId]);
+  const archivedCount = children.filter((s) => s.archived).length;
+  const hasChildren = !!bot && (children.length > 0 || !mainView);
   const mainState = main && !main.archived ? sessionDisplayState(main) : undefined;
-  const mainActivity = activityAttr(mainState);
-  const mainHasPill = hasStatusPill(mainState);
-  const pending = children.reduce(
-    (n, s) => n + (sessionDisplayState(s).needsUserAttention ? s.pendingCount || 1 : 0),
-    0,
-  );
-  const workingChildren = children.filter((s) => !s.archived && isWorkingSession(s)).length;
-  const completedChildren = children.filter((s) => isCompletedNoticeSession(s)).length;
+  const pending = collapsed && children.filter((s) => sessionDisplayState(s).needsUserAttention).length;
+  const working = collapsed && children.filter(isWorkingSession).length;
+  const completed = collapsed && children.filter(isCompletedNoticeSession).length;
+  const query = value.trim();
+  const selectedArchive = children.some((s) => s.archived && s.sessionId === current);
   useEffect(() => {
-    if (current && current !== bot?.homeChatId) {
-      collapse(false);
-      toggle(false);
-    }
+    if (!current) return;
+    if (current !== bot?.homeChatId) collapse(false);
+    if (mainView && !selectedArchive) filter("");
   }, [current, bot?.homeChatId]);
-  // The search field is unmounted while hidden. Reopening on hover must not
-  // auto-focus a fresh, empty field and steal keyboard input from the chat.
-  useEffect(() => { if (hidden) toggle(false); }, [hidden]);
+  useEffect(() => {
+    filter("");
+    setDirectory("main");
+    mainScroll.current = 0;
+  }, [bot?.topicId]);
+  const switchDirectory = (next: Directory) => {
+    if (mainView) mainScroll.current = nav.current?.closest(".db-sidebar-scroll")?.scrollTop ?? 0;
+    if (archived || selectedArchive) onLeaveArchive?.();
+    filter("");
+    collapse(false);
+    setDirectory(next);
+  };
+  // 仅在进出目录时调整滚动位置，切换所读会话不会重建列表或清空搜索。
+  const previous = useRef(directory);
+  useLayoutEffect(() => {
+    if (previous.current === directory) return;
+    previous.current = directory;
+    nav.current?.closest(".db-sidebar-scroll")?.scrollTo(0, mainView ? mainScroll.current : 0);
+    input.current?.focus({ preventScroll: true });
+  }, [directory, mainView]);
+  const search = (next: string) => {
+    if (mainView && selectedArchive) onLeaveArchive?.();
+    filter(next);
+    nav.current?.closest(".db-sidebar-scroll")?.scrollTo(0, 0);
+  };
+  const clear = () => {
+    search("");
+    input.current?.focus({ preventScroll: true });
+  };
   if (hidden) return null;
+  const openSession = (s: ChatSession) => {
+    if (mainView && !s.archived) filter("");
+    actions.open(s);
+  };
+  const searchLabel = mainView ? "搜索会话与归档" : archived ? "搜索已归档会话" : "搜索已完成派工";
   const homeTitle = [
     bot?.title || "课题 Bot",
-    mainState?.kind === "completed" ? "工作已完成，点击查看" : mainState?.kind === "running" ? "工作中" : undefined,
+    hasStatusPill(mainState) && mainState?.label,
+    main?.pendingDecision?.title,
     annotations ? annotations + " 条待发批注" : undefined,
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  ].filter(Boolean).join(" · ");
+
   return (
-    <>
-      <div className="db-nav-group-head bc-nav-head">
-        {hasChildren ? (
-          <>
+    <div className="bc-navigation" data-directory={directory} ref={nav} onKeyDown={(e) => {
+      if (e.defaultPrevented || isImeKey(e) || !nav.current?.contains(e.target as Node)) return;
+      if (e.key === "Escape" && value) {
+        e.preventDefault();
+        e.stopPropagation();
+        clear();
+      } else if (e.key === "Escape" && !mainView) {
+        e.preventDefault();
+        e.stopPropagation();
+        switchDirectory("main");
+      } else if (e.key === "/" && !e.metaKey && !e.altKey && !e.ctrlKey &&
+          !(e.target instanceof HTMLInputElement) && !(e.target instanceof HTMLSelectElement)) {
+        e.preventDefault();
+        input.current?.focus();
+      }
+    }}>
+      <div className="bc-nav-top">
+        <div className="db-nav-group-head bc-nav-head">
+          {!mainView ? (
+            <button type="button" className="bc-fold" aria-label="返回会话" onClick={() => switchDirectory("main")}>
+              <ArrowLeftIcon />{archived ? "已归档" : "已完成派工"}
+            </button>
+          ) : hasChildren ? (
             <button
               className="bc-fold"
               aria-expanded={!collapsed}
               aria-label={collapsed ? "展开子会话" : "收起子会话"}
-              onClick={() => collapse(!collapsed)}
+              onClick={() => { collapse(!collapsed); filter(""); }}
             >
               会话 {collapsed ? <ChevronRightIcon /> : <ChevronDownIcon />}
-              {collapsed && (pending > 0 || workingChildren > 0 || completedChildren > 0) && (
+              {collapsed && (
                 <span className="bc-fold-summary">
-                  {pending > 0 && <span className="bc-fold-pill is-warn" title={`${pending} 项待处理`}>{pending}</span>}
-                  {workingChildren > 0 && (
-                    <span className="bc-fold-pill is-working" title={`${workingChildren} 个子会话工作中`}>
-                      <i aria-hidden="true" />
-                      {workingChildren}
-                    </span>
-                  )}
-                  {completedChildren > 0 && (
-                    <span className="bc-fold-pill is-completed" title={`${completedChildren} 个子会话已完成`}>
-                      <DoneCheckIcon />
-                      {completedChildren}
-                    </span>
-                  )}
+                  {!!pending && <span className="bc-fold-pill is-warn" title={pending + " 个会话待确认"}>{pending}</span>}
+                  {!!working && <span className="bc-fold-pill is-working" title={working + " 个工作中"}>{working}</span>}
+                  {!!completed && <span className="bc-fold-pill is-completed" title={completed + " 个已完成会话"}>{completed}</span>}
                 </span>
               )}
             </button>
-            <button
-              ref={searchButton}
-              className="db-icon-btn"
-              title="搜索会话与归档"
-              aria-label="搜索会话与归档"
-              aria-expanded={search && !collapsed}
-              onClick={() => {
-                collapse(false);
-                toggle(collapsed || !search);
-              }}
-            >
-              {search && !collapsed ? <CloseIcon size={14} /> : <SearchIcon size={14} />}
+          ) : <span>会话</span>}
+          {bot && mainView && (
+            <button type="button" className="bc-create" title="新建会话或副课题 Bot" aria-label="新建子会话" onClick={create}>
+              <PlusIcon />新建
             </button>
-          </>
-        ) : (
-          <span className="db-nav-group-label">会话</span>
-        )}
-        {bot && createParallel && (
-          <button type="button" className="db-icon-btn" title="新建副课题 Bot" aria-label="新建副课题 Bot" onClick={createParallel}>
-            <BotIcon size={16} />
-          </button>
-        )}
-        {bot && (
-          <button type="button" className="db-icon-btn" title="新建子会话" aria-label="新建子会话" onClick={create}>
-            <PlusIcon />
-          </button>
-        )}
-      </div>
-      <button
-        className={"db-nav-item bc-home" + (chosen ? " is-active" : "")}
-        data-nav-module="sessions"
-        data-activity={mainActivity}
-        data-pending-annotations={annotations || undefined}
-        data-return-bot={legacy ? "" : undefined}
-        aria-current={chosen}
-        title={homeTitle}
-        onClick={home}
-      >
-        <span className="db-nav-item-left">
-          <span className="db-nav-icon">
-            <RoleIcon icon={main?.roleIcon} size={21} />
-          </span>
-          <strong className="db-nav-item-label">{bot?.title || "课题 Bot"}</strong>
-        </span>
-        {mainHasPill ? (
-          <StatusPill state={mainState} />
-        ) : (
-          annotations > 0 && <span className="db-nav-badge">{annotations} 条批注</span>
-        )}
-      </button>
-      {hasChildren && !collapsed && (
-        <div className="bc-nav">
-          <Results
-            {...actions}
-            key={String(search)}
-            bot={bot}
-            rows={children}
-            allRows={rows}
-            dispatchers={dispatchers}
-            current={current}
-            search={search}
-            closeSearch={() => {
-              toggle(false);
-              searchButton.current?.focus();
-            }}
-          />
+          )}
         </div>
+        {hasChildren && !collapsed && (
+          <div className="bc-inbox-search">
+            <SearchIcon size={15} />
+            <input
+              ref={input}
+              className="bc-filter"
+              type="search"
+              aria-label={searchLabel}
+              placeholder={searchLabel}
+              value={value}
+              maxLength={160}
+              onChange={(e) => search(e.target.value)}
+              onKeyDown={(e) => {
+                if (isImeKey(e)) return;
+                const first = nav.current?.querySelector<HTMLButtonElement>(".bc-row");
+                if (e.key === "ArrowDown" && first) {
+                  e.preventDefault();
+                  first.focus();
+                } else if (e.key === "Enter" && query && first) {
+                  e.preventDefault();
+                  first.click();
+                }
+              }}
+            />
+            {value ? <button type="button" onClick={clear} aria-label="清除搜索"><CloseIcon size={14} /></button> : <kbd>/</kbd>}
+          </div>
+        )}
+        {mainView && <button
+          className={"db-nav-item bc-home" + (chosen ? " is-active" : "")}
+          data-nav-module="sessions"
+          data-activity={activityAttr(mainState)}
+          data-pending-annotations={annotations || undefined}
+          data-return-bot={legacy ? "" : undefined}
+          aria-current={chosen}
+          title={homeTitle}
+          onClick={() => { filter(""); home(); }}
+        >
+          <span className="db-nav-item-left">
+            <span className="db-nav-icon"><RoleIcon icon={main?.roleIcon} size={22} /></span>
+            <strong className="db-nav-item-label">{bot?.title || "课题 Bot"}</strong>
+          </span>
+          {hasStatusPill(mainState) ? <StatusPill state={mainState} /> : (
+            annotations > 0 && <span className="db-nav-badge">{annotations} 条批注</span>
+          )}
+        </button>}
+        {mainView && bot && <ReviewLinks targets={reviews.get(bot.homeChatId)} open={openSession} />}
+      </div>
+      {bot && hasChildren && !collapsed && (
+        <Results key={bot.topicId + directory} directory={directory} showAll={() => switchDirectory("done")}
+          reviews={reviews} bot={bot} rows={children} allRows={rows} dispatchers={dispatchers}
+          current={current} query={query} clear={clear} {...actions}
+          open={openSession}
+        />
       )}
-    </>
+      {bot && archiveSlot && createPortal(
+        <button type="button" className="db-sidebar-settings-btn" data-testid="session-archive-open"
+          aria-pressed={archived} onClick={() => switchDirectory(archived ? "main" : "archived")}>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"
+            strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="4" rx="1" /><path d="M5 8v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M10 12h4" />
+          </svg>
+          已归档{archivedCount > 0 && <span>{archivedCount}</span>}
+        </button>, archiveSlot,
+      )}
+    </div>
   );
 }

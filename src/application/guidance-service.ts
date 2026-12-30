@@ -1447,13 +1447,13 @@ export class GuidanceService {
       ...(sinceIso === undefined ? {} : { sinceIso }),
       ...(callerFilter === undefined ? {} : { callerId: callerFilter }),
       ...(topicFilter === undefined ? {} : { topicId: topicFilter }),
-      excludeAdmin: true,
+      learningOnly: true,
     });
 
     const topicStats = this.repository.listTopicQueryStats({
       ...(sinceIso === undefined ? {} : { sinceIso }),
       ...(callerFilter === undefined ? {} : { callerId: callerFilter }),
-      excludeAdmin: true,
+      learningOnly: true,
     });
     const topicTitles = this.repository.listTopicTitles();
     const topics: GuidanceFlowTopic[] = topicStats.map(stat => ({
@@ -1932,6 +1932,8 @@ export class GuidanceService {
     command: GuidanceQueryCommand,
     returnedEntryIds: string[],
   ): void {
+    // 桌面预览保留工具调用审计，但不写学习记录，也不改变后续 AI 阅读的课题归因。
+    if (caller.kind === "user-ui" && command.category !== "admin") return;
     const explicitTopicId = command.topicId?.trim() || undefined;
     if (explicitTopicId !== undefined && command.category !== "admin") {
       this.lastTopicByCaller.set(caller.id, explicitTopicId);

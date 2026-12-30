@@ -51,7 +51,9 @@ export function present(name: string, data: Data, summary: boolean, channel: "in
     return { ...data, access: {
       ...(channel === "internal" ? { channel } : { endpoint: "/mcp" }),
       cli: cliOperations, commands: [...commands.keys()], help: "dashbear --help", doctor: "dashbear doctor --json",
-      hint: "可调用工具以当前连接清单为准；完整 CLI 命令名见 access.commands（非 access.cli）。首次使用 CLI 或版本切换后，先跑 dashbear --help --json 核对目录，需要参数查 dashbear schema <命令> --json，排障连接用 dashbear doctor --json。专业操作先查本返回体 plugins 字段中对应插件的 bootstrapTool。" + delivery,
+      hint: (channel === "internal"
+          ? "工作台按席位直接提供工具和配套命令，无需登记外部客户端。只调用当前席位已提供的专业工具。"
+          : "可调用工具以当前连接清单为准；") + "完整 CLI 命令名见 access.commands（非 access.cli）。首次使用 CLI 或版本切换后，先跑 dashbear --help --json 核对目录，需要参数查 dashbear schema <命令> --json，排障连接用 dashbear doctor --json。专业操作先查本返回体 plugins 字段中对应插件的 bootstrapTool。" + delivery,
     } };
   }
   if (name === "research_list_runs" && summary) {

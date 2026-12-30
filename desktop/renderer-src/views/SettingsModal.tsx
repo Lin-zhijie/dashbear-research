@@ -72,8 +72,8 @@ const SETTINGS_NAV_GROUPS: NavGroup[] = [
     items: [
       {
         id: "agents",
-        label: "Agent 配置",
-        keywords: "codex claude antigravity agy herdr cli 工具 安装 更新 agents minimax mcode 登录 授权",
+        label: "Agent 管理",
+        keywords: "codex claude antigravity agy cli 本机 发现 内部 agents opencode dsh minimax mcode 登录 授权",
         icon: WrenchIcon,
       },
       {
@@ -96,8 +96,8 @@ const SETTINGS_NAV_GROUPS: NavGroup[] = [
       },
       {
         id: "mcp",
-        label: "AI 客户端接入",
-        keywords: "mcp 客户端 接入 连接 探测 codex claude code",
+        label: "MCP 连接",
+        keywords: "mcp 外部 平台 客户端 接入 连接 探测 codex claude code",
         icon: PlugIcon,
       },
     ],
@@ -156,6 +156,7 @@ interface SettingsModalProps {
   topics?: Pick<TopicRecord, "id" | "title">[];
   initialTopicId?: string;
   focusPrompts?: boolean;
+  onOpenGuide?: () => void;
   onOpenFeedback: () => void;
   onClose: () => void;
   onPluginsUpdated: (plugins: PluginDescriptor[]) => void;
@@ -179,6 +180,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   topics = [],
   initialTopicId = "",
   focusPrompts,
+  onOpenGuide,
   onOpenFeedback,
   onClose,
   onPluginsUpdated,
@@ -293,6 +295,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
 
           <div className="db-settings-nav-foot">
+            {onOpenGuide && <button type="button" className="db-settings-nav-item" data-testid="settings-guide-open"
+              onClick={() => leave(() => { onClose(); onOpenGuide(); })}>
+              <span className="db-settings-nav-icon"><BotIcon size={15} /></span>
+              <span className="db-settings-nav-text">使用引导</span>
+            </button>}
             <button
               type="button"
               className="db-settings-nav-item"

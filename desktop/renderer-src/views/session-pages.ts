@@ -3,7 +3,7 @@ export type Page = Session & { title: string; archived: boolean; localTitle?: bo
 
 export const identity = (page: Pick<Session, "id" | "label">) => JSON.stringify([page.id, page.label]);
 
-// Display metadata is separate from Herdr's routing label. No prompt, native
+// Display metadata is separate from the live shell identity. No prompt, native
 // transcript, live status or terminal contents are persisted in this index.
 export function readPages(raw: string | null): Page[] {
   try {

@@ -1,3 +1,5 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
@@ -110,6 +112,7 @@ it.each(["home", "resident", "executor"])("%s 原生回调使用同一内部服�
       ].sort());
     expect(JSON.stringify(definitions)).not.toContain(TOKEN_A);
     const guide = await invoke("research_get_guidance", { category: "bootstrap" });
+    expect(guide.access.hint).toContain("工作台按席位直接提供");
     expect(guide.access.channel).toBe("internal");
     expect(guide.access.commands).toEqual(expect.arrayContaining(["handoff in", "handoff out", "run update"]));
     expect(guide.access.hint).toContain("--help --json");
@@ -123,7 +126,7 @@ it.each(["home", "resident", "executor"])("%s 原生回调使用同一内部服�
     await invoke("research_update_run_progress", { runId: run.id, mode: "append", summary: "已接入" });
     expect((await invoke("research_get_run_progress", { runId: run.id })).progress.summary).toBe("已接入");
     expect(kernel.traceSink.records).toContainEqual(expect.objectContaining({
-      traceId: list.traceId, tool: "research_list_runs", callerId: "agent-a", input: expect.objectContaining({ topicId: topic.id }),
+      traceId: list.traceId, tool: "research_list_runs", callerId: "workbench:ui-admin", input: expect.objectContaining({ topicId: topic.id }),
     }));
     const activity = codexTool({
       id: "list", type: "dynamicToolCall", tool: "research_list_runs", success: true,
@@ -180,3 +183,36 @@ it("原生工具在只读会话中遵循现有操作声明，参数不能替换�
     binding.close();
   }
 });
+
+it("仅有桌面凭据时，终端命令直达本席位，CLI 仍遵循只读限制", async () => {
+  await writeFile(join(kernel.tempRoot, "kernel.json"), JSON.stringify({
+    port: kernel.running.port, callers: [{ kind: "user-ui", token: TOKEN_UI }],
+  }));
+  const exec = promisify(execFile);
+  const bundle = join(kernel.tempRoot, "dashbear.cjs");
+  await exec(process.execPath, ["--import", "tsx", "scripts/build-cli.mjs", bundle]);
+  const binding = await roleTools({
+    role: "home", guidance: { id: "core" }, status: "running", turnId: "turn", permission: "readOnly",
+  }, { localCommand: true });
+  const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot };
+  binding.configure(env);
+  const run = (...args: string[]) => exec(process.execPath, args, { env, timeout: 10000 });
+  try {
+    expect(JSON.stringify(env)).not.toContain(TOKEN_UI);
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const tool = env.DASHBEAR_ROLE_CLI!;
+    const list = await run(tool, "list");
+    expect(JSON.parse(list.stdout).tools).toContainEqual(expect.objectContaining({ name: "research_get_guidance" }));
+    const guide = await run(tool, "research_get_guidance", '{"category":"bootstrap"}');
+    expect(JSON.parse(guide.stdout).access.channel).toBe("internal");
+    const doctor = await run(bundle, "doctor", "--json");
+    expect(JSON.parse(doctor.stdout)).toMatchObject({ ok: true, endpoint: "workbench" });
+    await expect(run(bundle, "topic", "create", "--workspace-root", kernel.workspaceA,
+      "--idempotency-key", randomUUID(), "--json")).rejects.toMatchObject({ stdout: expect.stringContaining("READ_ONLY") });
+    expect(fetchSpy.mock.calls.every(([url]) => String(url).endsWith("/desktop/agent"))).toBe(true);
+    expect(kernel.traceSink.records.every(r => r.callerKind !== "user-ui")).toBe(true);
+  } finally {
+    binding.close();
+  }
+  await expect(run(bundle, "doctor", "--json")).rejects.toThrow();
+}, 30000);

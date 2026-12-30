@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 const load = createRequire(import.meta.url);
 const { Host } = load("../desktop/lib/chat/host.cjs");
@@ -376,8 +376,7 @@ describe("dashbear_steer_worker 与派工生命周期修复", () => {
     expect(res.count).toBe(1);
     expect(res.resumed[0].sessionId).toBe(c.sessionId);
 
-    await new Promise((r) => setTimeout(r, 80));
-    expect(restartedSends.length).toBe(1);
+    await vi.waitFor(() => expect(restartedSends).toHaveLength(1), { timeout: 5000 });
     expect(restartedSends[0]).toContain("桌面已重启恢复");
 
     const afterResume = host2.j.session({ topicId, sessionId: c.sessionId });
@@ -449,7 +448,7 @@ describe("dashbear_steer_worker 与派工生命周期修复", () => {
     const childScope = { topicId, sessionId: dispatched.sessionId };
 
     // 等待异步启动失败落地并回报父 Bot
-    await new Promise((r) => setTimeout(r, 120));
+    await vi.waitFor(() => expect(parentReceived).toHaveLength(1), { timeout: 5000 });
 
     const snap = await host.call("getSnapshot", childScope, root);
     expect(snap.session.status).toBe("idle");
@@ -509,8 +508,7 @@ describe("dashbear_steer_worker 与派工生命周期修复", () => {
     expect(res.count).toBe(1);
     expect(res.resumed[0].sessionId).toBe(c.sessionId);
 
-    await new Promise((r) => setTimeout(r, 80));
-    expect(sentPrompts.length).toBe(1);
+    await vi.waitFor(() => expect(sentPrompts).toHaveLength(1), { timeout: 5000 });
     expect(sentPrompts[0]).toContain("原始派工任务正文 XYZ");
     expect(sentPrompts[0]).not.toContain("桌面已重启恢复");
   });

@@ -25,7 +25,12 @@ export type PluginState = Record<string, unknown>;
 
 export interface GuidanceSubRoute {
   botId?: string;
-  scopeTab?: "bots" | "core" | "plugins" | "general";
+  scopeTab?: "bots" | "core" | "plugins" | "general" | "catalog";
+  lastRole?: string;
+  section?: "overview" | "usage" | "playbooks" | "personal" | "trace";
+  catalogKind?: "平台内置" | "MCP" | "CLI";
+  query?: string;
+  operation?: string;
   coreId?: string;
   pluginId?: string;
   pluginItem?: string;

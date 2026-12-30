@@ -1,11 +1,16 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { memoryDays, memorySummary, validMemoryLimits, type MemoryItem, type MemoryView } from "../desktop/renderer-src/topic-memory.js";
 import { ModelSelect } from "../desktop/renderer-src/views/ModelPicker.js";
 import BackgroundSettings, { BackgroundControls } from "../desktop/renderer-src/views/BackgroundSettings.js";
 import { MemoryControls, MemoryPrompts, readMemoryModels, validMemorySettings } from "../desktop/renderer-src/views/MemorySettings.js";
 import TopicMemory from "../desktop/renderer-src/views/TopicMemory.js";
+
+const available = vi.hoisted(() => ["claude", "opencode"]);
+vi.mock("../desktop/renderer-src/views/localAgents.js", () => ({
+  useLocalAgents: () => ({ ids: available, pending: false, failed: false }),
+}));
 
 const makeItem = (i: number): MemoryItem => ({
   id: "M" + i, day: "2026-12-29", text: "研究决定 " + i, revision: 1, scope: "topic",
@@ -63,10 +68,10 @@ describe("课题记忆前台", () => {
     expect(prompts).toContain("清空整理记忆补充");
     const controls = renderToStaticMarkup(React.createElement(MemoryControls, props));
     expect(controls.match(/type="checkbox"/g)).toHaveLength(4);
-    expect(controls).toContain("test-model");
-    expect(controls).toContain("medium");
+    expect(controls).not.toContain("test-model");
+    expect(controls).toContain("原模型不在当前目录");
     expect(controls).toContain("Claude Code");
-    expect(controls).toContain('value="max"');
+    expect(controls).not.toContain('value="max"');
   });
   it("共用配置只显示一组选项，独立整理不要求开启提炼", () => {
     const full = { ...view, providers: ["claude", "codex", "dsh", "agy", "mcode", "opencode"] };
@@ -76,11 +81,12 @@ describe("课题记忆前台", () => {
     const shared = controls(view.settings);
     expect(shared).toContain("提炼与整理共用");
     expect(shared.match(/mp-rule-agent-sel/g)).toHaveLength(1);
-    for (const id of full.providers) expect(shared).toContain('value="' + id + '"');
+    for (const id of available) expect(shared).toContain('value="' + id + '"');
+    for (const id of full.providers.filter(id => !available.includes(id))) expect(shared).not.toContain('value="' + id + '"');
     const tidyTarget = { provider: "opencode", model: "team/test", effort: "" };
     const split = controls({ ...view.settings, tidyTarget });
     expect(split.match(/mp-rule-agent-sel/g)).toHaveLength(2);
-    expect(split).toContain("team/test");
+    expect(split).not.toContain("team/test");
     expect(split).toContain("拒绝后台授权请求");
     const settings = { ...view.settings, provider: "", model: "", effort: "", autoExtract: false, tidyTarget };
     expect(memorySummary({ ...full, settings }).action).toBe("未超过警戒线");
@@ -97,16 +103,15 @@ describe("课题记忆前台", () => {
     });
     expect(calls).toEqual([{ provider: "dsh", refresh: false }, { provider: "dsh", refresh: true }]);
     expect(models.map(row => row.id)).toEqual(ids);
-    const render = (catalogOnly: boolean, model?: string) => renderToStaticMarkup(
-      React.createElement(ModelSelect, { provider: "dsh", ariaLabel: "整理", catalogOnly, model, models, onChange() {} }),
+    const render = (model?: string) => renderToStaticMarkup(
+      React.createElement(ModelSelect, { provider: "dsh", ariaLabel: "整理", model, models, onChange() {} }),
     );
-    const html = render(true, ids[1]);
+    const html = render(ids[1]);
     expect(html).toContain('value="[&quot;b&quot;,&quot;same&quot;]" selected');
     expect(html).toContain('value="off"');
     expect(html).not.toContain('value="medium"');
-    expect(render(true)).not.toContain('value="medium"');
-    expect(render(false)).toContain('value="medium"');
-    expect(render(true, "custom")).toContain('value="custom"');
+    expect(render()).not.toContain('value="medium"');
+    expect(render("custom")).not.toContain('value="custom"');
   });
   it("命中目录或出现错误时不重复探测", async () => {
     const calls: unknown[] = [];
@@ -123,7 +128,7 @@ describe("课题记忆前台", () => {
     const html = renderToStaticMarkup(React.createElement(BackgroundControls, {
       view: { version: "v1", providers: ["claude"], target }, target, update() {},
     }));
-    for (const text of ["通用后台 Agent", "compact", "low", "额外消耗额度", "低成本", "模型服务商", "自动修复插件元数据", "异常摘要"]) {
+    for (const text of ["通用后台 Agent", "Claude Code", "原模型不在当前目录", "额外消耗额度", "低成本", "模型服务商", "自动修复插件元数据", "异常摘要"]) {
       expect(html).toContain(text);
     }
   });

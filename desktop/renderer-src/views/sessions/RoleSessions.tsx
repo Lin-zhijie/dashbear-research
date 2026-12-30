@@ -2,6 +2,7 @@ import React, { useRef, useState } from "react";
 import type { ChatArtifact, ChatBot, ChatSelection, ChatSession, ChatRun } from "../../chat-types.js";
 import { RoleDialog, RoleList, useRead } from "../RoleUI.js";
 import { ModelPickerPopover } from "./ModelPicker.js";
+import { useLocalAgents } from "../localAgents.js";
 import { providers, scopeOf } from "./logic.js";
 import { RunPicker } from "./RunPicker.js";
 import { confirmedFiles, sessionRuns, type NewChat, type RunChoice } from "./RoleActions.js";
@@ -87,12 +88,14 @@ export function CreateChild({
   const [roleId, select] = useState(input.roleId || "general");
   const role = roles.find((r) => r.id === roleId);
   const [assignment, edit] = useState(input.task || "");
-  const [selection, configure] = useState<ChatSelection>(() => ({
+  const { ids, pending } = useLocalAgents();
+  const [preferred, configure] = useState<ChatSelection>(() => ({
     provider: bot.provider,
     model: bot.model,
     effort: bot.effort,
     ...input.selection,
   }));
+  const selection: ChatSelection = ids.includes(preferred.provider) || !ids[0] ? preferred : { provider: ids[0] };
   const [picker, show] = useState(false);
   const modelTriggerRef = useRef<HTMLButtonElement>(null);
   const selectionRuns = useRunChoice(topicId, input);
@@ -103,7 +106,7 @@ export function CreateChild({
   const parallel = !delegation && roleId === "core";
   const [title, setTitle] = useState(input.title || "副课题 Bot");
   async function create() {
-    if (!role?.available || busy) return;
+    if (!role?.available || busy || !ids.length) return;
     lock(true);
     fail("");
     try {
@@ -162,8 +165,7 @@ export function CreateChild({
           aria-haspopup="dialog"
           onClick={() => show((v) => !v)}
         >
-          {providers[selection.provider]} · {selection.model || "默认模型"} {selection.effort} ·
-          选择助手和模型
+          {ids.length ? <>{providers[selection.provider]} · {selection.model || "默认模型"} {selection.effort} · 选择助手和模型</> : pending ? "正在检测本机 CLI…" : "未发现本机 CLI"}
         </button>
         <ModelPickerPopover
           open={picker}
@@ -173,7 +175,7 @@ export function CreateChild({
           className="bc-popup"
           ariaLabel="选择模型和智能体"
           configure={(next) => {
-            configure((prev) => ({ ...prev, ...next }));
+            configure({ ...selection, ...next });
           }}
         />
         {!parallel && <WorkspaceNote residentDir={role?.workspaceDir} />}
@@ -216,7 +218,7 @@ export function CreateChild({
           className="db-btn db-btn-primary"
           data-testid="create-child-session"
           disabled={
-            !role?.available ||
+            !ids.length || !role?.available ||
             busy ||
             (parallel ? !title.trim() : selectionRuns.incomplete) ||
             (delegation && (!assignment.trim() || assignment.length > 64000))

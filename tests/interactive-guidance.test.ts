@@ -45,9 +45,9 @@ it("外部启动指导给出可移交的离线格式，内部不重复注入，�
   expect(present("research_get_guidance", { mode: "entry" }, false)).not.toHaveProperty("access");
 });
 
-it("建课题沿用通用前缀，并按实际窗口解释使用时机", () => {
+it("建课题仅提示正式课题的交互能力和使用时机", () => {
   const session = { role: "home", topicCreator: true, guidance: { id: "topic-creator" } };
-  expect(composeInstructions(session).text).toContain("dashbear-html");
+  expect(composeInstructions(session).text).toContain("进入正式课题会话后才支持 dashbear-html");
   expect(contextBlocks({ session, codex: true }, "建一个课题").some((b: { text: string }) =>
     b.text.includes("静态 Markdown") && b.text.includes("进入正式课题会话后"))).toBe(true);
 });

@@ -20,9 +20,15 @@ export async function handleCommand(req: IncomingMessage, res: ServerResponse, o
   const reject = (status: number, code: string, message: string) => send(status, { ok: false, error: { code, message } });
   if (req.method !== "POST") return reject(405, "METHOD", "POST required");
   const internal = req.url === "/desktop/agent";
+  const manager = req.url === "/desktop/operation";
+  // Authentication always happens first. The desktop can delegate only as a
+  // session on this route. Neither the operation nor the client picks the actor.
+  const session = internal && req.headers["x-dashbear-workbench"] === "1";
+  if (session && options.caller.kind === "user-ui")
+    options = { ...options, caller: { id: "workbench:" + options.caller.id, kind: "dsh-session" } };
   if (internal && options.caller.kind === "user-ui") return reject(403, "PERMISSION_DENIED", "会话需要 Agent 身份");
   const desktop = guidanceWrites.get(req.url!);
-  if ((desktop || desktopRuns.has(req.url!)) && options.caller.kind !== "user-ui") return reject(403, "PERMISSION_DENIED", "仅管理台可调用此操作");
+  if ((manager || desktop || desktopRuns.has(req.url!)) && options.caller.kind !== "user-ui") return reject(403, "PERMISSION_DENIED", "仅管理台可调用此操作");
   const chunks: Buffer[] = [];
   let length = 0;
   const limit = desktop === "desktop_l1" ? 6_001_024 : 1_048_576;
@@ -34,7 +40,19 @@ export async function handleCommand(req: IncomingMessage, res: ServerResponse, o
   let body;
   try { body = JSON.parse(Buffer.concat(chunks).toString("utf8")); }
   catch { return reject(400, "INVALID_INPUT", "需要 JSON 对象"); }
-  if (internal) return agentOperation(options, body, send, reject);
+  // The desktop keeps its own identity. Model processes never receive this credential.
+  if (manager) return agentOperation(options, body, send, reject);
+  // An older kernel rejects the new action before executing anything. In
+  // particular it cannot silently ignore a read-only restriction on /cli.
+  if (internal) {
+    if (!session || body?.action !== "command") return agentOperation(options, body, send, reject);
+    const parsed = z.strictObject({
+      version: z.literal(1), action: z.literal("command"), command: z.string(),
+      arguments: z.record(z.string(), z.unknown()), readOnly: z.boolean(),
+    }).safeParse(body);
+    if (!parsed.success) return reject(400, "INVALID_INPUT", "请核对工作台命令参数与版本。");
+    body = parsed.data;
+  }
   if (desktopRuns.has(req.url!)) {
     const cleanup = options.cleanup;
     if (!cleanup) return reject(503, "UNAVAILABLE", "内核未装配 Run 清理服务");
@@ -84,6 +102,8 @@ export async function handleCommand(req: IncomingMessage, res: ServerResponse, o
     registerTool(id, definition, call) {
       if (id !== name) return;
       execute = async () => {
+        if (session && body.readOnly === true && !definition.annotations.readOnlyHint)
+          return reject(403, "READ_ONLY", "该操作可能写入数据，当前会话为只读。");
         const input = definition.inputSchema.safeParse(args);
         if (!input.success) return reject(400, "INVALID_INPUT", input.error.message);
         const result = await call(input.data);

@@ -33,9 +33,9 @@ class ClaudeAdapter {
   }
   async init() {
     const s = this.session,
-      { file, args, env } = await launch(s, this.dir);
+      { file, args, env, prefix } = await launch(s, this.dir);
     const { query } = await import("@anthropic-ai/claude-agent-sdk");
-    this.roleTools = await roleTools(s);
+    this.roleTools = await roleTools(s, { localCommand: true });
     if (this.closed) {
       this.roleTools?.close?.();
       throw Error("已取消启动");
@@ -64,20 +64,21 @@ class ClaudeAdapter {
         cwd: s.cwd,
         additionalDirectories: additionalDirectories(s),
         env,
-        pathToClaudeCodeExecutable: file,
+        pathToClaudeCodeExecutable: prefix?.[0] || file,
+        ...(prefix?.length ? { executable: "node" } : {}),
         includePartialMessages: true,
         permissionMode: claudePermissionMode(s),
         ...(s.permission === "fullAccess" ? { allowDangerouslySkipPermissions: true } : {}),
         settingSources,
         ...claudeOptions(s, { skipSystemPrompt: keepOldPrefix }),
-        ...(this.roleTools ? { strictMcpConfig: true, mcpServers: this.roleTools.servers } : {}),
+        strictMcpConfig: true, mcpServers: {}, disallowedTools: ["mcp__*"],
         ...(settingsFile ? { settings: settingsFile } : {}),
         ...(s.model ? { model: s.model } : {}),
         ...(s.effort ? { effort: s.effort } : {}),
         ...(s.nativeId ? { resume: s.nativeId } : {}),
         spawnClaudeCodeProcess: (opts) => {
           if (this.closed) throw Error("已取消启动");
-          this.child = spawn(opts.command, opts.args, {
+          this.child = spawn(prefix?.length ? file : opts.command, opts.args, {
             cwd: opts.cwd,
             env: opts.env,
             windowsHide: true,
@@ -97,21 +98,7 @@ class ClaudeAdapter {
         this.emit({ type: "disconnect", error });
       }
     });
-    if (this.roleTools) {
-      const init = await timeout(this.query.initializationResult());
-      if (!init.mcp_servers_applied)
-        throw Error("Claude 未确认会话工具配置，未发送消息。");
-      for (let attempt = 0; ; attempt++) {
-        const servers = await timeout(this.query.mcpServerStatus());
-        if (servers.some(row => row.name !== "dashbear_role" && row.status === "connected"))
-          throw Error("Claude 仍有其他 MCP 工具可用，未发送消息。");
-        const server = servers.find(row => row.name === "dashbear_role");
-        if (server?.status === "connected" && this.roleTools.ready((server.tools || []).map(t => t.name))) break;
-        if (attempt >= 120 || server?.status !== "pending" || this.closed)
-          throw Error("Claude 未能加载本次会话工具，请检查内核与插件的运行版本。");
-        await new Promise(resolve => setTimeout(resolve, 50));
-      }
-    }
+    await timeout(this.query.initializationResult());
   }
   async consume() {
     for await (const frame of this.query) if (!this.closed) this.frame(frame);
@@ -119,7 +106,7 @@ class ClaudeAdapter {
   }
   async permission(tool, input, { requestId, signal, agentID }) {
     const deny = { behavior: "deny", message: "未获允许" };
-    if (!this.active || signal?.aborted) return deny;
+    if (tool.startsWith("mcp__") || !this.active || signal?.aborted) return deny;
     if (agentID && (this.taskRuns?.get(agentID)?.stopping || this.taskRuns?.get(agentID)?.finished))
       return deny;
     const nativeAgentID = agentID;
@@ -138,6 +125,7 @@ class ClaudeAdapter {
         const { answers } = await this.ask({
           id,
           kind: "question",
+          taskQuestion: true,
           agentID,
           nativeAgentID,
           title: "需要回答",

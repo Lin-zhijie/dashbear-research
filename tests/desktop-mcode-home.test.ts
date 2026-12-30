@@ -88,7 +88,7 @@ test("聊天和记忆任务共用独立目录，清除子进程的外部配置�
   const file = join(root, process.platform === "win32" ? "mcode.exe" : "mcode");
   writeFileSync(file, "", { mode: 0o700 });
   mkdirSync(workbench, { recursive: true });
-  writeFileSync(join(workbench, "tools.json"), JSON.stringify({ mcode: file }));
+  vi.stubEnv("PATH", root);
   for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
   for (const key of ["DASHBEAR_USER_DATA_DIR", "DASHBEAR_DEV_PROFILE", "DASHBEAR_SMOKE_AGENT_HOME"])
     vi.stubEnv(key, undefined);

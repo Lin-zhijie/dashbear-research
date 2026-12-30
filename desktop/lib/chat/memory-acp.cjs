@@ -14,7 +14,7 @@ async function acpSpec({ task, cwd }) {
         { id: "session-persistence-jsonl", config: { root: sessions } },
         { id: "tool-registry-native", config: { allow: [] } },
         ...[
-          "session-log-deepseek", "session-title-llm",
+          "dashbear-research-kernel", "session-log-deepseek", "session-title-llm",
           "tool-registry-ptc", "session-query-sqlite", "session-projection-cache", "session-telemetry-otel",
           "agent-instructions", "skill-filesystem", "upstream-skills", "tool-plugin-manager", "plugin-manager",
         ].map(id => ({ id, disabled: true })),
@@ -32,7 +32,7 @@ async function acpSpec({ task, cwd }) {
         args: ["acp", "--pure"],
         env: {
           // 临时任务不需要标题，避免客户端为此另外请求一次模型。
-          OPENCODE_CONFIG_CONTENT: JSON.stringify({ agent: { title: { disable: true } } }),
+          OPENCODE_CONFIG_CONTENT: JSON.stringify({ mcp: { "dashbear-research": { enabled: false } }, agent: { title: { disable: true } } }),
           OPENCODE_PERMISSION: JSON.stringify({ "*": "deny" }),
           OPENCODE_DISABLE_PROJECT_CONFIG: "1",
           OPENCODE_DISABLE_CLAUDE_CODE: "1",

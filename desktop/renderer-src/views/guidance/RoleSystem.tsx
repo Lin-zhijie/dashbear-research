@@ -1,6 +1,8 @@
 import React, { useState } from "react";
 import type { ChatRole, InstructionPreview } from "../../chat-types.js";
 import { CopyIcon, RefreshIcon } from "../../icons.js";
+import { useLocalAgents } from "../localAgents.js";
+import { providers } from "../sessions/logic.js";
 import { useRead } from "../RoleUI.js";
 import { RoleText } from "./RoleDocuments.js";
 
@@ -15,9 +17,10 @@ type Props = Editor & {
 
 export function RoleSystem({ topicId, sessionId, initial, children, ...editor }: React.PropsWithChildren<Props>) {
   const { role } = editor;
-  const [provider, choose] = useState<Provider>(
-    initial === "claude" ? "claude" : initial && initial !== "codex" ? "other" : "codex",
-  );
+  const { ids } = useLocalAgents();
+  const [preferred, choose] = useState(initial);
+  const agent = ids.find(id => id === preferred) ?? ids[0];
+  const provider: Provider = agent === "codex" || agent === "claude" ? agent : "other";
   const [selected, select] = useState("");
   const request = {
     roleId: role.id, provider, detailed: true, systemOnly: true,
@@ -35,10 +38,10 @@ export function RoleSystem({ topicId, sessionId, initial, children, ...editor }:
     {role.available && <div className="db-injection-scope">
       {children}
       {role.id === "core" && <span>课题 Bot</span>}
-      <select aria-label="客户端" value={provider}
-        onChange={e => { choose(e.target.value as Provider); }}>
-        <option value="codex">Codex</option><option value="claude">Claude Code</option><option value="other">其他 ACP 客户端</option>
-      </select>
+      {!!ids.length && <select aria-label="客户端" value={agent}
+        onChange={e => choose(e.target.value)}>
+        {ids.map(id => <option key={id} value={id}>{providers[id]}</option>)}
+      </select>}
       <button className="db-profile-icon" title="重新读取" aria-label="重新读取助手指令"
         onClick={() => { data.reload(); }}><RefreshIcon /></button>
     </div>}

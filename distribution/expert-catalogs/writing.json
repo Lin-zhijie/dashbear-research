@@ -1,0 +1,617 @@
+{
+  "schemaVersion": 1,
+  "pluginId": "writing",
+  "pluginVersion": "0.1.3",
+  "tools": [
+    {
+      "name": "writing_get_guidance",
+      "title": "中文写作指导",
+      "description": "撰写或审校中文基金申请书与科研长文稿前，先用 category=bootstrap 读取写作原则、产物工作区规范与 dashbear-writing CLI 命令目录；按 entryId 选读五维对齐、中文行文、模拟函评、OOXML 安全修订与跨插件血缘专题。",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "category": {
+            "default": "bootstrap",
+            "type": "string"
+          },
+          "entryId": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  ],
+  "commands": [
+    {
+      "command": "list",
+      "title": "列出文稿",
+      "description": "列出当前工作区中文写作内的全部文稿产物工作区",
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "课题工作区根目录"
+        }
+      ],
+      "examples": [
+        "dashbear-writing list --json"
+      ]
+    },
+    {
+      "command": "create",
+      "title": "新建文稿工作区",
+      "description": "新建申请书或中文科研文稿产物工作区（自动生成 document.docx、record.json 与 README.md）",
+      "flags": [
+        {
+          "name": "--key",
+          "type": "string",
+          "required": true,
+          "description": "文稿稳定标识（目录名）"
+        },
+        {
+          "name": "--title",
+          "type": "string",
+          "required": true,
+          "description": "文稿标题"
+        },
+        {
+          "name": "--type",
+          "type": "string",
+          "required": false,
+          "description": "proposal|thesis|paper|report（默认 proposal）"
+        },
+        {
+          "name": "--funding",
+          "type": "string",
+          "required": false,
+          "description": "申报类别（如 国家重点研发计划 / 国家自然科学基金面上项目）"
+        },
+        {
+          "name": "--funding-profile",
+          "type": "string",
+          "required": false,
+          "description": "体检赛道：nsfc | most-key-rd | provincial | thesis | general"
+        },
+        {
+          "name": "--file",
+          "type": "string",
+          "required": false,
+          "description": "可选：导入已有官方空白 .docx/.doc 模板路径"
+        },
+        {
+          "name": "--from-doc",
+          "type": "string",
+          "required": false,
+          "description": "可选：从中文写作内已有只读官方模板 key 派生新草稿"
+        },
+        {
+          "name": "--supersedes",
+          "type": "string",
+          "required": false,
+          "description": "可选：声明本稿是哪篇旧版文稿的升级替代版（首页自动折叠旧版）"
+        },
+        {
+          "name": "--role",
+          "type": "string",
+          "required": false,
+          "description": "draft | template（设为 template 时自动只读锁定）"
+        },
+        {
+          "name": "--read-only",
+          "type": "boolean",
+          "required": false,
+          "description": "是否锁定为只读官方模板"
+        }
+      ],
+      "examples": [
+        "dashbear-writing create --key nsfc-2026 --title \"面向XXX的机理研究\" --funding \"国自然面上\""
+      ]
+    },
+    {
+      "command": "show",
+      "title": "查看文稿详情",
+      "description": "读取文稿元数据、actualSha256、工作区文件清单与大纲/批注/修订/血缘资产摘要",
+      "flags": [
+        {
+          "name": "--key",
+          "type": "string",
+          "required": true,
+          "description": "文稿标识"
+        }
+      ],
+      "examples": [
+        "dashbear-writing show --key nsfc-2026 --json"
+      ]
+    },
+    {
+      "command": "outline",
+      "title": "读取章节大纲",
+      "description": "输出文档标题树、每章字数、未决修订数、批注与血缘资产",
+      "flags": [
+        {
+          "name": "--key",
+          "type": "string",
+          "required": true,
+          "description": "文稿标识"
+        }
+      ],
+      "examples": [
+        "dashbear-writing outline --key nsfc-2026 --json"
+      ]
+    },
+    {
+      "command": "read",
+      "title": "按章或段落切片读取正文",
+      "description": "按 --section（章节标题或起始段落ID）或 --para（p_0001 或 p_0001-p_0020）读取段落与对应批注/修订",
+      "flags": [
+        {
+          "name": "--key",
+          "type": "string",
+          "required": true,
+          "description": "文稿标识"
+        },
+        {
+          "name": "--section",
+          "type": "string",
+          "required": false,
+          "description": "章节标题关键字或起始段落 ID"
+        },
+        {
+          "name": "--para",
+          "type": "string",
+          "required": false,
+          "description": "单个段落 ID 或范围（如 p_0005-p_0015）"
+        }
+      ],
+      "examples": [
+        "dashbear-writing read --key nsfc-2026 --section \"立项依据\" --json"
+      ]
+    },
+    {
+      "command": "comment add",
+      "title": "写入 Word 原生批注",
+      "description": "L1 零正文侵入：在指定段落写入 Word 原生 w:comment 批注并留痕",
+      "flags": [
+        {
+          "name": "--key",
+          "type": "string",
+          "required": true,
+          "description": "文稿标识"
+        },
+        {
+          "name": "--para",
+          "type": "string",
+          "required": true,
+          "description": "目标段落 ID（如 p_0008）"
+        },
+        {
+          "name": "--text",
+          "type": "string",
+          "required": true,
+          "description": "批注意见正文"
+        },
+        {
+          "name": "--base-sha256",
+          "type": "string",
+          "required": false,
+          "description": "读取时的 actualSha256 乐观锁"
+        }
+      ],
+      "examples": [
+        "dashbear-writing comment add --key nsfc-2026 --para p_0008 --text \"此处建议补充定量指标对比\""
+      ]
+    },
+    {
+      "command": "suggest replace",
+      "title": "提交 Word 原生修订建议",
+      "description": "L2 样式零破坏：在指定段落以原生 Track Changes（w:del + w:ins）替换文本并自动备份",
+      "flags": [
+        {
+          "name": "--key",
+          "type": "string",
+          "required": true,
+          "description": "文稿标识"
+        },
+        {
+          "name": "--para",
+          "type": "string",
+          "required": true,
+          "description": "目标段落 ID"
+        },
+        {
+          "name": "--old",
+          "type": "string",
+          "required": true,
+          "description": "待替换原文片段"
+        },
+        {
+          "name": "--new",
+          "type": "string",
+          "required": true,
+          "description": "建议修改后的新文本"
+        },
+        {
+          "name": "--base-sha256",
+          "type": "string",
+          "required": true,
+          "description": "读取时的 actualSha256 乐观锁"
+        },
+        {
+          "name": "--rationale",
+          "type": "string",
+          "required": false,
+          "description": "改动理由（自动写入 README.md）"
+        }
+      ],
+      "examples": [
+        "dashbear-writing suggest replace --key nsfc-2026 --para p_0008 --old \"显著提升\" --new \"将延迟降低38%\" --base-sha256 <sha> --rationale \"去套话补实测数字\""
+      ]
+    },
+    {
+      "command": "variant add",
+      "title": "另存候选分支稿",
+      "description": "L3 大改分支：将修改后的 .docx 另存到 variants/<name>.docx 并记录理由",
+      "flags": [
+        {
+          "name": "--key",
+          "type": "string",
+          "required": true,
+          "description": "文稿标识"
+        },
+        {
+          "name": "--name",
+          "type": "string",
+          "required": true,
+          "description": "候选稿名称"
+        },
+        {
+          "name": "--file",
+          "type": "string",
+          "required": false,
+          "description": "候选 .docx 文件路径（省略则从当前主稿快照）"
+        },
+        {
+          "name": "--base-sha256",
+          "type": "string",
+          "required": false,
+          "description": "读取时的 actualSha256"
+        },
+        {
+          "name": "--rationale",
+          "type": "string",
+          "required": false,
+          "description": "分支理由"
+        }
+      ],
+      "examples": [
+        "dashbear-writing variant add --key nsfc-2026 --name intro-v2 --file draft.docx --rationale 重构立项主线"
+      ]
+    },
+    {
+      "command": "template inspect",
+      "title": "解析官方模板基因",
+      "description": "自动识别 .docx/.doc 模板的字体/字号/行距/纯黑白/表格底纹样式契约、分节符锚点、trHeight exact 截切风险与残留官方提示语",
+      "flags": [
+        {
+          "name": "--file",
+          "type": "string",
+          "required": false,
+          "description": "官方模板 .docx/.doc 路径"
+        },
+        {
+          "name": "--key",
+          "type": "string",
+          "required": false,
+          "description": "或中文写作内已有文稿标识"
+        }
+      ],
+      "examples": [
+        "dashbear-writing template inspect --file \"附件2.3.docx\" --json"
+      ]
+    },
+    {
+      "command": "template diff",
+      "title": "比对两版模板结构差异",
+      "description": "对比旧版与新版官方模板的章节标题、表格、分节符与样式契约差异",
+      "flags": [
+        {
+          "name": "--from",
+          "type": "string",
+          "required": true,
+          "description": "旧模板路径"
+        },
+        {
+          "name": "--to",
+          "type": "string",
+          "required": true,
+          "description": "新模板路径"
+        }
+      ],
+      "examples": [
+        "dashbear-writing template diff --from v1.docx --to v2.docx --json"
+      ]
+    },
+    {
+      "command": "assemble",
+      "title": "原模板保真多章节合稿",
+      "description": "按声明式 assembly.json 将分章 Markdown 与 [FIGURE:<key>] 活态图锚点原位合入官方模板，克隆原样式、清提示语、修固定行高并自动登记「绘图」血缘",
+      "flags": [
+        {
+          "name": "--key",
+          "type": "string",
+          "required": true,
+          "description": "目标草稿文稿标识"
+        },
+        {
+          "name": "--spec",
+          "type": "string",
+          "required": true,
+          "description": "assembly.json 路径或内联 JSON"
+        },
+        {
+          "name": "--base-sha256",
+          "type": "string",
+          "required": false,
+          "description": "可选乐观锁 actualSha256"
+        }
+      ],
+      "examples": [
+        "dashbear-writing assemble --key proposal-2026 --spec assembly.json --json"
+      ]
+    },
+    {
+      "command": "revision accept",
+      "title": "接受 Word 原生修订",
+      "description": "接受指定 revisionId（或 all 全部）Track Changes 修订并自动备份",
+      "flags": [
+        {
+          "name": "--key",
+          "type": "string",
+          "required": true,
+          "description": "文稿标识"
+        },
+        {
+          "name": "--revision-id",
+          "type": "string",
+          "required": false,
+          "description": "修订 ID（默认 all）"
+        }
+      ],
+      "examples": [
+        "dashbear-writing revision accept --key nsfc-2026 --revision-id all --json"
+      ]
+    },
+    {
+      "command": "revision reject",
+      "title": "拒绝 Word 原生修订",
+      "description": "拒绝指定 revisionId（或 all 全部）Track Changes 修订并自动备份",
+      "flags": [
+        {
+          "name": "--key",
+          "type": "string",
+          "required": true,
+          "description": "文稿标识"
+        },
+        {
+          "name": "--revision-id",
+          "type": "string",
+          "required": false,
+          "description": "修订 ID（默认 all）"
+        }
+      ],
+      "examples": [
+        "dashbear-writing revision reject --key nsfc-2026 --revision-id 1 --json"
+      ]
+    },
+    {
+      "command": "lock",
+      "title": "锁定文稿为只读官方模板",
+      "description": "锁定后禁止一切写操作，防止误覆盖官方空白模板",
+      "flags": [
+        {
+          "name": "--key",
+          "type": "string",
+          "required": true,
+          "description": "文稿标识"
+        },
+        {
+          "name": "--role",
+          "type": "string",
+          "required": false,
+          "description": "可选：同时设为 template"
+        }
+      ],
+      "examples": [
+        "dashbear-writing lock --key tpl-2026 --role template"
+      ]
+    },
+    {
+      "command": "unlock",
+      "title": "解除只读模板锁",
+      "description": "恢复文稿可写状态",
+      "flags": [
+        {
+          "name": "--key",
+          "type": "string",
+          "required": true,
+          "description": "文稿标识"
+        }
+      ],
+      "examples": [
+        "dashbear-writing unlock --key tpl-2026"
+      ]
+    },
+    {
+      "command": "archive",
+      "title": "归档文稿移出在写列表",
+      "description": "无损归档旧文稿（不删文件、不断引用），随时可恢复",
+      "flags": [
+        {
+          "name": "--key",
+          "type": "string",
+          "required": true,
+          "description": "文稿标识"
+        }
+      ],
+      "examples": [
+        "dashbear-writing archive --key proposal-v1"
+      ]
+    },
+    {
+      "command": "unarchive",
+      "title": "取消归档恢复文稿",
+      "description": "将已归档文稿恢复至在写列表",
+      "flags": [
+        {
+          "name": "--key",
+          "type": "string",
+          "required": true,
+          "description": "文稿标识"
+        }
+      ],
+      "examples": [
+        "dashbear-writing unarchive --key proposal-v1"
+      ]
+    },
+    {
+      "command": "check",
+      "title": "分赛道五维结构与 OOXML 工程体检（check v2）",
+      "description": "按 fundingProfile（nsfc/most-key-rd/provincial/thesis/general）检查章节完整性、纯黑白/零底纹、封面行高截切、模板提示语、内部痕迹与课题事实账本",
+      "flags": [
+        {
+          "name": "--key",
+          "type": "string",
+          "required": true,
+          "description": "文稿标识"
+        },
+        {
+          "name": "--funding-profile",
+          "type": "string",
+          "required": false,
+          "description": "覆盖赛道：nsfc | most-key-rd | provincial | thesis | general"
+        },
+        {
+          "name": "--enforce-pure-bw",
+          "type": "boolean",
+          "required": false,
+          "description": "检查非黑色字体运行"
+        },
+        {
+          "name": "--enforce-zero-table-shading",
+          "type": "boolean",
+          "required": false,
+          "description": "检查非素白表格底纹"
+        }
+      ],
+      "examples": [
+        "dashbear-writing check --key proposal-2026 --funding-profile most-key-rd --json"
+      ]
+    },
+    {
+      "command": "audit-pagination",
+      "title": "PDF 投稿分页排版体检",
+      "description": "基于 PyMuPDF 检查 exports/submission.pdf 的孤图注、孤表题、单行孤尾页与图前过度留白，落盘 reviews/pagination-audit.json",
+      "flags": [
+        {
+          "name": "--key",
+          "type": "string",
+          "required": true,
+          "description": "文稿标识"
+        },
+        {
+          "name": "--pdf",
+          "type": "string",
+          "required": false,
+          "description": "可选：自定义 PDF 文件路径（默认 exports/submission.pdf）"
+        }
+      ],
+      "examples": [
+        "dashbear-writing audit-pagination --key proposal-2026 --json"
+      ]
+    },
+    {
+      "command": "export clean",
+      "title": "导出干净投稿版 DOCX",
+      "description": "接受全部修订、清理批注与内部血缘标记，输出 exports/clean.docx",
+      "flags": [
+        {
+          "name": "--key",
+          "type": "string",
+          "required": true,
+          "description": "文稿标识"
+        }
+      ],
+      "examples": [
+        "dashbear-writing export clean --key nsfc-2026"
+      ]
+    },
+    {
+      "command": "export pdf",
+      "title": "导出投稿级 PDF",
+      "description": "调用本机 Microsoft Word COM（或 LibreOffice）导出 exports/submission.pdf",
+      "flags": [
+        {
+          "name": "--key",
+          "type": "string",
+          "required": true,
+          "description": "文稿标识"
+        }
+      ],
+      "examples": [
+        "dashbear-writing export pdf --key nsfc-2026"
+      ]
+    },
+    {
+      "command": "sync",
+      "title": "刷新中文写作索引",
+      "description": "重新生成 writing/README.md 总索引",
+      "flags": [],
+      "examples": [
+        "dashbear-writing sync"
+      ]
+    },
+    {
+      "command": "guide",
+      "title": "查看写作指导",
+      "description": "读取 bootstrap 或指定专题指导条目",
+      "flags": [
+        {
+          "name": "--entry",
+          "type": "string",
+          "required": false,
+          "description": "专题条目 ID"
+        }
+      ],
+      "examples": [
+        "dashbear-writing guide --json"
+      ]
+    },
+    {
+      "command": "schema",
+      "title": "查看命令参数定义",
+      "description": "输出指定命令的完整参数与示例",
+      "flags": [],
+      "examples": [
+        "dashbear-writing schema suggest --json"
+      ]
+    },
+    {
+      "command": "doctor",
+      "title": "核对本机 Office 运行环境",
+      "description": "检查 Microsoft Word、WPS 与 LibreOffice 可用性",
+      "flags": [],
+      "examples": [
+        "dashbear-writing doctor --json"
+      ]
+    }
+  ],
+  "files": {
+    "dashbear-plugin.json": "b7b2a0b4b0a411c8bb762abb33b85f1aaf881ee28c3af92d8135760f18a7aac4",
+    "dist/plugin.js": "b523cc5a9265a5fef5319d873f782dfa5fafe8458708b01ef477a74de14265a7",
+    "package.json": "ba64347b038ef731bc51c7f44c7b639124960431c497d7c68a741494c49f29a2",
+    "dist/cli/catalog.json": "49715ff000ba787ae705d594c0f4e1f86c983c18a6e597b5e5e423c0afdd93f9",
+    "dist/cli/main.js": "b63305d86160062d445f2bb2f4d13d171e7b5a123e336f04994b10585cf668c3"
+  }
+}

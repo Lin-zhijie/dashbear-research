@@ -61,7 +61,7 @@ export function AgentConnections({ state, onStateUpdated, onToast }: Props) {
   const status = state?.agentStatus;
   const agents = status?.agents ?? [];
   const group = (agent: AgentConnection) => agent.kind === "blocked" || agent.needsHeader ? "需核对"
-    : agent.registered ? "已接入" : agent.kind === "manual" ? "手动接入" : "可一键接入";
+    : agent.registered ? "已连接" : agent.kind === "manual" ? "手动连接" : "可一键连接";
   const endpoint = state?.config?.endpoint;
   const probe = status?.connectivity;
   const ready = state?.kernel.state === "running" && probe?.ready;
@@ -99,8 +99,8 @@ export function AgentConnections({ state, onStateUpdated, onToast }: Props) {
 
   if (window.dashbear.developmentRoot) return <div className="ag-connections">
     <div className="db-page-header"><div>
-      <h1>开发版连接</h1>
-      <p className="db-page-subtitle">保留日常客户端的 MCP 登记。在当前源码目录运行下方命令检查开发内核。</p>
+      <h1>{globalViewTitles.mcp}</h1>
+      <p className="db-page-subtitle">连接 MCP 后，可以在你原本的 AI 中使用 DashBear。开发版保留日常客户端的 MCP 登记。在当前源码目录运行下方命令检查开发内核。</p>
     </div></div>
     <div className="ag-service"><strong>开发内核</strong><code>{endpoint}</code></div>
     <code>npm run dashbear:dev -- doctor --json</code>
@@ -109,7 +109,7 @@ export function AgentConnections({ state, onStateUpdated, onToast }: Props) {
   return <div className="ag-connections">
     <div className="db-page-header">
       <div><h1>{globalViewTitles.mcp}</h1>
-        <p className="db-page-subtitle">将 DashBear 连接到你正在使用的 AI 客户端。</p>
+        <p className="db-page-subtitle">连接 MCP 后，可以在你原本的 AI 中使用 DashBear。工作台内的 Agent 无需连接。</p>
       </div>
       <button className="db-btn" data-testid="detect-agents" onClick={refresh} disabled={!!busy}>
         <RefreshIcon />{busy === "scan" ? "检测中…" : "重新检测"}
@@ -127,7 +127,7 @@ export function AgentConnections({ state, onStateUpdated, onToast }: Props) {
         {status?.checkedAt && <small>上次检测 {new Date(status.checkedAt).toLocaleTimeString()}</small>}
       </header>
       {!agents.length && <p>{busy || !status ? "正在查找本机客户端…" : "未发现支持的客户端。安装后首次启动客户端，再点重新检测。"}</p>}
-      {["已接入", "可一键接入", "手动接入", "需核对"].map(label => {
+      {["已连接", "可一键连接", "手动连接", "需核对"].map(label => {
         const members = agents.filter(agent => group(agent) === label);
         return members.length ? <React.Fragment key={label}>
           <h3 className="ag-group">{label} · {members.length}</h3>
@@ -149,7 +149,7 @@ export function AgentConnections({ state, onStateUpdated, onToast }: Props) {
         <div className="ag-control">
           {busy === agent.id ? <small role="status">处理中…</small> :
             <small>{agent.kind === "blocked" ? "需核对" : agent.needsHeader ? "待更新" :
-              agent.registered ? "已登记" : agent.kind === "manual" ? "手动接入" : "未登记"}</small>}
+              agent.registered ? "已登记" : agent.kind === "manual" ? "手动连接" : "未登记"}</small>}
           {agent.kind === "switch" && <LinkSwitch label={agent.name + " MCP"} enabled={!!agent.registered} agentId={agent.id} busy={!!busy} change={value => change(agent, value)} />}
           {agent.kind === "manual" && <button className="db-btn" disabled={!!busy || !endpoint} onClick={() => copy(agent)}>
             <CopyIcon size={13} />{agent.id === "mcode" ? "复制配置" : "复制地址"}
@@ -159,6 +159,6 @@ export function AgentConnections({ state, onStateUpdated, onToast }: Props) {
         </React.Fragment> : null;
       })}
     </section>
-    {agents.length > 0 && <p className="db-page-subtitle">接入后，重启客户端，在项目中新建会话并发送「把这个项目注册成课题」。</p>}
+    {agents.length > 0 && <p className="db-page-subtitle">连接后，重启客户端，在项目中新建会话并发送「把这个项目注册成课题」。</p>}
   </div>;
 }

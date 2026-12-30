@@ -1,5 +1,3 @@
-import { Client } from "@modelcontextprotocol/client";
-import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -127,7 +125,6 @@ it("Claude SDK 收到角色、原生核查员、输入和回答", async () => {
 it("真实角色管道返回目录、指导内容和异步协作结果", async () => {
   const base = await mkdtemp(join(tmpdir(), "dashbear-context-"));
   const kernel = await startTestKernel();
-  const client = new Client({ name: "context-fixture", version: "1" });
   const session = fixture("codex");
   let complete!: (value: object) => void;
   const onPageCollaboration = vi.fn(() => new Promise<object>(resolve => { complete = resolve; }));
@@ -136,25 +133,23 @@ it("真实角色管道返回目录、指导内容和异步协作结果", async (
     const config = join(base, "kernel.json");
     await writeFile(config, JSON.stringify({ callers: [{ token: TOKEN_A, kind: "external-agent" }], port: kernel.running.port }));
     vi.stubEnv("DASHBEAR_KERNEL_CONFIG", config);
-    await client.connect(new StdioClientTransport(binding.servers.dashbear_role));
-    const { tools } = await client.listTools();
-    const names = tools.map(t => t.name);
-    expect(binding.ready(names)).toBe(true);
+    const { tools } = await binding.request({ list: true });
+    const names = tools.map((t: { name: string }) => t.name);
+    expect(names).toContain("research_get_guidance");
     expect(tools).toContainEqual(expect.objectContaining({
       name: "dashbear_collaborate", inputSchema: expect.any(Object), description: expect.any(String),
     }));
-    const guide = await client.callTool({ name: "research_get_guidance", arguments: { category: "bootstrap" } });
+    const guide = await binding.request({ name: "research_get_guidance", arguments: { category: "bootstrap" } });
     expect(JSON.stringify(guide.content)).toContain("philosophy");
-    const pending = client.callTool({ name: "dashbear_collaborate", arguments: { action: "lookup" } });
+    const pending = binding.request({ name: "dashbear_collaborate", arguments: { action: "lookup" } });
     await vi.waitFor(() => expect(onPageCollaboration).toHaveBeenCalled());
     complete({ result: "真实回执" });
     const result = await pending;
     expect(result.content).toEqual([{ type: "text", text: JSON.stringify({ result: "真实回执" }) }]);
     const responses = JSON.stringify({ tools, guide, result });
     expect(responses).not.toContain(TOKEN_A);
-    expect(responses).not.toContain(binding.servers.dashbear_role.env.DASHBEAR_ROLE_KEY);
+    expect(binding.servers).toBeUndefined();
   } finally {
-    await client.close();
     binding.close();
     await kernel.close();
     vi.unstubAllEnvs();

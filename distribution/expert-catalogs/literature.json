@@ -1,0 +1,2141 @@
+{
+  "schemaVersion": 1,
+  "pluginId": "literature",
+  "pluginVersion": "0.1.7",
+  "tools": [
+    {
+      "name": "literature_get_guidance",
+      "title": "文献插件使用哲学与领域经验",
+      "description": "文献插件独立的四层经验入口：category=\"bootstrap\" 返回文献调研哲学、资产落盘规范、阅读分诊与精简经验目录（entryIndex）；按 entryId 或 category=\"literature_workflow\"（端到端调研/精读 Playbook）/ category=\"academic_search\"（学术检索总包、各学科顶会顶刊子包、精读落盘规范与出版平台观测）读取正文。同一会话内已读且有效时复用。启动指导的 cli.commands 列出当前身份的全部命令。首次使用或版本变化时按 cli.help 查阅配套目录，勿混用 PATH 同名程序。",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "category": {
+            "default": "bootstrap",
+            "description": "bootstrap 读取入口哲学与完整目录；literature_workflow 读取文献调研与精读 Playbook；academic_search 读取学术检索与精读方法正文；all 读取全部启用条目",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "entryId": {
+            "description": "按稳定条目 ID 读取单篇经验正文（如 gent_lit_wf_survey、gent_lit_wf_deep_read、gent_lit_master_guide、gent_lit_corpus_practice、gent_lit_dir_cs）",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "taskType": {
+            "description": "按任务类型筛选（literature_survey / academic_search / paper_reading / domain_briefing）",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "stage": {
+            "description": "按阶段筛选（planning / discovery / full_text / synthesis）",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "artifactType": {
+            "description": "按产物类型筛选（markdown / pdf / jsonl）",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          }
+        }
+      }
+    }
+  ],
+  "commands": [
+    {
+      "command": "guide bootstrap",
+      "title": "读取文献插件引导",
+      "description": "显示使用原则、资产位置和经验目录",
+      "flags": [
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "单行 JSON 输出"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "排他写入完整 JSON 的路径"
+        }
+      ],
+      "examples": [
+        "dashbear-literature guide bootstrap --json"
+      ]
+    },
+    {
+      "command": "guide entry",
+      "title": "阅读经验条目",
+      "description": "按稳定 ID 或短名读取单条经验",
+      "flags": [
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "单行 JSON 输出"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "排他写入完整 JSON 的路径"
+        }
+      ],
+      "examples": [
+        "dashbear-literature guide entry gent_lit_corpus_practice --json"
+      ]
+    },
+    {
+      "command": "guide literature_workflow",
+      "title": "阅读文献 Playbook",
+      "description": "读取文献调研与精读端到端任务流程 Playbook",
+      "flags": [
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "单行 JSON 输出"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "排他写入完整 JSON 的路径"
+        }
+      ],
+      "examples": [
+        "dashbear-literature guide literature_workflow --json"
+      ]
+    },
+    {
+      "command": "guide academic_search",
+      "title": "阅读调研经验",
+      "description": "按领域读取调研经验",
+      "flags": [
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "单行 JSON 输出"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "排他写入完整 JSON 的路径"
+        }
+      ],
+      "examples": [
+        "dashbear-literature guide academic_search --json"
+      ]
+    },
+    {
+      "command": "schema",
+      "title": "查看参数结构",
+      "description": "查看操作的 JSON 输入结构，分诊用 schema library triage",
+      "flags": [
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "单行 JSON 输出"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "排他写入完整 JSON 的路径"
+        }
+      ],
+      "examples": [
+        "dashbear-literature schema search --json"
+      ]
+    },
+    {
+      "command": "search",
+      "title": "检索文献",
+      "description": "从指定来源检索论文",
+      "flags": [
+        {
+          "name": "--source",
+          "type": "string",
+          "required": true,
+          "description": "数据来源"
+        },
+        {
+          "name": "--query",
+          "type": "string",
+          "required": true,
+          "description": "关键词"
+        },
+        {
+          "name": "--limit",
+          "type": "number",
+          "required": false,
+          "description": "返回上限"
+        },
+        {
+          "name": "--offset",
+          "type": "number",
+          "required": false,
+          "description": "跳过记录数"
+        },
+        {
+          "name": "--date-from",
+          "type": "number",
+          "required": false,
+          "description": "起始年份（含）"
+        },
+        {
+          "name": "--date-to",
+          "type": "number",
+          "required": false,
+          "description": "截止年份（含）"
+        },
+        {
+          "name": "--timeout-ms",
+          "type": "number",
+          "required": false,
+          "description": "单次请求超时毫秒数"
+        },
+        {
+          "name": "--max-retries",
+          "type": "number",
+          "required": false,
+          "description": "临时错误最大重试次数"
+        },
+        {
+          "name": "--mailto",
+          "type": "string",
+          "required": false,
+          "description": "Crossref/OpenAlex polite pool 联系邮箱"
+        },
+        {
+          "name": "--compact",
+          "type": "boolean",
+          "required": false,
+          "description": "默认 true：裁剪 Crossref reference / OpenAlex referenced_works 等大数组以节省上下文"
+        },
+        {
+          "name": "--include-references",
+          "type": "boolean",
+          "required": false,
+          "description": "显式返回完整参考文献数组（默认 false）"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "单行 JSON 输出"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "排他写入完整 JSON 的路径"
+        }
+      ],
+      "examples": [
+        "dashbear-literature search --source openalex --query optics --json"
+      ]
+    },
+    {
+      "command": "citations",
+      "title": "扩展引文",
+      "description": "查询参考文献、后续引用和共引",
+      "flags": [
+        {
+          "name": "--input",
+          "type": "string",
+          "required": false,
+          "description": "JSON 文件或 - 读标准输入"
+        },
+        {
+          "name": "--direction",
+          "type": "string",
+          "required": false,
+          "description": "查询方向：both（前后向均查）| references（仅后向参考文献）| citations（仅前向施引文献）"
+        },
+        {
+          "name": "--key",
+          "type": "string",
+          "required": false,
+          "description": "论文目录键"
+        },
+        {
+          "name": "--title",
+          "type": "string",
+          "required": false,
+          "description": "论文题名"
+        },
+        {
+          "name": "--doi",
+          "type": "string",
+          "required": false,
+          "description": "论文 DOI"
+        },
+        {
+          "name": "--arxiv-id",
+          "type": "string",
+          "required": false,
+          "description": "arXiv 标识"
+        },
+        {
+          "name": "--file",
+          "type": "string",
+          "required": false,
+          "description": "PDF 路径"
+        },
+        {
+          "name": "--limit-per-seed",
+          "type": "number",
+          "required": false,
+          "description": "每个种子每个方向最多返回的去重引文数"
+        },
+        {
+          "name": "--timeout-ms",
+          "type": "number",
+          "required": false,
+          "description": "单次外部请求超时毫秒数"
+        },
+        {
+          "name": "--max-retries",
+          "type": "number",
+          "required": false,
+          "description": "临时错误最大重试次数"
+        },
+        {
+          "name": "--mailto",
+          "type": "string",
+          "required": false,
+          "description": "Crossref/OpenAlex polite pool 联系邮箱"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "单行 JSON 输出"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "排他写入完整 JSON 的路径"
+        }
+      ],
+      "examples": [
+        "dashbear-literature citations --direction references --input seeds.json --json"
+      ]
+    },
+    {
+      "command": "resolve",
+      "title": "核对标识",
+      "description": "按论文标识或题名获取元数据证据",
+      "flags": [
+        {
+          "name": "--doi",
+          "type": "string",
+          "required": false,
+          "description": "论文 DOI"
+        },
+        {
+          "name": "--pmid",
+          "type": "string",
+          "required": false,
+          "description": "PubMed ID"
+        },
+        {
+          "name": "--arxiv-id",
+          "type": "string",
+          "required": false,
+          "description": "arXiv 标识"
+        },
+        {
+          "name": "--title",
+          "type": "string",
+          "required": false,
+          "description": "论文题名"
+        },
+        {
+          "name": "--first-author",
+          "type": "string",
+          "required": false,
+          "description": "首位作者姓名（配合标题做姓氏核验）"
+        },
+        {
+          "name": "--year",
+          "type": "number",
+          "required": false,
+          "description": "发表年份"
+        },
+        {
+          "name": "--timeout-ms",
+          "type": "number",
+          "required": false,
+          "description": "单次请求超时毫秒数"
+        },
+        {
+          "name": "--mailto",
+          "type": "string",
+          "required": false,
+          "description": "polite pool 联系邮箱"
+        },
+        {
+          "name": "--include-raw",
+          "type": "boolean",
+          "required": false,
+          "description": "是否附带原始候选 raw 对象（默认 false 裁剪以控制返回体积）"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "单行 JSON 输出"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "排他写入完整 JSON 的路径"
+        }
+      ],
+      "examples": [
+        "dashbear-literature resolve --doi 10.1038/nature14539 --json"
+      ]
+    },
+    {
+      "command": "normalize",
+      "title": "规范书目",
+      "description": "输入由 source 与 record 构成的 JSON 数组",
+      "flags": [
+        {
+          "name": "--input",
+          "type": "string",
+          "required": true,
+          "description": "JSON 文件或 - 读标准输入"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "单行 JSON 输出"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "排他写入完整 JSON 的路径"
+        }
+      ],
+      "examples": [
+        "dashbear-literature normalize --input items.json --json"
+      ]
+    },
+    {
+      "command": "audit validate",
+      "title": "检查书目",
+      "description": "核对规范记录的字段与证据",
+      "flags": [
+        {
+          "name": "--input",
+          "type": "string",
+          "required": true,
+          "description": "JSON 文件或 - 读标准输入"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "单行 JSON 输出"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "排他写入完整 JSON 的路径"
+        }
+      ],
+      "examples": [
+        "dashbear-literature audit validate --input records.json --json"
+      ]
+    },
+    {
+      "command": "audit dedupe",
+      "title": "查找重复书目",
+      "description": "按标识检查重复与冲突",
+      "flags": [
+        {
+          "name": "--input",
+          "type": "string",
+          "required": true,
+          "description": "JSON 文件或 - 读标准输入"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "单行 JSON 输出"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "排他写入完整 JSON 的路径"
+        }
+      ],
+      "examples": [
+        "dashbear-literature audit dedupe --input records.json --json"
+      ]
+    },
+    {
+      "command": "download",
+      "title": "下载单份正文",
+      "description": "低层下载，显式给出目标文件",
+      "flags": [
+        {
+          "name": "--url",
+          "type": "string",
+          "required": true,
+          "description": "论文链接"
+        },
+        {
+          "name": "--output",
+          "type": "string",
+          "required": true,
+          "description": "输出文件路径"
+        },
+        {
+          "name": "--engine",
+          "type": "string",
+          "required": false,
+          "description": "auto、http 或 browser"
+        },
+        {
+          "name": "--max-candidates",
+          "type": "number",
+          "required": false,
+          "description": "最多尝试的候选链接数"
+        },
+        {
+          "name": "--timeout-seconds",
+          "type": "number",
+          "required": false,
+          "description": "总时间预算（秒）"
+        },
+        {
+          "name": "--ephemeral-profile",
+          "type": "boolean",
+          "required": false,
+          "description": "使用一次性临时浏览器 profile 并在结束时按不跟随联接规则清理"
+        },
+        {
+          "name": "--cleanup-profile",
+          "type": "boolean",
+          "required": false,
+          "description": "本次完成后清理所用的浏览器 profile 目录"
+        },
+        {
+          "name": "--use-system-proxy",
+          "type": "boolean",
+          "required": false,
+          "description": "使用系统代理"
+        },
+        {
+          "name": "--expect",
+          "type": "string",
+          "required": false,
+          "description": "期望身份 JSON 文件"
+        },
+        {
+          "name": "--quarantine-on-mismatch",
+          "type": "boolean",
+          "required": false,
+          "description": "兼容旧调用，硬冲突始终清理"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "单行 JSON 输出"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "排他写入完整 JSON 的路径"
+        }
+      ],
+      "examples": [
+        "dashbear-literature download --url https://arxiv.org/pdf/1706.03762 --output paper.pdf --json"
+      ]
+    },
+    {
+      "command": "verify",
+      "title": "核验正文",
+      "description": "用独立的期望信息核对 PDF 身份",
+      "flags": [
+        {
+          "name": "--file",
+          "type": "string",
+          "required": true,
+          "description": "PDF 路径"
+        },
+        {
+          "name": "--expect",
+          "type": "string",
+          "required": true,
+          "description": "期望身份 JSON 文件"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "单行 JSON 输出"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "排他写入完整 JSON 的路径"
+        }
+      ],
+      "examples": [
+        "dashbear-literature verify --file paper.pdf --expect expected.json --json"
+      ]
+    },
+    {
+      "command": "export",
+      "title": "导出书目",
+      "description": "导出 BibTeX、RIS、NBIB 或 ENW",
+      "flags": [
+        {
+          "name": "--input",
+          "type": "string",
+          "required": true,
+          "description": "JSON 文件或 - 读标准输入"
+        },
+        {
+          "name": "--format",
+          "type": "string",
+          "required": true,
+          "description": "导出格式"
+        },
+        {
+          "name": "--output",
+          "type": "string",
+          "required": false,
+          "description": "输出文件路径"
+        },
+        {
+          "name": "--author-name-policy",
+          "type": "string",
+          "required": false,
+          "description": "姓名拆分策略：auto（自动识别中文/东亚常见姓前名后，其余按西方名+姓）| western | eastern"
+        },
+        {
+          "name": "--prefer-journal-for-ccr",
+          "type": "boolean",
+          "required": false,
+          "description": "将 ACM SIGCOMM Computer Communication Review 导出为期刊条目（@article / JOUR）"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "单行 JSON 输出"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "排他写入完整 JSON 的路径"
+        }
+      ],
+      "examples": [
+        "dashbear-literature export --input records.json --format bibtex --output papers.bib --json"
+      ]
+    },
+    {
+      "command": "corpus",
+      "title": "扫描实体目录",
+      "description": "查缺失材料和核验提示",
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "本课题根目录，可省略"
+        },
+        {
+          "name": "--library",
+          "type": "string",
+          "required": false,
+          "description": "本课题的 literature/，可省略"
+        },
+        {
+          "name": "--group",
+          "type": "string",
+          "required": false,
+          "description": "分组名称或 ID，可重复"
+        },
+        {
+          "name": "--round",
+          "type": "number",
+          "required": false,
+          "description": "调研轮次"
+        },
+        {
+          "name": "--compute-hashes",
+          "type": "boolean",
+          "required": false,
+          "description": "是否计算正文 sha256；默认关闭，避免每次列表都全量读盘"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "单行 JSON 输出"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "排他写入完整 JSON 的路径"
+        }
+      ],
+      "examples": [
+        "dashbear-literature corpus --json"
+      ]
+    },
+    {
+      "command": "add",
+      "title": "收录论文",
+      "description": "下载并核验论文，支持仅收录书目",
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "本课题根目录，可省略"
+        },
+        {
+          "name": "--library",
+          "type": "string",
+          "required": false,
+          "description": "本课题的 literature/，可省略"
+        },
+        {
+          "name": "--group",
+          "type": "repeatable",
+          "required": false,
+          "description": "分组名称或 ID，可重复"
+        },
+        {
+          "name": "--round",
+          "type": "number",
+          "required": false,
+          "description": "调研轮次"
+        },
+        {
+          "name": "--folder",
+          "type": "string",
+          "required": false,
+          "description": "--group 的目录路径别名，优先作为首组"
+        },
+        {
+          "name": "--create-group",
+          "type": "boolean",
+          "required": false,
+          "description": "显式允许创建缺少的普通组及父目录"
+        },
+        {
+          "name": "--dry-run",
+          "type": "boolean",
+          "required": false,
+          "description": "只预览，不下载或写入论文"
+        },
+        {
+          "name": "--input",
+          "type": "string",
+          "required": false,
+          "description": "JSON 文件或 - 读标准输入"
+        },
+        {
+          "name": "--doi",
+          "type": "string",
+          "required": false,
+          "description": "论文 DOI"
+        },
+        {
+          "name": "--title",
+          "type": "string",
+          "required": false,
+          "description": "论文题名"
+        },
+        {
+          "name": "--year",
+          "type": "number",
+          "required": false,
+          "description": "发表年份"
+        },
+        {
+          "name": "--pmid",
+          "type": "string",
+          "required": false,
+          "description": "PubMed ID"
+        },
+        {
+          "name": "--arxiv-id",
+          "type": "string",
+          "required": false,
+          "description": "arXiv 标识"
+        },
+        {
+          "name": "--url",
+          "type": "string",
+          "required": false,
+          "description": "论文链接"
+        },
+        {
+          "name": "--summary",
+          "type": "string",
+          "required": false,
+          "description": "论文简介"
+        },
+        {
+          "name": "--category",
+          "type": "string",
+          "required": false,
+          "description": "主类别"
+        },
+        {
+          "name": "--survey-round",
+          "type": "number",
+          "required": false,
+          "description": "原始轮次"
+        },
+        {
+          "name": "--discovered-via",
+          "type": "string",
+          "required": false,
+          "description": "发现方式"
+        },
+        {
+          "name": "--discovered-from",
+          "type": "string",
+          "required": false,
+          "description": "发现来源"
+        },
+        {
+          "name": "--discovered-in-run",
+          "type": "string",
+          "required": false,
+          "description": "来源 Run"
+        },
+        {
+          "name": "--metadata-only",
+          "type": "boolean",
+          "required": false,
+          "description": "仅保存书目"
+        },
+        {
+          "name": "--engine",
+          "type": "string",
+          "required": false,
+          "description": "auto、http 或 browser"
+        },
+        {
+          "name": "--use-system-proxy",
+          "type": "boolean",
+          "required": false,
+          "description": "使用系统代理"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "单行 JSON 输出"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "排他写入完整 JSON 的路径"
+        }
+      ],
+      "examples": [
+        "dashbear-literature add --doi 10.1038/nature14539 --dry-run --json"
+      ]
+    },
+    {
+      "command": "import",
+      "title": "导入本地资料",
+      "description": "将材料复制到文献库",
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "本课题根目录，可省略"
+        },
+        {
+          "name": "--library",
+          "type": "string",
+          "required": false,
+          "description": "本课题的 literature/，可省略"
+        },
+        {
+          "name": "--group",
+          "type": "repeatable",
+          "required": false,
+          "description": "分组名称或 ID，可重复"
+        },
+        {
+          "name": "--round",
+          "type": "number",
+          "required": false,
+          "description": "调研轮次"
+        },
+        {
+          "name": "--folder",
+          "type": "string",
+          "required": false,
+          "description": "--group 的目录路径别名，优先作为首组"
+        },
+        {
+          "name": "--create-group",
+          "type": "boolean",
+          "required": false,
+          "description": "显式允许创建缺少的普通组及父目录"
+        },
+        {
+          "name": "--dry-run",
+          "type": "boolean",
+          "required": false,
+          "description": "只预览，不下载或写入论文"
+        },
+        {
+          "name": "--input",
+          "type": "string",
+          "required": false,
+          "description": "JSON 文件或 - 读标准输入"
+        },
+        {
+          "name": "--doi",
+          "type": "string",
+          "required": false,
+          "description": "论文 DOI"
+        },
+        {
+          "name": "--title",
+          "type": "string",
+          "required": false,
+          "description": "论文题名"
+        },
+        {
+          "name": "--year",
+          "type": "number",
+          "required": false,
+          "description": "发表年份"
+        },
+        {
+          "name": "--pmid",
+          "type": "string",
+          "required": false,
+          "description": "PubMed ID"
+        },
+        {
+          "name": "--arxiv-id",
+          "type": "string",
+          "required": false,
+          "description": "arXiv 标识"
+        },
+        {
+          "name": "--url",
+          "type": "string",
+          "required": false,
+          "description": "论文链接"
+        },
+        {
+          "name": "--summary",
+          "type": "string",
+          "required": false,
+          "description": "论文简介"
+        },
+        {
+          "name": "--category",
+          "type": "string",
+          "required": false,
+          "description": "主类别"
+        },
+        {
+          "name": "--survey-round",
+          "type": "number",
+          "required": false,
+          "description": "原始轮次"
+        },
+        {
+          "name": "--discovered-via",
+          "type": "string",
+          "required": false,
+          "description": "发现方式"
+        },
+        {
+          "name": "--discovered-from",
+          "type": "string",
+          "required": false,
+          "description": "发现来源"
+        },
+        {
+          "name": "--discovered-in-run",
+          "type": "string",
+          "required": false,
+          "description": "来源 Run"
+        },
+        {
+          "name": "--from",
+          "type": "string",
+          "required": false,
+          "description": "来源文件或目录"
+        },
+        {
+          "name": "--mode",
+          "type": "string",
+          "required": false,
+          "description": "仅支持 copy"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "单行 JSON 输出"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "排他写入完整 JSON 的路径"
+        }
+      ],
+      "examples": [
+        "dashbear-literature import --from papers --dry-run --json"
+      ]
+    },
+    {
+      "command": "library list",
+      "title": "浏览论文库",
+      "description": "查看下载进度，按分组、分诊或材料缺口分页",
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "本课题根目录，可省略"
+        },
+        {
+          "name": "--library",
+          "type": "string",
+          "required": false,
+          "description": "本课题的 literature/，可省略"
+        },
+        {
+          "name": "--no-children",
+          "type": "boolean",
+          "required": false,
+          "description": "不包含子组"
+        },
+        {
+          "name": "--match",
+          "type": "string",
+          "required": false,
+          "description": "any 并集或 all 交集"
+        },
+        {
+          "name": "--group",
+          "type": "repeatable",
+          "required": false,
+          "description": "分组名称或 ID，可重复"
+        },
+        {
+          "name": "--query",
+          "type": "string",
+          "required": false,
+          "description": "关键词"
+        },
+        {
+          "name": "--doi",
+          "type": "string",
+          "required": false,
+          "description": "论文 DOI"
+        },
+        {
+          "name": "--round",
+          "type": "number",
+          "required": false,
+          "description": "调研轮次"
+        },
+        {
+          "name": "--limit",
+          "type": "number",
+          "required": false,
+          "description": "返回上限"
+        },
+        {
+          "name": "--offset",
+          "type": "number",
+          "required": false,
+          "description": "跳过记录数"
+        },
+        {
+          "name": "--pending-downloads",
+          "type": "boolean",
+          "required": false,
+          "description": "只列出待下载论文（无本地 PDF 且未登记外部引用），含来源、目标路径与上次检查信息"
+        },
+        {
+          "name": "--triage",
+          "type": "string",
+          "required": false,
+          "description": "untriaged、core、skim 或 excluded"
+        },
+        {
+          "name": "--core-pending",
+          "type": "boolean",
+          "required": false,
+          "description": "仅核心且缺 AI 精读报告"
+        },
+        {
+          "name": "--qa-pending",
+          "type": "boolean",
+          "required": false,
+          "description": "仅正文身份待复核"
+        },
+        {
+          "name": "--locator-missing",
+          "type": "boolean",
+          "required": false,
+          "description": "仅速览或排除且缺一句话定位"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "单行 JSON 输出"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "排他写入完整 JSON 的路径"
+        }
+      ],
+      "examples": [
+        "dashbear-literature library list --pending-downloads --json"
+      ]
+    },
+    {
+      "command": "library find",
+      "title": "查找论文",
+      "description": "按关键词、标识、轮次或分组筛选",
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "本课题根目录，可省略"
+        },
+        {
+          "name": "--library",
+          "type": "string",
+          "required": false,
+          "description": "本课题的 literature/，可省略"
+        },
+        {
+          "name": "--no-children",
+          "type": "boolean",
+          "required": false,
+          "description": "不包含子组"
+        },
+        {
+          "name": "--match",
+          "type": "string",
+          "required": false,
+          "description": "any 并集或 all 交集"
+        },
+        {
+          "name": "--group",
+          "type": "repeatable",
+          "required": false,
+          "description": "分组名称或 ID，可重复"
+        },
+        {
+          "name": "--query",
+          "type": "string",
+          "required": false,
+          "description": "关键词"
+        },
+        {
+          "name": "--doi",
+          "type": "string",
+          "required": false,
+          "description": "论文 DOI"
+        },
+        {
+          "name": "--round",
+          "type": "number",
+          "required": false,
+          "description": "调研轮次"
+        },
+        {
+          "name": "--limit",
+          "type": "number",
+          "required": false,
+          "description": "返回上限"
+        },
+        {
+          "name": "--offset",
+          "type": "number",
+          "required": false,
+          "description": "跳过记录数"
+        },
+        {
+          "name": "--pending-downloads",
+          "type": "boolean",
+          "required": false,
+          "description": "只列出待下载论文（无本地 PDF 且未登记外部引用），含来源、目标路径与上次检查信息"
+        },
+        {
+          "name": "--triage",
+          "type": "string",
+          "required": false,
+          "description": "untriaged、core、skim 或 excluded"
+        },
+        {
+          "name": "--core-pending",
+          "type": "boolean",
+          "required": false,
+          "description": "仅核心且缺 AI 精读报告"
+        },
+        {
+          "name": "--qa-pending",
+          "type": "boolean",
+          "required": false,
+          "description": "仅正文身份待复核"
+        },
+        {
+          "name": "--locator-missing",
+          "type": "boolean",
+          "required": false,
+          "description": "仅速览或排除且缺一句话定位"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "单行 JSON 输出"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "排他写入完整 JSON 的路径"
+        }
+      ],
+      "examples": [
+        "dashbear-literature library find --query optics --json"
+      ]
+    },
+    {
+      "command": "library show",
+      "title": "查看论文",
+      "description": "按 key 读取记录与实际位置",
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "本课题根目录，可省略"
+        },
+        {
+          "name": "--library",
+          "type": "string",
+          "required": false,
+          "description": "本课题的 literature/，可省略"
+        },
+        {
+          "name": "--key",
+          "type": "repeatable",
+          "required": false,
+          "description": "论文目录键"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "单行 JSON 输出"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "排他写入完整 JSON 的路径"
+        }
+      ],
+      "examples": [
+        "dashbear-literature library show doi-10.1038-nature14539 --json"
+      ]
+    },
+    {
+      "command": "library attach",
+      "title": "绑定已核验正文",
+      "description": "按已有书目验证本地 PDF，并排他写入托管正文",
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "本课题根目录，可省略"
+        },
+        {
+          "name": "--library",
+          "type": "string",
+          "required": false,
+          "description": "本课题的 literature/，可省略"
+        },
+        {
+          "name": "--key",
+          "type": "repeatable",
+          "required": false,
+          "description": "论文目录键"
+        },
+        {
+          "name": "--from",
+          "type": "string",
+          "required": true,
+          "description": "来源文件或目录"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "单行 JSON 输出"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "排他写入完整 JSON 的路径"
+        }
+      ],
+      "examples": [
+        "dashbear-literature library attach paper-key  --from paper.pdf --json"
+      ]
+    },
+    {
+      "command": "library annotate",
+      "title": "标注文献",
+      "description": "只修改简介、类别或关键词",
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "本课题根目录，可省略"
+        },
+        {
+          "name": "--library",
+          "type": "string",
+          "required": false,
+          "description": "本课题的 literature/，可省略"
+        },
+        {
+          "name": "--key",
+          "type": "repeatable",
+          "required": false,
+          "description": "论文目录键"
+        },
+        {
+          "name": "--summary",
+          "type": "string",
+          "required": false,
+          "description": "论文简介"
+        },
+        {
+          "name": "--category",
+          "type": "string",
+          "required": false,
+          "description": "主类别"
+        },
+        {
+          "name": "--keywords",
+          "type": "repeatable",
+          "required": false,
+          "description": "逗号分隔的关键词，可重复传入"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "单行 JSON 输出"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "排他写入完整 JSON 的路径"
+        }
+      ],
+      "examples": [
+        "dashbear-literature library annotate paper-key  --keywords 系统,网络 --json"
+      ]
+    },
+    {
+      "command": "library triage",
+      "title": "记录阅读分诊",
+      "description": "至少一个已建档目录键，每项必须有 depth。直接指定 KEY 或 --key 配 --depth，或用 --from，批内禁止重复键。重分诊替换整个 reading（含旧 note 和 Run），分组不改变分诊。",
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "本课题根目录，可省略"
+        },
+        {
+          "name": "--library",
+          "type": "string",
+          "required": false,
+          "description": "本课题的 literature/，可省略"
+        },
+        {
+          "name": "--key",
+          "type": "repeatable",
+          "required": false,
+          "requiredWhen": "无 --from 且无位置 KEY",
+          "description": "已建档的论文目录键，可重复传不同 --key，也可给一个位置 KEY；与 --from 互斥"
+        },
+        {
+          "name": "--depth",
+          "type": "string",
+          "required": false,
+          "requiredWhen": "任一项未提供 depth",
+          "description": "直接指定键或任一文件项缺 depth 时必填。core 核心精读、skim 背景速览、excluded 偏题排除"
+        },
+        {
+          "name": "--note",
+          "type": "string",
+          "required": false,
+          "description": "可选定位或理由，skim 和 excluded 应在此或 summary 留一句话"
+        },
+        {
+          "name": "--run",
+          "type": "string",
+          "required": false,
+          "description": "可选 Run ID，写入 decidedInRun"
+        },
+        {
+          "name": "--from",
+          "type": "string",
+          "required": false,
+          "requiredWhen": "无直接目录键",
+          "description": "非空 JSON 数组文件或 - 读标准输入；元素为目录键或 {key, depth?, note?, run?}，逐项字段优先"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "单行 JSON 输出"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "排他写入完整 JSON 的路径"
+        }
+      ],
+      "contract": {
+        "input": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string",
+                "minLength": 1
+              },
+              "depth": {
+                "type": "string",
+                "enum": [
+                  "core",
+                  "skim",
+                  "excluded"
+                ]
+              },
+              "note": {
+                "type": "string",
+                "minLength": 1
+              },
+              "run": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "key",
+              "depth"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "from": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "depth": {
+                    "type": "string",
+                    "enum": [
+                      "core",
+                      "skim",
+                      "excluded"
+                    ]
+                  },
+                  "note": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "run": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "key"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "rules": {
+          "direct": {
+            "required": [
+              "key",
+              "depth"
+            ],
+            "positional": "key",
+            "excludes": [
+              "from"
+            ]
+          },
+          "file": {
+            "required": [
+              "from"
+            ],
+            "excludes": [
+              "key"
+            ],
+            "defaults": [
+              "depth",
+              "note",
+              "run"
+            ]
+          },
+          "uniqueBy": "key",
+          "mutuallyExclusive": [
+            [
+              "root",
+              "library"
+            ]
+          ],
+          "effect": "每项合并后必有 key、depth。重分诊整体替换 reading，自动记录 decidedAt，未提供的旧 note 和 Run 不保留。"
+        }
+      },
+      "examples": [
+        "dashbear-literature library triage paper-key  --depth skim --note 背景综述 --json"
+      ]
+    },
+    {
+      "command": "library prepare",
+      "title": "准备精读",
+      "description": "将散放 PDF 整理到独立论文目录并返回位置",
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "本课题根目录，可省略"
+        },
+        {
+          "name": "--library",
+          "type": "string",
+          "required": false,
+          "description": "本课题的 literature/，可省略"
+        },
+        {
+          "name": "--key",
+          "type": "repeatable",
+          "required": false,
+          "description": "论文目录键"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "单行 JSON 输出"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "排他写入完整 JSON 的路径"
+        }
+      ],
+      "examples": [
+        "dashbear-literature library prepare paper-key --json"
+      ]
+    },
+    {
+      "command": "library sync",
+      "title": "刷新库索引",
+      "description": "重建 README 受管区段",
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "本课题根目录，可省略"
+        },
+        {
+          "name": "--library",
+          "type": "string",
+          "required": false,
+          "description": "本课题的 literature/，可省略"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "单行 JSON 输出"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "排他写入完整 JSON 的路径"
+        }
+      ],
+      "examples": [
+        "dashbear-literature library sync --json"
+      ]
+    },
+    {
+      "command": "library check",
+      "title": "核查论文库",
+      "description": "列出缺失文件和引用，可核对摘要",
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "本课题根目录，可省略"
+        },
+        {
+          "name": "--library",
+          "type": "string",
+          "required": false,
+          "description": "本课题的 literature/，可省略"
+        },
+        {
+          "name": "--hash",
+          "type": "boolean",
+          "required": false,
+          "description": "计算并对比 PDF 摘要"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "单行 JSON 输出"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "排他写入完整 JSON 的路径"
+        }
+      ],
+      "examples": [
+        "dashbear-literature library check --hash --json"
+      ]
+    },
+    {
+      "command": "group list",
+      "title": "列出分组",
+      "description": "查看普通组、智能组与计数",
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "本课题根目录，可省略"
+        },
+        {
+          "name": "--library",
+          "type": "string",
+          "required": false,
+          "description": "本课题的 literature/，可省略"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "单行 JSON 输出"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "排他写入完整 JSON 的路径"
+        }
+      ],
+      "examples": [
+        "dashbear-literature group list --json"
+      ]
+    },
+    {
+      "command": "group suggest",
+      "title": "推荐分组",
+      "description": "列出命中原因与高频关键词",
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "本课题根目录，可省略"
+        },
+        {
+          "name": "--library",
+          "type": "string",
+          "required": false,
+          "description": "本课题的 literature/，可省略"
+        },
+        {
+          "name": "--input",
+          "type": "string",
+          "required": false,
+          "description": "JSON 文件或 - 读标准输入"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "单行 JSON 输出"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "排他写入完整 JSON 的路径"
+        }
+      ],
+      "examples": [
+        "dashbear-literature group suggest --json"
+      ]
+    },
+    {
+      "command": "group create",
+      "title": "创建分组",
+      "description": "提供名称，带 --rule 创建智能组",
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "本课题根目录，可省略"
+        },
+        {
+          "name": "--library",
+          "type": "string",
+          "required": false,
+          "description": "本课题的 literature/，可省略"
+        },
+        {
+          "name": "--parent",
+          "type": "string",
+          "required": false,
+          "description": "父组名称或 ID"
+        },
+        {
+          "name": "--alias",
+          "type": "repeatable",
+          "required": false,
+          "description": "匹配别名，可重复"
+        },
+        {
+          "name": "--rule",
+          "type": "string",
+          "required": false,
+          "description": "智能条件 JSON 文件"
+        },
+        {
+          "name": "--auto",
+          "type": "string",
+          "required": false,
+          "description": "自动归组条件 JSON 文件"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "单行 JSON 输出"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "排他写入完整 JSON 的路径"
+        }
+      ],
+      "examples": [
+        "dashbear-literature group create 图学习 --alias GNN --json"
+      ]
+    },
+    {
+      "command": "group update",
+      "title": "编辑分组条件",
+      "description": "用 ID 或名称指定分组，更新别名、智能条件或自动归组条件",
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "本课题根目录，可省略"
+        },
+        {
+          "name": "--library",
+          "type": "string",
+          "required": false,
+          "description": "本课题的 literature/，可省略"
+        },
+        {
+          "name": "--alias",
+          "type": "repeatable",
+          "required": false,
+          "description": "匹配别名，可重复"
+        },
+        {
+          "name": "--rule",
+          "type": "string",
+          "required": false,
+          "description": "智能条件 JSON 文件"
+        },
+        {
+          "name": "--auto",
+          "type": "string",
+          "required": false,
+          "description": "自动归组条件 JSON 文件"
+        },
+        {
+          "name": "--no-auto",
+          "type": "boolean",
+          "required": false,
+          "description": "移除自动归组条件"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "单行 JSON 输出"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "排他写入完整 JSON 的路径"
+        }
+      ],
+      "examples": [
+        "dashbear-literature group update 图学习 --alias GNN --json"
+      ]
+    },
+    {
+      "command": "group rename",
+      "title": "重命名分组",
+      "description": "指定原组和新名称",
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "本课题根目录，可省略"
+        },
+        {
+          "name": "--library",
+          "type": "string",
+          "required": false,
+          "description": "本课题的 literature/，可省略"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "单行 JSON 输出"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "排他写入完整 JSON 的路径"
+        }
+      ],
+      "examples": [
+        "dashbear-literature group rename 图学习 图神经网络 --json"
+      ]
+    },
+    {
+      "command": "group move",
+      "title": "移动分组",
+      "description": "指定组和父组，省略父组移至顶层",
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "本课题根目录，可省略"
+        },
+        {
+          "name": "--library",
+          "type": "string",
+          "required": false,
+          "description": "本课题的 literature/，可省略"
+        },
+        {
+          "name": "--parent",
+          "type": "string",
+          "required": false,
+          "description": "父组名称或 ID"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "单行 JSON 输出"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "排他写入完整 JSON 的路径"
+        }
+      ],
+      "examples": [
+        "dashbear-literature group move 图学习 --json"
+      ]
+    },
+    {
+      "command": "group delete",
+      "title": "移除分组",
+      "description": "按 ID 或名称移除分组，保留论文",
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "本课题根目录，可省略"
+        },
+        {
+          "name": "--library",
+          "type": "string",
+          "required": false,
+          "description": "本课题的 literature/，可省略"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "单行 JSON 输出"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "排他写入完整 JSON 的路径"
+        }
+      ],
+      "examples": [
+        "dashbear-literature group delete 图学习 --json"
+      ]
+    },
+    {
+      "command": "group add",
+      "title": "加入分组",
+      "description": "按 key、文件、未归组、轮次或关键词批量加入普通组",
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "本课题根目录，可省略"
+        },
+        {
+          "name": "--library",
+          "type": "string",
+          "required": false,
+          "description": "本课题的 literature/，可省略"
+        },
+        {
+          "name": "--key",
+          "type": "repeatable",
+          "required": false,
+          "description": "论文目录键"
+        },
+        {
+          "name": "--from",
+          "type": "string",
+          "required": false,
+          "description": "来源文件或目录"
+        },
+        {
+          "name": "--ungrouped",
+          "type": "boolean",
+          "required": false,
+          "description": "仅选尚未归入普通组的论文"
+        },
+        {
+          "name": "--round",
+          "type": "number",
+          "required": false,
+          "description": "调研轮次"
+        },
+        {
+          "name": "--query",
+          "type": "string",
+          "required": false,
+          "description": "关键词"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "单行 JSON 输出"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "排他写入完整 JSON 的路径"
+        }
+      ],
+      "examples": [
+        "dashbear-literature group add 图学习  --key paper-key --json"
+      ]
+    },
+    {
+      "command": "group relocate",
+      "title": "移动论文",
+      "description": "将所选论文实际移到此分组目录",
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "本课题根目录，可省略"
+        },
+        {
+          "name": "--library",
+          "type": "string",
+          "required": false,
+          "description": "本课题的 literature/，可省略"
+        },
+        {
+          "name": "--key",
+          "type": "repeatable",
+          "required": true,
+          "description": "论文目录键"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "单行 JSON 输出"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "排他写入完整 JSON 的路径"
+        }
+      ],
+      "examples": [
+        "dashbear-literature group relocate 图学习  --key paper-key --json"
+      ]
+    },
+    {
+      "command": "group remove",
+      "title": "移出分组",
+      "description": "从普通组移除成员，保留原件",
+      "flags": [
+        {
+          "name": "--root",
+          "type": "string",
+          "required": false,
+          "description": "本课题根目录，可省略"
+        },
+        {
+          "name": "--library",
+          "type": "string",
+          "required": false,
+          "description": "本课题的 literature/，可省略"
+        },
+        {
+          "name": "--key",
+          "type": "repeatable",
+          "required": true,
+          "description": "论文目录键"
+        },
+        {
+          "name": "--json",
+          "type": "boolean",
+          "required": false,
+          "description": "单行 JSON 输出"
+        },
+        {
+          "name": "--out",
+          "type": "string",
+          "required": false,
+          "description": "排他写入完整 JSON 的路径"
+        }
+      ],
+      "examples": [
+        "dashbear-literature group remove 图学习  --key paper-key --json"
+      ]
+    }
+  ],
+  "files": {
+    "dashbear-plugin.json": "1789d0875ca1aa8542580ba3b44a8ee3e0003dd1ae5bcd9784284ea70ef791fa",
+    "dist/dashbear-entry.js": "642b88e2f277f429bf8bbcbfe181baa8a76c19f78b6b7a40e6672953d4ceed6e",
+    "package.json": "cae1311a731fe28cdf0c2fdc1da44bf9d6e9a8250d1c7a38818723200b3b4306",
+    "dist/cli/catalog.json": "473cac46b540c1c3c6c33d4a25c09a81e2646fddc12953bd56f00979c2f9475d",
+    "dist/cli/main.js": "d01ebf80ab08a0e4dc5200359de40c1cd49a04e39cce7e294936e57b5859ea17"
+  }
+}

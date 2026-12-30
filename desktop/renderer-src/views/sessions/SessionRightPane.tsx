@@ -1671,19 +1671,8 @@ function EmbeddedTerminalTab({
     if (busy) return;
     setBusy(true);
     try {
-      const token = crypto.randomUUID();
-      const data = await window.dashbear.desk("create", { topic: topic.id, kind: "shell", token });
-      if (data?.need) {
-        onNotify("使用内嵌终端需要先在「Agent 配置」安装 Herdr。", true);
-        return;
-      }
-      const id = data?.session?.id || data?.id;
-      if (id) onShellId(id);
-      else {
-        const list = await window.dashbear.desk("list", { topic: topic.id }).catch(() => []);
-        const found = Array.isArray(list) ? list.find((s: any) => s.kind === "shell" && !s.archived) : null;
-        if (found?.id) onShellId(found.id);
-      }
+      const { id } = await window.dashbear.desk("create", { topic: topic.id, kind: "shell" });
+      onShellId(id);
     } catch (e) {
       onNotify(e instanceof Error ? e.message : String(e), true);
     } finally {
@@ -1710,9 +1699,7 @@ function EmbeddedTerminalTab({
         key={`${topic.id}:${shellId}`}
         topic={topic.id}
         id={shellId}
-        kind="shell"
-        showChat={() => {}}
-        configure={() => onNotify("请前往左侧「Agent 配置」配置终端环境。")}
+        onExit={() => onShellId(null)}
       />
     </div>
   );

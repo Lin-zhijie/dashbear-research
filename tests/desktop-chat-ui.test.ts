@@ -79,7 +79,6 @@ function nav(rows?: ChatSession[], current?: string, annotations = 0) {
       legacy: false,
       annotations,
       create: noop,
-      createParallel: noop,
       home: noop,
       archive: noop,
       open: noop,
@@ -88,31 +87,30 @@ function nav(rows?: ChatSession[], current?: string, annotations = 0) {
   );
 }
 
-it("会话标题只保留一个新建加号，有子会话时才显示折叠和搜索", () => {
+it("会话栏只提供一个新建入口，保留主 Bot、折叠和搜索", () => {
   expect(nav()).not.toContain("新建子会话");
   const empty = nav([home]);
   const full = nav([home, session("sub")]);
   for (const html of [empty, full]) {
-    const header = html.match(/bc-nav-head[^>]*>(.*?)<\/div>/s)?.[1];
-    expect(header).toContain('aria-label="新建子会话"');
-    expect(header).toContain('aria-label="新建副课题 Bot"');
     expect(html.match(/aria-label="新建子会话"/g)).toHaveLength(1);
-    expect(html.replace(/<[^>]*>/g, "")).not.toContain("新建子会话");
+    expect(html).not.toContain("新建副课题 Bot");
+    expect(html.replace(/<[^>]*>/g, "")).toContain("新建");
+    expect(html).toContain("课题助手");
   }
-  expect(empty).not.toMatch(/收起子会话|展开子会话|搜索会话与归档/);
   expect(full).toContain("收起子会话");
-  expect(full).toContain("搜索会话与归档");
+  expect(full).toContain('aria-label="搜索会话与归档"');
 });
 
-it("副对话与历史专家可以独立选中，派工展示实际发起的副对话名称", () => {
+it("副 Bot 紧随主 Bot，旧专家仅在选中时显示，派工保留来源", () => {
   const parallel = session("second", { role: "parallel", roleId: "core", roleName: "课题 Bot", title: "实验记录" });
   const former = session("old", { residentPage: "plugin:probe", title: "旧材料讨论" });
   const task = session("job", { parentSessionId: "second", reportToParent: true, status: "replying" });
   const html = nav([home, parallel, former, task], "second");
   expect(html).toContain('data-role="parallel" aria-current="true"');
   expect(html).toContain("由 实验记录 派发");
-  expect(html).toContain("历史专家对话");
-  expect(html).toContain("旧材料讨论");
+  expect(html).not.toContain("历史专家对话");
+  expect(html).not.toContain("旧材料讨论");
+  expect(nav([home, former], "old")).toContain("旧材料讨论");
   expect(filterSubchats([home, parallel, former], "实验", new Set())).toEqual([parallel]);
 });
 
@@ -136,7 +134,8 @@ it("一级导航仅一枚白熊，主入口和子行独立选中，归档可恢�
   expect(counts).toContain("课题助手 · 2 条待发批注");
   const many = nav([home, ...Array.from({ length: 1000 }, (_, i) => session(String(i)))], "home");
   expect(many.match(/data-role="subchat"/g)?.length).toBeLessThan(100);
-  expect(many).toContain("显示更早会话");
+  expect(many).toContain('class="bc-list-tail"');
+  expect(many).not.toMatch(/显示更早会话|显示更多派工|显示更多归档/);
   const deep = nav([home, ...Array.from({ length: 1000 }, (_, i) => session(String(i)))], "999");
   expect(deep.match(/data-role="subchat"/g)?.length).toBeLessThan(100);
   expect(deep.match(/aria-current="true"/g)).toHaveLength(1);
@@ -152,12 +151,12 @@ it("一级导航仅一枚白熊，主入口和子行独立选中，归档可恢�
   );
   expect(full.match(/aria-current="true"/g)).toHaveLength(1);
   expect(full).toContain('data-role="subchat" aria-current="true"');
-  expect(full).toContain("待处理");
-  expect(full).toContain("恢复");
+  expect(full).toContain("待确认");
+  expect(full).not.toContain("恢复");
   expect(full).not.toMatch(/data-role="home"|bc-rail|工作会话|其他课题/);
 });
 
-it("左侧栏将主人自建会话与多 Bot 派工清晰分层，按真实发起者标源并默认折叠已完成派工", () => {
+it("身份决定位置，待决策贴在发起者旁边，派工只显示执行状态", () => {
   const litResident = session("res-lit", {
     title: "文献台助手",
     residentPage: "plugin:literature",
@@ -194,30 +193,54 @@ it("左侧栏将主人自建会话与多 Bot 派工清晰分层，按真实发�
     status: "idle",
   });
 
-  const html = nav([home, litResident, personal, liveCoreWorker, liveLitWorker, doneCoreWorker, doneLitWorker], "home");
-  // 主人自建会话位于派工分区之前，绝不被派工淹没
-  expect(html.indexOf("论文写作构思")).toBeLessThan(html.indexOf("bc-dispatch-section"));
-  // 活跃派工常显，且准确标注真实发起者（课题助手 vs 文献专家）
-  expect(html).toContain("续做 UET-BBR");
-  expect(html).toContain("精读 Attention 变体");
+  const decision = session("parallel", {
+    role: "parallel", title: "研究路线", status: "replying",
+    pendingDecision: {
+      decisionId: "choice", messageId: "msg", title: "选择路线", question: "A 还是 B？", createdAt: 5,
+    },
+  });
+  const html = nav([
+    home, litResident, personal, liveCoreWorker, liveLitWorker, doneCoreWorker, doneLitWorker, decision,
+    session("reply", { title: "摘要修订", unread: 2 }),
+    session("queued", { title: "整理附件", queuedCount: 1 }),
+    session("failed", { title: "统计复算", reportToParent: true, workerState: "failed" }),
+  ], "home");
+  const text = html.replace(/<[^>]*>/g, "");
+  expect(text).toMatch(/课题助手.*研究路线.*选择路线.*待决策.*我的会话.*正在推进.*最近完成/s);
+  expect(text).not.toMatch(/待我处理|新回复|其他会话|执行出错|历史专家对话/);
+  expect(html).toContain("查看原请求 · 精读 Attention 变体");
+  expect(text.match(/研究路线/g)).toHaveLength(1);
+  const personalText = text.slice(text.indexOf("我的会话"), text.indexOf("正在推进"));
+  for (const name of ["论文写作构思", "摘要修订", "整理附件"]) expect(personalText).toContain(name);
+  const active = text.slice(text.indexOf("正在推进"), text.indexOf("最近完成"));
+  for (const name of ["统计复算", "续做 UET-BBR", "精读 Attention 变体"]) expect(active).toContain(name);
+  expect(active).not.toMatch(/待决策|待确认/);
+  const recent = text.slice(text.indexOf("最近完成"));
+  expect(recent).toContain("归集证书与墙报");
+  expect(recent).toContain("核验参考文献");
   expect(html).toContain("由 课题助手 派发");
   expect(html).toContain("由 文献专家 派发");
-  expect(html).toContain("1 进行中");
-  expect(html).toContain("1 待处理");
-  // 已完成历史派工默认收拢在「已完成派工」内，不直接刷屏
-  expect(html.replace(/<[^>]*>/g, "")).toContain("已完成派工2");
-  expect(html).not.toContain("归集证书与墙报");
-  expect(html).not.toContain("核验参考文献");
+});
 
-  // 选中某条已完成历史派工时自动浮出高亮，绝不迷路
-  const viewingDone = nav(
-    [home, litResident, personal, liveCoreWorker, doneCoreWorker],
-    doneCoreWorker.sessionId,
-  );
-  expect(viewingDone).toContain("归集证书与墙报");
-  expect(viewingDone).toContain('aria-current="true"');
+it("我的会话只按最后本人发言排序，派工的未结请求由发起的副 Bot 承接", () => {
+  const rows = [
+    home,
+    session("old", { title: "回复很新", lastUserMessageAt: 5, updatedAt: 500, status: "replying" }),
+    session("new", { title: "刚刚创建", createdAt: 15 }),
+    session("recent", { title: "发言最近", lastUserMessageAt: 20, updatedAt: 20, unread: 2 }),
+    session("fork", { title: "用户分支", parentSessionId: "home", lastUserMessageAt: 10, status: "needs_you" }),
+    session("bot", { title: "协作助手", role: "parallel" }),
+    session("work", { title: "校验图注", reportToParent: true, status: "needs_you", parentSessionId: "bot" }),
+  ];
+  for (const order of [rows, [...rows].reverse()]) {
+    const html = nav(order, "fork");
+    const text = html.replace(/<[^>]*>/g, "");
+    expect(text).toMatch(/课题助手.*协作助手.*待确认.*校验图注.*我的会话.*发言最近.*刚刚创建.*用户分支.*待确认.*回复很新.*正在推进/s);
+    expect(html.match(/data-activity="needs_you"/g)).toHaveLength(1);
+  }
+});
 
-  // 对齐 Orca：已完工回报的派工即使残留旧 unread 也不再滞留活跃区；asking_bot 显示请示中且不计入待处理；failed 显示出错
+it("向 Bot 请示不算待处理，已回报派工的旧未读不产生新回复，空组隐藏", () => {
   const settledWithStaleUnread = session("w-stale-done", {
     title: "已回报归档清理",
     parentSessionId: home.sessionId,
@@ -241,15 +264,14 @@ it("左侧栏将主人自建会话与多 Bot 派工清晰分层，按真实发�
     workerState: "failed",
     status: "idle",
   });
-  const statesHtml = nav([home, settledWithStaleUnread, askingBotWorker, failedWorker], "home");
-  expect(statesHtml).not.toContain("已回报归档清理");
-  expect(statesHtml.replace(/<[^>]*>/g, "")).toContain("已完成派工1");
-  expect(statesHtml).toContain("请示代审任务");
-  expect(statesHtml).toContain("请示中");
-  expect(statesHtml).not.toContain("1 待处理");
-  expect(statesHtml).toContain("中断异常任务");
-  expect(statesHtml).toContain("1 出错");
+  const text = nav([home, settledWithStaleUnread, askingBotWorker, failedWorker], "home").replace(/<[^>]*>/g, "");
+  expect(text).toMatch(/正在推进.*最近完成.*已回报归档清理/s);
+  expect(text).toContain("中断异常任务");
+  expect(text).toContain("请示中");
+  expect(text).not.toMatch(/待我处理|新回复|其他会话/);
+  expect(text.match(/请示代审任务/g)).toHaveLength(1);
 });
+
 it("派工显示执行角色头像，状态点和派发来源不替代头像", () => {
   const parent = session("editor", {
     residentPage: "plugin:editor", roleName: "编辑专家", roleIcon: "data:image/png;base64,AAAA",
@@ -268,32 +290,53 @@ it("派工显示执行角色头像，状态点和派发来源不替代头像", (
   const history = nav([home, parent, done], done.sessionId);
   expect(history).toContain('src="' + worker.roleIcon + '"');
   expect(history).not.toContain("bc-worker-dot");
-  expect(nav([home, { ...done, archived: true }], "home")).toContain('src="' + worker.roleIcon + '"');
+  expect(nav([home, { ...done, archived: true }], "home")).not.toContain('src="' + worker.roleIcon + '"');
 });
 
 it("派工标题按短前缀分行，仍以完整标题供辅助技术读取", () => {
   const title = "复盘波次二：百万规则基座、V4 检索评估";
   const html = nav([home, session("worker", { title, reportToParent: true, status: "replying" })], "home");
-  expect(html).toContain('aria-label="' + title + ' · 工作中');
-  expect(html).toContain('class="bc-worker-title">复盘波次二</b>');
-  expect(html).toContain('class="bc-worker-detail">百万规则基座、V4 检索评估</span>');
-  expect(nav([home, session("personal", { title })], "home")).toContain("<b>" + title + "</b>");
+  expect(html).toContain('aria-label="' + title);
+  expect(html).toContain(">复盘波次二<");
+  expect(html).toContain(">百万规则基座、V4 检索评估<");
+  expect(nav([home, session("personal", { title })], "home")).toContain(">" + title + "<");
 });
 
-it("没有当前派工时，历史计数只显示一次，选中的较早派工可见", () => {
-  const done = Array.from({ length: 54 }, (_, i) => session("closed-" + i, {
-    title: "复核数据 " + i, reportToParent: true, status: "idle", workerState: "settled", updatedAt: 1000 - i,
+it("长 Run 和 Track 前缀移到正文下方，原题、派发人和关联产物仍可读", () => {
+  const prefix = "Run 26 教材 Track 1";
+  const body = "卷一（背景全景）+ 卷二（标记与反馈）";
+  const title = prefix + "：" + body;
+  const task = session("track", {
+    title, reportToParent: true, parentSessionId: home.sessionId, status: "replying",
+    linkedArtifacts: [{ id: "draft", pluginId: "writing", kind: "book", key: "book-26", title: "教材初稿", status: "draft" }],
+  });
+  const html = nav([home, task], "home");
+  expect(html).toContain('aria-label="' + title);
+  expect(html).toContain("由 课题助手 派发");
+  expect(html).toContain("教材初稿");
+  const text = html.replace(/<[^>]*>/g, "");
+  expect(text).toContain(body);
+  expect(text.indexOf(prefix)).toBeGreaterThan(text.indexOf(body));
+  expect(text).toContain("book-26");
+});
+
+it("最近完成只按更新时间展示四条，选中更早的派工仍能直达", () => {
+  const updated = new Map([[70, 104], [71, 103], [69, 102], [72, 101]]);
+  const done = Array.from({ length: 122 }, (_, i) => session("closed-" + i, {
+    title: "复核数据 #" + i, reportToParent: true, status: "idle", workerState: "settled",
+    createdAt: i + 1, updatedAt: 200 + (updated.get(i) ?? 0),
   }));
   const html = nav([home, ...done], "home");
-  expect(html).not.toContain("当前派工");
   const text = html.replace(/<[^>]*>/g, "");
-  expect(text).toContain("已完成派工54");
-  expect(text.match(/54/g)).toHaveLength(1);
-  expect(html).not.toContain("复核数据 0");
-  const selected = nav([home, ...done], "closed-53");
-  expect(selected).toContain("复核数据 53");
-  expect(selected).not.toContain("复核数据 52");
+  expect(text).toContain("最近完成");
+  expect(text).toMatch(/全部\s*122/);
+  expect(text.match(/复核数据 #\d+/g)).toEqual(["复核数据 #70", "复核数据 #71", "复核数据 #69", "复核数据 #72"]);
+  const selected = nav([home, ...done], "closed-2");
+  expect(selected).toContain("复核数据 #2<");
+  expect(selected.match(/aria-current="true"/g)).toHaveLength(1);
+  expect(selected).not.toContain("复核数据 #1<");
 });
+
 it("主聊天固定，按最近活动排序，待答不插队，归档沉底", () => {
   const rows = [
     session("old"),

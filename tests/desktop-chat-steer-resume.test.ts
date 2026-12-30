@@ -519,8 +519,7 @@ describe("丝滑引导切轮、无感续跑与文件附件卡片", () => {
     const res = await host.call("resumeInterruptedWorkers", {}, root);
     expect(res.count).toBe(2);
     expect(res.resumed.map((r: any) => r.sessionId).sort()).toEqual([bot.homeChatId, c.sessionId].sort());
-    await new Promise((r) => setTimeout(r, 60));
-    expect(resumedRoles.sort()).toEqual(["home", "subchat"]);
+    await vi.waitFor(() => expect([...resumedRoles].sort()).toEqual(["home", "subchat"]), { timeout: 5000 });
     expect(host.j.session(homeScope).interruptedByRestart).toBeUndefined();
   });
 

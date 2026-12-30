@@ -18,7 +18,7 @@ beforeEach(async () => {
   dir = await mkdtemp(path.join(tmpdir(), "dashbear-dev-test-"));
   parent = { ...process.env, LOCALAPPDATA: dir, DASHBEAR_KERNEL_TOKEN: "daily", DASHBEAR_KERNEL_CONFIG: path.join(dir, "normal.json"),
     DASHBEAR_KERNEL_URL: "http://127.0.0.1:37621/mcp", DASHBEAR_KERNEL_TASK_RUNNER: "1", CODEX_HOME: dir,
-    OPENCODE_CONFIG_DIR: dir, HERDR_SESSION: "other", CLAUDE_CONFIG_DIR: dir, NODE_OPTIONS: "--invalid" };
+    OPENCODE_CONFIG_DIR: dir, CLAUDE_CONFIG_DIR: dir, NODE_OPTIONS: "--invalid" };
 });
 afterEach(async () => {
   vi.unstubAllEnvs();
@@ -38,7 +38,7 @@ test("同一检出复用开发身份，其他检出分开，日常环境和令�
   for (const key of ["HOME", "APPDATA", "TEMP", "USERPROFILE", "XDG_CONFIG_HOME", "DASHBEAR_USER_DATA_DIR", "DASHBEAR_KERNEL_CONFIG"]) {
     expect(env[key].startsWith(env.LOCALAPPDATA + path.sep)).toBe(true);
   }
-  for (const key of ["NODE_OPTIONS", "HERDR_SESSION", "CODEX_HOME", "OPENCODE_CONFIG_DIR", "CLAUDE_CONFIG_DIR", "DASHBEAR_KERNEL_TOKEN", "DASHBEAR_KERNEL_TASK_RUNNER"]) {
+  for (const key of ["NODE_OPTIONS", "CODEX_HOME", "OPENCODE_CONFIG_DIR", "CLAUDE_CONFIG_DIR", "DASHBEAR_KERNEL_TOKEN", "DASHBEAR_KERNEL_TASK_RUNNER"]) {
     expect(env[key]).toBeUndefined();
   }
   expect(await readFile(parent.DASHBEAR_KERNEL_CONFIG!, "utf8")).toBe("untouched");

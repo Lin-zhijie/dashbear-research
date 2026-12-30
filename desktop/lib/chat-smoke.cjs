@@ -311,7 +311,8 @@ async function gesture(step) {
     await wait(".bc-empty");
     await type(".bc-filter", "实验结果");
     await wait(sub + "[aria-current=true]");
-    await click('[aria-label="搜索会话与归档"]');
+    await click('[aria-label="清除搜索"]');
+    await wait(() => query(".bc-filter")?.value === "");
     await click('[aria-label="收起子会话"]');
     await wait(() => !query(".bc-tree") && query(box));
     await click('[aria-label="展开子会话"]');
@@ -403,9 +404,9 @@ async function gesture(step) {
     await click(home);
     await wait(home + "[aria-current=true]");
     await wait(".bc-welcome");
-    await wait(() => query(sub)?.innerText.includes("待处理"));
+    await wait(() => query(sub)?.innerText.includes("待确认"));
     await click('[aria-label="收起子会话"]');
-    await wait('[aria-label="展开子会话"] .db-nav-badge');
+    await wait('[aria-label="展开子会话"] .bc-fold-pill.is-warn');
     await click('[aria-label="展开子会话"]');
     await click(sub);
     await wait(sub + "[aria-current=true]");
@@ -537,9 +538,16 @@ async function gesture(step) {
     const restored = '.bc-row[title^="实验结果复核"]';
     await click(restored + " + .bc-more");
     await click(".bc-row-actions button:last-child");
-    await wait(".bc-tree details");
-    await click(".bc-tree details summary");
-    await click(".bc-tree details .bc-row");
+    await click('[data-testid="session-archive-open"]');
+    await wait(".bc-archived .bc-row");
+    await click(".bc-archived .bc-row");
+    await wait(".bc-archived " + restored + "[aria-current=true]");
+    await wait('.bc-scroller[aria-label="归档会话记录"] [data-history]');
+    if (query(box)) throw Error("归档预览不应挂载输入框");
+    await wait(".bc-archived .bc-restore");
+    await click(".bc-archived .bc-restore");
+    await wait(() => !query(".bc-archived " + restored));
+    await click('.bc-nav-top [aria-label="返回会话"]');
     await wait(restored + "[aria-current=true]");
     await wait(".bc-request[data-state=expired]");
     await openTerminal();
@@ -642,9 +650,9 @@ async function gesture(step) {
       throw Error("批注串入传统终端");
   }
   if (step === "terminalReady") {
-    await wait(".wb-history [data-annotation-reply]");
+    await wait(".wb-nav .wb-add");
     noOverlay();
-    if (query(".ld-batch,.ld-sent") || query(".wb-composer textarea")?.value)
+    if (query(".ld-batch,.ld-sent") || query(".wb-layout textarea:not(.xterm-helper-textarea)"))
       throw Error("传统终端出现了主聊天的批注或草稿");
   }
   if (step === "measureSettings") {

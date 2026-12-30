@@ -10,6 +10,9 @@ import {
   type GuidanceStatus,
 } from "../domain/guidance.js";
 
+// 旧库中桌面预览也曾以普通查询入库。时间线和课题统计须在截取或聚合前排除它们。
+const learningQueryFilter = "category != 'admin' AND caller_kind != 'user-ui'";
+
 interface CategoryRow {
   id: string;
   slug: string;
@@ -458,13 +461,11 @@ export class GuidanceRepository {
     sinceIso?: string;
     callerId?: string;
     topicId?: string;
-    excludeAdmin?: boolean;
+    learningOnly?: boolean;
   } = {}): GuidanceQueryRecord[] {
     const conditions: string[] = [];
     const values: unknown[] = [];
-    if (options.excludeAdmin) {
-      conditions.push("category != 'admin'");
-    }
+    if (options.learningOnly) conditions.push(learningQueryFilter);
     if (options.sinceIso !== undefined && options.sinceIso.trim() !== "") {
       conditions.push("created_at >= ?");
       values.push(options.sinceIso.trim());
@@ -496,13 +497,11 @@ export class GuidanceRepository {
   listTopicQueryStats(options: {
     sinceIso?: string;
     callerId?: string;
-    excludeAdmin?: boolean;
+    learningOnly?: boolean;
   } = {}): TopicQueryStatRow[] {
     const conditions: string[] = [];
     const values: unknown[] = [];
-    if (options.excludeAdmin) {
-      conditions.push("category != 'admin'");
-    }
+    if (options.learningOnly) conditions.push(learningQueryFilter);
     if (options.sinceIso !== undefined && options.sinceIso.trim() !== "") {
       conditions.push("created_at >= ?");
       values.push(options.sinceIso.trim());

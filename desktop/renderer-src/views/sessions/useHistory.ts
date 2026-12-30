@@ -283,7 +283,7 @@ export function useHistory(
     };
   }, [preview]);
   useLayoutEffect(() => {
-    if (!preview) rememberHistory(s, page);
+    if (!preview && !s.session.archived) rememberHistory(s, page);
   }, [page, preview, s.session.seq]);
   useLayoutEffect(() => {
     if (pending.current) {

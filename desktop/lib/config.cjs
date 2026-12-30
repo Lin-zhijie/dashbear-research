@@ -114,10 +114,11 @@ async function checkDevelopmentEndpoint(port) {
   }
 }
 
-async function getRuntimeCredentials({ agentOnly = false } = {}) {
+async function getRuntimeCredentials({ agentOnly = false, workbench = false } = {}) {
   const raw = await readConfig();
   await checkDevelopmentEndpoint(raw.port);
-  const caller = agentOnly ? raw.callers.find(item => item.kind !== "user-ui") : raw.callers[0];
+  const caller = workbench ? raw.callers.find(item => item.kind === "user-ui") ?? raw.callers[0]
+    : agentOnly ? raw.callers.find(item => item.kind !== "user-ui") : raw.callers[0];
   if (typeof caller?.token !== "string") throw new Error(agentOnly ? "未配置 Agent 连接" : "内核配置缺少首个 caller token");
   return {
     endpoint: endpointForConfig(raw),

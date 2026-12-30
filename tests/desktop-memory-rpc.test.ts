@@ -45,6 +45,7 @@ beforeEach(() => {
       const call = async (method: string, params: any) => {
         calls.push({ method, params });
         if (method === "initialize") return { protocolVersion: 1 };
+        if (method === "config/read") return { config: { mcp_servers: { "dashbear-research": {} } } };
         if (method === "thread/start") return {
           thread: { id: sessionId, ephemeral: true }, approvalPolicy: "never", sandbox: { type: "readOnly", networkAccess: false },
           model: "demo", isolatedDynamicTools: mode !== "not-isolated", instructionSources: [],

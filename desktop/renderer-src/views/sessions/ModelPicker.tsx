@@ -1,3 +1,4 @@
+import { detectLocalAgents, useLocalAgents } from "../localAgents.js";
 import { isImeKey } from "../../ime.js";
 // 交互参考 Orca AgentLaunchSetupPanel 与 AgentLaunchSetupFooter。来源见 THIRD_PARTY_NOTICES.md。
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -9,59 +10,22 @@ import { effortLabel, modelChoices, type Catalogs, type ModelChoice } from "./mo
 import { cachedModels, catalogScope, modelRevision, readModels, recentModels, watchModelSettings } from "./modelCatalog.js";
 
 const getChat = (): ChatBridge => window.dashbear.chat;
-type Tools = Awaited<ReturnType<ChatBridge["listProviders"]>>;
 const names = Object.keys(providers) as ChatProvider[];
-const toolsStorageKey = "dashbear.detectedProviders.v2";
-const toolsTtlMs = 5 * 60_000;
-let lastTools: Tools | undefined;
-function cachedTools(): Tools | undefined {
-  if (lastTools) return lastTools;
-  if (typeof localStorage === "undefined") return undefined;
-  try {
-    const raw = JSON.parse(localStorage.getItem(toolsStorageKey) || "null");
-    if (raw && Array.isArray(raw.items) && typeof raw.updatedAt === "number" && Date.now() - raw.updatedAt < 24 * 60 * 60_000) {
-      lastTools = raw.items;
-      return lastTools;
-    }
-  } catch {}
-  return undefined;
-}
-function saveTools(items: Tools) {
-  lastTools = items;
-  if (typeof localStorage === "undefined") return;
-  try {
-    localStorage.setItem(toolsStorageKey, JSON.stringify({ items, updatedAt: Date.now() }));
-  } catch {}
-}
-// 检查可执行文件会启动 --version，优先复用内存与持久缓存，仅在过期或手动刷新时重检。
-let detection: { expires: number; result: Promise<Tools> } | undefined;
-function detect(refresh: boolean) {
-  if (!detection || refresh || detection.expires < Date.now()) {
-    const result = getChat().listProviders(refresh ? { refresh: true } : undefined).then((items) => {
-      saveTools(items);
-      return items;
-    });
-    detection = { expires: Date.now() + toolsTtlMs, result };
-    result.catch(() => {
-      if (detection?.result === result) detection = undefined;
-    });
-  }
-  return detection.result;
-}
-
 /** 悬停模型入口时静默预热助手与当前线路模型目录，不阻塞主界面。 */
 export function prefetchModelPicker(session: ChatSession, workspaceRoot?: string) {
   if (!session.sessionId || !window.dashbear?.chat) return;
-  void detect(false).catch(() => {});
-  const scope = catalogScope(session, workspaceRoot);
-  if (!cachedModels(scope, session.provider)) {
-    void readModels(
-      scope,
-      session.provider,
-      () => getChat().getOptions({ ...scopeOf(session), provider: session.provider, refresh: false, modelsOnly: true }),
-      false,
-    ).catch(() => {});
-  }
+  void detectLocalAgents().then(({ ids }) => {
+    if (!ids.includes(session.provider)) return;
+    const scope = catalogScope(session, workspaceRoot);
+    if (!cachedModels(scope, session.provider)) {
+      void readModels(
+        scope,
+        session.provider,
+        () => getChat().getOptions({ ...scopeOf(session), provider: session.provider, refresh: false, modelsOnly: true }),
+        false,
+      ).catch(() => {});
+    }
+  });
 }
 
 export type ModelPickerConfigure = (
@@ -196,9 +160,9 @@ function Picker({ session: rawSession, scope, configure, focusEffort = false }: 
     () => (optimistic ? { ...rawSession, ...optimistic } : rawSession),
     [rawSession, optimistic],
   );
-  const [tools, setTools] = useState<Tools | undefined>(() => cachedTools());
-  const [detectionError, setDetectionError] = useState(false);
-  const [preview, show] = useState(s.provider);
+  const { agents: tools, ids: available, pending: scanning, failed: detectionError } = useLocalAgents();
+  const [preferred, show] = useState(s.provider);
+  const preview = available.includes(preferred) ? preferred : available[0] ?? s.provider;
   const [catalogs, setCatalogs] = useState<Catalogs>(() =>
     Object.fromEntries(
       names.map((provider) => [
@@ -215,17 +179,9 @@ function Picker({ session: rawSession, scope, configure, focusEffort = false }: 
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const calls = useRef(new Map<ChatProvider, symbol>());
-  const scan = useRef(0);
   const listId = useId();
   const searching = !!query.trim();
-  const available = useMemo(
-    () => [
-      s.provider,
-      ...(tools || []).filter((t) => t.available && t.provider !== s.provider).map((t) => t.provider),
-    ],
-    [s.provider, tools],
-  );
-  const visible = useMemo(() => (searching ? available : [preview]), [available, preview, searching]);
+  const visible = useMemo(() => (searching || !available.length ? available : [preview]), [available, preview, searching]);
   const rows = useMemo(
     () => modelChoices(visible, catalogs, s, query),
     [visible, catalogs, s.provider, s.model, query],
@@ -269,7 +225,7 @@ function Picker({ session: rawSession, scope, configure, focusEffort = false }: 
     if (effortProvider === s.provider && !s.model) return s.effort;
     return undefined;
   }, [effortModel, effortKey, fallbackStagedKey, stagedEfforts, effortProvider, s.provider, s.model, s.effort]);
-  const loading = visible.some((p) => !catalogs[p]) || (searching && !tools);
+  const loading = visible.some((p) => !catalogs[p]) || (scanning && !available.length);
   const refreshing = visible.some((p) => refreshingSet.has(p));
   const issue = visible.find((p) => catalogs[p]?.error);
 
@@ -277,28 +233,7 @@ function Picker({ session: rawSession, scope, configure, focusEffort = false }: 
     show(s.provider);
   }, [s.provider]);
 
-  function scanTools(force = false) {
-    const n = ++scan.current;
-    setDetectionError(false);
-    void detect(force).then(
-      (result) => {
-        if (scan.current === n) setTools(result);
-      },
-      () => {
-        if (scan.current === n) {
-          if (!lastTools) setTools([]);
-          setDetectionError(true);
-        }
-      },
-    );
-  }
-  useEffect(() => {
-    scanTools();
-    return () => {
-      ++scan.current;
-      calls.current.clear();
-    };
-  }, []);
+  useEffect(() => () => calls.current.clear(), []);
 
   function load(p: ChatProvider, force = false) {
     const pending = calls.current;
@@ -326,6 +261,7 @@ function Picker({ session: rawSession, scope, configure, focusEffort = false }: 
   }
   // 只有主动预览和持续搜索才探测其他客户端。一个目录响应慢，不挡住其余结果。
   useEffect(() => {
+    if (!visible.length) return;
     if (!searching) return load(preview);
     const timer = setTimeout(() => visible.forEach((p) => load(p)), 180);
     return () => clearTimeout(timer);
@@ -387,7 +323,7 @@ function Picker({ session: rawSession, scope, configure, focusEffort = false }: 
       model?.label,
     );
   }
-  const showEffort = Boolean(effortModel?.efforts?.some(Boolean));
+  const showEffort = available.includes(effortProvider) && Boolean(effortModel?.efforts?.some(Boolean));
   return (
     <>
       <div className="bc-search">
@@ -424,8 +360,9 @@ function Picker({ session: rawSession, scope, configure, focusEffort = false }: 
           aria-label="刷新模型"
           title={refreshing ? "正在同步最新模型目录…" : "刷新助手和模型"}
           onClick={() => {
-            scanTools(true);
-            visible.forEach((p) => load(p, true));
+            void detectLocalAgents(true).then(({ ids }) => {
+              visible.filter(p => ids.includes(p)).forEach(p => load(p, true));
+            });
             input.current?.focus();
           }}
         >
@@ -434,7 +371,7 @@ function Picker({ session: rawSession, scope, configure, focusEffort = false }: 
       </div>
       <div className="bc-picker-body">
         <div className="bc-agents" role="group" aria-label="预览智能体">
-          {names.map((p) => {
+          {available.map((p) => {
             const tool = tools?.find((t) => t.provider === p);
             return (
               <button
@@ -442,10 +379,9 @@ function Picker({ session: rawSession, scope, configure, focusEffort = false }: 
                 key={p}
                 aria-label={providers[p]}
                 aria-pressed={preview === p}
-                disabled={!available.includes(p)}
                 title={[
                   providers[p],
-                  tool ? (tool.available ? tool.version : "未检测到") : tools ? "不可用" : "正在检测",
+                  tool?.version,
                 ]
                   .filter(Boolean)
                   .join(" · ")}
@@ -518,7 +454,7 @@ function Picker({ session: rawSession, scope, configure, focusEffort = false }: 
               <p>正在读取模型…</p>
             </div>
           )}
-          {!rows.length && !loading && <p>没有匹配的模型</p>}
+          {!rows.length && !loading && !detectionError && <p>{available.length ? "没有匹配的模型" : "未发现本机 CLI，安装并登录后请刷新。"}</p>}
           {issue && (
             <p role="alert" className="bc-model-issue">
               <span>
@@ -536,7 +472,7 @@ function Picker({ session: rawSession, scope, configure, focusEffort = false }: 
               </button>
             </p>
           )}
-          {detectionError && <p role="alert">未能检测其他助手，请刷新重试</p>}
+          {detectionError && <p role="alert">未能检测本机 CLI，请刷新重试</p>}
         </div>
       </div>
       {showEffort && effortModel ? (

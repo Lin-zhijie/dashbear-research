@@ -59,6 +59,8 @@ function prepareCodexHome({ sourceHome, targetHome }) {
   }
   const store = config.cli_auth_credentials_store || "file";
   for (const layer of [config, ...Object.values(config.profiles || {})]) {
+    // The working copy is private. Do not copy external tools or their credentials.
+    delete layer.mcp_servers;
     delete layer.sqlite_home;
     delete layer.log_dir;
     delete layer.cli_auth_credentials_store;

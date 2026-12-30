@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { BookOpenIcon, BotIcon } from "../icons.js";
+import { BlocksIcon, BookOpenIcon, BotIcon } from "../icons.js";
 import type { GuidanceSubRoute } from "../navigation-history.js";
 import type {
   CustomL4Rule,
@@ -39,9 +39,10 @@ import {
 import "./guidance.css";
 import { RoleList, useRead } from "./RoleUI.js";
 import { RoleRoot } from "./guidance/RoleRoot.js";
+import { Catalog } from "./guidance/Catalog.js";
+import { displayedRole, enterGuidance, guidanceMode, restoreGuidance, type GuidanceMode, type GuidanceRoute } from "./guidance/navigation.js";
 
-
-type TopViewTab = "overview" | "usage" | "playbooks" | "personal" | "trace";
+type TopViewTab = GuidanceRoute["section"];
 
 interface Props {
   sidebar?: HTMLElement | null;
@@ -55,24 +56,39 @@ interface Props {
 }
 
 export const GuidanceView: React.FC<Props> = ({ sidebar, openMemory, topics = [], initialTopicId = "", initialRoute, navRequest, onNavChange, onToast }) => {
-  const initial = navRequest?.sub ?? initialRoute;
-  // 旧版「通用助手」路由只提供角色设置，迁到 Bot 定制。
-  const [bots, setBots] = useState(initial?.scopeTab !== "core" && initial?.scopeTab !== "plugins");
-  const [botId, setBotId] = useState(initial?.scopeTab === "general" ? "general" : initial?.botId || "@all");
+  const [route, setRoute] = useState(() => restoreGuidance(navRequest?.sub ?? initialRoute));
+  const lastNavSeqRef = useRef(navRequest?.seq);
+  useEffect(() => {
+    if (!navRequest || lastNavSeqRef.current === navRequest.seq) return;
+    lastNavSeqRef.current = navRequest.seq;
+    setRoute(restoreGuidance(navRequest.sub));
+  }, [navRequest]);
+
+  const { botId, section: topTab, pluginItem: selectedPluginItem, pluginId: pluginRoot } = route;
+  const mode = guidanceMode(route);
+  const standards = mode === "standards";
+  const activeRoot = pluginRoot || "core";
+  const selectedId = displayedRole(route);
   const [topicId, chooseTopic] = useState(initialTopicId);
-  const [activeRoot, setActiveRoot] = useState(initial?.scopeTab === "plugins" && initial.pluginId || "core");
   const roleData = useRead(() => window.dashbear.chat.listRoles({}), "guidance");
   const roles = roleData.value || [];
-  const selectedId = bots ? botId : activeRoot;
   const activeRole = roles.find(role => role.id === (selectedId === "@all" ? "core" : selectedId));
-  const [topTab, setTopTab] = useState<TopViewTab>("overview");
-  const lastNavSeqRef = useRef(0);
+
+  function navigate(changes: Partial<GuidanceRoute>, action: "push" | "replace" = "push") {
+    const next = { ...route, ...changes };
+    setRoute(next);
+    onNavChange?.(next, action);
+  }
+  function switchView(next: GuidanceMode, role = botId) {
+    if (next !== mode || role !== botId) navigate(enterGuidance(next, role, route.lastRole));
+  }
+  const setTopTab = (section: TopViewTab) => navigate({ section });
+  const setSelectedCoreId = (coreId: string) => navigate({ coreId });
+  const setSelectedPluginItem = (pluginItem: string) => navigate({ pluginItem });
 
   // Core guidance state
   const [coreData, setCoreData] = useState<GuidanceAdminPayload | null>(null);
-  const [selectedCoreId, setSelectedCoreId] = useState(
-    initial?.coreId && initial.coreId !== "__philosophy__" ? initial.coreId : BUILTIN_PHILOSOPHY_ID,
-  );
+  const selectedCoreId = route.coreId && route.coreId !== "__philosophy__" ? route.coreId : BUILTIN_PHILOSOPHY_ID;
   const [coreEntryBody, setCoreEntryBody] = useState<string>("");
   const [coreEntryLoading, setCoreEntryLoading] = useState(false);
   const coreBodyCacheRef = useRef<Map<string, string>>(new Map());
@@ -88,14 +104,12 @@ export const GuidanceView: React.FC<Props> = ({ sidebar, openMemory, topics = []
   const [l4Error, setL4Error] = useState("");
 
   // Plugin guidance state
-  const pluginRoot = !bots && activeRoot !== "core" ? activeRoot : "";
   const plugin = useRead(async () => {
     if (!pluginRoot) return [];
     const snaps = await window.dashbear.listPluginGuidance(pluginRoot);
     return snaps.filter(s => s.pluginId === pluginRoot);
   }, pluginRoot);
   const pluginSnapshots = plugin.value || [];
-  const [selectedPluginItem, setSelectedPluginItem] = useState(initial?.pluginItem ?? "__bootstrap__");
 
   // Modals & drawers
   const [quickTeachOpen, setQuickTeachOpen] = useState(false);
@@ -152,12 +166,15 @@ export const GuidanceView: React.FC<Props> = ({ sidebar, openMemory, topics = []
     }
   }, []);
 
+  // 首次读取期间来回切换仍共用同一份主干树，三个来源各自在就绪时显示。
+  const readingCore = useRef(false);
   useEffect(() => {
-    if (bots || activeRoot !== "core" || coreData) return;
-    void loadCore();
-    void loadInstructions();
-    void loadL4Rules();
-  }, [bots, activeRoot, coreData, loadCore, loadInstructions, loadL4Rules]);
+    if (!standards || activeRoot !== "core" || coreData || readingCore.current) return;
+    readingCore.current = true;
+    void Promise.all([loadCore(), loadInstructions(), loadL4Rules()]).finally(() => {
+      readingCore.current = false;
+    });
+  }, [standards, activeRoot, coreData, loadCore, loadInstructions, loadL4Rules]);
 
   // Fallback instructions preview from coreData when L3 list hasn't returned yet
   const effectiveInstructions = useMemo<GuidanceInstructionRule[]>(() => {
@@ -205,31 +222,6 @@ export const GuidanceView: React.FC<Props> = ({ sidebar, openMemory, topics = []
     [coreEntries, coreCategories],
   );
 
-  // Apply host history navigation requests
-  useEffect(() => {
-    if (!navRequest || navRequest.seq === lastNavSeqRef.current) return;
-    lastNavSeqRef.current = navRequest.seq;
-    const sub = navRequest.sub;
-    if (!sub) return;
-    if (sub.scopeTab === "bots" || sub.scopeTab === "general") {
-      setBots(true);
-      setBotId(sub.scopeTab === "general" ? "general" : sub.botId || "@all");
-      return;
-    }
-    setBots(false);
-    if (sub.scopeTab !== "core" || activeRoot !== "core") setTopTab("overview");
-    if (sub.scopeTab === "plugins") {
-      const targetPlugin = sub.pluginId || "";
-      if (targetPlugin) {
-        setActiveRoot(targetPlugin);
-      }
-    } else {
-      setActiveRoot("core");
-      if (sub.coreId && sub.coreId !== "__philosophy__") setSelectedCoreId(sub.coreId);
-    }
-    if (sub.scopeTab === "plugins" && sub.pluginItem) setSelectedPluginItem(sub.pluginItem);
-  }, [navRequest]);
-
   // Fetch full markdown content on demand (with cache)
   const fetchEntryBody = useCallback(
     async (entryId: string): Promise<string> => {
@@ -249,7 +241,7 @@ export const GuidanceView: React.FC<Props> = ({ sidebar, openMemory, topics = []
 
   // Sync currently selected entry body
   useEffect(() => {
-    if (bots || activeRoot !== "core" || !coreData || !selectedCoreId) return;
+    if (!standards || activeRoot !== "core" || !coreData || !selectedCoreId) return;
     const targetId = selectedCoreId === "__philosophy__" ? BUILTIN_PHILOSOPHY_ID : selectedCoreId;
     const meta = coreEntries.find(e => e.id === targetId);
     if (typeof meta?.content === "string" && meta.content.trim().length > 0) {
@@ -286,7 +278,7 @@ export const GuidanceView: React.FC<Props> = ({ sidebar, openMemory, topics = []
         if (alive) setCoreEntryLoading(false);
       });
     return () => { alive = false; };
-  }, [bots, activeRoot, coreData, coreEntries, selectedCoreId, fetchEntryBody]);
+  }, [standards, activeRoot, coreData, coreEntries, selectedCoreId, fetchEntryBody]);
 
   // Mutations
   const handleSaveEntry = async (payload: GuidanceSaveEntryInput): Promise<GuidanceEntryView | null> => {
@@ -442,8 +434,7 @@ export const GuidanceView: React.FC<Props> = ({ sidebar, openMemory, topics = []
       source: "manual",
     });
     if (saved) {
-      setSelectedCoreId(saved.id);
-      setTopTab("personal");
+      navigate({ coreId: saved.id, section: "personal" });
     }
   };
 
@@ -459,7 +450,6 @@ export const GuidanceView: React.FC<Props> = ({ sidebar, openMemory, topics = []
 
   const handleLaunchPlaybookFromQuickTeach = (title: string, idea: string) => {
     const draft = createQuickPlaybookDraft(resolveWorkflowCategoryId(), title, idea);
-    setActiveRoot("core");
     setTopTab("playbooks");
     setExternalDraft(draft);
     setExternalDraftSeq(seq => seq + 1);
@@ -501,43 +491,17 @@ export const GuidanceView: React.FC<Props> = ({ sidebar, openMemory, topics = []
     [activeRoot, pluginSnapshots],
   );
 
-  function chooseBot(id: string) {
-    if (bots && id === botId) return;
-    setBots(true);
-    setBotId(id);
-    onNavChange?.({ scopeTab: "bots", botId: id }, "push");
-  }
-
-  const handleSwitchRoot = (rootId: string) => {
-    if (!bots && activeRoot === rootId) return;
-    setBots(false);
-    setTopTab("overview");
-    if (rootId === "core") {
-      setActiveRoot("core");
-      onNavChange?.({ scopeTab: "core", coreId: selectedCoreId }, "push");
-      return;
-    }
-    setActiveRoot(rootId);
-    setSelectedPluginItem("__bootstrap__");
-    onNavChange?.({ scopeTab: "plugins", pluginId: rootId, pluginItem: "__bootstrap__" }, "push");
-  };
-
   // Cross-tab navigation & promotion shortcuts
   const handleJumpToEntry = (entryId: string, openEditor = false) => {
     setExternalDraft(null);
-    setActiveRoot("core");
-    const targetTab = resolveTabForEntry(entryId);
-    setTopTab(targetTab);
-    setSelectedCoreId(entryId);
-    onNavChange?.({ scopeTab: "core", coreId: entryId }, "push");
+    navigate({ section: resolveTabForEntry(entryId), coreId: entryId });
     if (openEditor) {
       setStartInEditSeq(seq => seq + 1);
     }
   };
 
   const handleJumpToPluginTab = (tab: "usage" | "playbooks" | "personal", itemId?: string) => {
-    setTopTab(tab);
-    if (itemId) setSelectedPluginItem(itemId);
+    navigate({ section: tab, pluginItem: itemId || "__bootstrap__" });
   };
 
   const handleInspectRawPlugin = () => {
@@ -572,9 +536,9 @@ export const GuidanceView: React.FC<Props> = ({ sidebar, openMemory, topics = []
   const rolePicker = (
     <div className="db-g-root-bar" data-testid="guidance-root-bar">
       {roleData.pending}
-      <RoleList roles={bots ? roles : roles.filter(role => role.id !== "general")}
-        selected={selectedId} choose={bots ? chooseBot : handleSwitchRoot}
-        configuring directory={!!sidebar} mode={bots ? "bots" : "standards"} />
+      {sidebar && <div className="nav-caption">指导对象</div>}
+      <RoleList roles={roles} selected={selectedId} choose={id => switchView(mode, id)}
+        configuring directory={!!sidebar} mode={mode} preferred={botId} />
     </div>
   );
 
@@ -591,18 +555,21 @@ export const GuidanceView: React.FC<Props> = ({ sidebar, openMemory, topics = []
       <header className="db-g-hero-banner">
         <div className="db-g-hero-title-row">
           <h1>AI 指导中心</h1>
-          {openMemory && <button type="button" className="db-btn db-btn-ghost"
-            onClick={() => openMemory(topicId)}>记忆提示词</button>}
           <div className="db-center-modes" role="group" aria-label="定制范围">
-            <button type="button" data-testid="guidance-bots" aria-pressed={bots} onClick={() => chooseBot(botId)}>
+            <button type="button" data-testid="guidance-bots" data-nav="bots" aria-pressed={mode === "bots"} onClick={() => switchView("bots")}>
               <BotIcon size={16} />Bot 定制
             </button>
-            <button type="button" data-testid="guidance-standards" aria-pressed={!bots} onClick={() => handleSwitchRoot(activeRoot)}>
-              <BookOpenIcon size={15} />工作规范定制
+            <button type="button" data-testid="guidance-standards" data-nav="rules" aria-pressed={standards} onClick={() => switchView("standards")}>
+              <BookOpenIcon size={16} />工作规范定制
+            </button>
+            <button type="button" data-testid="guidance-catalog" data-nav="book" aria-pressed={mode === "catalog"} onClick={() => switchView("catalog")}>
+              <BlocksIcon size={16} />能力目录
             </button>
           </div>
         </div>
-        {!bots && <div className="db-g-hero-actions">
+        {mode === "bots" && openMemory && <button type="button" className="db-btn db-btn-ghost"
+          onClick={() => openMemory(topicId)}>记忆提示词</button>}
+        {standards && <div className="db-g-hero-actions">
           <button type="button" className="db-btn db-btn-ghost" data-testid="guidance-help-btn"
             title="使用指南" onClick={() => setHelpDrawerOpen(true)}>
             <span className="db-g-help-icon" aria-hidden="true">?</span>使用指南
@@ -620,15 +587,16 @@ export const GuidanceView: React.FC<Props> = ({ sidebar, openMemory, topics = []
 
       {/* 两种布局共用一份角色、选中状态和请求。 */}
       {sidebar ? createPortal(rolePicker, sidebar) : rolePicker}
-      {bots && activeRole && <RoleRoot key={botId} role={activeRole} shared={botId === "@all"}
+      {mode === "bots" && activeRole && <RoleRoot key={botId} role={activeRole} shared={botId === "@all"}
         topics={topics} topicId={topicId} chooseTopic={chooseTopic} />}
-      {bots && roleData.value && !activeRole && <p role="status">未找到该角色，请选择其他 Bot。</p>}
-      {!bots && <div className="db-standards-caption">
+      {mode === "catalog" && activeRole && <Catalog key={botId} route={route} role={activeRole} navigate={navigate} />}
+      {!standards && roleData.value && !activeRole && <p role="status">未找到该角色，请选择其他 Bot。</p>}
+      {standards && <div className="db-standards-caption">
         <strong>{activeRoot === "core" ? "DashBear 主干" : activeRole?.source || activeRoot}</strong>
-        <span>管理启动指导、按需读取的规范与经验，以及事件触发规则。查看实际读取情况，请打开「AI 学习轨迹」。</span>
+        <span>管理启动指导、按需读取的规范与经验，以及事件触发规则。</span>
       </div>}
       {pluginRoot && !activePluginSnap && (plugin.pending || <p>未读取到当前插件的指导树。请检查插件是否已加载。</p>)}
-      {!bots && (activeRoot === "core" || activePluginSnap) && <>
+      {standards && (activeRoot === "core" || activePluginSnap) && <>
       <div className="db-toolbar db-g-topbar">
         <div className="db-g-top-seg" role="group" aria-label="AI 指导中心视图">
           {tabs.map(([id, label]) => (
@@ -705,10 +673,7 @@ export const GuidanceView: React.FC<Props> = ({ sidebar, openMemory, topics = []
               coreCategories={coreCategories}
               coreEntries={coreEntries}
               selectedEntryId={selectedCoreId}
-              onSelectEntryId={id => {
-                setSelectedCoreId(id);
-                onNavChange?.({ scopeTab: "core", coreId: id }, "push");
-              }}
+              onSelectEntryId={setSelectedCoreId}
               entryBody={coreEntryBody}
               entryLoading={coreEntryLoading}
               instructions={effectiveInstructions}
@@ -742,10 +707,7 @@ export const GuidanceView: React.FC<Props> = ({ sidebar, openMemory, topics = []
             coreCategories={coreCategories}
             coreEntries={coreEntries}
             selectedEntryId={selectedCoreId}
-            onSelectEntryId={id => {
-              setSelectedCoreId(id);
-              onNavChange?.({ scopeTab: "core", coreId: id }, "push");
-            }}
+            onSelectEntryId={setSelectedCoreId}
             entryBody={coreEntryBody}
             entryLoading={coreEntryLoading}
             l4Rules={l4Rules}
@@ -780,10 +742,7 @@ export const GuidanceView: React.FC<Props> = ({ sidebar, openMemory, topics = []
             coreCategories={coreCategories}
             coreEntries={coreEntries}
             selectedEntryId={selectedCoreId}
-            onSelectEntryId={id => {
-              setSelectedCoreId(id);
-              onNavChange?.({ scopeTab: "core", coreId: id }, "push");
-            }}
+            onSelectEntryId={setSelectedCoreId}
             entryBody={coreEntryBody}
             entryLoading={coreEntryLoading}
             l4Rules={l4Rules}
@@ -833,7 +792,7 @@ export const GuidanceView: React.FC<Props> = ({ sidebar, openMemory, topics = []
                   <button
                     type="button"
                     className="db-btn db-btn-primary"
-                    onClick={() => handleSwitchRoot("core")}
+                    onClick={() => navigate({ ...enterGuidance("standards", "core"), section: "trace" })}
                   >
                     切回「DashBear 主干」查看按课题学习轨迹
                   </button>

@@ -7,19 +7,20 @@ function fail(text) {
   return { isError: true, content: [{ type: "text", text }] };
 }
 
-async function request(body, signal) {
+async function request(body, signal, cli = false) {
   let credentials;
   try {
-    credentials = await getRuntimeCredentials({ agentOnly: true });
+    credentials = await getRuntimeCredentials({ workbench: true });
   } catch {
-    return fail("无法读取内核的 Agent 连接配置，未发送操作。");
+    return fail("无法读取工作台连接配置，未发送操作。");
   }
   const response = await fetch(new URL("/desktop/agent", credentials.endpoint), {
     method: "POST", redirect: "error", signal,
-    headers: { Authorization: "Bearer " + credentials.token, "Content-Type": "application/json" },
+    headers: { "X-DashBear-Workbench": "1", Authorization: "Bearer " + credentials.token, "Content-Type": "application/json" },
     body: JSON.stringify({ version: 1, ...body }),
   });
   const reply = await response.json();
+  if (cli && response.status < 500 && typeof reply?.ok === "boolean") return reply;
   if (response.status === 403 && reply?.error?.code === "READ_ONLY") return fail(reply.error.message);
   if (response.status === 401 || response.status === 403)
     return fail("内核未接受 Agent 身份，未执行操作。请核对工作台和内核的连接配置。");
@@ -29,6 +30,19 @@ async function request(body, signal) {
     return fail(reply.error.message);
   if (!response.ok || reply?.version !== 1) throw Error("内核未确认操作结果");
   return reply;
+}
+
+async function command(command, args, readOnly, signal) {
+  const reply = await request({ action: "command", command, arguments: args, readOnly }, signal, true);
+  if (typeof reply?.ok !== "boolean") throw Error("工作台未确认命令结果。");
+  return reply;
+}
+
+function catalogTools(reply) {
+  if (reply.version !== 1 || !reply.tools?.some(t => t.name === "research_get_guidance") ||
+      !reply.tools.every(t => /^research_\w+$/.test(t.name) && t.inputSchema?.type === "object"))
+    throw Error(reply.content?.[0]?.text || "未获得内核操作定义。");
+  return [...reply.tools];
 }
 
 // A packaged desktop has a generated catalog from the same registrations as
@@ -42,11 +56,9 @@ async function catalog(binding, signal) {
       if (error.code !== "MODULE_NOT_FOUND") throw error;
       reply = await request({ action: "catalog" }, signal);
     }
-    if (reply.version !== 1 || !reply.tools?.some(t => t.name === "research_get_guidance") ||
-        !reply.tools.every(t => /^research_\w+$/.test(t.name) && t.inputSchema?.type === "object"))
-      throw Error(reply.content?.[0]?.text || "未获得内核操作定义。");
+    const tools = catalogTools(reply);
     binding.coreUnavailable = false;
-    return [...reply.tools];
+    return tools;
   } catch (error) {
     signal?.throwIfAborted();
     binding.coreUnavailable = true;
@@ -83,18 +95,15 @@ async function invoke(session, binding, name, args, signal) {
 // registerExpertTools is the public plugin contract. Use its registered
 // Standard Schema and handler directly, without starting a plugin transport.
 function expertOperations(plugin, descriptor, scope) {
-  const { McpServer } = require("@modelcontextprotocol/server");
-  const { id, version, layer1 } = descriptor.manifest;
-  const registry = new McpServer({ name: id, version });
-  const register = registry.registerTool.bind(registry);
+  const { layer1 } = descriptor.manifest;
   const operations = new Map();
-  registry.registerTool = (name, definition, handler) => {
+  const registry = { registerTool(name, definition, handler) {
     if (!layer1.tools.includes(name) || /^(research_|dashbear_)/.test(name) || operations.has(name))
       throw Error("专家工具与清单不一致。");
-    const tool = register(name, definition, handler);
+    const tool = { ...definition, handler, enabled: true };
     operations.set(name, tool);
     return tool;
-  };
+  } };
   plugin.registerExpertTools(registry, scope);
   if (!operations.get(layer1.bootstrapTool.split("(")[0].trim())?.enabled)
     throw Error("该版本缺少专家启动工具。");
@@ -128,4 +137,4 @@ function expertOperations(plugin, descriptor, scope) {
   };
 }
 
-module.exports = { catalog, invoke, expertOperations, fail };
+module.exports = { command, catalog, catalogTools, invoke, expertOperations, fail };

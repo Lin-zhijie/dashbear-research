@@ -24,12 +24,14 @@ async function codexMemory({ rpc, task, cwd, prompt, input }) {
     capabilities: { experimentalApi: true },
   });
   rpc.notify("initialized");
+  const { config } = await rpc.call("config/read", { cwd, includeLayers: false });
+  const disabled = Object.keys(config.mcp_servers || {}).map(name => [name, { enabled: false }]);
   const session = await rpc.call("thread/start", {
     cwd, ...(model && { model }), ephemeral: true, isolatedDynamicTools: true, dynamicTools: [], environments: [],
     baseInstructions: kind === "diagnose" ? "仅根据提供的摘要判断已列出的修复选项。" : "仅处理提供的记忆材料，返回候选变更。",
     developerInstructions: prompt,
     allowProviderModelFallback: false, sandbox: "read-only", approvalPolicy: "never",
-    config: { web_search: "disabled" },
+    config: { mcp_servers: Object.fromEntries(disabled), web_search: "disabled" },
   });
   const threadId = session?.thread?.id;
   if (typeof threadId !== "string" || !threadId.trim() || session.thread.ephemeral !== true ||

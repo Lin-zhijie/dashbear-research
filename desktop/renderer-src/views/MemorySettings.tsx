@@ -2,8 +2,9 @@ import React, { useEffect, useRef, useState } from "react";
 import type { CachedCatalogModel, ChatProvider, ModelCatalogSnapshot } from "../chat-types.js";
 import type { MemoryView, MemorySettings, MemoryTarget } from "../topic-memory.js";
 import { memoryTarget, validMemoryLimits } from "../topic-memory.js";
+import { useLocalAgents } from "./localAgents.js";
 import { providers } from "./sessions/logic.js";
-import { AgentSelect, ModelSelect, mergeCatalogModels, PROVIDER_LIST } from "./ModelPicker.js";
+import { AgentSelect, ModelSelect, mergeCatalogModels } from "./ModelPicker.js";
 import { ToolIcon } from "./ToolIcon.js";
 import { RefreshIcon } from "../icons.js";
 import "./topic-memory.css";
@@ -24,7 +25,7 @@ export async function readMemoryModels(
   const snapshot = await read({ provider, refresh });
   const models = mergeCatalogModels(provider, snapshot);
   if (!refresh && !models.length && !snapshot.error) return readMemoryModels(provider, true, read);
-  return { models, error: snapshot.error };
+  return { models, ...(snapshot.error ? { error: snapshot.error } : {}) };
 }
 
 function useMemoryModels(first?: ChatProvider, second?: ChatProvider) {
@@ -51,7 +52,8 @@ function useMemoryModels(first?: ChatProvider, second?: ChatProvider) {
 }
 
 export function useTargetPicker(available: string[], primary: MemoryTarget, tidy?: MemoryTarget | null, fallback?: MemoryTarget) {
-  const options = PROVIDER_LIST.filter(id => available.includes(id));
+  const { ids, pending, failed } = useLocalAgents();
+  const options = ids.filter(id => available.includes(id));
   const selected = (id?: string) => options.find(p => p === id);
   const { directories, load } = useMemoryModels(selected(primary.provider), selected(tidy?.provider));
   return function picker(title: string, target: MemoryTarget, change: (next: MemoryTarget) => void) {
@@ -62,11 +64,11 @@ export function useTargetPicker(available: string[], primary: MemoryTarget, tidy
       <strong>{title}</strong>
       <div className="tm-line tm-picker">
         {agent && <ToolIcon kind={agent} />}
-        <AgentSelect provider={provider as ChatProvider} options={options} ariaLabel={title.endsWith("Agent") ? title : title + " Agent"}
+        <AgentSelect provider={agent} options={options} ariaLabel={title.endsWith("Agent") ? title : title + " Agent"}
           allowEmpty emptyLabel={fallback ? "跟随默认" : "未设置"} onChange={next => change({ provider: next ?? "", model: "", effort: "" })} />
         {agent && <>
-          <ModelSelect key={agent} provider={agent} models={directory?.models ?? []} catalogOnly
-            model={model} effort={effort} ariaLabel={title} probing={directory?.loading}
+          <ModelSelect key={agent} provider={agent} models={directory?.models ?? []}
+            model={model} effort={effort} ariaLabel={title} probing={!!directory?.loading}
             onChange={next => change({ provider, model: next.model ?? "", effort: next.effort ?? "" })} />
           <button type="button" className="db-btn db-btn-ghost" disabled={directory?.loading}
             aria-label={title + "刷新模型"} title={"刷新 " + providers[agent] + " 模型"} onClick={() => load(agent, true)}>
@@ -74,20 +76,24 @@ export function useTargetPicker(available: string[], primary: MemoryTarget, tidy
           </button>
         </>}
       </div>
-      {fallback && !provider && <small>全局默认 · {fallback.provider
+      {!options.length && <small role="status">{pending ? "正在检测本机 CLI…" : failed ? "检测未完成，请在「Agent 管理」重试。" : "未发现支持后台任务的本机 CLI。"}</small>}
+      {provider && !agent && !pending && <small>之前选择的 Agent 当前不可用，已保留原设置。</small>}
+      {fallback && !provider && <small>全局默认 · {selected(fallback.provider)
         ? [providers[fallback.provider as ChatProvider] || fallback.provider, fallback.model || "默认模型", fallback.effort || "默认强度"].join(" · ")
-        : "尚未设置后台 Agent，可为本课题单独选择。"}</small>}
+        : fallback.provider ? "当前不可用" : "尚未设置后台 Agent，可为本课题单独选择。"}</small>}
+      {!fallback && provider && !agent && !pending && <button type="button" className="db-btn db-btn-ghost"
+        onClick={() => change({ provider: "", model: "", effort: "" })}>清除原设置</button>}
       {fallback && provider && <button type="button" className="db-btn db-btn-ghost"
         aria-label={title + "恢复默认"} onClick={() => change({ provider: "", model: "", effort: "" })}>恢复默认</button>}
-      {directory?.error ? <small role="alert">读取模型失败，仍可使用默认配置或手动输入。{directory.error}</small>
-        : directory && !directory.loading && !directory.models.length && <small>暂无模型列表，可使用默认配置或手动输入。</small>}
+      {directory?.error ? <small role="alert">读取模型失败，仍可使用 CLI 默认模型。{directory.error}</small>
+        : directory && !directory.loading && !directory.models.length && <small>暂无模型列表，可使用 CLI 默认模型。</small>}
     </section>;
   };
 }
 
 export function ClientNotice({ targets }: { targets: MemoryTarget[] }) {
   return targets.some(target => ["agy", "mcode", "opencode"].includes(target.provider))
-    ? <p>MiniMax Code 会加载本机规则并向模型提供内置工具。Antigravity、MiniMax Code 和 OpenCode 可能保留本地会话。DashBear 会拒绝后台授权请求，无法阻止客户端自行执行已获准的操作。</p>
+    ? <p>所选 CLI 可能加载本机规则、调用内置工具并保留本地会话。DashBear 会拒绝后台授权请求，无法阻止客户端自行执行已获准的操作。</p>
     : null;
 }
 
