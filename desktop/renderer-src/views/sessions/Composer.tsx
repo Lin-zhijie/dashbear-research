@@ -26,6 +26,7 @@ import type { RunningSendMode } from "../../chat-types.js";
 import { writingDraft } from "./draftHandoff.js";
 import type { PageContext } from "../../page-chat-types.js";
 import { currentPaneLocation } from "./PaneLocation.js";
+import { subscribeSessionPane } from "./session-pane-bus.js";
 import { materialReference } from "../page-chat/sidebar.js";
 
 const chat = window.dashbear.chat;
@@ -281,6 +282,14 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => void save().catch(fail), 250);
   }
+  useLayoutEffect(() => subscribeSessionPane(request => {
+    if (request.kind !== "quote-preview" || request.topicId !== s.topicId || request.sessionId !== s.sessionId ||
+        busy || failed || !input.current || !request.text || request.text.length > 2000) return;
+    request.accepted();
+    const quoted = "交互预览中的选择\n" + request.text.split("\n").map(line => "> " + line).join("\n");
+    update([latest.current.text, quoted].filter(Boolean).join("\n"));
+    input.current.focus({ preventScroll: true });
+  }), [s.topicId, s.sessionId, busy, failed]);
   async function referenceMaterial() {
     if (!material || busy || failed) return;
     lock(true);
@@ -1476,33 +1485,27 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
           })()}
         </div>
       </div>
-      {(s.serviceLimit?.blocked || (usage.high && !compactDisabled) || s.status !== "idle") && (
-        <div className="bc-status-bar">
-          {s.serviceLimit?.blocked && (
-            <button className="bc-status-pill is-warn" onClick={() => open(menu === "context" ? "" : "context")}>
-              限额受限 · 点击核对
-            </button>
-          )}
-          {usage.high && !compactDisabled && (
-            <button className="bc-status-pill is-warn" onClick={() => insert("/compact")}>
-              上下文占用偏高 · 建议 /compact
-            </button>
-          )}
-          {s.status !== "idle" && (
-            <>
-              <button
-                type="button"
-                className="bc-status-pill bc-mode-toggle"
-                title="点击切换生成中按 Enter 的默认行为（排队续发 / 立即引导）"
-                onClick={() => void toggleRunningSendMode()}
-              >
-                Enter：{runningSendMode === "steer" ? "立即引导" : "排队续发"}
-              </button>
-              <small className="bc-status-hint">Ctrl+Enter 立即引导 · Esc 停止</small>
-            </>
-          )}
-        </div>
-      )}
+      <div className="bc-status-bar">
+        {s.serviceLimit?.blocked && (
+          <button className="bc-status-pill is-warn" onClick={() => open(menu === "context" ? "" : "context")}>
+            限额受限 · 点击核对
+          </button>
+        )}
+        {usage.high && !compactDisabled && (
+          <button className="bc-status-pill is-warn" onClick={() => insert("/compact")}>
+            上下文占用偏高 · 建议 /compact
+          </button>
+        )}
+        <button
+          type="button"
+          className="bc-status-pill bc-mode-toggle"
+          title="点击切换生成中按 Enter 的默认行为（排队续发 / 立即引导）"
+          onClick={() => void toggleRunningSendMode()}
+        >
+          Enter：{runningSendMode === "steer" ? "立即引导" : "排队续发"}
+        </button>
+        <small className="bc-status-hint">Ctrl+Enter 立即引导 · Esc 停止</small>
+      </div>
     </div>
   );
 }

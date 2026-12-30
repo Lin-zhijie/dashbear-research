@@ -33,6 +33,7 @@ export function paneTabInfo(id: TabId, artifacts: ArtifactTabItem[], pages: WebT
   label: string; Icon: typeof FileTextIcon; title?: string | undefined;
 } {
   if (id === "new") return { label: "新标签页", Icon: PlusIcon };
+  if (id === "interactive") return { label: "交互预览", Icon: WebIcon };
   if (id.startsWith("web:")) {
     const page = pages.find(p => p.id === id);
     return { label: page?.title || "网页", Icon: WebIcon, title: page?.url || page?.title };

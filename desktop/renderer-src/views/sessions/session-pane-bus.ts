@@ -1,4 +1,5 @@
 import { checkpoint, type WebTab } from "../browser/navigation.js";
+import type { ChatPreview } from "../interactive/preview.js";
 // 会话工作台右侧「工作区侧栏」的轻量事件总线、持久化快照与共享预览类型。
 export type ArtifactPreview =
   | {
@@ -37,6 +38,8 @@ export interface ArtifactTabItem {
 }
 
 export type SessionPaneRequest =
+  | { kind: "interactive"; topicId: string; source: ChatPreview; accepted: () => void }
+  | { kind: "quote-preview"; topicId: string; sessionId: string; text: string; accepted: () => void }
   | { topicId: string; kind: "web"; url: string; accepted?: () => void }
   | { topicId: string; kind: "file"; path: string; anchor?: string }
   | { topicId: string; kind: "run"; runId: string; path?: string; anchor?: string }
@@ -58,13 +61,14 @@ export function isPluginTab(id: string): id is PluginTab {
   return /^plugin:[a-z0-9][a-z0-9-]{0,47}$/.test(id);
 }
 
-export type PaneTab = PluginTab | typeof builtInTabs[number] | `artifact:${string}` | WebTab["id"];
+export type PaneTab = PluginTab | typeof builtInTabs[number] | `artifact:${string}` | WebTab["id"] | "interactive";
 
 function isPaneTab(value: unknown): value is PaneTab {
-  return typeof value === "string" && (isPluginTab(value) || builtInTabs.some(tab => tab === value) || value.startsWith("artifact:") || value.startsWith("web:"));
+  return typeof value === "string" && (value === "interactive" || isPluginTab(value) || builtInTabs.some(tab => tab === value) || value.startsWith("artifact:") || value.startsWith("web:"));
 }
 
 export interface SessionPaneSnapshot {
+  interactive?: ChatPreview | undefined;
   openTabs: PaneTab[];
   tab: PaneTab | null;
   bottomTab: PaneTab | null;
@@ -173,6 +177,8 @@ function sanitizeSnapshot(raw: unknown, legacy = false): SessionPaneSnapshot {
     if (page) pages.set(page.id, page);
   }
   for (const id of candidates) {
+    // The message is durable. Don't duplicate executable content in localStorage.
+    if (id === "interactive") continue;
     if (typeof id === "string" && id.startsWith("web:") && !pages.has(id)) continue;
     if (isPaneTab(id) && (!id.startsWith("artifact:") || previews.has(id))) opened.add(id);
   }

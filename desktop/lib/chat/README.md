@@ -27,6 +27,7 @@
 | [playback.cjs](playback.cjs) | 识别有来源的子代理活动与内联媒体，保存本机附件。 |
 | [live.cjs](live.cjs) | 活连接的增量合并、请求去重、草稿之外的轮次状态和空闲回收。 |
 | [transport.cjs](transport.cjs) | 查找本机命令、启动和回收子进程、处理 JSON-RPC。 |
+| [mcode-home.cjs](mcode-home.cjs) | 仅对内部 MiniMax Code 子进程指定独立数据目录。[登录服务](../mcode-login.cjs)由设置页发起，使用临时网页分区。登录与迁移见[管理台文档](../../../docs/管理台.md#minimax-code-独立目录)。 |
 | [codex-home.cjs](codex-home.cjs) 与 [codex-login.cjs](codex-login.cjs) | 在独立目录运行 Codex，按日常配置同步偏好，通过官方 CLI 的本机管道复用登录。 |
 | [rpc-adapter.cjs](rpc-adapter.cjs) | Codex app-server 与 Antigravity、DSH、OpenCode 的 ACP 协议。 |
 | [codex-recovery.cjs](codex-recovery.cjs) | 在主聊天投递前核对 Codex 线程归属，优先恢复原线程，确认丢失且连接一致时才重建。 |

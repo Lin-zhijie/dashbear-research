@@ -4,10 +4,11 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import {
-  describeFolderSummary,
   friendlyCreatorToolName,
-  inferFolderMode,
+  selectCreatorTarget,
   previewTargetPath,
 } from "../desktop/renderer-src/ai-topic-create.js";
 import type { DirectoryInspection } from "../desktop/renderer-src/types.js";
@@ -33,69 +34,67 @@ function baseInspection(patch: Partial<DirectoryInspection> = {}): DirectoryInsp
   };
 }
 
-describe("AI 建课题目录语义推断与路径预览", () => {
-  it("已有文件目录默认识别为「设为当前文件夹」，并列出顶层样例", () => {
-    const ins = baseInspection({
-      isEmpty: false,
-      fileCount: 5,
-      dirCount: 2,
-      hasGit: true,
-      sampleEntries: [
-        { name: "src", directory: true },
-        { name: "README.md", directory: false },
-      ],
-    });
-    const result = inferFolderMode(ins);
-    expect(result.mode).toBe("current");
-    expect(result.reason).toContain("src/");
-    expect(result.reason).toContain("README.md");
-    expect(describeFolderSummary(ins)).toContain("5 个文件");
-    expect(describeFolderSummary(ins)).toContain("Git 仓库");
+describe("AI 建课题按明确选择确定路径", () => {
+  it("首屏只提供两种入口，不提前挂载对话、附件或目录设置", async () => {
+    vi.stubGlobal("window", { dashbear: { chat: {} } });
+    try {
+      const { AiTopicCreatorModal } = await import("../desktop/renderer-src/views/AiTopicCreatorModal.js");
+      const markup = renderToStaticMarkup(createElement(AiTopicCreatorModal, {
+        open: true, minimized: false, categoryId: "cat",
+        onClose: vi.fn(), onMinimize: vi.fn(), onRestore: vi.fn(), onOpenExistingTopic: vi.fn(),
+        onTopicReady: vi.fn(), onEnterTopic: vi.fn(), onToast: vi.fn(),
+      }));
+      expect(markup).toContain("ai-topic-starter-existing");
+      expect(markup).toContain("ai-topic-starter-scratch");
+      expect(markup).not.toMatch(/ai-topic-creator-(input|attach|folder-bar|send|model-trigger)/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
-  it("课题总目录默认识别为「在此文件夹下新建」", () => {
-    const ins = baseInspection({
-      isEmpty: false,
-      dirCount: 3,
-      looksLikeTopicsParent: true,
-    });
-    const result = inferFolderMode(ins);
-    expect(result.mode).toBe("child");
-    expect(result.tone).toBe("info");
+  it("文件夹的内容不会改变选定的创建方式，上级目录内容不带入新项目", () => {
+    for (const inspection of [
+      baseInspection(),
+      baseInspection({ isEmpty: false, dirCount: 3, looksLikeTopicsParent: true }),
+      baseInspection({ isEmpty: false, hasGit: true, sampleEntries: [{ name: "src", directory: true }] }),
+    ]) {
+      const { canonicalPath: folderPath } = inspection;
+      expect(selectCreatorTarget("current", "alias", inspection, "cat")).toEqual({
+        target: { folderPath, folderMode: "current", inspection, categoryId: "cat" },
+      });
+      expect(selectCreatorTarget("child", "alias", inspection, "cat")).toEqual({
+        target: { folderPath, folderMode: "child", categoryId: "cat" },
+      });
+    }
   });
 
-  it("空目录根据出发意图决定默认模式，从无到有倾向 child，已有模式倾向 current", () => {
-    const empty = baseInspection({ isEmpty: true });
-    expect(inferFolderMode(empty, "scratch").mode).toBe("child");
-    expect(inferFolderMode(empty, "existing").mode).toBe("current");
-    expect(inferFolderMode(empty).mode).toBe("current");
+  it("选择已登记项目时可以回原课题，不自动转为新建", () => {
+    const existingTopic = { id: "top_123", title: "论文课题" };
+    const inspection = baseInspection({ existingTopic });
+    expect(selectCreatorTarget("current", "alias", inspection, "")).toMatchObject({
+      existingTopic, error: expect.stringContaining("论文课题"),
+    });
+    expect(selectCreatorTarget("child", "alias", inspection, "")).toMatchObject({
+      target: { folderMode: "child" },
+    });
   });
 
-  it("已是已登记课题的目录提示警告并默认切到 child 防止覆盖", () => {
-    const ins = baseInspection({
-      isEmpty: false,
-      hasTopicAuth: true,
-      existingTopic: { id: "top_123", title: "已有论文课题" },
-    });
-    const result = inferFolderMode(ins);
-    expect(result.mode).toBe("child");
-    expect(result.tone).toBe("warn");
-    expect(result.reason).toContain("已有论文课题");
+  it("路径失效、越界或把开发版课题根当成项目时停在选择页", () => {
+    for (const mode of ["current", "child"] as const) {
+      for (const patch of [{ exists: false }, { isDirectory: false }, { outsideDevBase: true }]) {
+        expect(selectCreatorTarget(mode, "alias", baseInspection(patch), "")).toHaveProperty("error");
+      }
+    }
+    const devRoot = baseInspection({ devModeBase: "D:\\research\\demo" });
+    expect(selectCreatorTarget("current", "alias", devRoot, "")).toHaveProperty("error");
+    expect(selectCreatorTarget("child", "alias", devRoot, "")).toHaveProperty("target");
   });
 
-  it("开发模式越界目录给出明确警告与目标路径预览正确拼接", () => {
-    const ins = baseInspection({
-      devModeBase: "D:\\dev\\topics",
-      outsideDevBase: true,
-    });
-    const result = inferFolderMode(ins);
-    expect(result.tone).toBe("warn");
-    expect(result.reason).toContain("D:\\dev\\topics");
-
-    expect(previewTargetPath("D:\\research\\topics", "current", "")).toBe("D:\\research\\topics");
-    expect(previewTargetPath("D:\\research\\topics", "child", "rl-eval")).toBe("D:\\research\\topics\\rl-eval");
-    expect(previewTargetPath("D:\\research\\topics", "child", "")).toBe("D:\\research\\topics\\<由 AI 按课题命名>");
-    expect(previewTargetPath("D:\\research\\topics", "unset", "")).toBe("");
+  it("新建目录只预览子路径，兼容盘符根目录和 Linux 根目录", () => {
+    expect(previewTargetPath("D:\\research\\topics", "rl-eval")).toBe("D:\\research\\topics\\rl-eval");
+    expect(previewTargetPath("D:\\", "demo")).toBe("D:\\demo");
+    expect(previewTargetPath("/", "demo")).toBe("/demo");
+    expect(previewTargetPath("/home/user", "")).toBe("/home/user/〈由 AI 命名〉");
     expect(friendlyCreatorToolName("dashbear_create_topic")).toBe("创建并登记课题");
   });
 });
@@ -219,11 +218,11 @@ describe("AI 建课题后端暂存会话、工具校验与原子晋升主 Bot", 
     const second = contextBlocks(adapter, "继续");
     expect(second.some((b: any) => b.text.includes("建课题"))).toBe(false);
 
-    // 切换模式为 current 后增量推送更新块
-    adapter.session.creatorContext = { folderPath: parentDir, folderMode: "current" };
-    const third = contextBlocks(adapter, "改成当前文件夹");
+    // 同一创建方式下，修改名称只增量推送一次。
+    adapter.session.creatorContext.subfolderName = "renamed";
+    const third = contextBlocks(adapter, "更新目录名");
     expect(third.some((b: any) => b.text.includes("【建课题目录设定已更新】"))).toBe(true);
-    expect(third.some((b: any) => b.text.includes("把当前文件夹本身设为课题"))).toBe(true);
+    expect(third.some((b: any) => b.text.includes(join(parentDir, "renamed")))).toBe(true);
 
     // 即使尚未选择文件夹，首轮依然热注入建课题场景说明
     const unsetAdapter: any = {

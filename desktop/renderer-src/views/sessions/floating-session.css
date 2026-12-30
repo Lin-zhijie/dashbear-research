@@ -40,7 +40,8 @@
   --control-space: 64px;
   padding-inline-end: calc(12px + var(--control-space));
 }
-.bc-main[data-floating-chat="input"] .bc-tools {
+.bc-main[data-floating-chat="input"] .bc-tools,
+.bc-main[data-floating-chat="input"] .bc-status-bar {
   margin-inline-end: calc(-1 * var(--control-space));
 }
 .bc-main[data-floating-chat] .bc-box {

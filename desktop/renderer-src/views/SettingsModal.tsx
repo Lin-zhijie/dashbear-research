@@ -3,6 +3,7 @@ import { useDialogFocus } from "../useDialogFocus.js";
 import React, { useEffect, useMemo, useState } from "react";
 import {
   ActivityIcon,
+  BotIcon,
   HistoryIcon,
   BlocksIcon,
   CloseIcon,
@@ -21,6 +22,7 @@ import type {
   ManagerState,
   PluginDescriptor,
   ThemeMode,
+  TopicRecord,
 } from "../types.js";
 import { globalViewTitles } from "../types.js";
 import { SettingsView } from "./SettingsView.js";
@@ -34,10 +36,12 @@ const PolicyManager = React.lazy(() =>
   import("./LocalTools.js").then((m) => ({ default: m.PolicyManager })),
 );
 
-export type SettingsSectionId = Exclude<GlobalViewId, "guidance">;
+const BackgroundSettings = React.lazy(() => import("./BackgroundSettings.js"));
+
+export type SettingsSectionId = Exclude<GlobalViewId, "guidance"> | "background" | "memory";
 
 interface NavItem {
-  id: SettingsSectionId | "memory";
+  id: SettingsSectionId;
   label: string;
   keywords: string;
   icon: React.ComponentType<{ size?: number }>;
@@ -69,7 +73,7 @@ const SETTINGS_NAV_GROUPS: NavGroup[] = [
       {
         id: "agents",
         label: "Agent 配置",
-        keywords: "codex claude antigravity agy herdr cli 工具 安装 更新 agents",
+        keywords: "codex claude antigravity agy herdr cli 工具 安装 更新 agents minimax mcode 登录 授权",
         icon: WrenchIcon,
       },
       {
@@ -77,6 +81,12 @@ const SETTINGS_NAV_GROUPS: NavGroup[] = [
         label: "调度与偏好",
         keywords: "模型 路由 调度 派工 偏好 策略 排队 引导 policy",
         icon: SlidersIcon,
+      },
+      {
+        id: "background",
+        label: "后台 Agent",
+        keywords: "通用 默认 模型 强度 记忆 工具 异常 修复 额度 background",
+        icon: BotIcon,
       },
       {
         id: "memory",
@@ -123,7 +133,7 @@ const SETTINGS_NAV_GROUPS: NavGroup[] = [
       {
         id: "diagnostics",
         label: "诊断与日志",
-        keywords: "诊断 日志 轨迹 wire 监控 diagnostics",
+        keywords: "诊断 日志 轨迹 后台 异常 历史 wire 监控 diagnostics",
         icon: ActivityIcon,
       },
     ],
@@ -143,7 +153,9 @@ interface SettingsModalProps {
   onThemeChange: (t: ThemeMode) => void;
   onAccentChange: (a: AccentMode) => void;
   onSelectSection: (section: SettingsSectionId) => void;
-  openMemory?: () => void;
+  topics?: Pick<TopicRecord, "id" | "title">[];
+  initialTopicId?: string;
+  focusPrompts?: boolean;
   onOpenFeedback: () => void;
   onClose: () => void;
   onPluginsUpdated: (plugins: PluginDescriptor[]) => void;
@@ -164,7 +176,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onThemeChange,
   onAccentChange,
   onSelectSection,
-  openMemory,
+  topics = [],
+  initialTopicId = "",
+  focusPrompts,
   onOpenFeedback,
   onClose,
   onPluginsUpdated,
@@ -172,8 +186,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onToast,
 }) => {
   const [query, setQuery] = useState("");
-  const dialog = useDialogFocus(open, onClose);
-  useEffect(() => { if (!open) setQuery(""); }, [open]);
+  const [edit, setEdit] = useState<"clean" | "dirty" | "saving">("clean");
+  const [pending, setPending] = useState<() => void>();
+  const [topic, setTopic] = useState<string>();
+  const topicId = topic ?? initialTopicId;
+  useEffect(() => {
+    if (open && topic === undefined) setTopic(initialTopicId);
+  }, [open, topic, initialTopicId]);
+  function leave(action: () => void) {
+    if (edit === "saving" || pending) return;
+    if (edit === "dirty") setPending(() => action);
+    else action();
+  }
+  const dismiss = () => pending ? setPending(undefined) : leave(onClose);
+  const dialog = useDialogFocus(open, dismiss);
+  useEffect(() => {
+    if (!open) {
+      setQuery("");
+      setTopic(undefined);
+      setPending(undefined);
+      setEdit("clean");
+    }
+  }, [open]);
 
   const filteredGroups = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -209,8 +243,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       data-testid="settings-modal"
       role="dialog"
       aria-modal="true"
-      aria-label="设置与管理"
-      onClick={onClose}
+      aria-label="设置"
+      onClick={dismiss}
     >
       <div className="db-settings-dialog" onClick={(e) => e.stopPropagation()}>
         <aside className="db-settings-nav" aria-label="设置分类导航">
@@ -244,7 +278,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         className={`db-settings-nav-item ${active ? "is-active" : ""}`}
                         data-nav-global={item.id}
                         aria-current={active ? "page" : undefined}
-                        onClick={() => item.id === "memory" ? openMemory?.() : onSelectSection(item.id)}
+                        onClick={() => !active && leave(() => onSelectSection(item.id))}
                       >
                         <span className="db-settings-nav-icon">
                           <Icon size={15} />
@@ -263,10 +297,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               type="button"
               className="db-settings-nav-item"
               data-testid="settings-feedback-open"
-              onClick={() => {
-                onClose();
-                onOpenFeedback();
-              }}
+              onClick={() => leave(() => { onClose(); onOpenFeedback(); })}
             >
               <span className="db-settings-nav-icon">
                 <svg
@@ -300,13 +331,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             data-testid="settings-modal-close"
             aria-label="关闭设置"
             title="关闭 (Esc)"
-            onClick={onClose}
+            onClick={dismiss}
           >
             <CloseIcon size={15} />
           </button>
 
-          <div className="db-settings-modal-body">
-            {section === "agents" ? (
+          {pending && <div className="db-settings-discard" role="alert">
+            <span>有尚未保存的更改。要放弃这些更改吗？</span>
+            <button className="db-btn" autoFocus onClick={() => setPending(undefined)}>继续编辑</button>
+            <button className="db-btn db-btn-danger" onClick={() => {
+              setPending(undefined);
+              setEdit("clean");
+              pending();
+            }}>放弃更改</button>
+          </div>}
+          <div className="db-settings-modal-body" inert={!!pending}>
+            {section === "background" || section === "memory" ? (
+              <React.Suspense fallback={<div className="db-page-scroll">正在打开设置…</div>}>
+                <BackgroundSettings key={section} section={section} topics={topics} topicId={topicId}
+                  selectTopic={id => leave(() => setTopic(id))} onEdit={setEdit}
+                  focusPrompts={focusPrompts && topicId === initialTopicId} />
+              </React.Suspense>
+            ) : section === "agents" ? (
               <React.Suspense
                 fallback={
                   <div className="db-page-scroll">正在打开 {globalViewTitles.agents}…</div>

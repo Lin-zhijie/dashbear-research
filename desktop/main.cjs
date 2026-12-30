@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, dialog, shell, clipboard, protocol, net } = require("electron");
+const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain: rawIpc, dialog, shell, clipboard, protocol, net } = require("electron");
 const { mkdirSync, promises: fs } = require("node:fs");
 const path = require("node:path");
 const { assertHomeReady, desktopDir, workbenchDir } = require("../shared/dashbear-home.cjs");
@@ -25,7 +25,8 @@ const { discoverAgents } = require("./lib/agent-discovery.cjs");
 const { prepareMcodeRegistration } = require("./lib/mcode-registration.cjs");
 const { installSelectedPlugins } = require("./lib/plugin-install.cjs");
 const { KernelProcess } = require("./lib/kernel-process.cjs");
-const { callTool, listTools, resetClients } = require("./lib/mcp-client.cjs");
+const { callTool: requestTool, listTools, resetClients } = require("./lib/mcp-client.cjs");
+const { createBackground, digest } = require("./lib/background.cjs");
 const { listActiveTopics } = require("./lib/topic-list.cjs");
 const { createAgentUsageService } = require("./lib/agent-usage.cjs");
 const { readInteractionHistory } = require("./lib/interactions.cjs");
@@ -33,6 +34,7 @@ const {
   readTopicReadme,
   writeTopicReadme,
 } = require("./lib/topic-readme.cjs");
+const { registerAiWorkspace } = require("./lib/ai-topic-workspace.cjs");
 const {
   listTopicReports,
   ensureReportsDir,
@@ -54,9 +56,24 @@ const {
   resolvePluginAsset,
 } = require("./lib/plugins.cjs");
 const embeddedPlugins = require("./lib/embedded-plugins.cjs").createEmbeddedPlugins();
-const { getPluginGuidanceSnapshots, invokePluginAction, listPlugins, reloadPlugins } = embeddedPlugins;
-let refreshChatRoles, closeChatHost;
+const { getPluginGuidanceSnapshots, listPlugins, reloadPlugins } = embeddedPlugins;
+let refreshChatRoles, closeChatHost, background;
+const { ipc: ipcMain, run: monitorTool, frame: onChatFrame } =
+  require("./lib/tool-monitor.cjs").monitorTools(rawIpc, () => background);
+function callTool(endpoint, token, name, input) {
+  return monitorTool("工作台", name, input, () => requestTool(endpoint, token, name, input));
+}
 let lastEmbeddedGeneration = 0;
+async function invokePluginAction(pluginId, scope, action, payload, options) {
+  if (action.trim().startsWith("background.")) throw Error("后台维护只能由工作台调度");
+  const generation = embeddedPlugins.generation;
+  const current = () => generation && generation === embeddedPlugins.generation;
+  const result = await monitorTool(pluginId, action, undefined,
+    () => embeddedPlugins.invokePluginAction(pluginId, scope, action, payload, options),
+    { current, scope: scope.scopeId === "__global__" ? undefined : scope });
+  if (!current() || !background) return result;
+  return scope.scopeId === "__global__" ? result : background.catalog(scope, pluginId, result);
+}
 async function chatSources() {
   const options = await pluginOptions();
   return embeddedPlugins.expertSources(configSummary?.plugins?.enabled,options);
@@ -69,7 +86,6 @@ async function chatRunTool(name,input) {
 async function resolveDevTopicsBase() {
   if (!development) return null;
   const dir = path.join(development, "topics");
-  await fs.mkdir(dir, { recursive: true }).catch(() => {});
   try {
     return await fs.realpath(dir);
   } catch {
@@ -79,15 +95,10 @@ async function resolveDevTopicsBase() {
 
 function isInsideOrEqual(base, target) {
   const rel = path.relative(base, target);
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  return rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel);
 }
 
-function isStrictlyInside(base, target) {
-  const rel = path.relative(base, target);
-  return Boolean(rel) && rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel);
-}
-
-async function inspectCandidateDirectory(rawPath) {
+async function inspectCandidateDirectory(rawPath, mode) {
   const devBase = await resolveDevTopicsBase();
   const input = typeof rawPath === "string" ? rawPath.trim() : "";
   if (!input || input.length > 2048 || /[\0\r\n]/.test(input) || !path.isAbsolute(input)) {
@@ -115,7 +126,8 @@ async function inspectCandidateDirectory(rawPath) {
     if (isDirectory) canonicalPath = await fs.realpath(resolved);
   } catch {}
   const outsideDevBase = Boolean(devBase && !isInsideOrEqual(devBase, canonicalPath));
-  if (!exists || !isDirectory) {
+  // 从零新建只核对存放位置，不枚举同级项目或读取其课题信息。
+  if (!exists || !isDirectory || outsideDevBase || mode === "child") {
     return {
       exists,
       isDirectory,
@@ -208,56 +220,18 @@ async function createTopicForAi(request) {
   const rawWorkspace = requiredText(input.workspaceRoot, "工作区目录", 2048);
   const idempotencyKey = requiredText(input.idempotencyKey, "创建幂等键", 200);
   if (!path.isAbsolute(rawWorkspace)) throw new Error("工作区目录必须是绝对路径");
-  const targetPath = path.resolve(rawWorkspace);
   const devBase = await resolveDevTopicsBase();
-  if (devBase && !isStrictlyInside(devBase, targetPath)) {
-    throw new Error("开发模式只允许在测试课题目录下新建子目录：" + devBase);
-  }
-  let createdDirectory = false;
-  let exists = false;
-  try {
-    const stat = await fs.stat(targetPath);
-    if (!stat.isDirectory()) throw new Error("目标路径已存在且不是文件夹：" + targetPath);
-    exists = true;
-  } catch (err) {
-    if (err?.code !== "ENOENT") throw err;
-  }
-  if (!exists) {
-    if (input.createDirectory !== true) {
-      throw new Error("目标目录不存在：" + targetPath + "。如需自动新建文件夹，请开启 createDirectory。");
-    }
-    await fs.mkdir(targetPath, { recursive: true });
-    createdDirectory = true;
-  }
-  const canonicalTarget = await fs.realpath(targetPath);
-  if (devBase && !isStrictlyInside(devBase, canonicalTarget)) {
-    throw new Error("开发模式只允许在测试课题目录下新建子目录：" + devBase);
-  }
-  let createdReadme = false;
-  if (input.initReadme !== false) {
-    const readmePath = path.join(canonicalTarget, "README.md");
-    const defaultBody = `# ${title || path.basename(canonicalTarget)}\n\n${goal ? goal + "\n" : ""}`;
-    const body =
-      typeof input.readmeContent === "string" && input.readmeContent.trim()
-        ? input.readmeContent.slice(0, 32000)
-        : defaultBody;
-    try {
-      await fs.writeFile(readmePath, body, { encoding: "utf8", flag: "wx" });
-      createdReadme = true;
-    } catch (err) {
-      if (err?.code !== "EEXIST") throw err;
-    }
-  }
   const credentials = await getUserUiRuntimeCredentials();
-  const created = await callTool(credentials.endpoint, credentials.token, "research_create_topic", {
-    title,
-    goal,
-    reuseExisting: true,
-    workspaceRoot: canonicalTarget,
-    preferences: {},
-    idempotencyKey,
-  });
-  return { ...created, createdDirectory, createdReadme };
+  return registerAiWorkspace({ ...input, workspaceRoot: rawWorkspace, title, goal }, devBase, (workspaceRoot) =>
+    callTool(credentials.endpoint, credentials.token, "research_create_topic", {
+      title,
+      goal,
+      reuseExisting: input.createDirectory !== true,
+      workspaceRoot,
+      preferences: {},
+      idempotencyKey,
+    }),
+  );
 }
 
 protocol.registerSchemesAsPrivileged([
@@ -353,7 +327,7 @@ const updater = development
       notify: version => tray?.displayBalloon?.({ title: "DashBear 有更新", content: version + " 已就绪，请到设置中更新。" }),
       idle: async () => {
         await closeChatHost?.assertIdle();
-        if (isQuitting || embeddedPlugins.busy) throw Error("工作台仍有操作进行中，请稍后重试。");
+        if (isQuitting || embeddedPlugins.busy || background?.busy) throw Error("工作台仍有操作进行中，请稍后重试。");
       },
       quit: quitApplication, relaunch: () => app.relaunch(),
     })
@@ -362,11 +336,14 @@ let closeHintShown = false;
 let smokeRunning = false;
 
 async function managerTopic(topicId) {
+  return lookupRegisteredTopic(topicId, callTool);
+}
+async function lookupRegisteredTopic(topicId, request) {
   if (typeof topicId !== "string" || !/^top_[0-9a-f-]{36}$/i.test(topicId)) {
     throw new Error("非法课题 ID");
   }
   const credentials = await getUserUiRuntimeCredentials();
-  const result = await callTool(
+  const result = await request(
     credentials.endpoint,
     credentials.token,
     "research_get_topic",
@@ -377,6 +354,25 @@ async function managerTopic(topicId) {
     throw new Error("课题工作区不可用");
   }
   return topic;
+}
+
+// Resolve the current registration independently. A background check must not report
+// its own lookup failures as new incidents, or revive a detached tool.
+async function backgroundPlugin(job) {
+  const generation = embeddedPlugins.generation;
+  if (!generation) return;
+  const topic = await lookupRegisteredTopic(job.topicId, requestTool);
+  if (topic.id !== job.topicId || topic.status !== "active" || digest(topic.workspaceRoot) !== job.root) return;
+  // 与记忆任务共用本机登记核对。路径未变也可能已经换了课题。
+  await require("./lib/chat/ipc.cjs").scopeRoot(async () => topic, job.topicId);
+  const opts = await pluginOptions();
+  const plugins = await listPlugins(configSummary?.plugins?.enabled, { ...opts, metadataOnly: true });
+  if (!plugins.some(p => p.enabled && p.manifest.id === job.pluginId)) return;
+  const scope = { scopeId: topic.id, workspaceRoot: topic.workspaceRoot, displayName: topic.title };
+  return (action, payload) => {
+    if (generation !== embeddedPlugins.generation) throw Error("内核已切换");
+    return embeddedPlugins.invokePluginAction(job.pluginId, scope, action, payload, opts);
+  };
 }
 
 function topicDocSummary(topic, state) {
@@ -447,6 +443,7 @@ function publishState() {
   if (kernelProcess) {
     embeddedPlugins.observe(kernelProcess.snapshot(configSummary));
     const gen = embeddedPlugins.generation;
+    background?.observe(gen);
     if (gen > lastEmbeddedGeneration) {
       lastEmbeddedGeneration = gen;
       void refreshChatRoles?.().catch(() => {});
@@ -839,7 +836,11 @@ function optionalText(value, label, maxLength) {
   return trimmed;
 }
 
-async function runRequest(action, body) {
+function runRequest(action, body) {
+  return monitorTool("任务管理", action, body, () => requestRun(action, body));
+}
+
+async function requestRun(action, body) {
   const {endpoint, token} = await getUserUiRuntimeCredentials();
   const response = await fetch(new URL("/desktop/runs/" + action, endpoint), {
     method: "POST", redirect: "error",
@@ -853,7 +854,7 @@ async function runRequest(action, body) {
 
 function registerIpc() {
   browserGuests = require("./lib/browser-ipc.cjs").registerBrowser({
-    electron: require("electron"), getWindow: () => mainWindow,
+    electron: { app, ipcMain, safeStorage: require("electron").safeStorage }, getWindow: () => mainWindow,
     getKernelUrl: () => configSummary?.endpoint ?? "http://127.0.0.1:37621/mcp",
   });
   let installing = false;
@@ -1201,6 +1202,9 @@ function registerIpc() {
     const file = await resolveWorkspacePath(await topicRoot(topicId), relativePath);
     if (!file.exists || !file.isFile) throw Error("目标文件不存在或不是普通文件。");
   });
+  require("./lib/mcode-login.cjs").registerMcodeLogin({
+    app, ipcMain, getWindow: () => mainWindow, dir: workbenchDir(app.getPath("userData")), guests: browserGuests,
+  });
   const agentUsage = createAgentUsageService(workbenchDir(app.getPath("userData")));
   ipcMain.handle("manager:get-agent-usage", (_event, options) =>
     agentUsage.getUsage({ force: Boolean(options?.force) }));
@@ -1487,11 +1491,17 @@ function registerIpc() {
     }
     return { result, snapshots };
   });
+  ipcMain.handle("manager:background-history", event => {
+    if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame)
+      throw Error("无法从此窗口读取后台记录");
+    return background.history();
+  });
   ipcMain.handle("manager:plugin-invoke", async (_event, request) => {
     const input = plainObject(request, "插件调用参数无效");
     const pluginId = typeof input.pluginId === "string" ? input.pluginId.trim() : "";
     const action = typeof input.action === "string" ? input.action.trim() : "";
     if (!pluginId || !action) throw new Error("缺少 pluginId 或 action");
+    if (action.startsWith("background.")) throw Error("后台维护只能由工作台调度");
     const topic = await managerTopic(input.topicId);
     const scope = {
       scopeId: topic.id,
@@ -1924,8 +1934,8 @@ function registerIpc() {
     });
     return result.canceled ? undefined : result.filePaths[0];
   });
-  ipcMain.handle("manager:inspect-directory", async (_event, dirPath) => {
-    return inspectCandidateDirectory(dirPath);
+  ipcMain.handle("manager:inspect-directory", async (_event, dirPath, mode) => {
+    return inspectCandidateDirectory(dirPath, mode);
   });
   ipcMain.handle("manager:add-plugin", async event => {
     if (event.senderFrame !== mainWindow.webContents.mainFrame || installing) throw Error("无法开始安装");
@@ -2112,7 +2122,7 @@ if (selectedRoot !== projectRoot) {
     registerPluginProtocol();
     registerPluginUiProtocol();
     registerIpc();
-    require("./lib/workbench.cjs").registerWorkbench(require("electron"), () => mainWindow, managerTopic);
+    require("./lib/workbench.cjs").registerWorkbench({ app, ipcMain }, () => mainWindow, managerTopic);
     const lookupTopicArtifact = async (topicId, ref) => {
       const topic = await managerTopic(topicId);
       return resolveTopicArtifactWorkspace(topic, ref);
@@ -2120,12 +2130,26 @@ if (selectedRoot !== projectRoot) {
     closeChatHost = require("./lib/chat/ipc.cjs").registerChat({app, ipcMain, shell}, () => mainWindow,
       managerTopic, {
         sources: chatSources,
+        onBackgroundChange: settings => background.configure(settings),
+        onMemoryFailure: event => background.memory(event),
+        onChatFrame,
         protectRuns: runIds => runRequest("cleanup/protect", {runIds}),
         runTool: chatRunTool,
         createTopic: createTopicForAi,
         lookupArtifact: lookupTopicArtifact,
       });
     refreshChatRoles = closeChatHost.refreshRoles;
+    background = createBackground({
+      dir: workbenchDir(app.getPath("userData")),
+      readConfig: () => closeChatHost.readBackgroundAgent(),
+      resolve: backgroundPlugin,
+      refresh: ({ topicId, pluginId }) => {
+        if (mainWindow && !mainWindow.isDestroyed())
+          mainWindow.webContents.send("manager:background-refresh", { topicId, pluginId });
+      },
+    });
+    void background.start();
+    app.once("will-quit", require("./lib/tool-monitor.cjs").watchKernelFaults(configPath(), background));
     if (windowsInstall && !smokeScreenshot) {
       await ensureLocalConfig(projectRoot).catch(showControlError);
       await updater.resume();
@@ -2151,7 +2175,7 @@ if (selectedRoot !== projectRoot) {
   let closingChat = false;
   app.on("will-quit", event => {
     if (closingChat) { event.preventDefault(); return; }
-    const stopping = closeChatHost?.();
+    const stopping = closeChatHost && Promise.allSettled([background?.close(), closeChatHost()]);
     closeChatHost = undefined;
     if (stopping) {
       event.preventDefault();

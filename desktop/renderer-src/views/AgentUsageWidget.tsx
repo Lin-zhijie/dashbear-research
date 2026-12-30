@@ -191,11 +191,14 @@ export const AgentUsageWidget: React.FC = () => {
 
   // Gentle background probe on startup + periodic refresh when visible
   useEffect(() => {
+    const signedIn = () => void load(true);
+    window.addEventListener("dashbear:mcode-signed-in", signedIn);
     const init = window.setTimeout(() => void load(false), 1800);
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") void load(false);
     }, AUTO_REFRESH_MS);
     return () => {
+      window.removeEventListener("dashbear:mcode-signed-in", signedIn);
       window.clearTimeout(init);
       window.clearInterval(timer);
     };
@@ -409,6 +412,12 @@ export const AgentUsageWidget: React.FC = () => {
                       style={item.status === "error" ? { color: "var(--red)" } : undefined}
                     >
                       {item.message}
+                      {item.provider === "mcode" && item.installed && item.message.includes("登录") && (
+                        <button className="db-btn ghost" onClick={() => {
+                          setOpen(false);
+                          window.dispatchEvent(new Event("dashbear:mcode-configure"));
+                        }}>前往登录</button>
+                      )}
                     </div>
                   )}
                 </article>

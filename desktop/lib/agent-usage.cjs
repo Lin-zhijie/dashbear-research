@@ -509,7 +509,7 @@ function parseMiniMaxRemainsResponse(payload, updatedAt = Date.now()) {
   if (!payload || typeof payload !== "object") return { error: "MiniMax 返回格式无效" };
   const code = payload.base_resp?.status_code;
   if (code !== undefined && code !== 0) {
-    if (code === 1004) return { error: "MiniMax 登录凭证已失效，请在 mcode 中重新登录" };
+    if (code === 1004) return { error: "MiniMax 登录凭证已失效，请在「Agent 配置」重新登录。" };
     return { error: String(payload.base_resp?.status_msg || "MiniMax 额度查询失败") };
   }
   const items = Array.isArray(payload.model_remains) ? payload.model_remains : [];
@@ -551,41 +551,22 @@ function parseMiniMaxRemainsResponse(payload, updatedAt = Date.now()) {
   return { windows, planType: "Coding Plan", updatedAt };
 }
 
-async function readMiniMaxCredentials() {
-  const home = os.homedir();
-  const candidates = [
-    { file: path.join(home, ".minimax", "auth", "prod", "cn", "mcode-public", "auth.json"), region: "cn" },
-    { file: path.join(home, ".minimax", "auth", "prod", "overseas", "mcode-public", "auth.json"), region: "overseas" },
-    { file: path.join(home, ".minimax", "auth", "prod", "global", "mcode-public", "auth.json"), region: "overseas" },
-  ];
-  for (const c of candidates) {
-    const data = await readJsonSafe(c.file);
-    const records = data?.records;
-    if (!records || typeof records !== "object") continue;
-    const list = Object.values(records).filter((r) => r && typeof r.accessToken === "string" && r.accessToken.trim());
-    if (!list.length) continue;
-    // Prefer the newest non-expired token if multiple records exist
-    list.sort((a, b) => Number(b.expiresAtMs || 0) - Number(a.expiresAtMs || 0));
+async function readMiniMaxCredentials(home) {
+  if (!home) return null;
+  try {
+    const { status, region, credentials } = require("./chat/mcode-home.cjs").accountState(home);
+    if (status !== "signedIn") return null;
+    const data = await readJsonSafe(credentials);
+    const records = Object.values(data?.records || {}).filter(r =>
+      r?.clientId === "mcode-public" && typeof r.accessToken === "string" && r.accessToken.trim());
+    if (records.length !== 1) return null;
     return {
-      token: list[0].accessToken.trim(),
-      endpoint:
-        c.region === "cn"
-          ? "https://www.minimaxi.com/v1/api/openplatform/coding_plan/remains"
-          : "https://platform.minimax.io/v1/api/openplatform/coding_plan/remains",
-    };
-  }
-  // Fallback to explicit env var if provided
-  const envKey = (process.env.MINIMAX_API_KEY || "").trim();
-  if (envKey) {
-    const isCn = /minimaxi\.com/i.test(process.env.MINIMAX_BASE_URL || "");
-    return {
-      token: envKey,
-      endpoint: isCn
+      token: records[0].accessToken.trim(),
+      endpoint: region === "cn"
         ? "https://www.minimaxi.com/v1/api/openplatform/coding_plan/remains"
         : "https://platform.minimax.io/v1/api/openplatform/coding_plan/remains",
     };
-  }
-  return null;
+  } catch { return null; }
 }
 
 async function readDeepSeekApiKey(dshHome) {
@@ -621,19 +602,19 @@ async function fetchMiniMaxUsage(workbenchDir) {
     inv = null;
   }
   const installed = Boolean(inv?.file);
-  const creds = await readMiniMaxCredentials();
+  const creds = await readMiniMaxCredentials(inv?.env?.MINIMAX_DATA_DIR);
   if (!creds) {
     if (!installed) return { ...base, installed: false, status: "unavailable", message: "未安装 MiniMax Code CLI" };
-    return { ...base, installed: true, status: "unavailable", message: "未检测到 MiniMax 登录凭证（请先 mcode login）" };
+    return { ...base, installed: true, status: "unavailable", message: "请在「Agent 配置」登录 MiniMax 独立账号。" };
   }
   try {
     const resp = await fetch(creds.endpoint, {
-      method: "GET",
+      method: "GET", redirect: "error",
       headers: { Authorization: `Bearer ${creds.token}`, Accept: "application/json" },
       signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
     });
     if (resp.status === 401 || resp.status === 403) {
-      return { ...base, installed, status: "error", message: "MiniMax 登录凭证已失效，请重新登录 mcode" };
+      return { ...base, installed, status: "error", message: "MiniMax 登录凭证已失效，请在「Agent 配置」重新登录。" };
     }
     if (!resp.ok) {
       return { ...base, installed, status: "error", message: `MiniMax 额度接口返回 HTTP ${resp.status}` };

@@ -28,7 +28,23 @@ export interface MemorySettings extends MemoryTarget {
   tidyAddition: string;
 }
 
+export interface BackgroundAgent {
+  target: MemoryTarget;
+  version: string;
+  providers: string[];
+}
+
+export interface BackgroundHistoryItem {
+  id: string;
+  at: string;
+  topic: string;
+  source: string;
+  summary: string;
+  status: string;
+}
+
 export interface MemoryView {
+  defaultTarget?: MemoryTarget;
   version: string;
   items: MemoryItem[];
   history: { id: string; at: string; actor: string; summary: string; canUndo: boolean }[];
@@ -48,12 +64,20 @@ export type MemoryChange =
   | { op: "tidy" | "cancel" };
 
 export interface TopicMemoryBridge {
+  readBackgroundAgent(): Promise<BackgroundAgent>;
+  configureBackgroundAgent(input: Pick<BackgroundAgent, "target" | "version">): Promise<BackgroundAgent>;
+  readBackgroundHistory(): Promise<BackgroundHistoryItem[]>;
   readTopicMemory(input: { topicId: string }): Promise<MemoryView>;
   editTopicMemory(input: { topicId: string; version: string; change: MemoryChange }): Promise<MemoryView>;
   configureTopicMemory(input: { topicId: string; settingsVersion: string; settings: MemorySettings }): Promise<MemoryView>;
 }
 
-export function memorySummary({ items, settings, status }: MemoryView) {
+// 只解析展示与校验所需的目标，保存时仍写回原本的空选择。
+export function memoryTarget(target: MemoryTarget, fallback?: MemoryTarget): MemoryTarget {
+  return target.provider || !fallback ? target : fallback;
+}
+
+export function memorySummary({ items, settings, status, defaultTarget }: MemoryView) {
   const active = items.filter(item => !item.archived);
   const stars = active.filter(item => item.starred).length;
   const ordinary = active.length - stars;
@@ -61,7 +85,7 @@ export function memorySummary({ items, settings, status }: MemoryView) {
     : !settings.enabled ? "记忆已停用"
     : status.pending ? "等待后台处理"
     : !settings.autoTidy ? "自动整理已关"
-    : !(settings.tidyTarget ?? settings).provider ? "待选择整理 Agent"
+    : !memoryTarget(settings.tidyTarget ?? settings, defaultTarget).provider ? "待选择整理 Agent"
     : ordinary > settings.immediate ? "已超过立即整理线"
     : ordinary > settings.warning ? "凌晨 3 点整理"
     : "未超过警戒线";

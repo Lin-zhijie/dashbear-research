@@ -43,6 +43,13 @@ describe("分门别类设置弹窗（SettingsModal）", () => {
     expect(openHtml).toContain("外观与通用");
     expect(openHtml).toContain("Agent 配置");
     expect(openHtml).toContain("调度与偏好");
+    expect(openHtml).toContain('aria-label="设置"');
+    expect(openHtml).toContain('data-nav-global="background"');
+    expect(openHtml).toContain("后台 Agent");
+    expect(openHtml).toContain('data-nav-global="memory"');
+    expect(openHtml).toContain("课题记忆");
+    const diagnostics = renderToStaticMarkup(React.createElement(SettingsModal, { ...baseProps, open: true, section: "diagnostics" }));
+    expect(diagnostics).toContain("后台异常");
     expect(openHtml).toContain('data-nav-global="agents"');
     expect(openHtml).toContain('data-nav-global="policy"');
     expect(openHtml).not.toContain("AI 工具与调度");

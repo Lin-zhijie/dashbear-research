@@ -148,6 +148,31 @@ describe("desktop taskbar badge (Codex-style numeric overlay)", () => {
     expect(badge.summary().completedCount).toBe(1);
   });
 
+  it("suppresses home/parallel completed count when topic has an interrupted or failed session", () => {
+    const badge = createTaskbarBadge({ platform: "win32" });
+    badge.handleEvent({
+      type: "snapshot",
+      rows: [
+        makeSession({ topicId: "top_int", sessionId: "home_i", role: "home", status: "idle", unread: 1, seq: 2 }),
+        makeSession({
+          topicId: "top_int",
+          sessionId: "sub_i",
+          role: "subchat",
+          reportToParent: true,
+          status: "idle",
+          workerState: "failed",
+          interruptedByRestart: true,
+          seq: 2,
+        }),
+        makeSession({ topicId: "top_err", sessionId: "home_e", role: "home", status: "idle", unread: 1, lastTurnFailed: true, seq: 2 }),
+        makeSession({ topicId: "top_err", sessionId: "par_e", role: "parallel", status: "idle", unread: 1, seq: 2 }),
+      ],
+    });
+    expect(badge.summary().completedCount).toBe(0);
+    expect(badge.summary().failedCount).toBe(1);
+    expect(badge.summary().total).toBe(1);
+  });
+
   it("re-applies overlay icon when window becomes ready-to-show or restored and deduplicates attachWindow", () => {
     const handlers = new Map<string, () => void>();
     const setOverlayIcon = vi.fn();

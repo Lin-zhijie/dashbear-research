@@ -1,8 +1,9 @@
 // 只列出有后台协议适配器的客户端。保留旧版顶层配置，未覆盖的整理任务与提炼共用。
 const supportedMemoryProviders = Object.freeze(["codex", "claude", "agy", "mcode", "dsh", "opencode"]);
 
-function targetFor(config, kind) {
-  const { provider, model, effort } = kind === "tidy" && config.tidyTarget ? config.tidyTarget : config;
+function targetFor(config, kind, fallback) {
+  const choice = kind === "tidy" && config.tidyTarget ? config.tidyTarget : config;
+  const { provider, model, effort } = choice.provider || !fallback ? choice : fallback;
   return { provider, model, effort };
 }
 
@@ -12,10 +13,10 @@ function validateTarget(target, required = true) {
   if (![provider, model, effort].every(value => typeof value === "string"))
     throw Error("请核对后台 CLI、模型与推理强度");
   if (!provider) {
-    if (required || model || effort) throw Error("请先选择后台记忆使用的本机 CLI");
+    if (required || model || effort) throw Error("请先选择后台 Agent 使用的本机 CLI");
     return { provider, model, effort };
   }
-  if (!supportedMemoryProviders.includes(provider)) throw Error("该 CLI 尚不能用于课题记忆");
+  if (!supportedMemoryProviders.includes(provider)) throw Error("该 CLI 尚不能用于后台任务");
   // Claude 的模型通过命令行参数传递。其余值通过协议发送，保留客户端实际返回的标识。
   const token = text => text.length <= 256 && text.trim() === text && text.isWellFormed() &&
     !/[\p{Cc}\u2028\u2029]/u.test(text) && !text.startsWith("-");

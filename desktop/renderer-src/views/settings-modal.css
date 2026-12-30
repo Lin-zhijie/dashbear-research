@@ -1,4 +1,4 @@
-/* 分门别类「设置与管理」浮窗（参考 Antigravity / macOS 分类设置弹窗） */
+/* 分门别类「设置」浮窗（参考 Antigravity / macOS 分类设置弹窗） */
 
 .db-settings-backdrop {
   position: fixed;
@@ -290,3 +290,18 @@
 .db-accent-swatch { display: inline-block; width: 9px; height: 9px; margin-right: 6px; border-radius: 50%; background: var(--fg); }
 .db-accent-swatch[data-accent="indigo"] { background: #4f46e5; }
 .db-accent-swatch[data-accent="emerald"] { background: #0f766e; }
+
+.db-settings-discard {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 54px 14px 24px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.db-settings-discard span { flex: 1 1 180px; }
+[data-testid="settings-diagnostics"] .db-page-header { flex-wrap: wrap; }
+.db-background-history article { overflow-wrap: anywhere; padding: 12px 0; border-top: 1px solid var(--line); }
+.db-background-history article p { margin: 6px 0; }
+.db-background-history small { color: var(--muted); }

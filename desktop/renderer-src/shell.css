@@ -224,6 +224,8 @@
 .db-topbar select,
 .db-topbar textarea,
 .db-topbar [role="button"],
+.db-topbar [role="dialog"],
+.db-topbar [role="menu"],
 .db-topbar .db-tabstrip {
   -webkit-app-region: no-drag;
 }
@@ -562,7 +564,7 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding: 0 3px 0 2px;
+  padding: 0 4px 0 2px;
   border-radius: 8px;
   border: 1px solid transparent;
   background: transparent;
@@ -645,8 +647,9 @@
 }
 
 .db-tab-close {
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -660,12 +663,19 @@
   transition: background 110ms ease, color 110ms ease, opacity 110ms ease;
 }
 
-.db-tab:is(.is-active, :hover, :focus-within) .db-tab-close { opacity: 1; }
-@media (hover: none) {
-  .db-tab-close { opacity: 1; }
+.db-tab-close svg {
+  flex-shrink: 0;
+  stroke-width: 1.9;
 }
 
-.db-tab-close:hover {
+.db-tab.is-active .db-tab-close { opacity: 0.58; }
+.db-tab:is(:hover, :focus-within) .db-tab-close { opacity: 0.72; }
+@media (hover: none) {
+  .db-tab-close { opacity: 0.72; }
+}
+
+.db-tab-close:is(:hover, :focus-visible) {
+  opacity: 1;
   background: var(--db-bg-active);
   color: var(--db-ink);
 }

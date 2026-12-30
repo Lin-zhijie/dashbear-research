@@ -9,6 +9,8 @@ import type { TopicFilePreview, TopicRecord } from "../types.js";
 import { basename, dirty, editorsFor, type EditorTab, type FileEditors, type SessionFiles, type Mode } from "./file-editors.js";
 import { TopicFileTree } from "./TopicFileTree.js";
 import "./topic-files.css";
+import { HtmlReader } from "./interactive/InlinePreview.js";
+import { htmlFile } from "./interactive/preview.js";
 import { clickedMarkdownHref } from "@dashbear/document-kit/markdown";
 import { requestLink } from "../links.js";
 import { copyObjectLink, revealAnchor } from "../document-link.js";
@@ -105,6 +107,8 @@ export function TopicFilesView({ side, sideTreeButton, embedded, topic, visible,
     path, dirty: edited,
     anchor: !tab || tab.loading ? "定位中" : tab.error ? "不可用"
       : tab.doc?.kind === "pdf" ? (tab.pdfPage ? "第 " + tab.pdfPage + " 页" : "PDF")
+      : htmlFile(path) && tab.doc?.kind === "code" && (tab.doc.truncated || tab.forced) ? "源码"
+      : htmlFile(path) && tab.doc?.kind === "code" && tab.mode === "preview" ? "交互预览"
       : tab.mode === "edit" ? (pointer?.tab === tab ? pointer.label : "编辑") : heading || "预览",
   });
   const pendingFiles = group.tabs.filter(t => dirty(t) && t.path.startsWith("runs/")).map(t => t.path).join("\0");
@@ -386,6 +390,7 @@ function EditorPane({ onPosition, readOnly, workspaceRoot, tab, group, topicId, 
   const [failedImage, setFailedImage] = useState<TopicFilePreview>();
   const [opening, setOpening] = useState(false);
   const markdown = doc?.kind === "markdown";
+  const html = doc?.kind === "code" && htmlFile(path) && !doc.truncated && !tab.forced;
   const editable = !readOnly && !!doc?.hash;
   const preview = useRef<HTMLDivElement>(null);
   const restoringPreviewRef = useRef(false);
@@ -458,6 +463,10 @@ function EditorPane({ onPosition, readOnly, workspaceRoot, tab, group, topicId, 
     <div className="db-reader-path">
       <span title={path}>{path.split("/").join("  ›  ")}</span>
       {markdown && editable && <DocumentModes mode={mode} change={value => { tab.mode = value; group.changed(); }} />}
+      {html && <button type="button" className="db-btn sm" onClick={() => {
+        tab.mode = mode === "preview" ? "edit" : "preview";
+        group.changed();
+      }}>{mode === "preview" ? "源码" : "交互预览"}</button>}
       <button type="button" className="db-btn db-btn-ghost sm" onClick={()=>void copyObjectLink({type:"file",topicId,path},onToast)}>复制链接</button>
       <button type="button" className="db-btn db-btn-ghost sm" onClick={() => reveal(path)}>在文件夹中显示</button>
       <button type="button" className="db-btn db-btn-ghost sm" data-file-open-external
@@ -502,6 +511,7 @@ function EditorPane({ onPosition, readOnly, workspaceRoot, tab, group, topicId, 
         </div>
       : doc.kind === "binary" || doc.kind === "image" ? <ExternalFile topicId={topicId} path={path} reason={doc.reason}
           readText={() => void group.read(topicId, tab, { forceText: true })} />
+      : html && mode === "preview" ? <HtmlReader topicId={topicId} html={tab.text} file />
       : <div className="db-edit-pair">
           {editable && (!markdown || mode === "edit") &&
             <EditorChunkBoundary>

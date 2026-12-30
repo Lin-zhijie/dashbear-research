@@ -421,7 +421,8 @@ export const App: React.FC = () => {
   const [pluginsRevision, setPluginsRevision] = useState(0);
   const [activeTopicId, setActiveTopicId] = useState<string | null>(null);
   const [globalView, setGlobalView] = useState<GlobalViewId | null>(null);
-  const [memory, setMemory] = useState<{ topicId: string; tab: "list" | "settings" | "prompts" } | null>(null);
+  const [memoryTopic, setMemoryTopic] = useState<string | null>(null);
+  const [memorySettings, setMemorySettings] = useState<{ topicId: string; focusPrompts: boolean }>();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>("appearance");
   const [agentTarget, setAgentTarget] = useState("");
@@ -973,6 +974,13 @@ export const App: React.FC = () => {
     };
   }, [navigateHistory]);
 
+  function openMemorySettings(topicId: string, focusPrompts = false) {
+    setMemoryTopic(null);
+    setMemorySettings({ topicId, focusPrompts });
+    setSettingsSection("memory");
+    setSettingsOpen(true);
+  }
+
   const openGlobalView = useCallback(
     (view: GlobalViewId) => {
       if (view === "guidance") {
@@ -987,6 +995,12 @@ export const App: React.FC = () => {
     },
     [buildGlobalLocation, commitHistory, dismissOrigin],
   );
+
+  useEffect(() => {
+    const configureMiniMax = () => { setAgentTarget("mcode"); openGlobalView("agents"); };
+    window.addEventListener("dashbear:mcode-configure", configureMiniMax);
+    return () => window.removeEventListener("dashbear:mcode-configure", configureMiniMax);
+  }, [openGlobalView]);
 
   const selectTopic = useCallback((topicId: string, moduleOverride?: TopicModuleId) => {
     dismissOrigin();
@@ -1895,7 +1909,7 @@ export const App: React.FC = () => {
                     title="关闭页签"
                     aria-label={`关闭 ${t.title}`}
                   >
-                    <CloseIcon size={12} />
+                    <CloseIcon size={14} />
                   </button>
                 </div>
               );
@@ -2004,8 +2018,8 @@ export const App: React.FC = () => {
                 className={`db-icon-btn db-settings-trigger-btn ${settingsOpen ? "active" : ""}`}
                 data-testid="sidebar-settings-open"
                 onClick={() => openGlobalView("appearance")}
-                title={`设置与管理 · 内核${kernelDescription}`}
-                aria-label="设置与管理"
+                title={`设置 · 内核${kernelDescription}`}
+                aria-label="设置"
               >
                 <SettingsIcon size={15} />
                 <span aria-hidden="true" className={`db-dot is-${kernelState}`} />
@@ -2145,7 +2159,7 @@ export const App: React.FC = () => {
             {activeTopic && !inGuidance && !sidebarHidden && (
               <div className="db-sidebar-memory">
                 <button type="button" className="db-sidebar-settings-btn" data-testid="topic-memory-open"
-                  onClick={() => setMemory({ topicId: activeTopic.id, tab: "list" })}>
+                  onClick={() => setMemoryTopic(activeTopic.id)}>
                   <HistoryIcon size={15} />课题记忆
                 </button>
                 {sidebarFloating && (
@@ -2162,13 +2176,13 @@ export const App: React.FC = () => {
                 className={`db-sidebar-settings-btn ${settingsOpen ? "is-active" : ""}`}
                 data-testid="sidebar-settings-open"
                 onClick={() => openGlobalView("appearance")}
-                title={`设置与管理 · 内核${kernelDescription}`}
+                title={`设置 · 内核${kernelDescription}`}
               >
                 <span className="db-sidebar-settings-icon">
                   <SettingsIcon size={15} />
                   <span aria-hidden="true" className={`db-dot is-${kernelState}`} />
                 </span>
-                <span className="db-sidebar-settings-label">设置与管理</span>
+                <span className="db-sidebar-settings-label">设置</span>
               </button>
               <div className="db-sidebar-footer-actions">
                 {hasSidebar && !sidebarCollapsed && guidanceButton}
@@ -2259,7 +2273,7 @@ export const App: React.FC = () => {
 
             {globalView === "guidance" && (
               <GuidanceView
-                openMemory={topicId => setMemory({ topicId, tab: "prompts" })}
+                openMemory={topicId => openMemorySettings(topicId, true)}
                 sidebar={sidebarCollapsed ? null : guidanceSidebar}
                 topics={topics}
                 initialTopicId={activeTopic?.id ?? ""}
@@ -2277,15 +2291,16 @@ export const App: React.FC = () => {
         </div>
       </main>
 
-      {memory && (
+      {memoryTopic !== null && (
         <React.Suspense fallback={null}>
-          <TopicMemory key={memory.topicId} topics={topics} initialTab={memory.tab} topicId={memory.topicId}
-            selectTopic={topicId => setMemory({ ...memory, topicId })}
-            close={() => setMemory(null)} />
+          <TopicMemory key={memoryTopic} topics={topics} topicId={memoryTopic}
+            selectTopic={setMemoryTopic} openSettings={openMemorySettings} close={() => setMemoryTopic(null)} />
         </React.Suspense>
       )}
       <SettingsModal
-        openMemory={() => setMemory({ topicId: activeTopic?.id ?? "", tab: "settings" })}
+        topics={topics}
+        initialTopicId={memorySettings?.topicId ?? activeTopic?.id ?? ""}
+        focusPrompts={memorySettings?.focusPrompts ?? false}
         open={settingsOpen}
         section={settingsSection}
         agentTarget={agentTarget}
@@ -2306,7 +2321,7 @@ export const App: React.FC = () => {
           setSettingsSection(next);
         }}
         onOpenFeedback={() => setShowFeedback(true)}
-        onClose={() => setSettingsOpen(false)}
+        onClose={() => { setSettingsOpen(false); setMemorySettings(undefined); }}
         onPluginsUpdated={next => {
           setPlugins(next);
           setPluginsRevision(value => value + 1);

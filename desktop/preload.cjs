@@ -1,8 +1,9 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 // 先接收帧再读水位。快照覆盖的旧帧去重，切页时调用返回的清理函数。
-const chat = Object.fromEntries("listRoles saveRole readSouls saveSoul previewRole readTopicMemory editTopicMemory configureTopicMemory openOutput setSessionRuns refreshSessionRuns prepareRun listProviders listModelCatalog getModelPolicy saveModelPolicy openTopicCreator updateTopicCreatorContext discardTopicCreator listTopicActivity listBotSessions pageChat searchSessions configureBot createSession selectSession renameSession archiveSession restoreSession resumeInterruptedWorkers getSnapshot readHistory listTurnOutline listChildTasks readChildHistory findMessages getBranchOffer branchSession markRead getReceipt dismissDelivery saveDraft queueMessage steerMessage sendMessage stopTurn respond getOptions stopAgent serviceStatus setOption getContextUsage uploadAttachment readAttachment removeAttachment"
+const chat = Object.fromEntries("listRoles saveRole readSouls saveSoul previewRole readBackgroundAgent configureBackgroundAgent readTopicMemory editTopicMemory configureTopicMemory openOutput setSessionRuns refreshSessionRuns prepareRun listProviders listModelCatalog getModelPolicy saveModelPolicy openTopicCreator updateTopicCreatorContext discardTopicCreator listTopicActivity listBotSessions pageChat searchSessions configureBot createSession selectSession renameSession archiveSession restoreSession resumeInterruptedWorkers getSnapshot readHistory listTurnOutline listChildTasks readChildHistory findMessages getBranchOffer branchSession markRead getReceipt dismissDelivery saveDraft queueMessage steerMessage sendMessage stopTurn respond getOptions stopAgent serviceStatus setOption getContextUsage uploadAttachment readAttachment removeAttachment"
   .split(" ").map(op => [op, input => ipcRenderer.invoke("chat:request", op, input)]));
+chat.readBackgroundHistory = () => ipcRenderer.invoke("manager:background-history");
 chat.subscribe = (scope, receive, onError) => {
   let active = true, queue = [], seq = -1, currentTopicId = scope.topicId;
   const offline = () => { if (active) onError?.("聊天宿主已退出，请重新加载会话"); };
@@ -83,7 +84,7 @@ ipcRenderer.on("manager:topic-directory", (_event, id, failed) => {
 
 contextBridge.exposeInMainWorld("dashbear", {
   browser: {
-    acquire: topicId => ipcRenderer.invoke("browser:acquire", topicId),
+    acquire: (topicId, mode) => ipcRenderer.invoke("browser:acquire", topicId, mode),
     release: lease => ipcRenderer.invoke("browser:release", lease),
     library: topicId => ipcRenderer.invoke("browser:library", topicId),
     change: (topicId, action, lease) => ipcRenderer.invoke("browser:change", topicId, action, lease),
@@ -173,6 +174,16 @@ contextBridge.exposeInMainWorld("dashbear", {
   },
   listTopicReports: topicId => ipcRenderer.invoke("manager:list-topic-reports", topicId),
   ensureReportsDir: topicId => ipcRenderer.invoke("manager:ensure-reports-dir", topicId),
+  mcodeAccount: {
+    status: () => ipcRenderer.invoke("manager:mcode-status"),
+    login: (id, region) => ipcRenderer.invoke("manager:mcode-login", id, region),
+    cancel: id => ipcRenderer.invoke("manager:mcode-cancel", id),
+    onChallenge(callback) {
+      const listener = (_, data) => callback(data);
+      ipcRenderer.on("manager:mcode-challenge", listener);
+      return () => ipcRenderer.removeListener("manager:mcode-challenge", listener);
+    },
+  },
   getAgentUsage: options => ipcRenderer.invoke("manager:get-agent-usage", options),
   saveTopicFile: request => ipcRenderer.invoke("manager:save-topic-file", request),
   readTopicFile: request => ipcRenderer.invoke("manager:read-topic-file", request),
@@ -196,6 +207,11 @@ contextBridge.exposeInMainWorld("dashbear", {
   resetPluginGuidanceEntry: request =>
     ipcRenderer.invoke("manager:reset-plugin-guidance-entry", request),
   pluginInvoke: request => ipcRenderer.invoke("manager:plugin-invoke", request),
+  onBackgroundRefresh(callback) {
+    const handler = (_, { topicId, pluginId }) => callback({ topicId, pluginId });
+    ipcRenderer.on("manager:background-refresh", handler);
+    return () => ipcRenderer.removeListener("manager:background-refresh", handler);
+  },
   listTopicArtifacts: request => ipcRenderer.invoke("manager:list-topic-artifacts", request),
   resolveArtifactWorkspace: request => ipcRenderer.invoke("manager:resolve-artifact-workspace", request),
   resolvePluginAsset: request => ipcRenderer.invoke("manager:resolve-plugin-asset", request),
@@ -224,7 +240,7 @@ contextBridge.exposeInMainWorld("dashbear", {
     ipcRenderer.invoke("manager:import-guidance-markdown"),
   listInteractions: limit => ipcRenderer.invoke("manager:list-interactions", limit),
   chooseRoot: title => ipcRenderer.invoke("manager:choose-root", title),
-  inspectDirectory: dirPath => ipcRenderer.invoke("manager:inspect-directory", dirPath),
+  inspectDirectory: (dirPath, mode) => ipcRenderer.invoke("manager:inspect-directory", dirPath, mode),
   addPlugin: () => ipcRenderer.invoke("manager:add-plugin"),
   openConfig: () => ipcRenderer.invoke("manager:open-config"),
   setTitleBarTheme: request => ipcRenderer.invoke("manager:set-titlebar-theme", request),

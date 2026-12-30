@@ -1,4 +1,6 @@
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -14,6 +16,7 @@ const input = {
   items: [], turns: [{ id: "1", user: "测试材料", assistant: "明白" }],
 };
 const sessionId = "isolated";
+const mcodeHome = join(tmpdir(), "mock-mcode-home");
 const close = vi.fn(async () => {});
 const answer = vi.fn();
 const calls: Array<{ method: string; params: any }> = [];
@@ -31,7 +34,7 @@ beforeEach(() => {
   vi.stubEnv("NODE_OPTIONS", "--no-warnings");
   vi.spyOn(transport, "invocation").mockImplementation(async (provider: string) => ({
     file: "fake", prefix: provider === "mcode" ? ["cli.js"] : provider === "dsh" ? ["--expose-internals", "dsh.js"] : [],
-    env: { ELECTRON_RUN_AS_NODE: "1", TOKEN: "private" },
+    env: { ELECTRON_RUN_AS_NODE: "1", TOKEN: "private", MINIMAX_DATA_DIR: mcodeHome },
   }));
   pending = new Promise(resolve => {
     vi.spyOn(transport, "connect").mockImplementation((spec: any, dir: string, frame: typeof notify, end: typeof onExit) => {
@@ -101,6 +104,8 @@ it.each(["codex", "dsh", "opencode", "agy", "mcode"])("%s 独立进程接受统�
   if (provider === "mcode") {
     expect(captured.args[0]).toBe("cli.js");
     expect(captured.env.MCODE_DISABLE_TELEMETRY).toBe("1");
+    expect(captured.env.MINIMAX_DATA_DIR).toBe(mcodeHome);
+    expect(captured.env.MAVIS_DATA_DIR).toBe(mcodeHome);
   }
   if (provider === "dsh") expect(captured.args.slice(0, 2)).toEqual(["--expose-internals", "dsh.js"]);
   if (provider === "opencode") expect(JSON.parse(captured.env.OPENCODE_PERMISSION)["*"]).toBe("deny");

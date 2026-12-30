@@ -47,11 +47,11 @@ const CREATE_TOPIC_TOOL = {
       },
       workspaceRoot: {
         type: "string",
-        description: "目标课题根目录的绝对路径。请严格遵守用户选择的目录模式（设为当前文件夹 或 在此文件夹下新建子文件夹）。",
+        description: "目标课题根目录的绝对路径。已有项目使用原目录，从零新建使用所选位置下的一级新目录。",
       },
       createDirectory: {
         type: "boolean",
-        description: "当 workspaceRoot 尚不存在时是否自动创建该文件夹（从无到有新建子目录时传 true；登记已有文件夹传 false）",
+        description: "从零新建传 true，由本工具创建新文件夹，重名时换名重试。登记已有项目传 false。",
       },
       initReadme: {
         type: "boolean",
@@ -78,10 +78,8 @@ function sanitizeCreatorContext(raw) {
     : folderPath
       ? "current"
       : "unset";
-  const subfolderName =
-    typeof raw.subfolderName === "string" && raw.subfolderName.trim() && raw.subfolderName.length <= 120
-      ? raw.subfolderName.trim()
-      : "";
+  const subfolderName = folderMode === "child" && typeof raw.subfolderName === "string" ? raw.subfolderName.trim() : "";
+  if (subfolderName) checkChildName(subfolderName);
   const categoryId =
     typeof raw.categoryId === "string" && raw.categoryId.trim() && raw.categoryId.length <= 120
       ? raw.categoryId.trim()
@@ -90,7 +88,7 @@ function sanitizeCreatorContext(raw) {
     typeof raw.devModeBase === "string" && raw.devModeBase.trim() && raw.devModeBase.length <= 2048
       ? raw.devModeBase.trim()
       : "";
-  const inspection = raw.inspection && typeof raw.inspection === "object"
+  const inspection = folderMode === "current" && raw.inspection && typeof raw.inspection === "object"
     ? {
         exists: Boolean(raw.inspection.exists),
         isEmpty: Boolean(raw.inspection.isEmpty),
@@ -127,16 +125,65 @@ function sanitizeCreatorContext(raw) {
   };
 }
 
+function checkChildName(name) {
+  if (!name || name.length > 120 || /[<>:"/\\|?*\x00-\x1f]|[. ]$/.test(name) || name !== name.trim()) {
+    throw Error("请填写单个有效的子文件夹名，最多 120 字，不能包含路径分隔符");
+  }
+}
+
+function hasSelection(ctx) {
+  return ctx?.folderMode === "current" || ctx?.folderMode === "child";
+}
+
+function creatorCwd(baseDir, topicId, ctx, cwd, previous) {
+  if (hasSelection(previous) && (previous.folderMode !== ctx?.folderMode || previous.folderPath !== cwd)) {
+    throw Error("本次建课题的方式和位置已确定，请返回重新选择");
+  }
+  if (!hasSelection(ctx)) return cwd && fs.existsSync(cwd) ? cwd : stagingDir(baseDir, topicId);
+  ctx.folderPath = selectedDirectory(ctx, cwd);
+  return ctx.folderPath;
+}
+
+// IPC 只为可访问的目录提供真实路径。显式选择失效时不能悄悄切到暂存目录。
+function selectedDirectory(ctx, cwd) {
+  if (!cwd || !path.isAbsolute(ctx.folderPath) || path.relative(cwd, ctx.folderPath) ||
+      !fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory() || fs.realpathSync.native(cwd) !== cwd) {
+    throw Error("所选文件夹已变更或无法访问，请重新选择");
+  }
+  return cwd;
+}
+
+function creationTarget(session, args) {
+  const ctx = session.creatorContext;
+  if (!hasSelection(ctx)) return args;
+  const selectedFolder = selectedDirectory(ctx, session.cwd);
+  const target = path.resolve(args.workspaceRoot);
+  if (ctx.folderMode === "current") {
+    if (args.createDirectory || path.relative(selectedFolder, target)) {
+      throw Error("已有项目只能登记所选文件夹本身，请传 createDirectory: false");
+    }
+    return { ...args, selectedFolder, workspaceRoot: selectedFolder };
+  }
+  if (!args.createDirectory || path.relative(selectedFolder, path.dirname(target)) || target === selectedFolder) {
+    throw Error("从零开始只能在所选位置下新建一级子文件夹，请传 createDirectory: true");
+  }
+  const name = path.basename(target);
+  checkChildName(name);
+  if (ctx.subfolderName && name !== ctx.subfolderName) throw Error("请使用研究者指定的子文件夹名");
+  return { ...args, selectedFolder, workspaceRoot: path.join(selectedFolder, name) };
+}
+
 function creatorContextBlock(ctx, updated = false) {
   const safe = ctx || { folderMode: "unset" };
   const lines = [];
   if (!updated) {
     lines.push(
       "【当前场景：AI 建课题窗口（尚未登记课题）】",
+      "本窗口只展示文字和静态 Markdown。登记前 DashBear 仅提供 `dashbear_create_topic`。需要交互演示或右栏链接时，请在进入正式课题会话后使用。",
       "研究者此刻正身处 DashBear 的「AI 建课题」对话窗口，本会话尚未绑定正式课题，因此他发出的内容默认就是在交代要建什么课题——**不需要等研究者专门说“帮我建个课题”**。",
       "- 你的当前任务：结合研究者的描述、下方目录设定与本轮上传的任何附件，确定合理的课题名称、研究目标与目录结构，直接调用 `dashbear_create_topic` 创建并登记课题（不要反复追问非必要细节）。",
       "- 建课题完成后，当前对话会自动成为这个新课题的唯一课题 Bot（主聊天）。请顺手完成初始整理：写好清晰可读的课题 `README.md`、搭好合理目录结构；**若研究者本轮上传了本机附件（文档或图片），务必将其拷贝纳入新课题合适目录（如 `docs/`、`materials/`、`inputs/`）并保留原文件名**，在回复中告知落盘位置。",
-      "- 目录归属规则：`current` = 把所选文件夹本身设为课题（`createDirectory: false`，绝不套子目录，不覆盖已有文件）；`child` = 在所选父文件夹下新建独立子目录（`createDirectory: true`，用户留空子目录名时由你起简洁规范的目录名）；`unset` = 未通过按钮选目录（若消息里给出路径则直接使用，否则简洁请用户在上方选文件夹或告知路径）。",
+      "- 已选的创建方式和位置在本次会话中固定。只有 dashbear_create_topic 成功后才可整理文件，不覆盖已有文件。",
       "",
       "当前目录配置：",
     );
@@ -160,7 +207,10 @@ function creatorContextBlock(ctx, updated = false) {
   if (safe.devModeBase) {
     lines.push(`- 开发模式约束：目标课题目录必须位于 \`${safe.devModeBase}\` 之下。`);
   }
-  if (safe.inspection) {
+  if (safe.folderMode === "child") {
+    lines.push("- 所选位置只是存放新课题的父目录。不得浏览同级项目、写入父目录或手工创建文件夹。仅由 dashbear_create_topic 新建一级子目录，成功后仅在返回的课题绝对路径内整理文件。");
+  }
+  if (safe.folderMode === "current" && safe.inspection) {
     const ins = safe.inspection;
     const facts = [];
     if (!ins.exists) facts.push("目录尚不存在");
@@ -361,6 +411,8 @@ module.exports = {
   isCreatorTopicId,
   stagingDir,
   sanitizeCreatorContext,
+  creatorCwd,
+  creationTarget,
   creatorContextBlock,
   buildCreatorHandoffSeed,
   validateCreateTopicArgs,

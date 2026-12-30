@@ -1,5 +1,5 @@
 import { isImeKey } from "../ime.js";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import type {
   ChatAttachment,
   ChatFrame,
@@ -8,21 +8,17 @@ import type {
   ChatSession,
   ChatSnapshot,
   TopicCreatedFrame,
-  TopicCreatorContext,
-  TopicCreatorFolderMode,
 } from "../chat-types.js";
-import type { DirectoryInspection } from "../types.js";
 import {
-  describeFolderSummary,
   friendlyCreatorToolName,
-  inferFolderMode,
   previewTargetPath,
-  readRememberedParentDir,
-  rememberParentDir,
-  type CreationIntent,
-  type FolderModeInference,
+  selectCreatorTarget,
+  type CreatorTarget,
+  type SelectionIssue,
 } from "../ai-topic-create.js";
-import { BotIcon, ChevronDownIcon, CloseIcon, FileTextIcon, FolderIcon, WrenchIcon } from "../icons.js";
+import {
+  ArrowLeftIcon, BotIcon, ChevronDownIcon, ChevronRightIcon, CloseIcon, FileTextIcon, FolderIcon, PlusIcon, WrenchIcon,
+} from "../icons.js";
 import { renderMarkdown } from "../markdown.js";
 import { ToolIcon } from "./ToolIcon.js";
 import { ModelPickerPopover, prefetchModelPicker } from "./sessions/ModelPicker.js";
@@ -55,8 +51,8 @@ function applyFrame(prev: ChatSnapshot | undefined, frame: ChatFrame): ChatSnaps
       messages: frame.historyUnchanged && prev ? prev.messages : frame.messages,
       usage: frame.usage,
       draft: frame.draft,
-      earlier: frame.earlier,
-      pendingAnchor: frame.pendingAnchor,
+      ...(frame.earlier !== undefined ? { earlier: frame.earlier } : {}),
+      ...(frame.pendingAnchor !== undefined ? { pendingAnchor: frame.pendingAnchor } : {}),
     };
   }
   if (!prev) return prev;
@@ -178,22 +174,145 @@ function RequestCard({
   );
 }
 
-export const AiTopicCreatorModal: React.FC<AiTopicCreatorModalProps> = ({
-  open,
-  minimized,
-  categoryId,
-  onClose,
-  onMinimize,
-  onRestore,
-  onOpenExistingTopic,
-  onTopicReady,
-  onEnterTopic,
-  onToast,
-}) => {
-  const active = open || minimized;
-  const [session, setSession] = useState<ChatSession | null>(null);
+type Draft = { target: CreatorTarget; session: ChatSession };
+
+export function AiTopicCreatorModal(props: AiTopicCreatorModalProps) {
+  return props.open || props.minimized ? <CreatorFlow {...props} /> : null;
+}
+
+function CreatorFlow(props: AiTopicCreatorModalProps) {
+  const [draft, setDraft] = useState<Draft>();
+  return draft
+    ? <CreatorChat {...props} draft={draft} onBack={() => setDraft(undefined)} />
+    : <CreatorStart {...props} onStart={setDraft} />;
+}
+
+function CreatorStart({
+  categoryId, onClose, onOpenExistingTopic, onStart,
+}: AiTopicCreatorModalProps & { onStart: (draft: Draft) => void }) {
+  const [pending, setPending] = useState<CreatorTarget["folderMode"]>();
+  const [issue, setIssue] = useState<SelectionIssue>();
+  const alive = useRef(true);
+
+  useEffect(() => {
+    alive.current = true;
+    const escape = (e: KeyboardEvent) => {
+      if (!isImeKey(e) && e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", escape);
+    return () => {
+      alive.current = false;
+      window.removeEventListener("keydown", escape);
+    };
+  }, [onClose]);
+
+  async function choose(mode: CreatorTarget["folderMode"]) {
+    if (pending) return;
+    setIssue(undefined);
+    setPending(mode);
+    try {
+      const picked = await window.dashbear.chooseRoot(
+        mode === "current" ? "选择已有项目文件夹" : "选择新项目的存放位置",
+      );
+      if (!alive.current || !picked) return;
+      const inspection = await window.dashbear.inspectDirectory(picked, mode);
+      if (!alive.current) return;
+      const selection = selectCreatorTarget(mode, picked, inspection, categoryId);
+      if ("error" in selection) {
+        setIssue(selection);
+        return;
+      }
+      const { target } = selection;
+      const session = await chat.openTopicCreator({ creatorContext: target });
+      if (!alive.current) {
+        await chat.discardTopicCreator({ topicId: session.topicId, sessionId: session.sessionId });
+        return;
+      }
+      onStart({ target, session });
+    } catch (err) {
+      if (alive.current) setIssue({ error: err instanceof Error ? err.message : String(err) });
+    } finally {
+      if (alive.current) setPending(undefined);
+    }
+  }
+
+  return (
+    <div className="ai-tc-backdrop" onClick={onClose}>
+      <div
+        className="ai-tc-dialog ai-tc-start"
+        data-testid="ai-topic-creator-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="ai-tc-start-title"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="ai-tc-header">
+          <div className="ai-tc-title-group">
+            <span className="ai-tc-title-icon"><BotIcon size={17} /></span>
+            <div className="ai-tc-title-text"><h3 id="ai-tc-start-title">AI 建课题</h3></div>
+          </div>
+          <button type="button" className="db-btn db-btn-ghost" aria-label="关闭窗口" onClick={onClose}>
+            <CloseIcon size={15} />
+          </button>
+        </div>
+        <div className="ai-tc-options" aria-busy={!!pending}>
+          <button
+            type="button"
+            className="ai-tc-option"
+            data-testid="ai-topic-starter-existing"
+            autoFocus
+            disabled={!!pending}
+            onClick={() => void choose("current")}
+          >
+            <FolderIcon size={20} />
+            <span>
+              <strong>把已有项目设为课题</strong>
+              <span>选择项目文件夹，直接在原目录中继续工作。</span>
+            </span>
+            <ChevronRightIcon size={15} />
+          </button>
+          <button
+            type="button"
+            className="ai-tc-option"
+            data-testid="ai-topic-starter-scratch"
+            disabled={!!pending}
+            onClick={() => void choose("child")}
+          >
+            <PlusIcon size={20} />
+            <span>
+              <strong>从零新建课题</strong>
+              <span>选择存放位置，创建课题时才会在里面新建文件夹。</span>
+            </span>
+            <ChevronRightIcon size={15} />
+          </button>
+          {issue && (
+            <div className="ai-tc-issue" role="alert">
+              <span>{issue.error}</span>
+              {issue.existingTopic && (
+                <button
+                  className="db-btn" type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenExistingTopic(issue.existingTopic!.id);
+                  }}
+                >
+                  打开原课题
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function CreatorChat({
+  open, minimized, onClose, onMinimize, onRestore, onTopicReady, onEnterTopic, onToast, draft, onBack,
+}: AiTopicCreatorModalProps & { draft: Draft; onBack: () => void }) {
+  const { folderMode, folderPath } = draft.target;
+  const [session, setSession] = useState(draft.session);
   const [snapshot, setSnapshot] = useState<ChatSnapshot | undefined>(undefined);
-  const [initializing, setInitializing] = useState(false);
   const [initError, setInitError] = useState("");
   const [text, setText] = useState("");
   const [files, setFiles] = useState<ChatAttachment[]>([]);
@@ -202,15 +321,9 @@ export const AiTopicCreatorModal: React.FC<AiTopicCreatorModalProps> = ({
   const [sending, setSending] = useState(false);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [modelLabelOverride, setModelLabelOverride] = useState("");
-  const [pickingFolder, setPickingFolder] = useState(false);
-  const [folderPath, setFolderPath] = useState("");
-  const [folderMode, setFolderMode] = useState<TopicCreatorFolderMode>("unset");
   const [subfolderName, setSubfolderName] = useState("");
-  const [inspection, setInspection] = useState<DirectoryInspection | undefined>(undefined);
-  const [modeInference, setModeInference] = useState<FolderModeInference | undefined>(undefined);
   const [createdEvent, setCreatedEvent] = useState<TopicCreatedFrame | null>(null);
   const [transitioning, setTransitioning] = useState(false);
-  const [rememberedDir, setRememberedDir] = useState(() => readRememberedParentDir());
 
   const openRef = useRef(open);
   openRef.current = open;
@@ -220,88 +333,17 @@ export const AiTopicCreatorModal: React.FC<AiTopicCreatorModalProps> = ({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const footerRef = useRef<HTMLDivElement>(null);
-  const sessionRef = useRef<ChatSession | null>(null);
-  sessionRef.current = session;
   const createdRef = useRef<TopicCreatedFrame | null>(null);
   createdRef.current = createdEvent;
   const transitionTimerRef = useRef<number | undefined>(undefined);
 
   const liveSession = snapshot?.session ?? session;
   const messages = snapshot?.messages ?? [];
-  const isBusy = liveSession?.status === "replying" || liveSession?.status === "needs_you";
-  const isLocked = Boolean(createdEvent?.promoted);
-
-  const buildContext = useCallback(
-    (overrides?: Partial<{
-      folderPath: string;
-      folderMode: TopicCreatorFolderMode;
-      subfolderName: string;
-      inspection: DirectoryInspection | undefined;
-    }>): TopicCreatorContext => {
-      const nextPath = overrides && "folderPath" in overrides ? overrides.folderPath || "" : folderPath;
-      const nextMode = overrides && "folderMode" in overrides ? overrides.folderMode || "unset" : folderMode;
-      const nextSub = overrides && "subfolderName" in overrides ? overrides.subfolderName || "" : subfolderName;
-      const nextIns = overrides && "inspection" in overrides ? overrides.inspection : inspection;
-      return {
-        folderPath: nextPath || undefined,
-        folderMode: nextPath ? (nextMode === "unset" ? "current" : nextMode) : "unset",
-        subfolderName: nextMode === "child" && nextSub.trim() ? nextSub.trim() : undefined,
-        categoryId: categoryId || undefined,
-        devModeBase: nextIns?.devModeBase || (window.dashbear.developmentRoot ? `${window.dashbear.developmentRoot}\\topics` : undefined),
-        inspection: nextIns,
-      };
-    },
-    [folderPath, folderMode, subfolderName, inspection, categoryId],
-  );
-
-  // 打开时创建轻量暂存会话（零 CLI 启动，仅 SQLite 建表记录）
-  useEffect(() => {
-    if (!active) {
-      window.clearTimeout(transitionTimerRef.current);
-      setSession(null);
-      setSnapshot(undefined);
-      setInitError("");
-      setText("");
-      setFiles([]);
-      setUploading(false);
-      setDragging(false);
-      setModelMenuOpen(false);
-      setModelLabelOverride("");
-      setFolderPath("");
-      setFolderMode("unset");
-      setSubfolderName("");
-      setInspection(undefined);
-      setModeInference(undefined);
-      setCreatedEvent(null);
-      setTransitioning(false);
-      return;
-    }
-    if (sessionRef.current || initializing) return;
-    let alive = true;
-    setInitializing(true);
-    setInitError("");
-    setRememberedDir(readRememberedParentDir());
-    void chat
-      .openTopicCreator({ creatorContext: buildContext() })
-      .then((created) => {
-        if (!alive) return;
-        setSession(created);
-      })
-      .catch((err) => {
-        if (!alive) return;
-        setInitError(err instanceof Error ? err.message : String(err));
-      })
-      .finally(() => {
-        if (alive) setInitializing(false);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [active]);
+  const isBusy = liveSession.status === "replying" || liveSession.status === "needs_you";
+  const isLocked = Boolean(createdEvent);
 
   // 订阅暂存会话（晋升为正式课题后自动跟随同一 sessionId），并独立监听 topicCreated 事件
   useEffect(() => {
-    if (!active || !session) return;
     const unsubFrames = chat.subscribe(
       { topicId: session.topicId, sessionId: session.sessionId },
       (frame) => {
@@ -323,10 +365,11 @@ export const AiTopicCreatorModal: React.FC<AiTopicCreatorModalProps> = ({
       }
     });
     return () => {
+      window.clearTimeout(transitionTimerRef.current);
       unsubFrames();
       unsubCreated();
     };
-  }, [active, session?.sessionId]);
+  }, [session.sessionId]);
 
   // 自动滚动至最新消息
   useEffect(() => {
@@ -338,7 +381,7 @@ export const AiTopicCreatorModal: React.FC<AiTopicCreatorModalProps> = ({
   // 打开或恢复时聚焦输入框
   useEffect(() => {
     if (open && !minimized && !transitioning) {
-      window.setTimeout(() => textareaRef.current?.focus(), 60);
+      textareaRef.current?.focus();
     }
   }, [open, minimized, transitioning]);
 
@@ -346,7 +389,7 @@ export const AiTopicCreatorModal: React.FC<AiTopicCreatorModalProps> = ({
   const configChainRef = useRef<Promise<unknown>>(Promise.resolve());
 
   useEffect(() => {
-    if (modelMenuOpen && (!liveSession || isBusy || isLocked)) setModelMenuOpen(false);
+    if (modelMenuOpen && (isBusy || isLocked)) setModelMenuOpen(false);
   }, [modelMenuOpen, liveSession, isBusy, isLocked]);
 
   // Esc 快捷键：最小化或关闭建课题弹窗（模型浮层打开时由 ModelPickerPopover 捕获处理）
@@ -363,115 +406,7 @@ export const AiTopicCreatorModal: React.FC<AiTopicCreatorModalProps> = ({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, minimized, modelMenuOpen, isBusy]);
-
-  const syncContextToHost = useCallback(
-    async (ctx: TopicCreatorContext) => {
-      const current = sessionRef.current;
-      if (!current || createdRef.current?.promoted) return;
-      try {
-        const updated = await chat.updateTopicCreatorContext({
-          topicId: current.topicId,
-          sessionId: current.sessionId,
-          creatorContext: ctx,
-        });
-        setSession(updated);
-      } catch {}
-    },
-    [],
-  );
-
-  // 子目录名称输入防抖同步
-  useEffect(() => {
-    if (!session || folderMode !== "child" || isLocked) return;
-    const timer = window.setTimeout(() => {
-      void syncContextToHost(buildContext());
-    }, 240);
-    return () => window.clearTimeout(timer);
-  }, [subfolderName, folderMode, session?.sessionId, isLocked]);
-
-  async function applyPickedFolder(picked: string, intent?: CreationIntent) {
-    setFolderPath(picked);
-    let ins: DirectoryInspection | undefined;
-    try {
-      ins = await window.dashbear.inspectDirectory(picked);
-    } catch {
-      ins = undefined;
-    }
-    setInspection(ins);
-    const inferred = ins
-      ? inferFolderMode(ins, intent)
-      : {
-          mode: intent === "scratch" ? ("child" as const) : ("current" as const),
-          reason:
-            intent === "scratch"
-              ? "将在此文件夹下新建子文件夹作为课题，也可一键切为「设为当前文件夹」。"
-              : "将把当前文件夹设为课题，也可一键切为「在此文件夹下新建」。",
-          tone: "neutral" as const,
-        };
-    setFolderMode(inferred.mode);
-    setModeInference(inferred);
-    if (inferred.mode === "child" && !ins?.outsideDevBase) {
-      rememberParentDir(picked);
-      setRememberedDir(picked);
-    }
-    const nextCtx = buildContext({
-      folderPath: picked,
-      folderMode: inferred.mode,
-      inspection: ins,
-    });
-    await syncContextToHost(nextCtx);
-    textareaRef.current?.focus();
-  }
-
-  async function handlePickFolder(intent?: CreationIntent) {
-    if (pickingFolder || isLocked) return;
-    setPickingFolder(true);
-    try {
-      const title =
-        intent === "scratch"
-          ? "选择存放新课题的上级文件夹"
-          : intent === "existing"
-            ? "选择要设为课题的已有文件夹"
-            : "选择已有文件夹或新建课题的上级文件夹";
-      const picked = await window.dashbear.chooseRoot(title);
-      if (picked) await applyPickedFolder(picked, intent);
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err), true);
-    } finally {
-      setPickingFolder(false);
-    }
-  }
-
-  async function handleChangeFolderMode(nextMode: "current" | "child") {
-    if (isLocked || !folderPath) return;
-    setFolderMode(nextMode);
-    if (nextMode === "child" && !inspection?.outsideDevBase) {
-      rememberParentDir(folderPath);
-      setRememberedDir(folderPath);
-    }
-    setModeInference({
-      mode: nextMode,
-      reason:
-        nextMode === "current"
-          ? "将直接把所选文件夹本身登记为课题（不套子目录）。"
-          : "将在此文件夹下新建独立子文件夹作为课题。",
-      tone: "info",
-    });
-    await syncContextToHost(buildContext({ folderMode: nextMode }));
-  }
-
-  async function handleClearFolder() {
-    if (isLocked) return;
-    setFolderPath("");
-    setFolderMode("unset");
-    setSubfolderName("");
-    setInspection(undefined);
-    setModeInference(undefined);
-    await syncContextToHost(
-      buildContext({ folderPath: "", folderMode: "unset", subfolderName: "", inspection: undefined }),
-    );
-  }
+  }, [open, minimized, modelMenuOpen, isBusy, sending]);
 
   async function handleConfigureModel(
     selection: Partial<ChatSelection>,
@@ -479,7 +414,7 @@ export const AiTopicCreatorModal: React.FC<AiTopicCreatorModalProps> = ({
     label?: string,
   ): Promise<boolean> {
     const current = liveSession;
-    if (!current || isLocked) return false;
+    if (isLocked) return false;
     const run = configChainRef.current
       .catch(() => {})
       .then(async () => {
@@ -513,7 +448,7 @@ export const AiTopicCreatorModal: React.FC<AiTopicCreatorModalProps> = ({
 
   async function handleAttachFiles(incoming: File[]) {
     const current = liveSession;
-    if (!current || uploading || sending || isLocked || !incoming.length) return;
+    if (uploading || sending || isLocked || !incoming.length) return;
     if (files.length + incoming.length > 8) {
       onToast("单次最多上传 8 个附件", true);
       return;
@@ -547,7 +482,7 @@ export const AiTopicCreatorModal: React.FC<AiTopicCreatorModalProps> = ({
 
   async function handleRemoveFile(id: string) {
     const current = liveSession;
-    if (!current || sending || isLocked) return;
+    if (sending || isLocked) return;
     setFiles((prev) => prev.filter((f) => f.id !== id));
     try {
       await chat.removeAttachment({
@@ -564,12 +499,17 @@ export const AiTopicCreatorModal: React.FC<AiTopicCreatorModalProps> = ({
     const current = liveSession;
     const body = text.trim();
     const attached = files;
-    if (!current || (!body && !attached.length) || uploading || sending || isBusy || isLocked) return;
+    if ((!body && !attached.length) || uploading || sending || isBusy || isLocked) return;
     setSending(true);
     setModelMenuOpen(false);
     try {
-      // 发送前确保最新目录设定已同步到宿主
-      await syncContextToHost(buildContext());
+      if (folderMode === "child") {
+        await chat.updateTopicCreatorContext({
+          topicId: current.topicId,
+          sessionId: current.sessionId,
+          creatorContext: { ...draft.target, subfolderName: subfolderName.trim() },
+        });
+      }
       const opId =
         typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
           ? crypto.randomUUID()
@@ -580,7 +520,7 @@ export const AiTopicCreatorModal: React.FC<AiTopicCreatorModalProps> = ({
         topicId: current.topicId,
         sessionId: current.sessionId,
         text: body,
-        attachmentIds: attached.length ? attached.map((f) => f.id) : undefined,
+        ...(attached.length ? { attachmentIds: attached.map((f) => f.id) } : {}),
         clientOperationId: opId,
       });
     } catch (err) {
@@ -594,7 +534,7 @@ export const AiTopicCreatorModal: React.FC<AiTopicCreatorModalProps> = ({
 
   async function handleStop() {
     const current = liveSession;
-    if (!current?.activeTurnId) return;
+    if (!current.activeTurnId) return;
     try {
       await chat.stopTurn({
         topicId: current.topicId,
@@ -612,7 +552,6 @@ export const AiTopicCreatorModal: React.FC<AiTopicCreatorModalProps> = ({
     answers?: Record<string, string[]>;
   }) {
     const current = liveSession;
-    if (!current) return;
     try {
       await chat.respond({
         topicId: current.topicId,
@@ -624,35 +563,28 @@ export const AiTopicCreatorModal: React.FC<AiTopicCreatorModalProps> = ({
     }
   }
 
-  async function handleRequestClose() {
-    if (isBusy) {
+  async function handleRequestClose(close = onClose) {
+    if (isBusy || sending) {
       onMinimize();
       return;
     }
-    const current = sessionRef.current;
-    if (current && !createdRef.current?.promoted) {
-      await chat.discardTopicCreator({ topicId: current.topicId, sessionId: current.sessionId }).catch(() => {});
+    if (!createdRef.current?.promoted) {
+      await chat.discardTopicCreator({ topicId: session.topicId, sessionId: session.sessionId }).catch(() => {});
     }
-    onClose();
+    close();
   }
 
-  const targetPreview = useMemo(
-    () => previewTargetPath(folderPath, folderMode, subfolderName),
-    [folderPath, folderMode, subfolderName],
-  );
-
+  const targetPreview = previewTargetPath(folderPath, subfolderName);
   const modelButtonText = useMemo(() => {
-    if (!liveSession) return "选择模型";
     const base = modelLabelOverride || liveSession.model || `${providers[liveSession.provider]} · 默认模型`;
     return liveSession.effort ? `${base} · ${effortLabel(liveSession.effort)}` : base;
-  }, [liveSession?.provider, liveSession?.model, liveSession?.effort, modelLabelOverride]);
+  }, [liveSession.provider, liveSession.model, liveSession.effort, modelLabelOverride]);
 
-  if (!active) return null;
 
   // ===== 最小化后台浮窗胶囊 =====
   if (minimized) {
     const ready = createdEvent?.promoted;
-    const needsAttention = liveSession?.status === "needs_you";
+    const needsAttention = liveSession.status === "needs_you";
     return (
       <div
         className={`ai-tc-capsule ${ready ? "is-ready" : ""}`}
@@ -718,7 +650,7 @@ export const AiTopicCreatorModal: React.FC<AiTopicCreatorModalProps> = ({
         data-testid="ai-topic-creator-modal"
         role="dialog"
         aria-modal="true"
-        aria-label="AI 帮忙新建课题"
+        aria-label="AI 建课题"
         onClick={(e) => e.stopPropagation()}
         onDragOver={(e) => {
           if (isLocked || !e.dataTransfer.types.includes("Files")) return;
@@ -744,14 +676,14 @@ export const AiTopicCreatorModal: React.FC<AiTopicCreatorModalProps> = ({
               <BotIcon size={17} />
             </span>
             <div className="ai-tc-title-text">
-              <h3>AI 帮忙新建课题</h3>
+              <h3>{folderMode === "current" ? "把已有项目设为课题" : "从零新建课题"}</h3>
               <span className="ai-tc-subtitle">
                 {createdEvent?.promoted ? (
                   <>
                     <span className="ai-tc-dot is-done" />
                     已创建「{createdEvent.topic.title}」，即将切入主 Bot…
                   </>
-                ) : liveSession?.status === "needs_you" ? (
+                ) : liveSession.status === "needs_you" ? (
                   <>
                     <span className="ai-tc-dot is-warn" />
                     等待你的确认
@@ -762,7 +694,7 @@ export const AiTopicCreatorModal: React.FC<AiTopicCreatorModalProps> = ({
                     AI 正在后台准备课题，建好后直接成为本课题主 Bot
                   </>
                 ) : (
-                  "说一句话，AI 在后台建好课题并直接成为它的主 Bot"
+                  "建好课题后，可以在主对话中继续交流。"
                 )}
               </span>
             </div>
@@ -790,129 +722,38 @@ export const AiTopicCreatorModal: React.FC<AiTopicCreatorModalProps> = ({
           </div>
         </div>
 
-        {/* Workspace Folder Target Strip */}
         <div className="ai-tc-folder-bar" data-testid="ai-topic-creator-folder-bar">
           <div className="ai-tc-folder-row">
-            <button
-              type="button"
-              className="ai-tc-folder-pick"
-              data-testid="ai-topic-creator-pick-folder"
-              disabled={pickingFolder || isLocked}
-              title={folderPath || "点击选择已有课题文件夹或存放新课题的上级文件夹"}
-              onClick={() => void handlePickFolder()}
-            >
-              <FolderIcon size={14} />
-              <span className={`ai-tc-folder-path ${folderPath ? "" : "ai-tc-folder-placeholder"}`}>
-                {pickingFolder
-                  ? "正在选择文件夹…"
-                  : folderPath || "选择文件夹（可选：把已有文件夹设为课题，或作为新建课题的上级目录）"}
-              </span>
-            </button>
-
-            {folderPath && !isLocked && (
+            <FolderIcon size={14} />
+            <span>{folderMode === "current" ? "项目文件夹" : "存放位置"}</span>
+            <code className="ai-tc-folder-path" title={folderPath}>{folderPath}</code>
+            {!messages.length && !files.length && !text && !uploading && !isBusy && !sending && !createdEvent && (
               <button
                 type="button"
                 className="db-btn db-btn-ghost"
-                style={{ height: 30, padding: "0 8px", fontSize: 12 }}
-                aria-label="清除已选目录"
-                title="清除已选目录"
-                onClick={() => void handleClearFolder()}
+                onClick={() => void handleRequestClose(onBack)}
               >
-                清除
+                <ArrowLeftIcon size={13} /> 返回
               </button>
-            )}
-
-            {folderPath && (
-              <div className="ai-tc-mode-seg" role="group" aria-label="文件夹归属方式">
-                <button
-                  type="button"
-                  data-testid="ai-topic-mode-current"
-                  aria-pressed={folderMode === "current"}
-                  disabled={isLocked || Boolean(inspection?.outsideDevBase)}
-                  title="把所选文件夹本身登记为课题（适合已有代码、论文或资料的项目目录）"
-                  onClick={() => void handleChangeFolderMode("current")}
-                >
-                  设为当前文件夹
-                </button>
-                <button
-                  type="button"
-                  data-testid="ai-topic-mode-child"
-                  aria-pressed={folderMode === "child"}
-                  disabled={isLocked}
-                  title="在所选文件夹下新建一个子文件夹作为课题（适合从无到有新建课题）"
-                  onClick={() => void handleChangeFolderMode("child")}
-                >
-                  在此文件夹下新建
-                </button>
-              </div>
             )}
           </div>
-
-          {!folderPath && rememberedDir && !isLocked && (
-            <div className="ai-tc-folder-subrow">
-              <span>常用上级目录：</span>
-              <button
-                type="button"
-                className="ai-tc-quick-dir"
-                onClick={() => void applyPickedFolder(rememberedDir, "scratch")}
-                title={`使用 ${rememberedDir} 作为新建课题的上级目录`}
-              >
-                <FolderIcon size={12} />
-                {rememberedDir}
-              </button>
-            </div>
-          )}
-
-          {folderPath && folderMode === "child" && (
-            <div className="ai-tc-folder-subrow">
+          {folderMode === "child" && !createdEvent && (
+            <div className="ai-tc-folder-row">
               <input
                 type="text"
                 className="ai-tc-subfolder-input"
                 data-testid="ai-topic-creator-subfolder"
+                aria-label="新文件夹名"
                 value={subfolderName}
-                disabled={isLocked}
+                disabled={isBusy || sending}
                 maxLength={120}
-                placeholder="子文件夹名（留空由 AI 命名）"
+                placeholder="新文件夹名（留空由 AI 命名）"
                 onChange={(e) => setSubfolderName(e.target.value)}
               />
-              {targetPreview && (
-                <span className="ai-tc-target-preview" title={targetPreview}>
-                  <span>目标路径：</span>
-                  <code>{targetPreview}</code>
-                </span>
-              )}
-            </div>
-          )}
-
-          {folderPath && (inspection || modeInference) && (
-            <div className={`ai-tc-folder-hint ${modeInference?.tone === "warn" ? "is-warn" : ""}`}>
-              <span>
-                {inspection ? `${describeFolderSummary(inspection)} · ` : ""}
-                {modeInference?.reason || (folderMode === "current" ? "将直接把此文件夹设为课题。" : "")}
+              <span className="ai-tc-target-preview" title={targetPreview}>
+                <span>预计路径</span>
+                <code>{targetPreview}</code>
               </span>
-              {inspection?.existingTopic && (
-                <button
-                  type="button"
-                  className="db-btn"
-                  style={{ height: 24, padding: "0 9px", fontSize: 11.5, flexShrink: 0 }}
-                  onClick={() => {
-                    void handleRequestClose();
-                    onOpenExistingTopic(inspection.existingTopic!.id);
-                  }}
-                >
-                  直接打开原课题
-                </button>
-              )}
-              {inspection?.outsideDevBase && inspection.devModeBase && (
-                <button
-                  type="button"
-                  className="db-btn"
-                  style={{ height: 24, padding: "0 9px", fontSize: 11.5, flexShrink: 0 }}
-                  onClick={() => void applyPickedFolder(inspection.devModeBase!, "scratch")}
-                >
-                  切到测试课题目录
-                </button>
-              )}
             </div>
           )}
         </div>
@@ -949,37 +790,19 @@ export const AiTopicCreatorModal: React.FC<AiTopicCreatorModalProps> = ({
 
           {!messages.length ? (
             <div className="ai-tc-welcome">
-              <h4>你想开展什么课题？</h4>
-              <p>
-                直接说说你的研究主题或目标（无需专门说「帮我建课题」），也可以上传或拖入参考资料。我会在后台建好课题、写好 README 并把资料归入目录，随即成为本课题的主 Bot。
-              </p>
-              <div className="ai-tc-starter-grid">
-                <button
-                  type="button"
-                  className="ai-tc-starter-card"
-                  data-testid="ai-topic-starter-scratch"
-                  onClick={() => void handlePickFolder("scratch")}
-                >
-                  <strong>
-                    <FolderIcon size={14} /> 从无到有新建课题
-                  </strong>
-                  <span>选择上级文件夹，AI 在下面新建课题子目录、写好 README 并整理结构，上传资料也会一并归入。</span>
-                </button>
-                <button
-                  type="button"
-                  className="ai-tc-starter-card"
-                  data-testid="ai-topic-starter-existing"
-                  onClick={() => void handlePickFolder("existing")}
-                >
-                  <strong>
-                    <FolderIcon size={14} /> 把已有文件夹设为课题
-                  </strong>
-                  <span>选择电脑中已有的项目或资料文件夹，直接把该文件夹本身设为课题，AI 读取现状后继续推进。</span>
-                </button>
-              </div>
-              <span className="ai-tc-example">
-                例如直接输入：「做多模态 Agent 评测基准，先把实验目录和初步方案搭起来」
-              </span>
+              {folderMode === "current" ? (
+                <>
+                  <h4>想在这个项目上继续做什么？</h4>
+                  <p>{draft.target.inspection?.looksLikeTopicsParent
+                    ? "这个文件夹下已有其他课题。本次会将所选文件夹本身设为课题，请确认选中了项目目录。"
+                    : "说说研究目标或下一步计划。AI 会结合项目中已有的文件，在原目录中建立课题。"}</p>
+                </>
+              ) : (
+                <>
+                  <h4>你想研究什么？</h4>
+                  <p>说说你的想法，也可以拖入参考资料。AI 会在创建课题时新建独立文件夹，整理好资料。</p>
+                </>
+              )}
             </div>
           ) : (
             messages.map((m) => {
@@ -1063,11 +886,11 @@ export const AiTopicCreatorModal: React.FC<AiTopicCreatorModalProps> = ({
         {/* Composer Footer */}
         <div className="ai-tc-footer" ref={footerRef}>
           <ModelPickerPopover
-            open={modelMenuOpen && !!liveSession}
+            open={modelMenuOpen}
             anchorRef={modelTriggerRef}
             onClose={() => setModelMenuOpen(false)}
-            session={liveSession ?? undefined}
-            workspaceRoot={folderPath || undefined}
+            session={liveSession}
+            workspaceRoot={folderPath}
             configure={handleConfigureModel}
             className="ai-tc-model-popover bc"
             testId="ai-topic-creator-model-picker"
@@ -1113,13 +936,11 @@ export const AiTopicCreatorModal: React.FC<AiTopicCreatorModalProps> = ({
               data-testid="ai-topic-creator-input"
               rows={2}
               value={text}
-              disabled={!liveSession || isLocked}
+              disabled={isLocked}
               placeholder={
-                folderPath
-                  ? folderMode === "child"
-                    ? "说说你想研究什么（可直接拖入/上传参考资料，Enter 发送）…"
-                    : "说说这个已有文件夹的研究目标或整理要求（Enter 发送）…"
-                  : "直接说说你想建什么课题，可上传参考资料或在上方选文件夹（Enter 发送）…"
+                folderMode === "child"
+                  ? "描述研究主题或目标，按 Enter 发送…"
+                  : "描述项目现状或下一步计划，按 Enter 发送…"
               }
               onChange={(e) => setText(e.target.value)}
               onPaste={(e) => {
@@ -1143,7 +964,7 @@ export const AiTopicCreatorModal: React.FC<AiTopicCreatorModalProps> = ({
                   type="button"
                   className="ai-tc-attach-btn"
                   data-testid="ai-topic-creator-attach"
-                  disabled={!liveSession || uploading || isBusy || isLocked}
+                  disabled={uploading || isBusy || isLocked}
                   title="上传参考资料、文档或图片（建好课题后 AI 会自动纳入课题文件夹）"
                   onClick={() => fileInputRef.current?.click()}
                 >
@@ -1158,27 +979,25 @@ export const AiTopicCreatorModal: React.FC<AiTopicCreatorModalProps> = ({
                   data-testid="ai-topic-creator-model-trigger"
                   aria-expanded={modelMenuOpen}
                   aria-haspopup="dialog"
-                  disabled={!liveSession || isBusy || isLocked}
+                  disabled={isBusy || isLocked}
                   onMouseEnter={() => {
-                    if (liveSession) prefetchModelPicker(liveSession, folderPath || undefined);
+                    prefetchModelPicker(liveSession, folderPath);
                   }}
                   onClick={() => setModelMenuOpen((v) => !v)}
                   title="选择用于创建课题并担任主 Bot 的模型"
                 >
-                  {liveSession && <ToolIcon kind={liveSession.provider} />}
+                  <ToolIcon kind={liveSession.provider} />
                   <span>{modelButtonText}</span>
                   <ChevronDownIcon size={12} />
                 </button>
 
-                {liveSession && (
-                  <PermissionPicker
-                    provider={liveSession.provider}
-                    value={liveSession.permission}
-                    disabled={isLocked}
-                    onOpen={() => setModelMenuOpen(false)}
-                    onChange={(permission) => void handleConfigureModel({ permission })}
-                  />
-                )}
+                <PermissionPicker
+                  provider={liveSession.provider}
+                  {...(liveSession.permission ? { value: liveSession.permission } : {})}
+                  disabled={isLocked}
+                  onOpen={() => setModelMenuOpen(false)}
+                  onChange={(permission) => void handleConfigureModel({ permission })}
+                />
               </div>
 
               <div className="ai-tc-toolbar-right">
@@ -1204,7 +1023,7 @@ export const AiTopicCreatorModal: React.FC<AiTopicCreatorModalProps> = ({
                     type="button"
                     className="db-btn db-btn-primary"
                     data-testid="ai-topic-creator-send"
-                    disabled={!liveSession || (!text.trim() && !files.length) || uploading || sending || isLocked}
+                    disabled={(!text.trim() && !files.length) || uploading || sending || isLocked}
                     onClick={() => void handleSend()}
                   >
                     {sending ? "发送中…" : messages.length ? "发送" : "开始建课题"}
@@ -1217,4 +1036,4 @@ export const AiTopicCreatorModal: React.FC<AiTopicCreatorModalProps> = ({
       </div>
     </div>
   );
-};
+}

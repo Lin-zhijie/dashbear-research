@@ -25,21 +25,24 @@ function environment(cwd, provider, launch) {
     env.DSH_PERMISSION_MODE = "read-only";
   }
   if (provider === "mcode") {
-    if (path.isAbsolute(process.env.MINIMAX_DATA_DIR || "")) env.MINIMAX_DATA_DIR = process.env.MINIMAX_DATA_DIR;
+    const home = launch.env?.MINIMAX_DATA_DIR;
+    if (!home || !path.isAbsolute(home)) throw hint("未取得 MiniMax Code 独立目录。");
+    env.MINIMAX_DATA_DIR = env.MAVIS_DATA_DIR = home;
+    if (["cn", "en"].includes(launch.env.MAVIS_REGION)) env.MAVIS_REGION = launch.env.MAVIS_REGION;
     env.MCODE_DISABLE_TELEMETRY = "1";
   }
   if (provider === "agy") env.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
   return env;
 }
 
-function claudeArgs({ model, effort, kind }) {
+function claudeArgs({ model, effort }, prompt) {
   // --bare 会跳过订阅登录。safe-mode 保留认证；组织强制的托管策略仍由 CLI 执行。
   return [
     "--print", "--output-format", "json", "--safe-mode", "--restricted",
     "--tools", "", "--strict-mcp-config", "--disallowedTools", "mcp__*",
     "--permission-mode", "dontAsk", "--disable-slash-commands",
     "--settings", '{"disableAllHooks":true,"autoMemoryEnabled":false}',
-    "--no-session-persistence", "--system-prompt-snapshot", "off", "--system-prompt", prompts[kind],
+    "--no-session-persistence", "--system-prompt-snapshot", "off", "--system-prompt", prompt,
     ...(model ? ["--model", model] : []),
     ...(effort ? ["--effort", effort] : []),
   ];
@@ -128,17 +131,17 @@ function claudeProposal(output) {
   invalid();
 }
 
-async function runMemoryCli(task) {
-  const { provider, kind, signal } = task;
+// 后台任务统一使用临时目录、只读协议和无工具会话。不同任务各自限定输入输出。
+async function isolatedProposal(task, prompt, input) {
+  const { provider, signal } = task;
   validateTarget({ provider, model: task.model ?? "", effort: task.effort ?? "" });
   signal?.throwIfAborted();
-  const input = memoryInput(task);
   const launch = await transport.invocation(provider, task.dir);
   if (!launch.file) throw hint("未找到所选后台 Agent，请检查本机安装路径。");
   signal?.throwIfAborted();
   const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "dashbear-memory-"));
   try {
-    const options = provider === "claude" ? { args: claudeArgs(task) }
+    const options = provider === "claude" ? { args: claudeArgs(task, prompt) }
       : provider === "codex" ? { args: ["app-server", "--listen", "stdio://"] }
         : await require("./memory-acp.cjs").acpSpec({ task, cwd });
     const spec = {
@@ -152,15 +155,25 @@ async function runMemoryCli(task) {
       const adapter = provider === "codex" ? require("./memory-codex.cjs").codexMemory
         : require("./memory-acp.cjs").acpMemory;
       const output = await require("./memory-rpc.cjs").runMemoryRpc({
-        spec, cwd, task, prompt: prompts[kind], input, adapter,
+        spec, cwd, task, prompt, input, adapter,
       });
       try { proposal = JSON.parse(output); } catch { invalid(); }
     }
     signal?.throwIfAborted();
-    return validateChanges(proposal, task);
+    return proposal;
   } finally {
     await fs.rm(cwd, { recursive: true, force: true, maxRetries: 3 });
   }
 }
 
-module.exports = { runMemoryCli, supportedMemoryProviders };
+async function runMemoryCli(task) {
+  return validateChanges(await isolatedProposal(task, prompts[task.kind], memoryInput(task)), task);
+}
+
+async function reviewIssues({ target, issues, dir, signal }) {
+  const review = require("./background-review.cjs");
+  const result = await isolatedProposal({ ...target, dir, signal, kind: "diagnose" }, review.prompt, review.input(issues));
+  return review.decision(issues, result);
+}
+
+module.exports = { runMemoryCli, supportedMemoryProviders, reviewIssues };

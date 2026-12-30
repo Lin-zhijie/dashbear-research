@@ -1280,6 +1280,8 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
+  box-sizing: border-box;
+  min-height: 32px;
   padding: 8px 6px 0;
 }
 .bc .bc-status-bar .bc-status-pill {
@@ -2321,6 +2323,10 @@
   }
   .bc-tools {
     margin-top: 3px;
+  }
+  .bc-status-bar {
+    min-height: 28px;
+    padding-top: 4px;
   }
   .bc-running {
     padding: 0 3px 3px;

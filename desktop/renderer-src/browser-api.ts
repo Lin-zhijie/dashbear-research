@@ -23,7 +23,7 @@ export interface BrowserEvent {
   text?: string;
 }
 export interface BrowserApi {
-  acquire(topicId: string): Promise<{ lease: string; partition: string }>;
+  acquire(topicId: string, mode?: "preview"): Promise<{ lease: string; partition: string }>;
   release(lease: string): Promise<void>;
   subscribe(handler: (event: BrowserEvent) => void): () => void;
   library(topicId: string): Promise<BrowserLibrary>;

@@ -552,4 +552,176 @@ describe("会话与课题标签：工作中 vs 工作完成双态提示", () => 
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("课题存在重启中断或出错会话时，页签不再放出主聊天旧的「已完成」徽章", () => {
+    let map: TopicActivityMap = {};
+    map = applySessionActivity(map, [
+      { ...baseHome, unread: 1, seq: 2 },
+      makeSession("w-int", {
+        parentSessionId: "home-a",
+        reportToParent: true,
+        status: "idle",
+        workerState: "failed",
+        interruptedByRestart: true,
+        seq: 2,
+      }),
+    ]);
+    expect(summarizeTopicActivity(map, baseHome.topicId)).toMatchObject({
+      workingCount: 0,
+      completedCount: 0,
+    });
+
+    let errMap: TopicActivityMap = {};
+    errMap = applySessionActivity(errMap, [
+      { ...baseHome, status: "idle", unread: 1, lastTurnFailed: true, seq: 3 },
+      makeSession("par-done", {
+        role: "parallel",
+        status: "idle",
+        unread: 1,
+        seq: 3,
+      }),
+    ]);
+    expect(summarizeTopicActivity(errMap, baseHome.topicId)).toMatchObject({
+      completedCount: 0,
+      failedSessionId: baseHome.sessionId,
+    });
+  });
+
+  it("重启恢复不会制造假的「已完成」未读，且一键恢复清中断标记时不闪烁完成态", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "chat-restart-completed-"));
+    const { rejectedAgyThread } = require("../desktop/lib/chat/agy-recovery.cjs");
+    const h1 = new Host(dir, () => {}, () => ({
+      async send() {
+        await new Promise(() => {});
+      },
+      async close() {},
+    }));
+    const { bot } = await h1.call("listBotSessions", "top_rst", dir);
+    const home = h1.j.session({ topicId: "top_rst", sessionId: bot.homeChatId });
+    home.status = "replying";
+    home.turnId = "turn-home";
+    h1.j.update(home);
+
+    const storedHome = h1.j.create("top_rst", dir, "并行未发", { provider: "codex" });
+    storedHome.role = "parallel";
+    storedHome.status = "replying";
+    storedHome.turnId = "turn-stored";
+    storedHome.deliveryOp = "op-stored";
+    h1.j.db
+      .prepare("INSERT INTO messages VALUES(?,?,?)")
+      .run(storedHome.sessionId, "msg-stored", JSON.stringify({
+        id: "msg-stored",
+        type: "user",
+        text: "尚未发送",
+        turnId: "turn-stored",
+        clientOperationId: "op-stored",
+        delivery: "stored",
+        createdAt: Date.now(),
+      }));
+    h1.j.db
+      .prepare("INSERT INTO operations VALUES(?,?,?,?)")
+      .run(storedHome.sessionId, "op-stored", "h", JSON.stringify({
+        messageId: "msg-stored",
+        turnId: "turn-stored",
+        delivery: "stored",
+      }));
+    h1.j.update(storedHome);
+
+    const personal = h1.j.create("top_rst", dir, "自建会话", { provider: "codex" });
+    personal.status = "replying";
+    personal.turnId = "turn-sub";
+    h1.j.update(personal);
+    h1.j.db.close();
+
+    // 模拟崩溃重启恢复
+    const h = new Host(dir, () => {}, () => ({
+      async send() {
+        await new Promise(() => {});
+      },
+      async close() {},
+    }));
+    try {
+      const recoveredHome = h.j.session({ topicId: "top_rst", sessionId: bot.homeChatId });
+      expect(recoveredHome.status).toBe("idle");
+      expect(recoveredHome.interruptedByRestart).toBe(true);
+      expect(recoveredHome.unread).toBe(0);
+      expect(sessionDisplayState(recoveredHome).kind).toBe("failed");
+
+      const recoveredStored = h.j.session({ topicId: "top_rst", sessionId: storedHome.sessionId });
+      expect(recoveredStored.status).toBe("idle");
+      expect(recoveredStored.interruptedByRestart).toBeUndefined();
+      expect(recoveredStored.lastTurnFailed).toBe(true);
+      expect(isCompletedNoticeSession(recoveredStored)).toBe(false);
+
+      const recoveredPersonal = h.j.session({ topicId: "top_rst", sessionId: personal.sessionId });
+      expect(recoveredPersonal.status).toBe("idle");
+      expect(recoveredPersonal.lastTurnFailed).toBe(true);
+      expect(isCompletedNoticeSession(recoveredPersonal)).toBe(false);
+
+      // 模拟旧数据库里已带 unread:1 + interruptedByRestart:true，点击一键恢复也不闪出 completed
+      recoveredHome.unread = 1;
+      delete recoveredHome.lastTurnFailed;
+      h.j.update(recoveredHome);
+      const frames: any[] = [];
+      const origPublish = h.j.publish;
+      h.j.publish = (f: any) => {
+        if (f.type === "updated" && f.session.sessionId === recoveredHome.sessionId) {
+          frames.push(f.session);
+        }
+        origPublish(f);
+      };
+      await h.call("resumeInterruptedWorkers", { topicId: "top_rst" }, dir);
+      expect(frames.length).toBeGreaterThan(0);
+      expect(frames[0].interruptedByRestart).toBeUndefined();
+      expect(frames[0].unread).toBe(0);
+      expect(isCompletedNoticeSession(frames[0])).toBe(false);
+      expect(rejectedAgyThread(h.j, recoveredHome)).toBeUndefined();
+    } finally {
+      await h.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("Antigravity 非 400 单行服务错误以 end_turn 收尾时判为失败且不触发线程重建，普通多行示例不受影响", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "chat-agy-429-"));
+    const errText = "⚠ RESOURCE_EXHAUSTED (code 429): Quota exceeded for metric.";
+    const { rejectedAgyThread } = require("../desktop/lib/chat/agy-recovery.cjs");
+    let turn = 0;
+    const h = new Host(dir, () => {}, (_s: any, _dir: string, emit: (e: any) => void) => ({
+      async send() {
+        turn++;
+        if (turn === 1) {
+          emit({ type: "text", delta: errText });
+        } else {
+          emit({ type: "text", delta: "参考报错如下：\n" + errText });
+        }
+      },
+      async close() {},
+    }));
+    try {
+      const topicId = "top_agy_429";
+      const { bot } = await h.call("listBotSessions", topicId, dir);
+      const scope = { topicId, sessionId: bot.homeChatId };
+      const home = h.j.session(scope);
+      home.provider = "agy";
+      home.nativeId = "agy-thread";
+      h.j.update(home);
+
+      await h.call("sendMessage", { ...scope, text: "第一轮", clientOperationId: randomUUID() }, dir);
+      await vi.waitFor(() => expect(home.status).toBe("idle"));
+      expect(home.lastTurnFailed).toBe(true);
+      expect(isCompletedNoticeSession(home)).toBe(false);
+      expect(rejectedAgyThread(h.j, home)).toBeUndefined();
+      const snap1 = await h.call("getSnapshot", scope, dir);
+      expect(snap1.messages.at(-1)).toMatchObject({ type: "notice", recovery: "quota" });
+
+      await h.call("sendMessage", { ...scope, text: "第二轮", clientOperationId: randomUUID() }, dir);
+      await vi.waitFor(() => expect(home.status).toBe("idle"));
+      expect(home.lastTurnFailed).toBeUndefined();
+      expect(isCompletedNoticeSession(home)).toBe(true);
+    } finally {
+      await h.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

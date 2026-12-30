@@ -13,7 +13,7 @@ function loadNativeImage() {
   }
 }
 const operations = new Set(
-    "listRoles saveRole readSouls saveSoul previewRole readTopicMemory editTopicMemory configureTopicMemory openOutput prepareRun setSessionRuns refreshSessionRuns listProviders listModelCatalog getModelPolicy saveModelPolicy openTopicCreator updateTopicCreatorContext discardTopicCreator listTopicActivity listBotSessions pageChat searchSessions configureBot createSession selectSession renameSession archiveSession restoreSession resumeInterruptedWorkers getSnapshot readHistory listTurnOutline listChildTasks readChildHistory findMessages getBranchOffer branchSession markRead getReceipt dismissDelivery saveDraft queueMessage steerMessage sendMessage stopTurn respond getOptions stopAgent serviceStatus setOption getContextUsage uploadAttachment readAttachment removeAttachment".split(
+    "listRoles saveRole readSouls saveSoul previewRole readBackgroundAgent configureBackgroundAgent readTopicMemory editTopicMemory configureTopicMemory openOutput prepareRun setSessionRuns refreshSessionRuns listProviders listModelCatalog getModelPolicy saveModelPolicy openTopicCreator updateTopicCreatorContext discardTopicCreator listTopicActivity listBotSessions pageChat searchSessions configureBot createSession selectSession renameSession archiveSession restoreSession resumeInterruptedWorkers getSnapshot readHistory listTurnOutline listChildTasks readChildHistory findMessages getBranchOffer branchSession markRead getReceipt dismissDelivery saveDraft queueMessage steerMessage sendMessage stopTurn respond getOptions stopAgent serviceStatus setOption getContextUsage uploadAttachment readAttachment removeAttachment".split(
     " ",
   ),
 );
@@ -40,7 +40,9 @@ async function chatScope(lookup, id) {
 async function scopeRoot(lookup, id) {
   return (await chatScope(lookup, id)).cwd;
 }
-function registerChat({ app, ipcMain, shell }, window, lookup, { sources = async () => [], runTool, createTopic, lookupArtifact, protectRuns } = {}) {
+function registerChat({ app, ipcMain, shell }, window, lookup, {
+  sources = async () => [], runTool, createTopic, lookupArtifact, protectRuns, onBackgroundChange, onMemoryFailure, onChatFrame,
+} = {}) {
   const { track, reset, close } = require("./run-protection.cjs").protectSessionRuns(protectRuns);
   let child,
     next = 0,
@@ -64,6 +66,10 @@ function registerChat({ app, ipcMain, shell }, window, lookup, { sources = async
     readingScopes.set(topicId, task);
     return task;
   }
+  // 旁路通知不改变聊天操作的结果，历史记录不可用时也不重复派发。
+  async function notify(callback, payload) {
+    try { await callback?.(payload); } catch {}
+  }
   function start() {
     const worker = fork(path.join(__dirname, "worker.cjs"), [workbenchDir(app.getPath("userData"))], {
       env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
@@ -85,8 +91,9 @@ function registerChat({ app, ipcMain, shell }, window, lookup, { sources = async
     }
     worker.once("exit", gone);
     worker.once("error", gone);
-    worker.on("message", async ({ id, value, error, frame, lookupRun, memoryTopic, lookupArtifact: artifactReq, createTopic: createReq }) => {
+    worker.on("message", async ({ id, value, error, backgroundReported, frame, lookupRun, memoryTopic, memoryFailure, lookupArtifact: artifactReq, createTopic: createReq }) => {
       if (worker !== child) return;
+      if (memoryFailure) return notify(onMemoryFailure, memoryFailure);
       if (artifactReq) {
         let record;
         if (typeof lookupArtifact === "function") {
@@ -134,6 +141,7 @@ function registerChat({ app, ipcMain, shell }, window, lookup, { sources = async
         return;
       }
       if (frame) {
+        void notify(onChatFrame, frame);
         if (frame.type === "updated" && frame.session) {
           track(frame.session);
           try {
@@ -146,9 +154,23 @@ function registerChat({ app, ipcMain, shell }, window, lookup, { sources = async
       }
       const task = pending.get(id);
       pending.delete(id);
-      if (task) error ? task.reject(Error(error)) : task.resolve(value);
+      if (task) error ? task.reject(Object.assign(Error(error), { backgroundReported })) : task.resolve(value);
     });
     return worker;
+  }
+  async function request(op, input, scope, registry) {
+    if (closing) throw Error("聊天宿主正在退出");
+    child ??= start();
+    return new Promise((resolve, reject) => {
+      const id = ++next;
+      pending.set(id, { resolve, reject });
+      child.send({ id, op, input, ...scope, registry }, (error) => {
+        if (error) {
+          pending.delete(id);
+          reject(error);
+        }
+      });
+    });
   }
   // 插件重载会撤掉旧活连接。序号确保跨 IPC 的慢扫描不能复活已停用的角色。
   let revision = 0;
@@ -234,17 +256,9 @@ function registerChat({ app, ipcMain, shell }, window, lookup, { sources = async
       ? await sync()
       : undefined;
     if (!valid()) throw Error("窗口已切换");
-    child ??= start();
-    const result = await new Promise((resolve, reject) => {
-      const id = ++next;
-      pending.set(id, { resolve, reject });
-      child.send({ id, op, input, ...scope, registry }, (error) => {
-        if (error) {
-          pending.delete(id);
-          reject(error);
-        }
-      });
-    });
+    const result = await request(op, input, scope, registry);
+    if (op === "configureBackgroundAgent" && result.version !== input.version)
+      void notify(onBackgroundChange, result);
     if (op === "listTopicActivity" && Array.isArray(result)) {
       try {
         result.forEach(track);
@@ -276,6 +290,7 @@ function registerChat({ app, ipcMain, shell }, window, lookup, { sources = async
       if (worker.connected) worker.send({ op: "shutdown" }, () => {});
     });
   };
+  shutdown.readBackgroundAgent = () => request("readBackgroundAgent");
   shutdown.assertIdle = async () => {
     if (!child) return;
     if (pending.size) throw Error("聊天请求尚未完成，请稍后重试。");

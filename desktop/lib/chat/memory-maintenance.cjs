@@ -5,7 +5,7 @@ const defaults = Object.freeze({
   provider: "", model: "", effort: "", extractAddition: "", tidyAddition: "",
 });
 
-function settings(input) {
+function settings(input, fallback) {
   if (!input || Object.keys(defaults).some(key => typeof input[key] !== typeof defaults[key]))
     throw Error("请核对课题记忆设置");
   const out = Object.fromEntries(Object.keys(defaults).map(key => [key, input[key]]));
@@ -13,8 +13,8 @@ function settings(input) {
       out.warning < 1 || out.immediate > 10000 || out.warning >= out.immediate)
     throw Error("请将警戒线和立即线设为递增的正整数，最多 10000 条");
   const separate = input.tidyTarget != null;
-  validateTarget(out, out.enabled && (out.autoExtract || (!separate && out.autoTidy)));
-  if (separate) out.tidyTarget = validateTarget(input.tidyTarget, out.enabled && out.autoTidy);
+  validateTarget(out, !fallback?.provider && out.enabled && (out.autoExtract || (!separate && out.autoTidy)));
+  if (separate) out.tidyTarget = validateTarget(input.tidyTarget, !fallback?.provider && out.enabled && out.autoTidy);
   if ([out.tidyAddition, out.extractAddition].some(text => text.length > 8000 || text.includes("\0")))
     throw Error("每份补充提示最多 8000 字");
   return out;
@@ -28,21 +28,25 @@ function lastNight(now) {
   return +at;
 }
 
-function schedule(q, config, count, version, now, ownTidy = false) {
-  const active = config.enabled && config.autoTidy && !!targetFor(config, "tidy").provider;
+function schedule(q, config, count, version, now, ownTidy = false, fallback) {
+  const active = config.enabled && config.autoTidy && !!targetFor(config, "tidy", fallback).provider;
   const above = active && count > config.warning;
   if (above) q.aboveSince ??= now;
   else delete q.aboveSince;
   const night = lastNight(now);
   const daily = above && q.aboveSince <= night && !(q.lastNight >= night);
   const high = active && count > config.immediate;
-  if (!high) delete q.handled;
+  if (count <= config.immediate || !config.enabled || !config.autoTidy) delete q.handled;
   if (ownTidy && high) q.handled = version;
   if (daily) q.lastNight = night;
   if (q.tidy !== "manual") {
     if (!above || (q.tidy === "high" && !high)) delete q.tidy;
     if (daily && !ownTidy) q.tidy = "night";
-    if (high && q.handled !== version && !ownTidy) q.tidy = "high";
+    if (high && q.handled !== version && !ownTidy) {
+      q.tidy = "high";
+      // 同时记住排队版本，冷启动后切换默认模型也能识别已取消的旧批次。
+      q.handled = version;
+    }
   }
 }
 

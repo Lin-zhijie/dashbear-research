@@ -119,7 +119,7 @@ function hydrateGroup(group: FileEditors, key: string) {
       .map(t => ({
         path: t.path,
         pinned: Boolean(t.pinned),
-        mode: t.mode === "edit" ? "edit" : (/\.(md|markdown)$/i.test(t.path) ? "preview" : "edit"),
+        mode: t.mode === "edit" ? "edit" : (/\.(md|markdown|html?)$/i.test(t.path) ? "preview" : "edit"),
         text: "",
         ...(typeof t.pdfPage === "number" && t.pdfPage > 0 ? { pdfPage: t.pdfPage } : {}),
         ...(typeof t.pdfScrollTop === "number" && t.pdfScrollTop > 0 ? { pdfScrollTop: t.pdfScrollTop } : {}),
@@ -196,7 +196,7 @@ export class FileEditors {
       }
       return existing;
     }
-    const tab: EditorTab = { path, pinned, mode: /\.(md|markdown)$/i.test(path) ? "preview" : "edit", text: "" };
+    const tab: EditorTab = { path, pinned, mode: /\.(md|markdown|html?)$/i.test(path) ? "preview" : "edit", text: "" };
     const index = pinned ? -1 : this.tabs.findIndex(other => !other.pinned && !dirty(other) && !other.saving);
     if (index < 0) this.tabs.push(tab);
     else this.tabs[index] = tab;

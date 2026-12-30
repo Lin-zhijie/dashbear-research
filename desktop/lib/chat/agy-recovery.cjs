@@ -1,5 +1,14 @@
 // Antigravity 可能把错误单独当作正文发送，随后仍返回 end_turn。
 const invalidArgument = "⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument.";
+const agyTextErrorPattern = /^⚠\s+([A-Z][A-Z0-9_]{2,})\s+\(code\s+([45]\d{2})\)(?::\s+[^\r\n]+)?$/;
+
+function parseAgyTextError(text) {
+  const trimmed = typeof text === "string" ? text.trim() : "";
+  if (!trimmed || /[\r\n]/.test(trimmed)) return;
+  const match = agyTextErrorPattern.exec(trimmed);
+  if (!match) return;
+  return { message: trimmed, status: match[1], code: Number(match[2]) };
+}
 
 function rejectedAgyThread(journal, session) {
   if (session.provider !== "agy" || !session.nativeId || !session.turnId || session.status !== "idle") return;
@@ -38,4 +47,4 @@ function acceptAgyThread(journal, session, connection, id) {
   });
 }
 
-module.exports = { invalidArgument, rejectedAgyThread, acceptAgyThread };
+module.exports = { invalidArgument, parseAgyTextError, rejectedAgyThread, acceptAgyThread };

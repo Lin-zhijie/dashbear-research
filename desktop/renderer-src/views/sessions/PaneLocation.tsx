@@ -42,6 +42,10 @@ export function pluginPosition(page: PageContext | null, label: string): Target 
 // instructions, terminal contents and unsaved text never enter this projection.
 export function describePosition(tab: Tab, target: Target = {}) {
   if (tab.startsWith("web:")) return "网页 · 浏览视图";
+  if (tab === "interactive") {
+    const id = stable(target.key);
+    return id ? "交互预览 · " + id : "交互预览";
+  }
   if (tab === "terminal") return "终端";
   if (tab === "new") return "新标签页";
   const label = tab.startsWith("plugin:") ? "工作台"

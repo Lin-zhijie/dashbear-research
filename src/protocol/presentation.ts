@@ -43,11 +43,15 @@ function briefValidation(value: unknown) {
 
 export function present(name: string, data: Data, summary: boolean, channel: "internal" | "mcp" = "mcp"): Data {
   if (name === "research_get_guidance" && data.mode === "bootstrap") {
+    // 桌面会话的共同引导已包含交互格式。外部客户端只需知道如何交付给工作台。
+    const delivery = channel === "mcp"
+      ? " 交互原型可交付为课题内自包含的 UTF-8 .html 或 .htm 文件（最多 8 MiB），内联脚本、样式和数据。用 research_get_topic 的 file 链接交付，DashBear 桌面可离线操作，无需服务器。仅向 DashBear 结构化聊天输出时可用独立闭合的 `dashbear-html` 围栏（最多 1 MiB）内嵌并放大到右栏。外部客户端按自身能力显示。"
+      : "";
     // 保留操作映射，另给出与 CLI 帮助同源的完整命令名（含 handoff 的两个方向）。
     return { ...data, access: {
       ...(channel === "internal" ? { channel } : { endpoint: "/mcp" }),
       cli: cliOperations, commands: [...commands.keys()], help: "dashbear --help", doctor: "dashbear doctor --json",
-      hint: "可调用工具以当前连接清单为准；完整 CLI 命令名见 access.commands（非 access.cli）。首次使用 CLI 或版本切换后，先跑 dashbear --help --json 核对目录，需要参数查 dashbear schema <命令> --json，排障连接用 dashbear doctor --json。专业操作先查本返回体 plugins 字段中对应插件的 bootstrapTool。",
+      hint: "可调用工具以当前连接清单为准；完整 CLI 命令名见 access.commands（非 access.cli）。首次使用 CLI 或版本切换后，先跑 dashbear --help --json 核对目录，需要参数查 dashbear schema <命令> --json，排障连接用 dashbear doctor --json。专业操作先查本返回体 plugins 字段中对应插件的 bootstrapTool。" + delivery,
     } };
   }
   if (name === "research_list_runs" && summary) {

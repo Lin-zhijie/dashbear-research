@@ -1,7 +1,7 @@
 const { randomUUID } = require("node:crypto");
 const path = require("node:path");
 const { MemoryStore } = require("./memory-store.cjs");
-const { supportedMemoryProviders, targetFor } = require("./memory-targets.cjs");
+const { supportedMemoryProviders, targetFor, validateTarget } = require("./memory-targets.cjs");
 const { prompts } = require("./memory-prompts.cjs");
 const { snapshots, empty } = require("./memory-delivery.cjs");
 const { defaults, settings, schedule, extraction, batches, lastNight } = require("./memory-maintenance.cjs");
@@ -18,8 +18,12 @@ class TopicMemory {
     // 聊天启动、记忆投递和手动管理均不加载后台客户端。
     this.runCli = task => require("./memory-cli.cjs").runMemoryCli(task);
     this.topics = new Map();
-    this.db.exec("CREATE TABLE IF NOT EXISTS topic_memory(topic TEXT PRIMARY KEY, data TEXT NOT NULL);" +
+    this.db.exec("CREATE TABLE IF NOT EXISTS background_agent(id INTEGER PRIMARY KEY CHECK(id=1), version TEXT NOT NULL, target TEXT NOT NULL);" +
+      "CREATE TABLE IF NOT EXISTS topic_memory(topic TEXT PRIMARY KEY, data TEXT NOT NULL);" +
       "CREATE TABLE IF NOT EXISTS memory_delivery(session TEXT PRIMARY KEY, data TEXT NOT NULL)");
+    const saved = this.db.prepare("SELECT version,target FROM background_agent WHERE id=1").get();
+    this.background = { version: saved?.version ?? "0", target: saved
+      ? validateTarget(JSON.parse(saved.target), false) : targetFor(defaults, "extract") };
     for (const row of this.db.prepare("SELECT * FROM topic_memory").all()) {
       const data = JSON.parse(row.data);
       if (data.q.inFlight) {
@@ -58,9 +62,68 @@ class TopicMemory {
     return t;
   }
 
-  save(t) {
+  readBackgroundAgent() {
+    return { ...this.background, providers: supportedMemoryProviders };
+  }
+
+  configureBackgroundAgent(input) {
+    if (input?.version !== this.background.version) throw Error("后台 Agent 设置已变更，请刷新后再试");
+    const target = validateTarget(input.target, false);
+    if (JSON.stringify(target) === JSON.stringify(this.background.target)) return this.readBackgroundAgent();
+    const version = randomUUID();
+    const updates = [];
+    // 与队列失效原子落盘，避免进程在切换途中退出后把旧问答送给新的默认模型。
+    this.host.j.transaction(() => {
+      this.db.prepare("INSERT OR REPLACE INTO background_agent VALUES(1,?,?)").run(version, JSON.stringify(target));
+      for (const t of this.topics.values()) {
+        const config = t.data.config;
+        if (!config.enabled) continue;
+        if (targetFor(config, "extract").provider && targetFor(config, "tidy").provider) continue;
+        updates.push(this.prepareSettings(t, config, target));
+      }
+    });
+    this.background = { version, target };
+    for (const update of updates) update();
+    return this.readBackgroundAgent();
+  }
+
+  prepareSettings(t, config, newDefault) {
+    const { data } = t;
+    const previous = data.config;
+    const before = kind => targetFor(previous, kind, this.background.target);
+    const after = kind => targetFor(config, kind, newDefault ?? this.background.target);
+    const oldExtract = before("extract"), extract = after("extract");
+    const routeChanged = extract.provider !== oldExtract.provider || extract.model !== oldExtract.model;
+    const extractChanged = routeChanged || extract.effort !== oldExtract.effort ||
+      ["enabled", "autoExtract", "extractAddition"].some(key => config[key] !== previous[key]);
+    const tidyChanged = JSON.stringify(after("tidy")) !== JSON.stringify(before("tidy")) ||
+      ["enabled", "autoTidy", "warning", "immediate", "tidyAddition"].some(key => config[key] !== previous[key]);
+    const abort = (t.running === "extract" && extractChanged) || (t.running === "tidy" && tidyChanged);
+    const q = { ...data.q };
+    const next = { ...data, config, q, revision: randomUUID(), error: undefined };
+    if (!config.enabled || !config.autoExtract || routeChanged) {
+      q.refs = [];
+      next.extractRevision = randomUUID();
+    } else next.extractRevision ??= data.revision;
+    if (extractChanged) q.retry = undefined;
+    if (tidyChanged) {
+      if (config.warning !== previous.warning) q.aboveSince = undefined;
+      q.tidy = q.inFlight = q.tidyRetry = undefined;
+      // 换默认模型时不重新排入这一版已经待办或处理过的整理。
+      q.handled = newDefault ? t.view?.version ?? q.handled : undefined;
+    }
+    this.save(t, next);
+    return () => {
+      // 保持进行中的另一类任务所持有的 data、q 引用。
+      Object.assign(data.q, q);
+      Object.assign(data, next, { q: data.q });
+      if (abort) this.abort(t);
+    };
+  }
+
+  save(t, data = t.data) {
     if (this.closed || this.topics.get(t.topic) !== t) return;
-    this.db.prepare("INSERT OR REPLACE INTO topic_memory VALUES(?,?)").run(t.topic, JSON.stringify(t.data));
+    this.db.prepare("INSERT OR REPLACE INTO topic_memory VALUES(?,?)").run(t.topic, JSON.stringify(data));
   }
 
   async verify(t, signal) {
@@ -100,6 +163,7 @@ class TopicMemory {
     if (view.version !== t.view?.version || !t.cache) t.cache = snapshots(view.items);
     t.view = view;
     t.checked = Date.now();
+    if (t.readError) this.onRecovered?.({ topicId: t.topic, kind: "read" });
     delete t.readError;
     this.plan(t, t.checked, ownTidy);
   }
@@ -108,7 +172,7 @@ class TopicMemory {
     const { config, q } = t.data;
     if (!t.cache || q.floors.length) return;
     const before = [q.tidy, q.aboveSince, q.handled, q.lastNight];
-    schedule(q, config, t.cache.ordinary, t.view.version, now, ownTidy);
+    schedule(q, config, t.cache.ordinary, t.view.version, now, ownTidy, this.background.target);
     if ([q.tidy, q.aboveSince, q.handled, q.lastNight].some((v, i) => v !== before[i])) this.save(t);
     this.wake();
   }
@@ -130,6 +194,10 @@ class TopicMemory {
         return view;
       } catch (error) {
         delete t.cache;
+        if (this.onFailure) {
+          if (!t.readError) this.onFailure({ topicId: t.topic, kind: "read" });
+          if (error instanceof Error && Object.isExtensible(error)) error.backgroundReported = true;
+        }
         t.readError = readError;
         throw error;
       } finally {
@@ -184,7 +252,8 @@ class TopicMemory {
   candidate(s, user) {
     const t = this.topics.get(s.topicId);
     const config = t?.data.config;
-    if (s.role === "home" && !s.topicCreator && config?.enabled && config.autoExtract && t.root === s.cwd)
+    if (s.role === "home" && !s.topicCreator && config?.enabled && config.autoExtract && t.root === s.cwd &&
+        targetFor(config, "extract", this.background.target).provider)
       return { user, revision: t.data.extractRevision ?? t.data.revision };
   }
 
@@ -223,31 +292,10 @@ class TopicMemory {
     if (q.floors.length || this.topics.get(t.topic) !== t) throw notCurrent();
     if (op === "configureTopicMemory") {
       if (data.revision !== input.settingsVersion) throw notCurrent();
-      const config = settings(input.settings);
-      const previous = data.config;
-      const routeChanged = config.provider !== previous.provider || config.model !== previous.model;
-      const extractChanged = routeChanged || ["enabled", "autoExtract", "effort", "extractAddition"]
-        .some(key => config[key] !== previous[key]);
-      const tidyChanged = JSON.stringify(targetFor(config, "tidy")) !== JSON.stringify(targetFor(previous, "tidy")) ||
-        ["enabled", "autoTidy", "warning", "immediate", "tidyAddition"].some(key => config[key] !== previous[key]);
-      if ((t.running === "extract" && extractChanged) || (t.running === "tidy" && tidyChanged)) this.abort(t);
-      // 模型 ID 也可包含供应商路由。不得把旧问答静默转交给另一条线路。
-      if (!config.enabled || !config.autoExtract || routeChanged) {
-        q.refs = [];
-        data.extractRevision = randomUUID();
-      } else data.extractRevision ??= data.revision;
-      if (extractChanged) delete q.retry;
-      if (tidyChanged) {
-        if (config.warning !== previous.warning) delete q.aboveSince;
-        delete q.tidy;
-        delete q.handled;
-        delete q.tidyRetry;
-      }
-      delete data.error;
-      data.config = config;
-      data.revision = randomUUID();
+      const config = settings(input.settings, this.background.target);
+      const apply = this.prepareSettings(t, config);
+      apply();
       this.plan(t, Date.now());
-      this.save(t);
     } else if (op === "editTopicMemory") {
       const { change } = input;
       if (!change || typeof change.op !== "string") throw Error("缺少记忆操作");
@@ -263,7 +311,8 @@ class TopicMemory {
       } else {
         if (input.version !== view.version) throw notCurrent();
         if (change.op === "tidy") {
-          if (!data.config.enabled || !targetFor(data.config, "tidy").provider) throw Error("请启用课题记忆并选择本机 CLI");
+          if (!data.config.enabled || !targetFor(data.config, "tidy", this.background.target).provider)
+            throw Error("请启用课题记忆并选择本机 CLI");
           if (t.running !== "tidy") {
             q.tidy = "manual";
             delete q.tidyRetry;
@@ -280,6 +329,7 @@ class TopicMemory {
     const { result, error, lastRunAt, config } = data;
     return {
       ...t.view, prompts, settingsVersion: data.revision, settings: config,
+      defaultTarget: this.background.target,
       preview: config.enabled ? t.cache?.home.text ?? "" : "", providers: supportedMemoryProviders,
       status: { running: t.running, pending: Boolean(q.tidy || q.refs.length), error: t.readError || error, lastRunAt, result },
     };
@@ -301,10 +351,11 @@ class TopicMemory {
         return t.cache && !q.floors.length && config.enabled;
       });
       const tidy = ready.find(({ data: { config, q } }) =>
-        q.tidy && !(q.tidyRetry?.at > now) && targetFor(config, "tidy").provider);
+        q.tidy && !(q.tidyRetry?.at > now) && targetFor(config, "tidy", this.background.target).provider);
       if (!tidy && [...this.host.live.values()].some(live => live.active())) return;
       const t = tidy ?? ready.find(({ data: { config, q } }) =>
-        config.autoExtract && config.provider && q.refs.length && q.idleAt <= now && !(q.retry?.at > now));
+        config.autoExtract && q.refs.length && q.idleAt <= now && !(q.retry?.at > now) &&
+          targetFor(config, "extract", this.background.target).provider);
       if (!t) return;
       this.task = this.run(t, tidy ? "tidy" : "extract").finally(() => {
         delete this.task;
@@ -318,7 +369,7 @@ class TopicMemory {
     const { config, q } = data;
     const reason = kind === "tidy" ? q.tidy : undefined;
     const retryKey = reason ? "tidyRetry" : "retry";
-    const target = targetFor(config, kind);
+    const target = targetFor(config, kind, this.background.target);
     const refs = reason ? [] : q.refs.slice(0, 6);
     const controller = new AbortController();
     const { signal } = controller;
@@ -373,6 +424,7 @@ class TopicMemory {
         if (!signal.aborted) q.refs.splice(0, refs.length);
       }
       if (signal.aborted) return;
+      this.onRecovered?.({ topicId: t.topic, kind });
       delete q[retryKey];
       data.result = kind === "tidy" ?
         (!calls ? "没有可自动整理的普通记忆" : changed ? "已整理 " + changed + " 条" : "没有可安全精简的条目") :
@@ -387,6 +439,7 @@ class TopicMemory {
         const hint = error.memoryHint || "请检查 CLI 登录、模型和配置。";
         data.error = "记忆" + (reason ? "整理" : "提炼") + "（" + target.provider + "）未完成。" + hint +
           (retry ? "将在 5 分钟后重试一次。" : "已停止重试。");
+        this.onFailure?.({ topicId: t.topic, kind });
         if (retry) {
           q[retryKey] = { kind, at: Date.now() + 300000 };
           if (reason) q.tidy = reason;

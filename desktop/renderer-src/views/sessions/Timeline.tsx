@@ -844,6 +844,7 @@ export function Timeline({
       if (isRecoveryNotice && (resumedNext || (isLatestItem && showOptimistic && optimistic?.resume))) {
         return null;
       }
+      const mcodeLogin = m.recovery === "auth" && s.session.provider === "mcode";
       const recoveryLabel =
         m.recovery === "stopped"
           ? "已停止生成"
@@ -916,8 +917,14 @@ export function Timeline({
               <span className="bc-ended-pill">
                 <span>
                   {recoveryLabel}
-                  {isLatestItem && !m.repairFailed && s.session.status === "idle" ? " · 点击右下角 ▶ 继续" : ""}
+                  {isLatestItem && !mcodeLogin && !m.repairFailed && s.session.status === "idle" ? " · 点击右下角 ▶ 继续" : ""}
                 </span>
+                {isLatestItem && mcodeLogin && (
+                  <button type="button" className="bc-ended-action"
+                    onClick={() => window.dispatchEvent(new Event("dashbear:mcode-configure"))}>
+                    前往登录
+                  </button>
+                )}
                 {isLatestItem && m.recovery === "quota" && canCheckLimit && (
                   <button type="button" className="bc-ended-action" onClick={() => insert({ service: true })}>
                     查看限额

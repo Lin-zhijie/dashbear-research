@@ -1,4 +1,5 @@
 const { createHash, randomUUID } = require("node:crypto");
+const { BlockList, isIP } = require("node:net");
 const path = require("node:path");
 const { sanitizeURL } = require("./browser-url.cjs");
 
@@ -24,17 +25,51 @@ function suggestedName(filename) {
     ? name + ".download" : name;
 }
 
-function configureSession(ses, allowed, download) {
+function restrictPermissions(ses, download) {
   ses.setPermissionRequestHandler((_guest, _permission, reply) => reply(false));
   ses.setPermissionCheckHandler(() => false);
   ses.setDevicePermissionHandler(() => false);
   ses.setDisplayMediaRequestHandler((_request, reply) => reply({}));
   ses.on("will-download", download);
+}
+
+function configureSession(ses, allowed, download) {
+  restrictPermissions(ses, download);
   ses.webRequest.onBeforeRequest(({ url, resourceType }, reply) => {
     const main = resourceType === "mainFrame";
     const internal = /^about:blank(?:#|$)/.test(url) || (!main && /^(?:blob:|data:|about:srcdoc$)/.test(url));
     reply({ cancel: !internal && !allowed(url, !main) });
   });
+}
+
+// Login pages never need literal IPs or local names. Check DNS aliases too,
+// rejecting mixed public/private answers before allowing Chromium to proceed.
+const reserved = new BlockList();
+for (const [network, bits] of [
+  ["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8],
+  ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.0.2.0", 24],
+  ["192.88.99.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15], ["198.51.100.0", 24],
+  ["203.0.113.0", 24], ["224.0.0.0", 3],
+]) reserved.addSubnet(network, bits);
+reserved.addSubnet("2001::", 23, "ipv6");
+reserved.addSubnet("2001:db8::", 32, "ipv6");
+reserved.addSubnet("2002::", 16, "ipv6");
+reserved.addSubnet("3fff::", 20, "ipv6");
+
+function publicAddress({ address }) {
+  if (isIP(address) === 4) return !reserved.check(address);
+  return isIP(address) === 6 && /^[23][a-f0-9]{3}:/i.test(address) && !reserved.check(address, "ipv6");
+}
+
+function loginHost(value, allowed) {
+  try {
+    const url = new URL(value);
+    const host = url.hostname.replace(/\.$/, "");
+    if (url.protocol === "https:" && !url.username && !url.password && !url.port &&
+        host.includes(".") && !isIP(host) && !/\.(localhost|local|internal|home\.arpa)$/i.test(host) &&
+        (!allowed || allowed(value))) return host;
+  } catch { /* Reject without echoing the authorization URL. */ }
+  return "";
 }
 
 function installInput(win, guest, send, allowed, { Menu, clipboard }) {
@@ -96,6 +131,7 @@ function createBrowserGuests({ getKernelUrl, onVisit, getVisitedUrls = () => [],
   const owners = new WeakMap();
   const configured = new WeakSet();
   const leases = new Map();
+  const loginSessions = new WeakMap();
 
   function allowed(value, socket = false) {
     try {
@@ -153,17 +189,58 @@ function createBrowserGuests({ getKernelUrl, onVisit, getVisitedUrls = () => [],
     return { partition, ses };
   }
 
-  function acquire(owner, topicId) {
-    const { partition, ses } = storage(owner, topicId);
+  // No persistent partition, browser library or navigation privileges for generated documents.
+  let previewSession;
+  function previewStorage(owner, topicId) {
+    if (!owners.has(owner) || owner.isDestroyed() || !topicId) throw Error("无效的预览宿主");
+    const partition = "dashbear-offline-html";
+    if (!previewSession) {
+      const ses = electron.session.fromPartition(partition, { cache: false });
+      ses.enableNetworkEmulation({ offline: true });
+      configureSession(ses, () => false, event => event.preventDefault());
+      previewSession = ses;
+    }
+    return { partition, ses: previewSession };
+  }
+
+  function acquire(owner, topicId, mode) {
+    const preview = mode === "preview";
+    const { partition, ses } = preview ? previewStorage(owner, topicId) : storage(owner, topicId);
     const lease = randomUUID();
-    leases.set(lease, { lease, owner, topicId, partition, ses, attached: false });
+    leases.set(lease, { lease, owner, topicId, partition, ses, preview, attached: false });
+    return { lease, partition };
+  }
+
+  function acquireLogin(owner, { url, allowed, onClose, onFailure }) {
+    if (!owners.has(owner) || owner.isDestroyed()) throw new Error("无效的浏览器宿主窗口");
+    if (typeof allowed !== "function" || !loginHost(url, allowed)) throw new Error("无效的登录地址");
+    const lease = randomUUID();
+    const partition = "dashbear-login-" + lease;
+    const ses = electron.session.fromPartition(partition, { cache: false });
+    const entry = { lease, owner, partition, ses, attached: false, login: { url, allowed, onClose, onFailure } };
+    restrictPermissions(ses, event => event.preventDefault());
+    ses.webRequest.onBeforeRequest(async ({ url, resourceType }, reply) => {
+      if (!entry.guest && url === prefix + lease) return reply({ cancel: false });
+      const host = loginHost(url, resourceType === "mainFrame" ? allowed : null);
+      let cancel = true;
+      if (host && entry.guest) {
+        try {
+          const { endpoints } = await ses.resolveHost(host);
+          cancel = !leases.has(lease) || !endpoints.length || !endpoints.every(publicAddress);
+        } catch { /* DNS errors fail closed. */ }
+      }
+      reply({ cancel });
+    });
+    loginSessions.set(ses, entry);
+    leases.set(lease, entry);
     return { lease, partition };
   }
 
   function resolve(owner, topicId, lease) {
     const entry = leases.get(lease);
-    if (!entry?.guest || entry.owner !== owner || entry.topicId !== topicId ||
+    if (!entry?.guest || entry.login || entry.owner !== owner || entry.topicId !== topicId ||
         owner.isDestroyed() || entry.guest.isDestroyed()) throw new Error("网页标签已失效或不属于当前课题");
+    if (entry.preview) throw new Error("交互预览不支持网页操作");
     return entry.guest;
   }
 
@@ -172,7 +249,20 @@ function createBrowserGuests({ getKernelUrl, onVisit, getVisitedUrls = () => [],
     if (!entry) return;
     if (entry.owner !== owner) throw new Error("网页标签不属于当前窗口");
     leases.delete(lease);
-    if (entry.guest && !entry.guest.isDestroyed()) entry.guest.close({ waitForBeforeUnload: false });
+    if (entry.login) {
+      loginSessions.delete(entry.ses);
+      entry.ses.webRequest.onBeforeRequest((_details, reply) => reply({ cancel: true }));
+    }
+    const guest = entry.guest || entry.pending;
+    if (guest && !guest.isDestroyed()) guest.close({ waitForBeforeUnload: false });
+    if (entry.login) void Promise.allSettled([entry.ses.clearData(), entry.ses.clearAuthCache(), entry.ses.closeAllConnections()]);
+  }
+
+  function finishLogin(entry, failed = false) {
+    if (!leases.has(entry.lease)) return;
+    release(entry.owner, entry.lease);
+    if (failed) entry.login.onFailure();
+    else entry.login.onClose();
   }
 
   function bind(win) {
@@ -189,51 +279,92 @@ function createBrowserGuests({ getKernelUrl, onVisit, getVisitedUrls = () => [],
       // Never inherit a renderer-supplied preload, arbitrary webpreferences or the host bridge.
       for (const key of Object.keys(prefs)) delete prefs[key];
       Object.assign(prefs, {
-        partition: entry.partition, preload: path.join(__dirname, "browser-selection.cjs"),
+        partition: entry.partition,
+        ...(!entry.login && { preload: path.join(__dirname, "browser-selection.cjs") }),
         sandbox: true, contextIsolation: true, webSecurity: true, allowRunningInsecureContent: false,
         nodeIntegration: false, nodeIntegrationInWorker: false, nodeIntegrationInSubFrames: false,
         plugins: false, webviewTag: false, devTools: false, disableDialogs: true, navigateOnDragDrop: false,
         disablePopups: false, // Dispatch to setWindowOpenHandler below, which always denies native windows.
       });
+      if (entry.preview) prefs.preload = path.join(__dirname, "preview-frame.cjs");
       params.httpreferrer = "";
       params.useragent = "";
     });
 
     owner.on("did-attach-webview", (_event, guest) => {
+      const auth = loginSessions.get(guest.session);
+      if (auth) {
+        if (auth.owner !== owner || !auth.attached || guest.hostWebContents !== owner || auth.pending || auth.guest) {
+          guest.close({ waitForBeforeUnload: false });
+          return;
+        }
+        auth.pending = guest;
+        guest.once("destroyed", () => {
+          auth.pending = auth.guest = undefined;
+          finishLogin(auth);
+        });
+        guest.once("render-process-gone", () => finishLogin(auth, true));
+      }
       let activeLease;
+      const preview = !!previewSession && guest.session === previewSession;
       function send(type, details) {
+        if (preview) return;
         if (leases.get(activeLease)?.guest === guest && !owner.isDestroyed() && !guest.isDestroyed()) {
           owner.send("browser:event", { lease: activeLease, type, ...details });
         }
       }
       let nextPopup = 0;
       guest.setWindowOpenHandler(({ url, postBody }) => {
-        if (activeLease && !postBody && Date.now() >= nextPopup && allowed(url)) {
+        if (!auth && activeLease && !postBody && Date.now() >= nextPopup && allowed(url)) {
           nextPopup = Date.now() + 500;
           send("open", { url });
         }
         return { action: "deny" };
       });
       const guard = event => {
-        if (event.isMainFrame && !allowed(event.url)) event.preventDefault();
+        if (event.isMainFrame && !(auth ? loginHost(event.url, auth.login.allowed) : allowed(event.url))) event.preventDefault();
       };
       guest.on("will-frame-navigate", guard);
       guest.on("will-redirect", guard);
+      if (auth) guest.on("will-navigate", guard);
       guest.on("will-attach-webview", event => event.preventDefault());
       guest.on("login", (event, _details, _auth, reply) => { event.preventDefault(); reply(); });
       guest.on("select-client-certificate", (event, _url, _certs, reply) => { event.preventDefault(); reply(); });
+
+      if (preview) {
+        guest.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
+        const offline = event => {
+          if (event.isMainFrame || event.url !== "about:srcdoc") event.preventDefault();
+        };
+        guest.on("will-frame-navigate", offline);
+        guest.on("will-redirect", offline);
+      }
 
       // Concurrent tabs in one partition may reach dom-ready in any order.
       guest.once("dom-ready", () => {
         const lease = leaseId(guest.getURL());
         const entry = leases.get(lease);
-        if (!entry?.attached || entry.guest || entry.owner !== owner || guest.hostWebContents !== owner || guest.session !== entry.ses) {
+        if (!entry?.attached || entry.guest || entry.owner !== owner || guest.hostWebContents !== owner || guest.session !== entry.ses ||
+            (auth && auth !== entry)) {
           guest.close({ waitForBeforeUnload: false });
           return;
         }
         entry.guest = guest;
+        if (entry.login) {
+          entry.pending = undefined;
+          const fail = () => finishLogin(entry, true);
+          guest.on("did-fail-load", (_event, code, _message, _url, main) => {
+            if (main && code !== -3) fail(); // ERR_ABORTED can be a superseded navigation.
+          });
+          guest.on("did-navigate-in-page", (_event, url, main) => {
+            if (main && !loginHost(url, entry.login.allowed)) fail();
+          });
+          try { guest.loadURL(entry.login.url).catch(fail); } catch { fail(); }
+          return;
+        }
         activeLease = lease;
         guest.once("destroyed", () => leases.delete(lease));
+        if (preview) return;
         installInput(win, guest, send, allowed, electron);
         const visit = () => {
           const url = guest.getURL();
@@ -244,7 +375,11 @@ function createBrowserGuests({ getKernelUrl, onVisit, getVisitedUrls = () => [],
       });
     });
     const releaseAll = () => {
-      for (const [id, entry] of leases) if (entry.owner === owner) release(owner, id);
+      for (const [id, entry] of leases) {
+        if (entry.owner !== owner) continue;
+        if (entry.login) finishLogin(entry);
+        else release(owner, id);
+      }
     };
     owner.on("did-start-navigation", event => { if (event.isMainFrame && !event.isSameDocument) releaseAll(); });
     owner.on("render-process-gone", releaseAll);
@@ -275,7 +410,7 @@ function createBrowserGuests({ getKernelUrl, onVisit, getVisitedUrls = () => [],
       origins.get(hostname).add(origin);
     };
     for (const entry of leases.values()) {
-      if (entry.ses === ses && entry.guest && !entry.guest.isDestroyed()) remember(entry.guest.getURL());
+      if (!entry.login && entry.ses === ses && entry.guest && !entry.guest.isDestroyed()) remember(entry.guest.getURL());
     }
     for (const url of await getVisitedUrls(topicId)) remember(url);
     const domainCounts = new Map();
@@ -299,7 +434,7 @@ function createBrowserGuests({ getKernelUrl, onVisit, getVisitedUrls = () => [],
     return Array.from(totals, ([origin, cookies]) => ({ origin, cookies }));
   }
 
-  return { acquire, release, bind, resolve, clear, sites };
+  return { acquire, acquireLogin, release, bind, resolve, clear, sites };
 }
 
 module.exports = { createBrowserGuests };

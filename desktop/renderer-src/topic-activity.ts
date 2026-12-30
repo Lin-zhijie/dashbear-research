@@ -252,6 +252,7 @@ export function summarizeTopicActivity(map: TopicActivityMap, topicId: string): 
   const workingList: SessionActivityEntry[] = [];
   const homeCompletedList: SessionActivityEntry[] = [];
   let failedSessionId: string | undefined;
+  let interruptedCount = 0;
   const pendingList: SessionActivityEntry[] = [];
   const decisionList: SessionActivityEntry[] = [];
   const residentPages = new Set<string>();
@@ -263,9 +264,10 @@ export function summarizeTopicActivity(map: TopicActivityMap, topicId: string): 
       workingList.push(e);
       if (e.residentPage) residentPages.add(e.residentPage);
     }
-    // 课题页签「已完成」只认主干 Bot 向用户回报的那一轮，且与进行中、待决策、待答严格互斥。
+    // 课题页签「已完成」只认主干 Bot 向用户回报的那一轮，且与进行中、待决策、待答、出错及重启中断严格互斥。
     if ((e.role === "home" || e.role === "parallel") && e.completed) homeCompletedList.push(e);
     if (e.failed) failedSessionId = e.sessionId;
+    if (e.interrupted) interruptedCount += 1;
     if (e.pendingCount > 0) pendingList.push(e);
   }
 
@@ -281,9 +283,15 @@ export function summarizeTopicActivity(map: TopicActivityMap, topicId: string): 
   decisionList.sort(byRecent);
 
   const totalPending = pendingList.reduce((sum, e) => sum + e.pendingCount, 0);
-  // 只有所有会话结束且无待决策/待审批时，主干回报才显示「已完成」；进行中与待决策可并存。
+  // 只有所有会话结束且无待决策/待审批/出错/重启中断时，主干回报才显示「已完成」；进行中与待决策可并存。
   const effectiveCompleted =
-    workingList.length === 0 && decisionList.length === 0 && totalPending === 0 ? homeCompletedList : [];
+    workingList.length === 0 &&
+    decisionList.length === 0 &&
+    totalPending === 0 &&
+    !failedSessionId &&
+    interruptedCount === 0
+      ? homeCompletedList
+      : [];
 
   return {
     workingCount: workingList.length,

@@ -220,4 +220,20 @@ describe("agent-usage status & overall dot aggregation", () => {
     // 仅当所有在线有窗口配额的账号都告急/耗尽（≥90%）时才亮红点
     expect(computeOverallUsageDot([agyAllEmpty, mcodeLow])).toBe("danger");
   });
+
+  it("keeps topbar usage popover outside window drag region so mouse wheel scrolls", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const usageCss = fs.readFileSync(
+      path.resolve("desktop/renderer-src/views/agent-usage.css"),
+      "utf8",
+    );
+    const shellCss = fs.readFileSync(
+      path.resolve("desktop/renderer-src/shell.css"),
+      "utf8",
+    );
+    expect(usageCss).toMatch(/\.db-usage-popover\s*\{[^}]*-webkit-app-region:\s*no-drag;/s);
+    expect(usageCss).toMatch(/\.db-usage-list\s*\{[^}]*overscroll-behavior:\s*contain;/s);
+    expect(shellCss).toMatch(/\.db-topbar\s+\[role="dialog"\][\s\S]*?-webkit-app-region:\s*no-drag;/);
+  });
 });

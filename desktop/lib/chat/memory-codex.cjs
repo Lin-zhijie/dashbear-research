@@ -4,6 +4,7 @@ function record(properties) {
 }
 
 function proposalSchema(kind) {
+  if (kind === "diagnose") return require("./background-review.cjs").schema;
   const string = { type: "string" };
   const op = value => ({ type: "string", enum: [value] });
   const items = kind === "extract"
@@ -25,7 +26,7 @@ async function codexMemory({ rpc, task, cwd, prompt, input }) {
   rpc.notify("initialized");
   const session = await rpc.call("thread/start", {
     cwd, ...(model && { model }), ephemeral: true, isolatedDynamicTools: true, dynamicTools: [], environments: [],
-    baseInstructions: "仅处理提供的记忆材料，返回候选变更。",
+    baseInstructions: kind === "diagnose" ? "仅根据提供的摘要判断已列出的修复选项。" : "仅处理提供的记忆材料，返回候选变更。",
     developerInstructions: prompt,
     allowProviderModelFallback: false, sandbox: "read-only", approvalPolicy: "never",
     config: { web_search: "disabled" },

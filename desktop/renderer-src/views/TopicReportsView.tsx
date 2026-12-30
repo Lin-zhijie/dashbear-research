@@ -1,6 +1,7 @@
 import { SideRailHandle } from "@dashbear/ui-tokens/side-rail";
 import { isImeKey } from "../ime.js";
 import { usePaneTarget } from "./sessions/PaneLocation.js";
+import { HtmlReader } from "./interactive/InlinePreview.js";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { DocumentModes, MarkdownEditor, PdfReader, prepareMarkdown, TextReader, type DocumentMode } from "@dashbear/document-kit";
 import { clickedMarkdownHref } from "@dashbear/document-kit/markdown";
@@ -136,6 +137,7 @@ export const TopicReportsView: React.FC<Props> = ({
   // Reader & inline Markdown editor state
   const [docLoading, setDocLoading] = useState(false);
   const [docText, setDocText] = useState("");
+  const [htmlSource, setHtmlSource] = useState("");
   const [docDraft, setDocDraft] = useState("");
   const [docHash, setDocHash] = useState("");
   const [docMode, setDocMode] = useState<DocumentMode>("preview");
@@ -238,7 +240,7 @@ export const TopicReportsView: React.FC<Props> = ({
     }
   }, [loaded, data.items, loading, selectedKey, onNavChange]);
 
-  // Load selected markdown/text content safely with stale-response guard
+  // A stale text response must never be executed as the next report.
   useEffect(() => {
     if (!visible || !selectedItem) return;
     setReadProgress(0);
@@ -246,7 +248,7 @@ export const TopicReportsView: React.FC<Props> = ({
     setDocMode("preview");
     if (stageRef.current) stageRef.current.scrollTop = 0;
 
-    if (!selectedItem.primaryPath || (selectedItem.kind !== "markdown" && selectedItem.kind !== "text")) {
+    if (!selectedItem.primaryPath || !["markdown", "text", "html"].includes(selectedItem.kind)) {
       docSeqRef.current++;
       setDocLoading(false);
       setDocText("");
@@ -258,6 +260,7 @@ export const TopicReportsView: React.FC<Props> = ({
     }
 
     const seq = ++docSeqRef.current;
+    setHtmlSource("");
     setDocLoading(true);
     setDocError("");
     setDocTruncated(false);
@@ -265,6 +268,11 @@ export const TopicReportsView: React.FC<Props> = ({
       .readTopicFile({ topicId: topic.id, relativePath: selectedItem.primaryPath, full: true })
       .then((res) => {
         if (seq !== docSeqRef.current) return;
+        if (selectedItem.kind === "html") {
+          if (res.kind !== "code" || res.truncated || typeof res.content !== "string")
+            throw Error("请使用不超过 8 MiB 的 UTF-8 单文件 HTML 报告。");
+          setHtmlSource(JSON.stringify([topic.id, selectedItem.primaryPath]));
+        }
         const content = res?.content ?? "";
         setDocText(content);
         setDocDraft(content);
@@ -471,7 +479,7 @@ export const TopicReportsView: React.FC<Props> = ({
 
   const handleAssetClick = useCallback(
     (asset: TopicReportAsset) => {
-      if (asset.category === "markdown" || asset.category === "pdf" || asset.category === "image" || asset.category === "data") {
+      if (asset.category === "markdown" || asset.category === "pdf" || asset.category === "image" || asset.category === "data" || asset.category === "html") {
         onOpenFile(asset.relativePath);
       } else {
         openSystemPath(asset.relativePath);
@@ -612,7 +620,12 @@ export const TopicReportsView: React.FC<Props> = ({
           </header>
 
           <div className={`db-rpt-reader-body${compact ? " is-compact" : ""}`}>
-            {isPdf ? (
+            {selectedItem.kind === "html" && selectedItem.primaryPath ? (
+              docError ? <div role="alert" className="db-empty">{docError}</div>
+              : !visible || docLoading || htmlSource !== JSON.stringify([topic.id, selectedItem.primaryPath])
+                ? <div className="db-empty">正在加载报告…</div>
+                : <HtmlReader key={htmlSource} topicId={topic.id} html={docText} />
+            ) : isPdf ? (
               <div className="db-rpt-pdf-wrap">
                 <PdfReader
                   path={selectedItem.primaryPath!}

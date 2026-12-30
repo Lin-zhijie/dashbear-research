@@ -2,6 +2,8 @@ import React, { memo, useMemo, useState, type ReactNode } from "react";
 import type { ChatScope } from "../../chat-types.js";
 import { ActivityIcon, ChevronRightIcon, SearchIcon, ShieldFileIcon, TerminalIcon, WrenchIcon } from "../../icons.js";
 import { Markdown, RequestCard } from "../page-chat/MessageContent.js";
+import { InlinePreview } from "../interactive/InlinePreview.js";
+import { interactiveBlocks } from "./interactiveBlocks.js";
 import { category, elapsed, turnTime, toolKind, conversationTurns, type Entry, type Group, type Turn } from "./work.js";
 import "./conversation.css";
 
@@ -368,6 +370,25 @@ const Activity = memo(function Activity({ m }: { m: Entry }) {
   );
 });
 
+const AssistantBody = memo(function AssistantBody({
+  text, topicId, sessionId, messageId, topicLinksOnly, streaming,
+}: ChatScope & { text: string; messageId: string; topicLinksOnly: boolean; streaming: boolean }) {
+  const origin = topicLinksOnly ? { topicId } : { topicId, sessionId, messageId };
+  const parts = interactiveBlocks(text, streaming);
+  if (typeof parts[0] === "string" && parts.length === 1) return <Markdown text={text} origin={origin} />;
+  return (
+    <div data-note-body="">
+      {parts.map((part, i) => typeof part === "string" ? (
+        <Markdown key={"text:" + i} text={part} origin={origin} />
+      ) : (
+        <div key={part.index} data-no-annotation="">
+          <InlinePreview {...part} topicId={topicId} sessionId={sessionId} messageId={messageId} />
+        </div>
+      ))}
+    </div>
+  );
+});
+
 type Props<M extends Entry> = {
   messages: M[];
   earlier?: boolean;
@@ -409,7 +430,10 @@ export function ConversationFeed<M extends Entry>({
       />
     ) : m.type === "user" && !m.text.includes("](") && !/(?:dashbear|https?):\/\//i.test(m.text) ? (
       <span data-note-body="">{m.text}</span>
-    ) : m.type === "assistant" || m.type === "user" ? (
+    ) : m.type === "assistant" ? (
+      <AssistantBody text={m.text} topicId={origin.topicId} sessionId={origin.sessionId}
+        messageId={m.id} topicLinksOnly={!!topicLinksOnly} streaming={active(m) && m.settled !== true} />
+    ) : m.type === "user" ? (
       <Markdown text={m.text} origin={topicLinksOnly ? { topicId: origin.topicId } : { ...origin, messageId: m.id }} />
     ) : m.type === "notice" || m.type === "error" ? (
       <div className="bc-notice" role={m.type === "error" ? "alert" : "status"}>

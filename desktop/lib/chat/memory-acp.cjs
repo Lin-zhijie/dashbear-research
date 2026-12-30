@@ -25,7 +25,8 @@ async function acpSpec({ task, cwd }) {
       return { args: ["acp", "--sandbox", "--include-default-customizations=false", "--disable-telemetry",
         "--log-file", path.join(cwd, "agy.log")] };
     case "mcode":
-      return { args: ["acp", "--no-ptc", "--system-prompt", "仅依据输入编辑记忆，禁止使用任何工具。只输出 JSON。"] };
+      return { args: ["acp", "--no-ptc", "--system-prompt", task.kind === "diagnose"
+        ? "仅依据输入诊断异常，禁止使用任何工具。只输出 JSON。" : "仅依据输入编辑记忆，禁止使用任何工具。只输出 JSON。"] };
     case "opencode":
       return {
         args: ["acp", "--pure"],

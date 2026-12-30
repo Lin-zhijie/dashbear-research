@@ -1,3 +1,4 @@
+import type { BackgroundHistoryItem } from "../topic-memory.js";
 import { globalViewTitles } from "../types.js";
 import { AppUpdateCard, OptionalPluginCard } from "./AppUpdateCard.js";
 import { RunSettingsCard } from "./RunSettingsCard.js";
@@ -45,7 +46,7 @@ export const SettingsView: React.FC<Props> = ({
   const [installError, setInstallError] = useState("");
   const [busyAction, setBusyAction] = useState<string | null>(null);
   // Diagnostics / Interactions
-  const [historyKind, setHistoryKind] = useState<"application" | "wire">("application");
+  const [historyKind, setHistoryKind] = useState<"application" | "wire" | "background">("application");
   const [historyData, setHistoryData] = useState<any>(null);
   const [selectedInteraction, setSelectedInteraction] = useState<any>(null);
 
@@ -364,14 +365,16 @@ export const SettingsView: React.FC<Props> = ({
           <div className="db-page-header">
             <div>
               <h1>{globalViewTitles.diagnostics}</h1>
-              <p className="db-page-subtitle">查看内核应用调用轨迹与 MCP Wire 原始往返明细。</p>
+              <p className="db-page-subtitle">查看工具异常、应用轨迹与 MCP 通信记录。</p>
             </div>
             <div className="db-seg">
+              <button type="button" className={historyKind === "background" ? "is-active" : ""} onClick={() => setHistoryKind("background")}>后台异常</button>
               <button type="button" className={historyKind === "application" ? "is-active" : ""} onClick={() => setHistoryKind("application")}>应用轨迹</button>
               <button type="button" className={historyKind === "wire" ? "is-active" : ""} onClick={() => setHistoryKind("wire")}>Wire 往返</button>
             </div>
           </div>
 
+          {historyKind === "background" ? <BackgroundHistory /> : (
           <div className="db-split" style={{ height: "calc(100vh - 180px)", border: "1px solid var(--db-border)", borderRadius: 10 }}>
             <div className="db-split-content">
               <div className="db-page-scroll">
@@ -405,6 +408,7 @@ export const SettingsView: React.FC<Props> = ({
               </div>
             </div>
           </div>
+          )}
         </div>
       )}
 
@@ -471,3 +475,36 @@ export const SettingsView: React.FC<Props> = ({
     </div>
   );
 };
+
+export function BackgroundHistory() {
+  const [items, setItems] = useState<BackgroundHistoryItem[]>();
+  const [error, setError] = useState("");
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    let stale = false;
+    window.dashbear.chat.readBackgroundHistory()
+      .then(next => { if (!stale) setItems(next); })
+      .catch(err => { if (!stale) setError(String(err)); });
+    return () => { stale = true; };
+  }, [revision]);
+  return <section className="db-section-card db-background-history">
+    <div className="db-section-head">
+      <h3>后台异常历史</h3>
+      <button type="button" className="db-btn" disabled={!items && !error} onClick={() => {
+        setError("");
+        setItems(undefined);
+        setRevision(revision + 1);
+      }}>刷新</button>
+    </div>
+    {error ? <p role="alert">{error}</p> : !items ? <p role="status">正在读取记录…</p>
+      : !items.length ? <p>暂无后台异常记录。</p>
+      : items.map(item => <article key={item.id}>
+        <div className="db-list-row-title">
+          <strong>{item.source}</strong>
+          <span className="db-pill">{item.status}</span>
+        </div>
+        <p>{item.summary}</p>
+        <small>{item.topic} · {new Date(item.at).toLocaleString()}</small>
+      </article>)}
+  </section>;
+}

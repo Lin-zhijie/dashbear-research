@@ -39,6 +39,7 @@
     0 18px 46px -14px rgba(0, 0, 0, 0.36);
   color: var(--fg);
   overflow: hidden;
+  -webkit-app-region: no-drag;
   animation: db-usage-pop-in 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
@@ -126,6 +127,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 10px;
   display: flex;
   flex-direction: column;

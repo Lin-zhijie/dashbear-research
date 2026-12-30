@@ -303,6 +303,12 @@ export interface DashBearBridge {
   watchTopicDirectory?: (request: TopicFileRequest, onChange: () => void, onError: () => void) => () => void;
   listTopicReports: (topicId: string) => Promise<TopicReportsPayload>;
   ensureReportsDir: (topicId: string) => Promise<string>;
+  mcodeAccount: {
+    status(): Promise<{ selected?: string; region: "cn" | "en"; status: "signedIn" | "signedOut" | "expired" }>;
+    login(id: string, region: "cn" | "en"): Promise<"signedIn" | "cancelled" | "timeout" | "failed">;
+    cancel(id: string): Promise<void>;
+    onChallenge(callback: (data: { id: string; lease: string; partition: string; code: string }) => void): () => void;
+  };
   getAgentUsage: (options?: { force?: boolean }) => Promise<AgentUsageSnapshot>;
   saveTopicFile: (request: TopicFileRequest & { expectedHash: string; content: string }) => Promise<{ hash: string; size: number }>;
   readTopicFile: (request: TopicFileRequest & { full?: boolean; forceText?: boolean }) => Promise<TopicFilePreview>;
@@ -380,6 +386,7 @@ export interface DashBearBridge {
   savePluginGuidanceEntry: (request: PluginGuidanceSaveRequest) => Promise<PluginGuidanceMutationResult>;
   resetPluginGuidanceEntry: (request: PluginGuidanceResetRequest) => Promise<PluginGuidanceMutationResult>;
   pluginInvoke: (request: { pluginId: string; topicId: string; action: string; payload?: unknown }) => Promise<any>;
+  onBackgroundRefresh?: (callback: (event: { topicId: string; pluginId: string }) => void) => () => void;
   listTopicArtifacts: (request: {
     topicId: string;
     pluginId?: string;
@@ -440,7 +447,7 @@ export interface DashBearBridge {
   importGuidanceMarkdown: () => Promise<GuidanceImportMarkdownResult>;
   listInteractions: (limit?: number) => Promise<any>;
   chooseRoot: (title?: string) => Promise<string | undefined>;
-  inspectDirectory: (dirPath: string) => Promise<DirectoryInspection>;
+  inspectDirectory: (dirPath: string, mode?: "current" | "child") => Promise<DirectoryInspection>;
   addPlugin: () => Promise<{ state: ManagerState; plugins: PluginDescriptor[]; installed: string[] } | undefined>;
   openConfig: () => Promise<void>;
   /** 同步窗口标题栏（系统窗口按钮区域）配色；仅 Windows 生效，其它平台返回 applied=false。 */

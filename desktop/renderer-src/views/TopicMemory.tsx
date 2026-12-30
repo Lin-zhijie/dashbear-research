@@ -1,47 +1,40 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { CloseIcon, RefreshIcon } from "../icons.js";
+import { CloseIcon, RefreshIcon, SettingsIcon } from "../icons.js";
 import type { ChatProvider } from "../chat-types.js";
 import { providers } from "./sessions/logic.js";
 import type { TopicRecord } from "../types.js";
-import type { MemoryChange, MemoryFilter, MemoryItem, MemorySettings, MemoryView } from "../topic-memory.js";
-import { memoryDays, memorySummary, memoryUsage, validMemoryLimits } from "../topic-memory.js";
-import { MemoryControls, MemoryPrompts } from "./MemorySettings.js";
+import type { MemoryChange, MemoryFilter, MemoryItem, MemoryView } from "../topic-memory.js";
+import { memoryDays, memorySummary, memoryUsage, memoryTarget } from "../topic-memory.js";
 import "./topic-memory.css";
 
-const tabs = { list: "记忆", history: "变更历史", preview: "带入预览", settings: "后台设置", prompts: "提示词" };
+const tabs = { list: "记忆", history: "变更历史", preview: "带入预览" };
 type Tab = keyof typeof tabs;
 type Confirm = { message: string; label: string; run: () => void };
 
 interface Props {
-  initialTab: Tab;
   topicId: string;
   topics: Pick<TopicRecord, "id" | "title">[];
   selectTopic: (topicId: string) => void;
+  openSettings: (topicId: string) => void;
   close: () => void;
 }
 
-export default function TopicMemory({ initialTab, topicId, topics, selectTopic, close }: Props) {
+export default function TopicMemory({ topicId, topics, selectTopic, openSettings, close }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [tab, setTab] = useState(initialTab);
+  const [tab, setTab] = useState<Tab>("list");
   const [view, setView] = useState<MemoryView>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [confirm, setConfirm] = useState<Confirm>();
-  const [draft, setDraft] = useState<MemorySettings>();
   const [editor, setEditor] = useState<{ id?: string; text: string }>();
   const [query, setQuery] = useState("");
   const [day, setDay] = useState("");
   const [filter, setFilter] = useState<MemoryFilter>("active");
-  const updateDraft = (next: MemorySettings) => {
-    setDraft(next);
-    setNotice("");
-  };
-  const settingsTab = tab === "settings" || tab === "prompts";
   const selected = topics.some(topic => topic.id === topicId);
-  const settings = draft ?? view?.settings;
-  const tidy = settings?.tidyTarget ?? settings;
-  const dirty = !!editor || !!draft;
+  const settings = view?.settings;
+  const tidy = settings && memoryTarget(settings.tidyTarget ?? settings, view?.defaultTarget);
+  const dirty = !!editor;
   const stats = view && memorySummary(view);
   const usage = React.useMemo(() => memoryUsage(view?.preview ?? ""), [view?.preview]);
 
@@ -81,7 +74,6 @@ export default function TopicMemory({ initialTab, topicId, topics, selectTopic, 
     try {
       setView(await request());
       setEditor(undefined);
-      setDraft(undefined);
       setNotice(message);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -98,7 +90,6 @@ export default function TopicMemory({ initialTab, topicId, topics, selectTopic, 
     if (!dirty) return run();
     setConfirm({ message: "有尚未保存的内容。要放弃这些更改吗？", label: "放弃更改", run: () => {
       setEditor(undefined);
-      setDraft(undefined);
       run();
     } });
   }
@@ -171,6 +162,10 @@ export default function TopicMemory({ initialTab, topicId, topics, selectTopic, 
         {!selected && <option value="">请选择课题</option>}
         {topics.map(topic => <option key={topic.id} value={topic.id}>{topic.title}</option>)}
       </select>
+      <button type="button" className="db-btn db-btn-ghost" title="打开当前课题的记忆设置"
+        disabled={!selected || busy || !!confirm} onClick={() => guard(() => openSettings(topicId))}>
+        <SettingsIcon size={15} />去设置
+      </button>
       <button className="db-icon-btn" title="刷新" aria-label="刷新" disabled={!selected || busy || !!confirm}
         onClick={() => guard(() => void submit(() => window.dashbear.chat.readTopicMemory({ topicId }), "已刷新"))}>
         <RefreshIcon size={15} />
@@ -183,7 +178,7 @@ export default function TopicMemory({ initialTab, topicId, topics, selectTopic, 
       <button className="db-btn db-btn-danger" onClick={() => { setConfirm(undefined); confirm.run(); }}>{confirm.label}</button>
     </div>}
     {error && <div className="tm-callout" role="alert">{error}</div>}
-    {!selected && <p>{topics.length ? "选择课题，查看记忆和本机设置。" : "请先建立课题。"}</p>}
+    {!selected && <p>{topics.length ? "选择课题，查看记忆。" : "请先建立课题。"}</p>}
     {busy && !view && <p role="status">正在读取记忆…</p>}
     {view && settings && stats && selected && <fieldset disabled={busy || !!confirm}>
       <div className="tm-line tm-stats">
@@ -193,9 +188,7 @@ export default function TopicMemory({ initialTab, topicId, topics, selectTopic, 
       <nav className="tm-line" aria-label="记忆管理">
         {(Object.keys(tabs) as Tab[]).map(id => <button key={id} aria-pressed={id === tab} onClick={() => {
           if (id === tab) return;
-          const go = () => { setTab(id); setNotice(""); };
-          if (settingsTab && (id === "settings" || id === "prompts")) go();
-          else guard(go);
+          guard(() => { setTab(id); setNotice(""); });
         }}>{tabs[id]}</button>)}
       </nav>
       <div className="tm-scroll" key={tab}>
@@ -232,26 +225,18 @@ export default function TopicMemory({ initialTab, topicId, topics, selectTopic, 
             <span className="tm-text">{entry.summary}</span>
           </article>)}
         </>}
-        {tab === "settings" && <MemoryControls view={view} settings={settings} update={updateDraft} />}
-        {tab === "prompts" && <MemoryPrompts view={view} settings={settings} update={updateDraft} />}
       </div>
       <footer className="tm-line">
-        <small role="status">{busy ? "处理中…" : notice || (settingsTab ? (draft ? "有未保存的更改" : "设置与提示词仅对本机当前课题生效") :
-          view.status.error || view.status.result || (view.status.lastRunAt ? "上次运行 " + new Date(view.status.lastRunAt).toLocaleString() : "整理只处理普通记忆"))}</small>
-        {settingsTab ? <>
-          <button className="db-btn" disabled={!draft} onClick={() => setDraft(undefined)}>还原修改</button>
-          <button className="db-btn db-btn-primary" disabled={!draft || !validMemoryLimits(settings)}
-            onClick={() => void submit(() => window.dashbear.chat.configureTopicMemory({
-              topicId, settingsVersion: view.settingsVersion, settings,
-            }), "设置与提示词已保存")}>保存更改</button>
-        </> : view.status.running || view.status.pending ?
+        <small role="status">{busy ? "处理中…" : notice || view.status.error || view.status.result || (view.status.lastRunAt ? "上次运行 " + new Date(view.status.lastRunAt).toLocaleString() : "整理只处理普通记忆")}</small>
+        {view.status.running || view.status.pending ?
           <button className="db-btn" disabled={dirty} onClick={() => change({ op: "cancel" })}>取消后台任务</button> :
-          <button className="db-btn" disabled={dirty || !settings.enabled || !stats.ordinary}
-            onClick={() => !tidy?.provider ? setTab("settings") : setConfirm({
+          <button className="db-btn" disabled={dirty || !settings.enabled || !stats.ordinary || !tidy?.provider}
+            title={!tidy?.provider ? "请在设置中的后台 Agent 或课题记忆选择整理模型" : undefined}
+            onClick={() => tidy && setConfirm({
               message: "使用 " + [providers[tidy.provider as ChatProvider] ?? tidy.provider, tidy.model || "默认模型", tidy.effort]
                 .filter(Boolean).join(" · ") + " 整理普通记忆？可能向模型服务商发送记忆并消耗额度。",
               label: "开始整理", run: () => change({ op: "tidy" }, "已提交整理，刷新可查看进度"),
-            })}>{tidy?.provider ? "立即整理" : "配置整理工具"}</button>}
+            })}>立即整理</button>}
       </footer>
     </fieldset>}
   </dialog>;

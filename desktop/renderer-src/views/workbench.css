@@ -940,3 +940,38 @@
 .wb-choice-foot button { flex:none; }
 .wb-hook-confirm { background:var(--db-bg-hover); border-radius:9px; padding:12px; margin:8px 0; }
 .wb-hook-confirm button { margin-left:6px; }
+
+.wb-mcode-account {
+  flex: 1 0 100%;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.wb-mcode-account small { flex: 1 1 190px; }
+.wb .wb-mcode-account select { width: auto; }
+.wb-auth-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  padding: 18px 22px 20px;
+}
+.wb-auth-panel .wb-row { padding-right: 34px; flex-wrap: wrap; }
+.wb-auth-panel strong {
+  color: var(--db-ink);
+  font-family: monospace;
+  letter-spacing: .07em;
+  user-select: text;
+}
+.wb-auth-page {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: stretch;
+  overflow: hidden;
+  border: 1px solid var(--db-border);
+  border-radius: 10px;
+}
+.wb-auth-page > span { margin: auto; color: var(--db-ink-secondary); }
+.wb-auth-page webview { flex: 1; min-width: 0; }

@@ -1,5 +1,5 @@
 // 一个会话至多拥有一条活连接。请求回调只留在相应连接中，磁盘只保存展示信息。
-const { acceptAgyThread, invalidArgument } = require("./agy-recovery.cjs");
+const { acceptAgyThread, parseAgyTextError } = require("./agy-recovery.cjs");
 const { clearDeliveredContext } = require("./bot-context.cjs");
 const { randomUUID } = require("node:crypto");
 const { timeout } = require("./transport.cjs");
@@ -71,12 +71,12 @@ class Live {
     if (this.closed || this.redirecting) return;
     this.flush();
     // Antigravity 有时用普通文本块发送服务错误，随后仍以 end_turn 收尾。
-    // 只识别最后一个独立文本块的完整诊断，不匹配回答中引用的错误示例。
-    if (
-      this.s.provider === "agy" && this.last &&
-      this.lastAnswer?.text?.trim() === invalidArgument
-    ) {
-      return this.fail(Object.assign(Error(this.lastAnswer.text.trim()), { code: 400 }), this.lastAnswer);
+    // 只识别最后一个独立单行诊断块，不匹配回答中引用的错误示例或多行解释。
+    if (this.s.provider === "agy" && this.last) {
+      const agyError = parseAgyTextError(this.lastAnswer?.text);
+      if (agyError) {
+        return this.fail(Object.assign(Error(agyError.message), { code: agyError.code }), this.lastAnswer);
+      }
     }
     if (this.requests.size) require("./outbox.cjs").hold(this.s, "请求过期，请确认后继续");
     this.expire();
@@ -656,7 +656,9 @@ class Live {
               context: this.adapter?.pendingMemory && this.adapter?.memoryDelivery?.current?.text
                 ? "上下文已满，本轮课题记忆未确认送达。请先压缩上下文。若仍超出窗口，请换用更大窗口、手动精简记忆或暂时停用注入。"
                 : "上下文已满。请先压缩上下文，或从已完成的回复分支。",
-              auth: "当前登录或权限不可用。请先在原客户端核对授权。",
+              auth: s.provider === "mcode"
+                ? "请在「设置 → Agent 配置」中核对 MiniMax 独立账号。登录后可继续本会话。"
+                : "当前登录或权限不可用。请先在原客户端核对授权。",
             }[recovery] || "连接已结束，请核对上一轮结果，未自动重发。",
         });
       delete s.approvalEscalated;

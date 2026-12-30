@@ -2,6 +2,7 @@ import { globalViewTitles } from "../types.js";
 import { ModelPolicyPanel } from "./ModelPolicyPanel.js";
 import React, { useEffect, useRef, useState } from "react";
 import { installing, installTools, watchInstallation, type Installation, type Tool } from "./tool-install.js";
+import { useMcodeAccount } from "./McodeAccount.js";
 import "./workbench.css";
 
 export type { Tool } from "./tool-install.js";
@@ -62,16 +63,18 @@ function InstallStatus({ job }: { job: Installation }) {
   );
 }
 
-export function AgentManager({ agent: _agent = "" }: { agent?: string }) {
-  return (
-    <div className="db-page-scroll wb wb-manager">
+export function AgentManager({ agent = "" }: { agent?: string }) {
+  const account = useMcodeAccount();
+  return (<>
+    <div className="db-page-scroll wb wb-manager" style={account.panel ? { display: "none" } : undefined}>
       <section>
         <h2>{globalViewTitles.agents}</h2>
         <p className="wb-muted">管理本机 AI 命令行工具与会话运行环境，检查安装与更新状态。</p>
-        <LocalTools />
+        <LocalTools need={agent} account={account} />
       </section>
     </div>
-  );
+    {account.panel}
+  </>);
 }
 
 export function PolicyManager() {
@@ -89,9 +92,11 @@ export function PolicyManager() {
 export function LocalTools({
   onClose,
   need,
+  account,
 }: {
   onClose?: () => void;
   need?: string;
+  account?: ReturnType<typeof useMcodeAccount>;
 }) {
   const modal = useRef<HTMLDialogElement>(null);
   const [tools, setTools] = useState<Tool[]>([]);
@@ -128,6 +133,7 @@ export function LocalTools({
     checkVersion(tool);
   }
   async function scan(resetNote = true, refresh = true) {
+    if (refresh) account?.refresh();
     const request = ++round.current;
     setBusy("正在检测…");
     if (resetNote) setNote("");
@@ -252,9 +258,16 @@ export function LocalTools({
   }
   const missing = tools.filter((t) => !t.selected && t.package && (t.id === "herdr" || t.id === need));
   const herdr = tools.find((t) => t.id === "herdr");
-  const agents = tools.filter((t) => t.id !== "herdr" && (t.selected || ["codex", "claude"].includes(t.id)));
+  // MiniMax uses the same binary lookup as ACP. Keep it out of the Herdr terminal catalog.
+  const agents = tools.filter((t) => t.id !== "herdr" && t.id !== "mcode" && (t.selected || ["codex", "claude"].includes(t.id)));
+  if (account?.selected || (account && need === "mcode"))
+    agents.push({ id: "mcode", candidates: [], selected: account.selected });
+  const focusTool = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (need) focusTool.current?.scrollIntoView({ block: "nearest" });
+  }, [need, tools.length, account?.selected]);
   const toolRow = (t: Tool) => (
-    <div key={t.id} className="wb-item" data-tool={t.id}>
+    <div key={t.id} className="wb-item" data-tool={t.id} ref={need === t.id ? focusTool : undefined}>
       <div className="wb-grow">
         <strong>{toolName(t.id)}</strong>　{t.version || (t.selected ? "已发现" :
           installation?.ids.includes(t.id) ? "" : "未安装")}
@@ -324,6 +337,7 @@ export function LocalTools({
           卸载
         </button>
       )}
+      {t.id === "mcode" && (t.selected ? account?.controls : <small>请安装 MiniMax Code CLI 后点击「检查更新」。</small>)}
     </div>
   );
   const contents = (
@@ -342,7 +356,7 @@ export function LocalTools({
         <span className="wb-grow wb-muted">
           {busy ||
             "已发现 " +
-              tools.filter((t) => t.selected).length +
+              (tools.filter((t) => t.selected && t.id !== "mcode").length + (account?.selected ? 1 : 0)) +
               " 个本机工具" +
               (checking ? " · 正在检查更新…" : count ? " · " + count + " 个可更新" : "")}
         </span>
@@ -385,7 +399,7 @@ export function LocalTools({
       {agents.length > 0 && (
         <section className="wb-agents" aria-label="AI 命令行工具">
           <h3>AI 命令行工具</h3>
-          <div className="wb-muted">按需安装你使用的 Agent，首次使用时在对应工具中登录。</div>
+          <div className="wb-muted">按需安装你使用的 Agent。{account?.selected && "MiniMax Code 可在这里登录独立账号。"}</div>
           {agents.map(toolRow)}
         </section>
       )}

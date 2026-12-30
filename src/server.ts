@@ -2,6 +2,7 @@ import path from "node:path";
 import { assertHomeReady } from "../shared/dashbear-home.cjs";
 import { TopicRepository } from "./storage/topic-repository.js";
 import { logKernelEvent } from "./audit/kernel-log.js";
+import { observeToolFailures } from "./audit/tool-incidents.js";
 import { JsonlTraceSink } from "./audit/trace.js";
 import { compactJsonLines } from "./audit/jsonl-retention.js";
 import { RunCleanup } from "./application/run-cleanup.js";
@@ -56,7 +57,7 @@ async function main(): Promise<void> {
   const activeTopics = (database.connection.prepare("SELECT id FROM topics WHERE status = 'active'").all() as { id: string }[])
     .map(row => topicRepository.findById(row.id)!)
     .filter(Boolean);
-  const traceSink = new JsonlTraceSink(config.traceLogPath);
+  const traceSink = observeToolFailures(configPath, new JsonlTraceSink(config.traceLogPath));
   const pluginHost = await PluginHost.discover({
     database,
     traceSink,

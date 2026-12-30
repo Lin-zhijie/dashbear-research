@@ -101,7 +101,14 @@ export const PluginHostView: React.FC<Props> = ({
   const alive = retained && (visible || visited);
   const pluginId = plugin.manifest.id;
   const page = usePageEvents();
-  const version = refreshToken + (page?.result ?? 0);
+  const [maintenanceRevision, setMaintenanceRevision] = useState(0);
+  useEffect(() => {
+    if (!alive) return;
+    return window.dashbear.onBackgroundRefresh?.(event => {
+      if (event.topicId === topic.id && event.pluginId === pluginId) setMaintenanceRevision(n => n + 1);
+    });
+  }, [alive, topic.id, pluginId]);
+  const version = refreshToken + (page?.result ?? 0) + maintenanceRevision;
   const sentVersion = useRef<number | undefined>(undefined);
   const publish = page?.report;
   const [position, setPosition] = useState<ReturnType<typeof pluginContext>>(null);
@@ -218,6 +225,7 @@ export const PluginHostView: React.FC<Props> = ({
           if (typeof input.action !== "string" || input.action.length === 0) {
             throw new Error("invoke 缺少 action");
           }
+          if (input.action.trim().startsWith("background.")) throw new Error("后台维护只能由工作台调度");
           return window.dashbear.pluginInvoke({
             pluginId,
             topicId: topic.id,

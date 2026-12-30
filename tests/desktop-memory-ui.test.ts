@@ -3,7 +3,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { memoryDays, memorySummary, validMemoryLimits, type MemoryItem, type MemoryView } from "../desktop/renderer-src/topic-memory.js";
 import { ModelSelect } from "../desktop/renderer-src/views/ModelPicker.js";
-import { MemoryControls, MemoryPrompts, readMemoryModels } from "../desktop/renderer-src/views/MemorySettings.js";
+import BackgroundSettings, { BackgroundControls } from "../desktop/renderer-src/views/BackgroundSettings.js";
+import { MemoryControls, MemoryPrompts, readMemoryModels, validMemorySettings } from "../desktop/renderer-src/views/MemorySettings.js";
 import TopicMemory from "../desktop/renderer-src/views/TopicMemory.js";
 
 const makeItem = (i: number): MemoryItem => ({
@@ -117,12 +118,50 @@ describe("课题记忆前台", () => {
     expect((await readMemoryModels("codex", true, read)).error).toBe("未登录");
     expect(calls).toEqual([{ provider: "codex", refresh: false }, { provider: "codex", refresh: true }]);
   });
-  it("全局入口未选课题时显式选择，避免误写其他课题", () => {
-    const html = renderToStaticMarkup(React.createElement(TopicMemory, {
-      initialTab: "prompts", topicId: "", topics: [{ id: "a", title: "一号课题" }], close() {}, selectTopic() {},
+  it("全局后台 Agent 说明任务、额度、修复权限和模型服务边界", () => {
+    const target = { provider: "claude", model: "compact", effort: "low" };
+    const html = renderToStaticMarkup(React.createElement(BackgroundControls, {
+      view: { version: "v1", providers: ["claude"], target }, target, update() {},
+    }));
+    for (const text of ["通用后台 Agent", "compact", "low", "额外消耗额度", "低成本", "模型服务商", "自动修复插件元数据", "异常摘要"]) {
+      expect(html).toContain(text);
+    }
+  });
+  it("跟随默认会显示最新目标，显式覆盖与独立整理分别解析，草稿保持原值", () => {
+    const unset = { provider: "", model: "", effort: "" };
+    const fallback = { provider: "claude", model: "compact", effort: "low" };
+    const settings = { ...view.settings, ...unset };
+    const render = (s: MemoryView["settings"], model = "compact") => renderToStaticMarkup(React.createElement(MemoryControls, {
+      view: { ...view, defaultTarget: { ...fallback, model } }, settings: s, update() {},
+    }));
+    expect(render(settings)).toContain("全局默认 · Claude Code · compact · low");
+    expect(render(settings, "updated")).toContain("updated");
+    expect(render(view.settings)).not.toContain("compact");
+    expect(render(view.settings)).toContain("恢复默认");
+    expect(render({ ...view.settings, tidyTarget: unset })).toContain("compact");
+    expect(settings.provider).toBe("");
+    expect(validMemorySettings(settings, fallback)).toBe(true);
+    expect(validMemorySettings(settings, unset)).toBe(false);
+    expect(validMemorySettings(view.settings, unset)).toBe(true);
+    expect(validMemorySettings({ ...view.settings, tidyTarget: unset }, unset)).toBe(false);
+    expect(memorySummary({ ...view, settings, defaultTarget: fallback }).action).toBe("未超过警戒线");
+  });
+  it("课题设置嵌在设置页，未选课题时不打开弹窗或显示写入操作", () => {
+    const html = renderToStaticMarkup(React.createElement(BackgroundSettings, {
+      section: "memory", topicId: "", topics: [{ id: "a", title: "一号课题" }], selectTopic() {}, onEdit() {},
     }));
     expect(html).toContain("请选择课题");
     expect(html).toContain("一号课题");
+    expect(html).not.toContain("<dialog");
+    expect(html).not.toContain("保存更改");
+  });
+  it("记忆面板保留独立的课题选择，未选课题时禁用去设置入口", () => {
+    const html = renderToStaticMarkup(React.createElement(TopicMemory, {
+      topicId: "", topics: [{ id: "a", title: "一号课题" }], close() {}, selectTopic() {}, openSettings() {},
+    }));
+    expect(html).toContain("请选择课题");
+    expect(html).toContain("一号课题");
+    expect(html).toMatch(/<button[^>]*title="打开当前课题的记忆设置"[^>]*disabled=""[^>]*>.*?去设置<\/button>/s);
     expect(html).not.toContain("保存更改");
   });
 });

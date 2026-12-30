@@ -5,6 +5,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate as next } from "node:timers/promises";
+import { EventEmitter } from "node:events";
+import { runInNewContext } from "node:vm";
 
 const load = createRequire(import.meta.url);
 const { Host } = load("../desktop/lib/chat/host.cjs");
@@ -55,6 +57,11 @@ afterEach(async () => {
 });
 
 const read = () => host.call("readTopicMemory", { topicId }, root);
+const inherit = { provider: "", model: "", effort: "" };
+const globalAgent = { provider: "codex", model: "route/a", effort: "medium" };
+const setBackground = async (target: typeof globalAgent) => host.call("configureBackgroundAgent", {
+  version: (await host.call("readBackgroundAgent")).version, target,
+});
 const edit = async (change: any, version?: string) => host.call("editTopicMemory",
   { topicId, version: version ?? (await read()).version, change }, root);
 async function configure(values: any = {}) {
@@ -261,14 +268,27 @@ it("真实 IPC 子进程限定登记目录，保存提示词后重启仍可读�
     managedBy: "dashbear-research-kernel", nonce: "test", issuedAt: new Date().toISOString(),
   }));
   let handler!: Function;
+  const onBackgroundChange = vi.fn();
   const connect = () => registerChat({
     app: { getPath: () => join(dir, "ipc") },
     ipcMain: { handle: (_channel: string, fn: Function) => { handler = fn; } },
-  }, () => ({ webContents: sender }), async () => ({ id: topicId, status: "active", workspaceRoot: root }));
+  }, () => ({ webContents: sender }), async () => ({ id: topicId, status: "active", workspaceRoot: root }),
+  { onBackgroundChange });
   let shutdown = connect();
   try {
     const input = { topicId, cwd: dir, root: dir };
+    const original = await shutdown.readBackgroundAgent();
+    expect(original.target).toEqual(inherit);
+    await expect(handler({ ...event, senderFrame: {} }, "configureBackgroundAgent", original)).rejects.toThrow("入口");
+    const agent = await handler(event, "configureBackgroundAgent", { version: original.version, target: globalAgent });
+    expect(agent.target).toEqual(globalAgent);
+    expect(await shutdown.readBackgroundAgent()).toEqual(agent);
+    await handler(event, "configureBackgroundAgent", agent);
+    await expect(handler(event, "configureBackgroundAgent", original)).rejects.toThrow("已变更");
+    expect(onBackgroundChange.mock.calls).toEqual([[agent]]);
     const v = await handler(event, "readTopicMemory", input);
+    expect(v.defaultTarget).toEqual(globalAgent);
+    expect(v.settings).toMatchObject(inherit);
     await handler(event, "configureTopicMemory", {
       ...input, settingsVersion: v.settingsVersion,
       settings: { ...v.settings, enabled: true, tidyAddition: "合并保留对照组" },
@@ -282,6 +302,7 @@ it("真实 IPC 子进程限定登记目录，保存提示词后重启仍可读�
     shutdown = connect();
     expect((await handler(event, "readTopicMemory", input)).settings.tidyAddition).toBe("合并保留对照组");
     await writeFile(mark, "{}");
+    expect(await handler(event, "readBackgroundAgent")).toEqual(agent);
     for (const op of ["readTopicMemory", "configureTopicMemory", "editTopicMemory"])
       await expect(handler(event, op, input)).rejects.toThrow("登记");
   } finally {
@@ -295,8 +316,12 @@ it("同一份失败任务只重试一次，自动提炼队列在重启后仍按�
   await host.close();
   start();
   await read();
+  const failure = vi.fn();
+  host.memory.onFailure = failure;
   cli.mockRejectedValueOnce(Error("mock")).mockRejectedValueOnce(Error("mock"));
   await extractNow();
+  expect(failure.mock.calls).toEqual([[{ topicId, kind: "extract" }]]);
+  failure.mockClear();
   expect(state().data.q.retry.at).toBeGreaterThan(Date.now());
   state().data.q.retry.at = 0;
   await extractNow();
@@ -304,6 +329,7 @@ it("同一份失败任务只重试一次，自动提炼队列在重启后仍按�
   expect(cli).toHaveBeenCalledTimes(2);
   expect(state().data.q.refs).toHaveLength(0);
   expect((await read()).status.error).toContain("已停止重试");
+  expect(failure.mock.calls).toEqual([[{ topicId, kind: "extract" }]]);
 });
 
 it("慢磁盘不会阻塞首轮，也不会把尚未到达的短句确认为已送达", async () => {
@@ -327,6 +353,147 @@ it("慢磁盘不会阻塞首轮，也不会把尚未到达的短句确认为已�
   }
   expect(await send("加载完成")).toContain("正在加载的规范");
   expect(await send("下一轮")).not.toContain("正在加载的规范");
+});
+
+it("预加载仅公开固定后台请求与按课题、插件限定的刷新事件", async () => {
+  let api: any;
+  const ipcRenderer = Object.assign(new EventEmitter(), { invoke: vi.fn() });
+  const contextBridge = { exposeInMainWorld: (_name: string, value: any) => { api = value; } };
+  runInNewContext(await readFile("desktop/preload.cjs", "utf8"), {
+    require: () => ({ contextBridge, ipcRenderer }),
+  });
+  api.chat.readBackgroundAgent();
+  api.chat.configureBackgroundAgent({ target: globalAgent, version: "0" });
+  api.chat.readBackgroundHistory({ extra: true });
+  expect(ipcRenderer.invoke.mock.calls).toEqual([
+    ["chat:request", "readBackgroundAgent", undefined],
+    ["chat:request", "configureBackgroundAgent", { target: globalAgent, version: "0" }],
+    ["manager:background-history"],
+  ]);
+  const listener = vi.fn();
+  const stop = api.onBackgroundRefresh(listener);
+  const payload = { topicId, pluginId: "demo" };
+  ipcRenderer.emit("manager:background-refresh", {}, { ...payload, private: true });
+  stop();
+  ipcRenderer.emit("manager:background-refresh", {}, payload);
+  expect(listener.mock.calls).toEqual([[payload]]);
+});
+
+it("继承全局设置，提炼和整理各自覆盖与恢复，课题设置不反向修改默认值", async () => {
+  const initial = await host.call("readBackgroundAgent");
+  expect(initial.target).toEqual(inherit);
+  await expect(configure({ ...inherit, autoExtract: true })).rejects.toThrow("CLI");
+  for (const bad of [{ ...inherit, model: "orphan" }, { ...globalAgent, model: "--bad" }, { ...globalAgent, provider: "other" }])
+    await expect(setBackground(bad)).rejects.toThrow();
+  expect(await host.call("readBackgroundAgent")).toEqual(initial);
+  await setBackground(globalAgent);
+  await configure({ ...inherit, autoExtract: true });
+  await edit({ op: "add", text: "待整理" });
+  await send("默认提炼");
+  await extractNow();
+  await edit({ op: "tidy" });
+  await drain();
+  const local = { provider: "claude", model: "local", effort: "high" };
+  await configure({ ...local, tidyTarget: inherit });
+  await send("专用提炼");
+  const replacement = { ...globalAgent, model: "route/b" };
+  await setBackground(replacement);
+  await extractNow();
+  await edit({ op: "tidy" });
+  await drain();
+  await configure({ ...inherit, tidyTarget: local });
+  await edit({ op: "tidy" });
+  await drain();
+  await configure({ ...inherit, tidyTarget: null });
+  await edit({ op: "tidy" });
+  await drain();
+  expect(cli.mock.calls.map(([{ provider, model, effort }]) => ({ provider, model, effort })))
+    .toEqual([globalAgent, globalAgent, local, replacement, local, replacement]);
+  expect((await host.call("readBackgroundAgent")).target).toEqual(replacement);
+  expect((await read()).settings).toMatchObject(inherit);
+});
+
+it("切换默认模型原子撤销提炼任务与旧候选，失败回滚，清空默认期间不积压问答", async () => {
+  await setBackground(globalAgent);
+  await configure({ ...inherit, autoExtract: true });
+  await send("不能跨模型转交");
+  const s = { role: "home", topicId, cwd: root, turnId: "old" };
+  const candidate = host.memory.candidate(s, "old");
+  const replacement = { ...globalAgent, model: "route/b" };
+  host.j.db.exec("CREATE TRIGGER stop_save BEFORE INSERT ON topic_memory BEGIN SELECT RAISE(ABORT, 'test'); END");
+  await expect(setBackground(replacement)).rejects.toThrow("test");
+  expect(state().data.q.refs).toHaveLength(1);
+  expect((await host.call("readBackgroundAgent")).target).toEqual(globalAgent);
+  host.j.db.exec("DROP TRIGGER stop_save");
+  await setBackground(replacement);
+  host.memory.completed(s, candidate, { turnId: s.turnId, id: "old" });
+  expect(state().data.q.refs).toEqual([]);
+  await host.close();
+  start();
+  expect((await read()).defaultTarget).toEqual(replacement);
+  await extractNow();
+  expect(cli).not.toHaveBeenCalled();
+  await setBackground(inherit);
+  await send("全局已取消");
+  expect(state().data.q.refs).toEqual([]);
+  await setBackground(replacement);
+  await send("恢复之后");
+  await extractNow();
+  expect(cli.mock.calls[0]![0].turns.map((t: any) => t.user)).toEqual(["恢复之后"]);
+});
+
+it("全局切换只清理继承该模型的队列，另一课题的专用模型与待办不变", async () => {
+  await setBackground(globalAgent);
+  await configure({ ...inherit, autoExtract: true });
+  await send("继承模型的待办");
+  const other = { topicId: "top_other" };
+  const otherRoot = join(dir, "other");
+  await mkdir(otherRoot);
+  const bot = (await host.call("listBotSessions", other.topicId, otherRoot)).bot;
+  const v = await host.call("readTopicMemory", other, otherRoot);
+  const dedicated = { ...v.settings, enabled: true, autoExtract: true, provider: "claude" };
+  const saved = await host.call("configureTopicMemory", {
+    ...other, settings: dedicated, settingsVersion: v.settingsVersion,
+  }, otherRoot);
+  await host.call("sendMessage", {
+    ...other, sessionId: bot.homeChatId, text: "独立模型的待办", clientOperationId: randomUUID(),
+  }, otherRoot);
+  await next();
+  await setBackground(inherit);
+  expect(state().data.q.refs).toEqual([]);
+  const view = await host.call("readTopicMemory", other, otherRoot);
+  expect(view.settingsVersion).toEqual(saved.settingsVersion);
+  expect(view.settings).toEqual(dedicated);
+  expect(view.status.pending).toBe(true);
+  verifyRoot = otherRoot;
+  host.memory.topics.get(other.topicId).data.q.idleAt = 0;
+  await extractNow();
+  expect(cli).toHaveBeenCalledTimes(1);
+  expect(cli.mock.calls[0]![0]).toMatchObject({ provider: "claude", turns: [{ user: "独立模型的待办" }] });
+});
+
+it("继承模型切换时中断自动整理，旧提案无法写回或在重启后重新排队", async () => {
+  await setBackground(globalAgent);
+  await configure({ ...inherit, autoTidy: true, warning: 1, immediate: 2 });
+  let resolve!: (value: any[]) => void;
+  cli.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+  for (const text of ["一", "二", "三"]) await edit({ op: "add", text });
+  await vi.waitFor(() => expect(resolve).toBeTypeOf("function"));
+  try {
+    await setBackground({ ...globalAgent, model: "route/b" });
+    expect(cli.mock.calls[0]![0].signal.aborted).toBe(true);
+  } finally {
+    resolve([{ op: "archive", id: "M001" }]);
+    await drain();
+  }
+  await host.close();
+  start();
+  expect((await read()).items[0].archived).toBe(false);
+  await drain();
+  expect(cli).toHaveBeenCalledTimes(1);
+  await edit({ op: "add", text: "新版本" });
+  await drain();
+  expect(cli.mock.calls[1]![0]).toMatchObject({ kind: "tidy", model: "route/b" });
 });
 
 it("旧设置默认共用，分开后跨重启按任务选模型，取消覆盖重新共用", async () => {
@@ -396,15 +563,20 @@ it("日文件损坏时聊天可用，修复后会补发，不能误确认或清�
   await configure();
   const { items } = await edit({ op: "add", text: "保持原文" });
   const file = join(root, ".dashbear", "memory", "days", items[0].day + ".md");
+  const failure = vi.fn(), recovered = vi.fn();
+  host.memory.onFailure = failure;
+  host.memory.onRecovered = recovered;
   await writeFile(file, "损坏格式");
   await expect(read()).rejects.toThrow("记忆行");
   expect(await send("照常聊天")).not.toContain("保持原文");
   // 冷读限时 50ms。先让损坏的读取结束，避免把修复写入和旧读取混在一起。
   await state().refresh?.catch(() => {});
   await writeFile(file, "- [M001] 恢复记录\n");
+  expect(failure.mock.calls).toEqual([[{ topicId, kind: "read" }]]);
   const first = await send("修复后继续");
   await state().refresh;
   const following = await send("读取完成");
+  expect(recovered).toHaveBeenCalledWith({ topicId, kind: "read" });
   // 读取得快时首轮即带入，慢时下一轮补发。两种情况下都只应送达一次。
   expect([first, following].filter(text => text.includes("M001 恢复记录"))).toHaveLength(1);
   expect(await send("后续")).not.toContain("M001 恢复记录");

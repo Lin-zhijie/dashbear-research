@@ -19,6 +19,7 @@ const CODE_EXTENSIONS = new Map([
   [".mjs", "javascript"],
   [".css", "css"],
   [".html", "html"],
+  [".htm", "html"],
   [".yml", "yaml"],
   [".yaml", "yaml"],
   [".csv", "csv"],
@@ -432,7 +433,10 @@ async function previewFile(resolved, discoveredReports) {
   }
 
   if (CODE_EXTENSIONS.has(extension)) {
-    const { content, truncated, size } = await readTextWithLimit(resolved.absolutePath, MAX_TEXT_BYTES);
+    const html = CODE_EXTENSIONS.get(extension) === "html";
+    const result = await readTextWithLimit(resolved.absolutePath, html && resolved.size <= MAX_EDIT_BYTES ? MAX_EDIT_BYTES : MAX_TEXT_BYTES, html);
+    if (result.kind === "binary") return { ...result, exists: true, relativePath: resolved.relativePath, discoveredReports };
+    const { content, truncated, size } = result;
     let formatted = content;
     if (extension === ".json" && !truncated && !content.includes("\n")) {
       try {
@@ -501,7 +505,7 @@ async function readTopicFile(root, relativePath, options = {}) {
       reason: "旧版 .doc 格式暂不支持工作台内直接预览，请点击「打开」或右上角「外部打开」使用 Word / WPS 查看，或另存为 .docx 后预览。",
     };
   }
-  const limit = options.full && file.size <= MAX_EDIT_BYTES ? MAX_EDIT_BYTES : MAX_TEXT_BYTES;
+  const limit = (options.full || CODE_EXTENSIONS.get(ext) === "html") && file.size <= MAX_EDIT_BYTES ? MAX_EDIT_BYTES : MAX_TEXT_BYTES;
   const text = await readTextWithLimit(file.absolutePath, limit, true);
   const kind = ext === ".md" || ext === ".markdown" ? "markdown" : "code";
   return { kind, relativePath, ...text, canExpand: text.truncated && file.size <= MAX_EDIT_BYTES };

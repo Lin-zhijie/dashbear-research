@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { CachedCatalogModel, ChatProvider, ModelCatalogSnapshot } from "../chat-types.js";
 import type { MemoryView, MemorySettings, MemoryTarget } from "../topic-memory.js";
-import { validMemoryLimits } from "../topic-memory.js";
+import { memoryTarget, validMemoryLimits } from "../topic-memory.js";
 import { providers } from "./sessions/logic.js";
 import { AgentSelect, ModelSelect, mergeCatalogModels, PROVIDER_LIST } from "./ModelPicker.js";
 import { ToolIcon } from "./ToolIcon.js";
 import { RefreshIcon } from "../icons.js";
+import "./topic-memory.css";
 
 interface Props {
   view: MemoryView;
@@ -49,12 +50,11 @@ function useMemoryModels(first?: ChatProvider, second?: ChatProvider) {
   return { directories, load };
 }
 
-export function MemoryControls({ view, settings, update }: Props) {
-  const s = settings;
-  const options = PROVIDER_LIST.filter(id => view.providers.includes(id));
+export function useTargetPicker(available: string[], primary: MemoryTarget, tidy?: MemoryTarget | null, fallback?: MemoryTarget) {
+  const options = PROVIDER_LIST.filter(id => available.includes(id));
   const selected = (id?: string) => options.find(p => p === id);
-  const { directories, load } = useMemoryModels(selected(s.provider), selected(s.tidyTarget?.provider));
-  function picker(title: string, target: MemoryTarget, change: (next: MemoryTarget) => void) {
+  const { directories, load } = useMemoryModels(selected(primary.provider), selected(tidy?.provider));
+  return function picker(title: string, target: MemoryTarget, change: (next: MemoryTarget) => void) {
     const { provider, model, effort } = target;
     const agent = selected(provider);
     const directory = agent && directories[agent];
@@ -62,8 +62,8 @@ export function MemoryControls({ view, settings, update }: Props) {
       <strong>{title}</strong>
       <div className="tm-line tm-picker">
         {agent && <ToolIcon kind={agent} />}
-        <AgentSelect provider={provider as ChatProvider} options={options} ariaLabel={title + " Agent"}
-          allowEmpty emptyLabel="选择 Agent" onChange={next => change({ provider: next ?? "", model: "", effort: "" })} />
+        <AgentSelect provider={provider as ChatProvider} options={options} ariaLabel={title.endsWith("Agent") ? title : title + " Agent"}
+          allowEmpty emptyLabel={fallback ? "跟随默认" : "未设置"} onChange={next => change({ provider: next ?? "", model: "", effort: "" })} />
         {agent && <>
           <ModelSelect key={agent} provider={agent} models={directory?.models ?? []} catalogOnly
             model={model} effort={effort} ariaLabel={title} probing={directory?.loading}
@@ -74,10 +74,36 @@ export function MemoryControls({ view, settings, update }: Props) {
           </button>
         </>}
       </div>
+      {fallback && !provider && <small>全局默认 · {fallback.provider
+        ? [providers[fallback.provider as ChatProvider] || fallback.provider, fallback.model || "默认模型", fallback.effort || "默认强度"].join(" · ")
+        : "尚未设置后台 Agent，可为本课题单独选择。"}</small>}
+      {fallback && provider && <button type="button" className="db-btn db-btn-ghost"
+        aria-label={title + "恢复默认"} onClick={() => change({ provider: "", model: "", effort: "" })}>恢复默认</button>}
       {directory?.error ? <small role="alert">读取模型失败，仍可使用默认配置或手动输入。{directory.error}</small>
         : directory && !directory.loading && !directory.models.length && <small>暂无模型列表，可使用默认配置或手动输入。</small>}
     </section>;
-  }
+  };
+}
+
+export function ClientNotice({ targets }: { targets: MemoryTarget[] }) {
+  return targets.some(target => ["agy", "mcode", "opencode"].includes(target.provider))
+    ? <p>MiniMax Code 会加载本机规则并向模型提供内置工具。Antigravity、MiniMax Code 和 OpenCode 可能保留本地会话。DashBear 会拒绝后台授权请求，无法阻止客户端自行执行已获准的操作。</p>
+    : null;
+}
+
+const unset = { provider: "", model: "", effort: "" };
+
+export function validMemorySettings(s: MemorySettings, fallback?: MemoryTarget) {
+  return validMemoryLimits(s) && (!s.enabled || (
+    (!s.autoExtract || !!memoryTarget(s, fallback).provider) &&
+    (!s.autoTidy || !!memoryTarget(s.tidyTarget ?? s, fallback).provider)
+  ));
+}
+
+export function MemoryControls({ view, settings: s, update }: Props) {
+  const picker = useTargetPicker(view.providers, s, s.tidyTarget, view.defaultTarget ?? unset);
+  const extract = memoryTarget(s, view.defaultTarget);
+  const tidy = memoryTarget(s.tidyTarget ?? s, view.defaultTarget);
   return <>
     {([
       ["enabled", "启用课题记忆", "向新上下文提供有效记忆，之后只补充变化。停用后保留记录。"],
@@ -99,10 +125,9 @@ export function MemoryControls({ view, settings, update }: Props) {
         </label>)}
     </div>
     {!validMemoryLimits(s) && <p role="alert">请输入 1 至 10000 的整数，立即线须高于警戒线。</p>}
-    <h3>后台 Agent</h3>
-    <p>仅用于本课题的记忆任务，不改变主聊天。请确认本机客户端已登录并获授权，它可能将对话或记忆发送给模型服务商并消耗额度。</p>
-    {[s.provider, s.tidyTarget?.provider].some(id => id && ["agy", "mcode", "opencode"].includes(id)) &&
-      <p>MiniMax Code 会加载本机规则并向模型提供内置工具。Antigravity、MiniMax Code 和 OpenCode 可能保留本地会话。DashBear 会拒绝后台授权请求，无法阻止客户端自行执行已获准的操作。</p>}
+    <h3>记忆模型</h3>
+    <p>默认跟随全局后台 Agent。单独选择只影响本机当前课题。提炼和整理可能将问答或记忆发送给模型服务商并额外消耗额度。</p>
+    <ClientNotice targets={[extract, tidy]} />
     <label className="tm-switch">
       <input type="checkbox" checked={!!s.tidyTarget} onChange={e => update({ ...s,
         tidyTarget: e.target.checked ? { provider: s.provider, model: s.model, effort: s.effort } : null,
@@ -111,8 +136,8 @@ export function MemoryControls({ view, settings, update }: Props) {
     </label>
     {picker(s.tidyTarget ? "提炼" : "提炼与整理共用", s, next => update({ ...s, ...next }))}
     {s.tidyTarget && picker("整理", s.tidyTarget, tidyTarget => update({ ...s, tidyTarget }))}
-    {s.enabled && s.autoExtract && !s.provider && <p role="alert">请为自动提炼选择 Agent。</p>}
-    {s.enabled && s.autoTidy && !(s.tidyTarget ?? s).provider && <p role="alert">请为自动整理选择 Agent。</p>}
+    {s.enabled && s.autoExtract && !extract.provider && <p role="alert">请为自动提炼选择 Agent。</p>}
+    {s.enabled && s.autoTidy && !tidy.provider && <p role="alert">请为自动整理选择 Agent。</p>}
     <small>更换提炼 Agent 或模型并保存后，已排队的问答不会发往新配置。手动整理沿用整理配置。</small>
   </>;
 }

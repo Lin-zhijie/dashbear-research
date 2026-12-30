@@ -99,6 +99,7 @@ async function binary(provider, dir) {
 async function invocation(provider, dir) {
   const file = await binary(provider, dir),
     childEnv = env();
+  if (provider === "mcode" && file) require("./mcode-home.cjs").isolateMcode(childEnv, dir);
   if (provider === "mcode" && win && file?.endsWith(".cmd")) {
     const cliJs = resolveMcodeCli(file);
     if (cliJs) {
@@ -142,7 +143,10 @@ async function invocation(provider, dir) {
 async function listProviders(dir) {
   return Promise.all(
     providers.map(async (provider) => {
-      const { file, prefix, env: childEnv } = await invocation(provider, dir);
+      const { file, prefix, env: childEnv } = await invocation(provider, dir).catch(error => {
+        if (provider !== "mcode") throw error;
+        return {};
+      });
       if (!file) return { provider, available: false };
       return new Promise((resolve) =>
         execFile(
@@ -363,6 +367,7 @@ function connect({ file, args, env, maxOutputBytes }, cwd, onFrame, onExit) {
 }
 module.exports = {
   providers,
+  binary,
   invocation,
   listProviders,
   launch,

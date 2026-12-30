@@ -36,7 +36,8 @@ for (const name of ["pdfjs-dist", "@codemirror", "codemirror", "@lezer", "@xterm
 for (const dir of ["cmaps", "iccs", "standard_fonts", "wasm"]) {
   assert.ok(content.some(file => file.startsWith("desktop/renderer-dist/pdfjs/" + dir + "/")), dir);
 }
-for (const file of ["desktop/renderer-dist/index.html", "dist/cli/dashbear.cjs", "dist/server.js",
+assert.ok(!content.includes("scripts/home/mcode-login.cmd"), "MiniMax sign-in belongs to the desktop app");
+for (const file of ["desktop/lib/mcode-login.cjs", "desktop/lib/chat/mcode-home.cjs", "desktop/renderer-dist/index.html", "dist/cli/dashbear.cjs", "dist/server.js",
   "distribution/windows-channel.json", "distribution/official-plugins.v1.json", "../app-update.yml"]) {
   fs.accessSync(path.join(app, file));
 }

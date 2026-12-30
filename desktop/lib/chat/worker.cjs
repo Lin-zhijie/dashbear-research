@@ -65,6 +65,8 @@ const host = new Host(
   lookupArtifact,
   topicId => lookupRun(topicId, undefined, true),
 );
+host.memory.onFailure = memoryFailure => post({ memoryFailure });
+host.memory.onRecovered = event => post({ memoryFailure: { ...event, recovered: true } });
 let ending;
 function finish() {
   return (ending ??= host.close().finally(() => process.exit(0)));
@@ -86,6 +88,6 @@ process.on("message", async ({ id, op, input, cwd, topicTitle, registry, lookupI
       fixture && op === "listProviders" ? fixture.providers : await host.call(op, input, cwd, topicTitle);
     post({ id, value });
   } catch (error) {
-    post({ id, error: clean(error.message) });
+    post({ id, error: clean(error.message), backgroundReported: error.backgroundReported === true });
   }
 });

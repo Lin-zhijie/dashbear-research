@@ -78,9 +78,12 @@ class Journal {
           s.interruptedByRestart = true;
           s.reportedAt = Date.now();
         } else {
-          s.unread++;
           if ((s.role === "home" || s.role === "parallel") && !stored) {
             s.interruptedByRestart = true;
+            s.unread = 0;
+          } else {
+            s.unread++;
+            s.lastTurnFailed = true;
           }
         }
         if (!stored)

@@ -1,6 +1,8 @@
 import { SideRailHandle } from "@dashbear/ui-tokens/side-rail";
 import { isImeKey } from "../ime.js";
 import { usePaneTarget, useReadingHeading } from "./sessions/PaneLocation.js";
+import { HtmlReader } from "./interactive/InlinePreview.js";
+import { htmlFile } from "./interactive/preview.js";
 import React, { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { clickedMarkdownHref } from "@dashbear/document-kit/markdown";
 import { requestLink } from "../links.js";
@@ -951,6 +953,9 @@ export const TasksView: React.FC<Props> = ({
                             <MarkdownReader key={JSON.stringify([docKey, selectedVersion, refreshToken, revision])}
                               workspaceRoot={topic.workspaceRoot} path={markdownPath} prepared={prepared} loadImage={loadImage}
                               visible={visible && !!readerDir} onClick={handleDocClick} />
+                          ) : docObj?.kind === "code" && htmlFile(markdownPath) && !docObj.truncated &&
+                              docObj.relativePath === docPath && detail.run.id === selectedRunId ? (
+                            <HtmlReader key={markdownPath} topicId={topic.id} html={docObj.content ?? ""} />
                           ) : docObj?.kind === "code" ? (
                             <TextReader text={docObj.content ?? ""} />
                           ) : docObj?.kind === "image" ? (

@@ -9,13 +9,16 @@ const topic = "top_example";
 type Reservation = { lease: string; partition: string };
 
 function fixture(visited: string[] = []) {
-  const ses = Object.assign(new EventEmitter(), {
+  const session = () => Object.assign(new EventEmitter(), {
     webRequest: { onBeforeRequest: vi.fn() },
     cookies: { get: vi.fn(async (): Promise<{ domain: string }[]> => []) },
     setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn(),
     setDisplayMediaRequestHandler: vi.fn(), setDevicePermissionHandler: vi.fn(),
-    clearData: vi.fn(), clearAuthCache: vi.fn(),
+    clearData: vi.fn(), clearAuthCache: vi.fn(), closeAllConnections: vi.fn(),
+    resolveHost: vi.fn(async () => ({ endpoints: [{ address: "8.8.8.8" }] })),
   });
+  const ses = session();
+  const loginSession = session();
   const owner = Object.assign(new EventEmitter(), { send: vi.fn(), isDestroyed: () => false });
   const menu = vi.fn(() => ({ popup: vi.fn() }));
   const showSaveDialogSync = vi.fn((): string | undefined => undefined);
@@ -24,7 +27,8 @@ function fixture(visited: string[] = []) {
     getKernelUrl: () => "http://127.0.0.1:29181",
     onVisit,
     getVisitedUrls: async () => visited,
-    electron: { session: { fromPartition: () => ses }, Menu: { buildFromTemplate: menu }, dialog: { showSaveDialogSync } },
+    electron: { session: { fromPartition: (id: string) => id.startsWith("persist:") ? ses : loginSession },
+      Menu: { buildFromTemplate: menu }, dialog: { showSaveDialogSync } },
   });
   guests.bind({ webContents: owner });
   const reserve = (id = topic): Reservation => guests.acquire(owner, id);
@@ -34,21 +38,141 @@ function fixture(visited: string[] = []) {
     owner.emit("will-attach-webview", { preventDefault }, prefs, { src: "about:blank#" + lease, partition });
     return { prefs, preventDefault };
   }
-  function attach({ lease }: Reservation, session = ses) {
+  function attach({ lease }: Reservation, session = ses, loadURL = vi.fn(async (_url: string) => {}), ready = true) {
     const guest = Object.assign(new EventEmitter(), {
       session, hostWebContents: owner, ipc: new EventEmitter(), mainFrame: {},
-      close: vi.fn(), isDestroyed: () => false, setWindowOpenHandler: vi.fn(),
+      close: vi.fn(), isDestroyed: () => false, setWindowOpenHandler: vi.fn(), loadURL,
       getURL: vi.fn(() => "about:blank#" + lease), getTitle: () => "Title",
     });
     owner.emit("did-attach-webview", {}, guest);
-    guest.emit("dom-ready");
+    if (ready) guest.emit("dom-ready");
     guest.getURL.mockReturnValue("https://example.org/a?token=private");
     return guest;
   }
   const reservation = reserve();
   const open = () => { request(reservation); return attach(reservation); };
-  return { ses, owner, guests, menu, onVisit, reserve, request, attach, reservation, open, showSaveDialogSync };
+  return { ses, loginSession, owner, guests, menu, onVisit, reserve, request, attach, reservation, open, showSaveDialogSync };
 }
+
+function loginFixture() {
+  const f = fixture();
+  const options = {
+    url: "https://auth.example.org/authorize?code=private",
+    allowed: (url: string) => new URL(url).origin === "https://auth.example.org",
+    onClose: vi.fn(), onFailure: vi.fn(),
+  };
+  const reservation: Reservation = f.guests.acquireLogin(f.owner, options);
+  const request = f.request(reservation);
+  const attachLogin = (load?: Parameters<typeof f.attach>[2]) => f.attach(reservation, f.loginSession, load);
+  return { ...f, options, reservation, prefs: request.prefs, attachLogin };
+}
+
+describe("isolated login guest", () => {
+  it("keeps credentials, navigation, input and downloads out of topic browsing", async () => {
+    const { prefs, attachLogin, options, guests, owner, reservation, loginSession, menu, onVisit, showSaveDialogSync } = loginFixture();
+    expect(Object.keys(reservation).sort()).toEqual(["lease", "partition"]);
+    expect(reservation.partition).not.toMatch(/^persist:/);
+    expect(reservation.partition).not.toBe(loginFixture().reservation.partition);
+    expect(prefs).not.toHaveProperty("preload");
+    expect(prefs).toMatchObject({ sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false });
+    const guest = attachLogin();
+    expect(guest.loadURL).toHaveBeenCalledWith(options.url);
+    expect(() => guests.resolve(owner, undefined, reservation.lease)).toThrow();
+    expect(() => guests.resolve(owner, topic, reservation.lease)).toThrow();
+    expect(await guests.sites(owner, topic)).toEqual([]);
+    expect(guest.setWindowOpenHandler.mock.calls[0]![0]({ url: options.url })).toEqual({ action: "deny" });
+    guest.emit("did-finish-load");
+    guest.emit("context-menu", {}, {});
+    guest.ipc.emit("browser:selection", { senderFrame: guest.mainFrame }, "private");
+    expect(menu).not.toHaveBeenCalled();
+    expect(onVisit).not.toHaveBeenCalled();
+    expect(owner.send).not.toHaveBeenCalled();
+    expect(loginSession.setPermissionCheckHandler.mock.calls[0]![0]()).toBe(false);
+    const preventDefault = vi.fn();
+    loginSession.emit("will-download", { preventDefault }, {}, guest);
+    expect(preventDefault).toHaveBeenCalledOnce();
+    expect(showSaveDialogSync).not.toHaveBeenCalled();
+  });
+
+  it("checks the initial URL, main-frame redirects and every network request", async () => {
+    const { options, guests, owner, loginSession, attachLogin } = loginFixture();
+    expect(() => guests.acquireLogin({}, options)).toThrow();
+    expect(() => guests.acquireLogin(owner, { ...options, url: "https://else.example.org" })).toThrow("无效的登录地址");
+    const guest = attachLogin();
+    const before = loginSession.webRequest.onBeforeRequest.mock.calls[0]![0];
+    const blocked = (url: string, resourceType = "xhr") =>
+      new Promise<boolean>(resolve => before({ url, resourceType }, ({ cancel }: { cancel: boolean }) => resolve(cancel)));
+    const cdn = "https://cdn.example.org";
+    expect(await blocked(options.url, "mainFrame")).toBe(false);
+    expect(await blocked(cdn, "mainFrame")).toBe(true);
+    expect(await blocked(cdn)).toBe(false);
+    for (const url of ["http://auth.example.org", "file:///test", "dashbear://test", "https://127.1",
+      "https://secret@auth.example.org", "https://[::1]", "https://localhost.", "https://alias.local",
+      "https://alias.example.org:29181", "wss://auth.example.org"]) {
+      expect(() => guests.acquireLogin(owner, { ...options, url, allowed: () => true })).toThrow("无效的登录地址");
+      expect(await blocked(url)).toBe(true);
+    }
+    for (const name of ["will-redirect", "will-frame-navigate", "will-navigate"]) {
+      const preventDefault = vi.fn();
+      guest.emit(name, { url: options.url, isMainFrame: true, preventDefault });
+      expect(preventDefault).not.toHaveBeenCalled();
+      guest.emit(name, { url: cdn, isMainFrame: true, preventDefault });
+      expect(preventDefault).toHaveBeenCalledOnce();
+    }
+    for (const address of ["10.0.0.1", "172.16.1.1", "192.168.1.1", "169.254.1.1", "::ffff:127.0.0.1", "fc00::1"]) {
+      loginSession.resolveHost.mockResolvedValueOnce({ endpoints: [{ address: "8.8.8.8" }, { address }] });
+      expect(await blocked(cdn)).toBe(true);
+    }
+    loginSession.resolveHost.mockRejectedValueOnce(new Error("unresolved"));
+    expect(await blocked(cdn)).toBe(true);
+  });
+
+  it("cancels a pending login before dom-ready and reports a disappearing host", () => {
+    const pending = loginFixture();
+    const guest = pending.attach(pending.reservation, pending.loginSession, undefined, false);
+    pending.guests.release(pending.owner, pending.reservation.lease);
+    expect(guest.close).toHaveBeenCalledOnce();
+    guest.emit("destroyed");
+    expect(pending.options.onClose).not.toHaveBeenCalled();
+    expect(guest.loadURL).not.toHaveBeenCalled();
+    const active = loginFixture();
+    const page = active.attachLogin();
+    active.owner.emit("render-process-gone");
+    expect(page.close).toHaveBeenCalledOnce();
+    expect(active.options.onClose.mock.calls).toEqual([[]]);
+  });
+
+  it("clears the session once and drops late events on explicit release", () => {
+    const { guests, owner, options, attachLogin, reservation, loginSession } = loginFixture();
+    const guest = attachLogin();
+    guests.release(owner, reservation.lease);
+    guest.emit("did-fail-load", {}, -2, "error", options.url, true);
+    guest.emit("destroyed");
+    expect(guest.close).toHaveBeenCalledOnce();
+    expect(loginSession.clearData).toHaveBeenCalledOnce();
+    expect(loginSession.closeAllConnections).toHaveBeenCalledOnce();
+    expect(options.onClose).not.toHaveBeenCalled();
+    expect(options.onFailure).not.toHaveBeenCalled();
+  });
+
+  it("reports unexpected close or main-document failure once without disclosing the URL", async () => {
+    const closed = loginFixture();
+    const guest = closed.attachLogin();
+    guest.emit("did-fail-load", {}, -2, "error", closed.options.url, false);
+    guest.emit("destroyed");
+    expect(closed.options.onClose.mock.calls).toEqual([[]]);
+    expect(closed.options.onFailure).not.toHaveBeenCalled();
+    const failed = loginFixture();
+    const page = failed.attachLogin(vi.fn(async (_url: string): Promise<void> => { throw Error(failed.options.url); }));
+    await Promise.resolve();
+    page.emit("destroyed");
+    expect(failed.options.onFailure.mock.calls).toEqual([[]]);
+    expect(failed.options.onClose).not.toHaveBeenCalled();
+    const crashed = loginFixture();
+    crashed.attachLogin().emit("did-fail-load", {}, -2, "error", crashed.options.url, true);
+    expect(crashed.options.onFailure.mock.calls).toEqual([[]]);
+  });
+});
 
 describe("topic browser guest ownership", () => {
   it("pins a sandbox and a known preload to one reservation, even when ready events arrive out of order", () => {

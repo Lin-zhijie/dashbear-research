@@ -85,6 +85,7 @@ class Host {
   constructor(dir, publish = () => {}, factory = adapter, lookupRun, readTopic, createTopic, lookupArtifact, checkMemoryRoot) {
     this.readTopic = readTopic;
     this.createTopic = createTopic;
+    this.creatingTopics = new Map();
     this.lookupArtifact = lookupArtifact;
     this.dir = dir;
     this.lookupRun = lookupRun;
@@ -1206,16 +1207,26 @@ class Host {
   async executeCreateTopic(s, validated) {
     if (this.closed) throw Error("聊天宿主已退出");
     if (typeof this.createTopic !== "function") throw Error("当前环境不支持 AI 直接建课题");
-    const result = await this.createTopic({
-      ...validated,
-      idempotencyKey: "ai-topic-creator-" + s.sessionId,
+    if (!s.topicCreator || s.createdTopic || this.j.cache.get(s.sessionId) !== s) throw Error("建课题会话已结束");
+    if (this.creatingTopics.has(s.sessionId)) throw Error("正在创建课题，请勿重复调用");
+    const target = topicCreator.creationTarget(s, validated);
+    const pending = Promise.resolve().then(async () => {
+      const result = await this.createTopic({
+        ...target,
+        idempotencyKey: "ai-topic-creator-" + s.sessionId,
+      });
+      return {
+        ...topicCreator.promoteSessionToTopic(this, s, result),
+        createdDirectory: Boolean(result?.createdDirectory),
+        createdReadme: Boolean(result?.createdReadme),
+      };
     });
-    const promoted = topicCreator.promoteSessionToTopic(this, s, result);
-    return {
-      ...promoted,
-      createdDirectory: Boolean(result?.createdDirectory),
-      createdReadme: Boolean(result?.createdReadme),
-    };
+    this.creatingTopics.set(s.sessionId, pending);
+    try {
+      return await pending;
+    } finally {
+      this.creatingTopics.delete(s.sessionId);
+    }
   }
   // 同会话串行控制；发送只确认入队，实际流保持异步，让停止与回答不被堵住。
   async call(op, d = {}, cwd, topicTitle) {
@@ -1223,6 +1234,8 @@ class Host {
     if (op === "listProviders") return this.listProvidersCached(d?.refresh === true);
     if (op === "listModelCatalog") return this.listModelCatalog(d);
     if (op === "getModelPolicy") return this.policy;
+    if (op === "readBackgroundAgent") return this.memory.readBackgroundAgent();
+    if (op === "configureBackgroundAgent") return this.memory.configureBackgroundAgent(d);
     if (op === "saveModelPolicy") {
       this.policy = await modelPolicy.writePolicy(this.dir, d);
       return this.policy;
@@ -1235,10 +1248,7 @@ class Host {
       const draftTopicId =
         topicCreator.isCreatorTopicId(d?.topicId) ? d.topicId : topicCreator.CREATOR_TOPIC_PREFIX + crypto.randomUUID();
       const ctx = topicCreator.sanitizeCreatorContext(d?.creatorContext);
-      const targetCwd =
-        typeof cwd === "string" && cwd.trim() && fsSync.existsSync(cwd)
-          ? cwd
-          : topicCreator.stagingDir(this.dir, draftTopicId);
+      const targetCwd = topicCreator.creatorCwd(this.dir, draftTopicId, ctx, cwd);
       const hasExplicitSelection = ["provider", "model", "effort", "permission"].some((k) =>
         Object.hasOwn(d || {}, k),
       );
@@ -1259,13 +1269,11 @@ class Host {
       }
       const s = this.j.session(d);
       if (!s.topicCreator) return this.j.public(s);
+      if (s.createdTopic || this.creatingTopics.has(s.sessionId)) throw Error("课题已开始创建，不能再修改目录");
       const ctx = topicCreator.sanitizeCreatorContext(d.creatorContext);
+      const nextCwd = topicCreator.creatorCwd(this.dir, s.topicId, ctx, cwd, s.creatorContext);
       if (ctx) s.creatorContext = ctx;
       else delete s.creatorContext;
-      const nextCwd =
-        typeof cwd === "string" && cwd.trim() && fsSync.existsSync(cwd)
-          ? cwd
-          : topicCreator.stagingDir(this.dir, s.topicId);
       if (s.cwd !== nextCwd) {
         s.cwd = nextCwd;
         const live = this.live.get(s.sessionId);
@@ -1282,6 +1290,8 @@ class Host {
       } catch {
         return { ok: true };
       }
+      const pending = this.creatingTopics.get(s.sessionId);
+      if (pending) await pending.catch(() => {});
       if (!s.topicCreator) return { ok: true };
       const live = this.live.get(s.sessionId);
       if (live) await live.close("stopped").catch(() => {});
@@ -1347,6 +1357,7 @@ class Host {
       const resumed = [];
       for (const homeTarget of interruptedHomes) {
         delete homeTarget.interruptedByRestart;
+        homeTarget.unread = 0;
         j.update(homeTarget);
         resumed.push({ sessionId: homeTarget.sessionId, title: homeTarget.title || "主聊天", topicId: homeTarget.topicId });
         void this.call(
@@ -2247,7 +2258,7 @@ class Host {
       ...[...this.live.values(), ...this.probes].map((x) => x.close()),
       ...this.closingLives,
     ]);
-    await Promise.allSettled(this.locks.values());
+    await Promise.allSettled([...this.locks.values(), ...this.creatingTopics.values()]);
     this.j.db.close();
   }
 }

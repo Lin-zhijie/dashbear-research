@@ -287,7 +287,13 @@ function projectSessionEntry(row) {
     else completed = true;
   }
 
-  if (!working && !completed && !failed && !hasDecision && pendingCount === 0) return null;
+  const interrupted =
+    row.status === "idle" &&
+    !row.residentPage &&
+    Boolean(row.interruptedByRestart) &&
+    (row.role === "home" || row.role === "parallel" || dispatched);
+
+  if (!working && !completed && !failed && !interrupted && !hasDecision && pendingCount === 0) return null;
   return {
     topicId: row.topicId,
     sessionId: row.sessionId,
@@ -295,6 +301,7 @@ function projectSessionEntry(row) {
     working,
     completed,
     failed,
+    interrupted,
     hasDecision,
     pendingCount,
     seq: Number(row.seq) || 0,
@@ -326,6 +333,7 @@ function summarizeBadgeAttention(entries) {
     let topicHomeCompleted = 0;
     let topicSubCompleted = 0;
     let topicFailed = 0;
+    let topicInterrupted = 0;
 
     for (const e of list) {
       if (e.hasDecision) topicDecisions += 1;
@@ -336,13 +344,20 @@ function summarizeBadgeAttention(entries) {
         else topicSubCompleted += 1;
       }
       if (e.failed) topicFailed += 1;
+      if (e.interrupted) topicInterrupted += 1;
     }
 
     pendingCount += topicPending;
     decisionCount += topicDecisions;
     failedCount += topicFailed;
-    // 主干 Bot 的「已完成」与同课题进行中/待决策/待答互斥；独立自建子会话的未读完成照常计入。
-    if (topicWorking === 0 && topicDecisions === 0 && topicPending === 0) {
+    // 主干 Bot 的「已完成」与同课题进行中/待决策/待答/出错/重启中断互斥；独立自建子会话的未读完成照常计入。
+    if (
+      topicWorking === 0 &&
+      topicDecisions === 0 &&
+      topicPending === 0 &&
+      topicFailed === 0 &&
+      topicInterrupted === 0
+    ) {
       completedCount += topicHomeCompleted;
     }
     completedCount += topicSubCompleted;

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const load = createRequire(import.meta.url);
 const transport = load("../desktop/lib/chat/transport.cjs");
 const processes = load("node:child_process");
-const { runMemoryCli } = load("../desktop/lib/chat/memory-cli.cjs");
+const { runMemoryCli, reviewIssues } = load("../desktop/lib/chat/memory-cli.cjs");
 const { prompts } = load("../desktop/lib/chat/memory-prompts.cjs");
 
 const task = {
@@ -79,6 +79,28 @@ it("用独立目录和 CLI 原生登录态，只把补充和必要资料送到�
   expect(JSON.parse(input).addition).toBe(task.addition);
   expect(JSON.parse(input).turns[0].user).toBe(task.turns[0]!.user);
   expect(input).not.toContain("private");
+});
+
+it("工具诊断复用隔离客户端，不携带记忆、路径或真实编号，拒绝模型越权", async () => {
+  const request = {
+    target: { provider: "claude", model: "sonnet", effort: "medium" },
+    dir: task.dir,
+    issues: [
+      { id: "opaque-1", code: "label", mode: "review", summary: "可保留标签" },
+      { id: "opaque-2", code: "missing", mode: "observe", summary: "无原件" },
+    ],
+  };
+  const answer = (approve: number[]) => JSON.stringify({ type: "result", subtype: "success",
+    is_error: false, result: JSON.stringify({ approve, reason: "metadata" }) });
+  output = answer([0]);
+  await expect(reviewIssues(request)).resolves.toMatchObject({ ids: ["opaque-1"] });
+  expect(input).not.toMatch(/opaque|private|items|turns|addition/);
+  expect(JSON.parse(input)[0]).toEqual({ index: 0, code: "label", mode: "review", summary: "可保留标签" });
+  const args = processes.spawn.mock.calls[0][1];
+  expect(args[args.indexOf("--tools") + 1]).toBe("");
+  expect(args[args.indexOf("--system-prompt") + 1]).toContain("后台诊断");
+  output = answer([1]);
+  await expect(reviewIssues(request)).rejects.toThrow("无效");
 });
 
 it("整理使用独立提示，不回扫聊天", async () => {

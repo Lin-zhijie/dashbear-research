@@ -55,6 +55,8 @@ import SessionConsole from "../SessionConsole.js";
 import { isTopicPage, TopicPane, TopicPaneOutlet } from "./TopicPane.js";
 import "./session-right-pane.css";
 import { runTime } from "../../task-requests.js";
+import { ExpandedPreview, HtmlReader } from "../interactive/InlinePreview.js";
+import { htmlFile, previewKey } from "../interactive/preview.js";
 
 const TopicFilesView = lazy(() => import("../TopicFilesView.js").then((m) => ({ default: m.TopicFilesView })));
 const TopicDocxViewer = lazy(() => import("../TopicDocxViewer.js"));
@@ -318,6 +320,13 @@ export function SessionRightPane({
   React.useLayoutEffect(() => subscribeSessionPane(req => {
     if (!active || req.topicId !== topic.id) return;
     switch (req.kind) {
+      case "interactive":
+        if (req.source.topicId !== topic.id || req.source.sessionId !== sessionId) return;
+        req.accepted();
+        pane.cancelPending();
+        reveal("interactive", { interactive: req.source });
+        pane.select("sessions");
+        break;
       case "web":
         if (active && webAddress(req.url)) {
           req.accepted?.();
@@ -342,7 +351,7 @@ export function SessionRightPane({
       case "terminal":
         reveal(req.kind);
     }
-  }), [topic.id, sessionId, openFile, reveal, active, newPage, update]);
+  }), [topic.id, sessionId, openFile, reveal, active, newPage, update, pane]);
 
   if (!open && !pages.length) return null;
 
@@ -369,6 +378,7 @@ export function SessionRightPane({
     const next = closePaneTab(view, id);
     update({
       ...next,
+      ...(id === "interactive" ? { interactive: undefined } : {}),
       ...(id.startsWith("artifact:") ? { artifacts: artifacts.filter(a => `artifact:${a.id}` !== id) } : {}),
       ...(id.startsWith("web:") ? { pages: pages.filter(page => page.id !== id) } : {}),
     });
@@ -382,6 +392,15 @@ export function SessionRightPane({
   const bottomInfo = activeBottomTab && paneTabInfo(activeBottomTab, artifacts, pages, pane.plugins);
 
   const renderPanel = (panelTab: PaneTab) => {
+    if (panelTab === "interactive") {
+      const source = view.interactive;
+      if (!active || !source || source.sessionId !== sessionId || source.topicId !== topic.id) return null;
+      return <ExpandedPreview key={previewKey(source)} source={source} onReturn={() => {
+        close("interactive");
+        if (maximized) onMaximize(false);
+        onSelectSession?.(sessionId, source.messageId);
+      }} />;
+    }
     if (isPluginTab(panelTab)) {
       const plugin = pane.plugins.find(p => p.manifest.id === panelTab.split(":")[1]);
       if (!plugin?.enabled) {
@@ -1460,6 +1479,9 @@ function RunDrillDown({
                 visible
                 onClick={handleClick}
               />
+            ) : docObj?.kind === "code" && htmlFile(markdownPath) && !docObj.truncated &&
+                docObj.relativePath === docPath && run?.id === runId ? (
+              <HtmlReader key={markdownPath} topicId={topic.id} html={docObj.content ?? ""} />
             ) : docObj?.kind === "code" ? (
               <TextReader text={docObj.content ?? ""} />
             ) : docObj?.kind === "image" ? (

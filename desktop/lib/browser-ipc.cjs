@@ -24,7 +24,7 @@ function registerBrowser({ electron, getWindow, getKernelUrl }) {
       return action(owner, key, ...args);
     });
   }
-  handle("acquire", (owner, topicId) => guests.acquire(owner, topicId));
+  handle("acquire", (owner, topicId, mode) => guests.acquire(owner, topicId, mode));
   handle("release", (owner, lease) => guests.release(owner, lease));
   handle("library", (_, topicId) => library.snapshot(topicId));
   handle("change", async (owner, topicId, action, lease) => {
