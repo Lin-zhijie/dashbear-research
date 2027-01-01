@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { chmod, copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import os from "node:os";
+import { tempDir } from "../packages/user-data/index.cjs";
 import { inject } from "postject";
 
 // Use the host runtime, or a matching Node binary for a cross-platform build (no code cache).
@@ -9,7 +9,7 @@ const target = process.env.DASHBEAR_TARGET_PLATFORM ?? process.platform;
 if (!["win32", "linux"].includes(target)) throw Error("Supported targets: win32, linux");
 if (target !== process.platform && !process.env.DASHBEAR_TARGET_NODE) throw Error("Set DASHBEAR_TARGET_NODE");
 const exe = path.resolve("dist/cli", target === "win32" ? "dashbear.exe" : "dashbear");
-const temp = await mkdtemp(path.join(os.tmpdir(), "dashbear-cli-"));
+const temp = await mkdtemp(path.join(tempDir(), "dashbear-cli-"));
 try {
   const config = path.join(temp, "sea.json");
   const output = path.join(temp, "cli.blob");

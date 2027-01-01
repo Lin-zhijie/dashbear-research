@@ -2,6 +2,7 @@
 const fs = require("node:fs");
 const net = require("node:net");
 const os = require("node:os");
+const { tempDir } = require("../../../packages/user-data/index.cjs");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const internal = require("./internal-tools.cjs");
@@ -667,7 +668,7 @@ function expertCommand(descriptor) {
 
 function command(name, file, prefix) {
   const windows = process.platform === "win32";
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dashbear-cli-"));
+  const dir = fs.mkdtempSync(path.join(tempDir(), "dashbear-cli-"));
   const wrapper = path.join(dir, name + (windows ? ".cmd" : ""));
   const script = windows
     ? '@echo off\r\nsetlocal\r\nset "ELECTRON_RUN_AS_NODE=1"\r\n"%DASHBEAR_EXPERT_NODE%" "%DASHBEAR_EXPERT_CLI%" %*\r\n'

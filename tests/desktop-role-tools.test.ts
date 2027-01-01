@@ -34,6 +34,7 @@ async function configure(enabled = ["fourth"]) {
 }
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "dashbear-roles-"));
+  vi.stubEnv("DASHBEAR_HOME", join(root, "user"));
   pluginRoot = join(root, "fourth");
   await mkdir(pluginRoot);
   await writeFile(join(pluginRoot, "dashbear-plugin.json"), JSON.stringify(manifest));
@@ -293,6 +294,7 @@ it("本机 CLI 获得本角色的真实目录和覆写，不继承其他插件�
   await writeFile(join(root, process.platform === "win32" ? "claude.exe" : "claude"), "", { mode: 0o700 });
   vi.stubEnv("PATH", root);
   vi.stubEnv("DASHBEAR_FOURTH_GUIDANCE_OVERRIDES_PATH", "chosen.json");
+  vi.stubEnv("DASHBEAR_HOME", join(root, "custom data"));
   vi.stubEnv("DASHBEAR_OTHER_GUIDANCE_OVERRIDES_PATH", "other.json");
   vi.stubEnv("DASHBEAR_EXPERT_ROOT", "stale");
   vi.stubEnv("DASHBEAR_EXPERT_RESIDENT_ROOT", "stale");
@@ -310,6 +312,7 @@ it("本机 CLI 获得本角色的真实目录和覆写，不继承其他插件�
   expect(additionalDirectories({ cwd: root, guidance })).toEqual([topicRoot, residentRoot, ...paths]);
   expect(env.DASHBEAR_EXPERT_PLUGIN).toBe("fourth");
   expect(env.DASHBEAR_FOURTH_GUIDANCE_OVERRIDES_PATH).toBe("chosen.json");
+  expect(env.DASHBEAR_HOME).toBe(join(root, "custom data"));
   expect(env.DASHBEAR_OTHER_GUIDANCE_OVERRIDES_PATH).toBeUndefined();
   expect(env.DASHBEAR_KERNEL_CONFIG).toBeUndefined();
   expect(env.DASHBEAR_KERNEL_TOKEN).toBeUndefined();

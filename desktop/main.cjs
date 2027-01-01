@@ -4,7 +4,8 @@ const path = require("node:path");
 const { assertHomeReady, desktopDir, workbenchDir } = require("../shared/dashbear-home.cjs");
 const windowsInstall = app.isPackaged && process.platform === "win32";
 const development = process.env.DASHBEAR_DEV_PROFILE;
-const appName = development ? "DashBear 开发版" : "DashBear Kernel Manager";
+const { productName: appName } = require("../package.json");
+const trayName = development ? appName + " 开发版" : appName;
 const appId = "com.dashbear.research-kernel.manager" + (development ? ".dev." + path.basename(development) : "");
 if (windowsInstall) {
   process.env.DASHBEAR_NODE_EXE = path.resolve(__dirname, "../runtime/node.exe");
@@ -281,6 +282,10 @@ try {
   mkdirSync(profile, { recursive: true, mode: 0o700 });
   app.setPath("userData", profile);
   app.setPath("sessionData", profile);
+  if (!development) app.setAppLogsPath(path.join(profile, "logs"));
+  const crashDumps = path.join(profile, "Crashpad");
+  mkdirSync(crashDumps, { recursive: true, mode: 0o700 });
+  app.setPath("crashDumps", crashDumps);
 } catch (error) {
   dialog.showErrorBox(appName, error.message);
   app.exit(1);
@@ -459,7 +464,7 @@ function publishState() {
   }
   if (tray) {
     const state = snapshot().kernel.state;
-    tray.setToolTip(`${development ? appName : "DashBear"} 内核：${state}`);
+    tray.setToolTip(`${trayName} 内核：${state}`);
   }
 }
 
@@ -498,6 +503,7 @@ function showWindow() {
 
 function createWindow() {
   mainWindow = new BrowserWindow({
+    title: appName,
     width: 1280,
     height: 820,
     minWidth: 960,
@@ -524,10 +530,6 @@ function createWindow() {
       plugins: true,
     },
   });
-  if (development) {
-    mainWindow.setTitle(appName);
-    mainWindow.on("page-title-updated", event => event.preventDefault());
-  }
   if (process.platform === "win32") {
     // Keep the project argument when Windows rebuilds a shortcut from the running window.
     mainWindow.setAppDetails({
@@ -646,7 +648,7 @@ function createWindow() {
     if (!closeHintShown && tray) {
       closeHintShown = true;
       tray.displayBalloon?.({
-        title: development ? "DashBear 开发版已隐藏" : "DashBear 管理台已隐藏",
+        title: trayName + " 已隐藏",
         content: "右键托盘可退出管理台，内核运行状态不受影响。",
         iconType: "info",
       });
@@ -657,12 +659,12 @@ function createWindow() {
 
 function createTray() {
   tray = new Tray(appIcon(32));
-  tray.setToolTip((development ? appName : "DashBear") + " 内核：启动中");
+  tray.setToolTip(trayName + " 内核：启动中");
   const menu = Menu.buildFromTemplate([
-    { label: development ? "显示 DashBear 开发版" : "显示管理窗口", click: showWindow },
+    { label: "显示 " + trayName, click: showWindow },
     { label: "启动内核", click: () => void startKernel().catch(showControlError) },
     { label: "停止内核", click: () => void stopKernel().catch(showControlError) },
-    { label: "重启 DashBear", click: () => void quitApplication("restart") },
+    { label: "重启 " + appName, click: () => void quitApplication("restart") },
     { type: "separator" },
     {
       label: "退出管理台（内核继续运行）",

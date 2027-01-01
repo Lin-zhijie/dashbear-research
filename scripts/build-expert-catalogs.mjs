@@ -2,7 +2,7 @@
 // node scripts/build-expert-catalogs.mjs --out <directory> <plugin-root> [...]
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { tempDir } from "../packages/user-data/index.cjs";
 import path from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { randomUUID } from "node:crypto";
@@ -74,7 +74,7 @@ async function listTools(descriptor) {
 }
 
 async function collect({ root, manifest, bin, files }) {
-  const home = await mkdtemp(path.join(tmpdir(), "dashbear-expert-"));
+  const home = await mkdtemp(path.join(tempDir(), "dashbear-expert-"));
   try {
     const { id, version, workspaceDir, cli } = manifest;
     const cwd = path.join(home, "session");
@@ -92,7 +92,7 @@ async function collect({ root, manifest, bin, files }) {
       "--import=data:text/javascript,globalThis.fetch%3Dundefined", ...args,
     ], { cwd, env: { ...env, ...extra }, windowsHide: true, timeout: 20_000, maxBuffer: 2_097_152, encoding: "utf8" }));
     const tools = run([import.meta.filename, "--list-tools", root], [
-      path.join(core, "shared"), path.join(core, "desktop/lib"),
+      path.join(core, "shared"), path.join(core, "desktop/lib"), path.join(core, "packages/user-data"),
       path.join(core, "node_modules"), await realpath(path.join(core, "node_modules")),
     ]);
     let commands = [];

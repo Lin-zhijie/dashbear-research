@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "pluginId": "paper",
-  "pluginVersion": "0.9.7",
+  "pluginVersion": "0.9.9",
   "tools": [
     {
       "name": "paper_get_guidance",
@@ -21,7 +21,7 @@
   ],
   "commands": [],
   "files": {
-    "dashbear-plugin.json": "2c12f0bbb1d8e9b49fe903b9a2fa43399173a48504c5d033afe683d2569588d5",
+    "dashbear-plugin.json": "0f2f3955d0bf5f11480588ca49f372a9aadeda5ba2568f8c98b35c275fc6dcbf",
     "src/plugin.mjs": "c45d1d7ccb1b72c8f475abe7de40216fd072c98ddcd5ce06594e79e6136b3582"
   }
 }

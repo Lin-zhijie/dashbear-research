@@ -610,7 +610,7 @@
   "files": {
     "dashbear-plugin.json": "b7b2a0b4b0a411c8bb762abb33b85f1aaf881ee28c3af92d8135760f18a7aac4",
     "dist/plugin.js": "b523cc5a9265a5fef5319d873f782dfa5fafe8458708b01ef477a74de14265a7",
-    "package.json": "ba64347b038ef731bc51c7f44c7b639124960431c497d7c68a741494c49f29a2",
+    "package.json": "d37e7f5886de95c24baf97cea13b2c6e4440128e9dee37b9cf8ae8f223a7a12b",
     "dist/cli/catalog.json": "49715ff000ba787ae705d594c0f4e1f86c983c18a6e597b5e5e423c0afdd93f9",
     "dist/cli/main.js": "b63305d86160062d445f2bb2f4d13d171e7b5a123e336f04994b10585cf668c3"
   }

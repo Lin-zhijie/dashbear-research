@@ -20,8 +20,8 @@
 | [run-kernel-background.cjs](run-kernel-background.cjs) | 独立后台监督者、停止标记、子进程异常恢复和持久日志。 |
 | [install-user-kernel-task.ps1](install-user-kernel-task.ps1) | 安装或移除当前用户登录启动任务。 |
 | [generate-desktop-icon.ps1](generate-desktop-icon.ps1) | 生成窗口、托盘和快捷方式使用的 PNG/ICO 图标。 |
-| [install-desktop-shortcut.ps1](install-desktop-shortcut.ps1) | 创建 DashBear 内核管理桌面、开始菜单快捷方式，并可修复错误固定的 Electron 任务栏项。 |
+| [install-desktop-shortcut.ps1](install-desktop-shortcut.ps1) | 创建或更新 DashBear 源码版的桌面和开始菜单快捷方式，并可修复错误固定的 Electron 任务栏项。 |
 | [uninstall-windows-kernel-task.ps1](uninstall-windows-kernel-task.ps1) | 仅用于清理历史安装：停止内核、注销旧计划任务、按台账移除 DENY ACL 并恢复原所有者；不提供安装或启用路径。 |
 | [windows-acl-native.ps1](windows-acl-native.ps1) | 上一条清理脚本使用的恢复权限与安全描述符写入助手。 |
 
-历史清理脚本（`uninstall-windows-kernel-task.ps1`、`windows-acl-native.ps1`）采用 UTF-8 BOM 与 CRLF，避免中文注释在系统默认编码下改变解析结果；其余 PowerShell 脚本为 UTF-8 无 BOM、LF 行尾。
+含中文的快捷方式脚本 `install-desktop-shortcut.ps1` 和历史清理脚本（`uninstall-windows-kernel-task.ps1`、`windows-acl-native.ps1`）使用带 BOM 的 UTF-8，确保 Windows PowerShell 5.1 能正确识别中文。历史清理脚本采用 CRLF，其余 PowerShell 脚本采用 LF。

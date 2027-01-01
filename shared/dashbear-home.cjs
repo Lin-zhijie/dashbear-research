@@ -1,21 +1,9 @@
 // No writes here. Desktop, kernel, installers and the bundled CLI must agree before
 // any process opens a database, creates a profile or takes a supervisor lock.
 const { lstatSync, realpathSync } = require("node:fs");
-const os = require("node:os");
+const { userHome, defaultHomeDir, homeDir: targetHomeDir } = require("../packages/user-data/index.cjs");
 const path = require("node:path");
 const stat = file => lstatSync(file, { throwIfNoEntry: false });
-
-function userHome(env) {
-  return (process.platform === "win32" ? env.USERPROFILE || env.HOME : env.HOME || env.USERPROFILE) || os.homedir();
-}
-
-function defaultHomeDir(env = process.env) {
-  return path.resolve(userHome(env), ".dashbear");
-}
-
-function targetHomeDir(env) {
-  return env.DASHBEAR_HOME ? path.resolve(env.DASHBEAR_HOME) : defaultHomeDir(env);
-}
 
 function legacyHomeDir(env = process.env) {
   return path.resolve(env.LOCALAPPDATA || path.join(userHome(env), ".local", "share"), "DashBear");
@@ -39,7 +27,6 @@ function useLegacyHome(env = process.env) {
 }
 
 function homeDir(env = process.env) {
-  if (env.DASHBEAR_DEV_PROFILE) return path.join(env.DASHBEAR_DEV_PROFILE, "DashBear");
   return useLegacyHome(env) ? legacyHomeDir(env) : targetHomeDir(env);
 }
 

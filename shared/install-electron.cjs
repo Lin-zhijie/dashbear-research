@@ -1,7 +1,7 @@
 // Run in a dedicated Node process, both for setup and for staged updates.
 // Resolve Electron from the target checkout, not the currently running app.
 const fs = require("node:fs");
-const os = require("node:os");
+const { homeDir, tempDir } = require("../packages/user-data/index.cjs");
 const path = require("node:path");
 
 const mirror = "https://npmmirror.com/mirrors/electron/";
@@ -56,7 +56,8 @@ function watchDownload(temp, onStall) {
 
 if (require.main === module) {
   configure(process.env, process.argv[2]);
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "dashbear-electron-"));
+  const temp = fs.mkdtempSync(path.join(tempDir(), "dashbear-electron-"));
+  process.env.electron_config_cache ||= path.join(homeDir(), "cache", "electron");
   Object.assign(process.env, { TEMP: temp, TMP: temp, TMPDIR: temp });
   process.on("exit", () => {
     try { fs.rmSync(temp, { recursive: true, force: true, maxRetries: 3 }); }

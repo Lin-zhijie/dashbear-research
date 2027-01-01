@@ -9,6 +9,8 @@ const { getConfigSummary } = require("./config.cjs");
 const { verify, compare } = require("./release-feed.cjs");
 const managed = require("./managed-plugins.cjs");
 const { ownedKernel, transition } = require("./windows-lifecycle.cjs");
+const { homeDir } = require("../../packages/user-data/index.cjs");
+const { updaterCache } = require("../../scripts/home/compat.cjs");
 
 const { latestBeta, desktopBase } = require("./github-beta.cjs");
 const HOUR = 3600000;
@@ -46,6 +48,14 @@ async function verifyInstaller(file, expected) {
   const hash = createHash("sha512");
   for await (const data of fs.createReadStream(file)) hash.update(data);
   if (hash.digest("base64") !== expected.sha512) throw Error("安装包校验失败。");
+}
+
+function configureCache(updater, env = process.env) {
+  // Keep the real Electron adapter and HTTP executor. Only the instance-local
+  // cache parent changes. electron-updater appends the configured directory name.
+  Object.defineProperty(updater.app, "baseCachePath", {
+    value: path.join(homeDir(env), "cache"), configurable: true,
+  });
 }
 
 async function download(updater, desktop, progress) {
@@ -142,7 +152,9 @@ function createWindowsUpdater(root, { directory, publish, notify, quit, idle, ke
       progress("核对桌面版本");
       const { NsisUpdater } = createRequire(path.join(root, "distribution/windows/package.json"))("electron-updater");
       const url = channel.githubBeta ? desktopBase(desktop.version) : channel.base;
-      installer = await download(new NsisUpdater({ provider: "generic", url }), desktop, progress);
+      const updater = new NsisUpdater({ provider: "generic", url });
+      configureCache(updater);
+      installer = await download(updater, desktop, progress);
     }
     if (include) {
       progress("正在准备" + view.displayName + " v" + view.latest);
@@ -184,6 +196,10 @@ function createWindowsUpdater(root, { directory, publish, notify, quit, idle, ke
     async start() {
       started = now();
       if (process.platform === "win32") {
+        // NSIS writes its differential baseline to LocalAppData even on a clean
+        // install. Retain that entry for the installer, without moving profiles.
+        try { updaterCache(process.env, true); }
+        catch (error) { console.warn("保留原更新缓存", error.message); }
         const dirs = (process.env.PATH || "").split(path.delimiter).filter(path.isAbsolute);
         void Promise.any(dirs.map(dir => access(path.join(dir, "git.exe"))))
           .catch(() => emit({ gitMissing: true }));
@@ -212,4 +228,4 @@ function createWindowsUpdater(root, { directory, publish, notify, quit, idle, ke
     },
   };
 }
-module.exports = { createWindowsUpdater, download, verifyInstaller, nextCheck, fetchFeed };
+module.exports = { createWindowsUpdater, configureCache, download, verifyInstaller, nextCheck, fetchFeed };

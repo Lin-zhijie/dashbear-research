@@ -18,4 +18,4 @@ if not "%result%"=="0" (
   pause
   exit /b %result%
 )
-echo DashBear Kernel Manager installed. Double-click run.cmd to open.
+echo DashBear installed. Double-click run.cmd to open.

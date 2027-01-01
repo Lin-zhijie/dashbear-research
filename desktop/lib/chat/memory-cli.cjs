@@ -1,6 +1,6 @@
 const fs = require("node:fs/promises");
 const path = require("node:path");
-const os = require("node:os");
+const { tempDir } = require("../../../packages/user-data/index.cjs");
 const childProcess = require("node:child_process");
 const transport = require("./transport.cjs");
 const { prompts, memoryInput } = require("./memory-prompts.cjs");
@@ -139,7 +139,7 @@ async function isolatedProposal(task, prompt, input) {
   const launch = await transport.invocation(provider, task.dir);
   if (!launch.file) throw hint("未找到所选后台 Agent，请检查本机安装路径。");
   signal?.throwIfAborted();
-  const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "dashbear-memory-"));
+  const cwd = await fs.mkdtemp(path.join(tempDir(), "dashbear-memory-"));
   try {
     const options = provider === "claude" ? { args: claudeArgs(task, prompt) }
       : provider === "codex" ? { args: ["-c", "features.apps=false", "-c", "features.plugins=false", "-c", "features.skill_mcp_dependency_install=false", "app-server", "--listen", "stdio://"] }

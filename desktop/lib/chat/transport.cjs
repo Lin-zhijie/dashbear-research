@@ -7,6 +7,7 @@ const { nativeCodex, storeCodex } = require("../codex-cli.cjs");
 const providers = ["codex", "claude", "agy", "mcode", "dsh", "opencode"];
 const win = process.platform === "win32";
 const { resolveSystemNode } = require("../node-runtime.cjs");
+const { homeDir } = require("../../../packages/user-data/index.cjs");
 function resolveMcodeCli(cmdFile) {
   const base = path.dirname(cmdFile);
   for (const rel of ["node_modules/@minimax-ai/code/cli.js", "node_modules/@minimax-ai/code/dist/cli.js"]) {
@@ -191,6 +192,9 @@ async function launch(session, dir) {
     }
     spec.env.PWD = session.cwd;
     if (!["core", "general"].includes(id)) {
+      // A plugin CLI can run from a private cwd. Only forward the resolved
+      // user root, never the supervisor config, auth tokens or other profiles.
+      spec.env.DASHBEAR_HOME = homeDir();
       const { topicRoot, residentRoot } = session.guidance;
       spec.env.DASHBEAR_EXPERT_ROOT = session.cwd;
       spec.env.DASHBEAR_EXPERT_PLUGIN = id;

@@ -1,4 +1,4 @@
-param(
+﻿param(
   [string]$ProjectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path,
   [string]$Desktop = [Environment]::GetFolderPath("DesktopDirectory"),
   [string]$Programs = [Environment]::GetFolderPath("Programs"),
@@ -33,29 +33,51 @@ if (-not $SkipBuild) {
 }
 
 $shell = New-Object -ComObject WScript.Shell
+$productName = (Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $project "package.json") | ConvertFrom-Json).productName
+$projectArgument = "`"$project`""
 
-function New-DashBearShortcut {
+function Test-DashBearSourceShortcut {
   param([string]$Path)
-  $directory = Split-Path -Parent $Path
-  New-Item -ItemType Directory -Path $directory -Force | Out-Null
+  if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
   $shortcut = $shell.CreateShortcut($Path)
-  if ((Test-Path -LiteralPath $Path) -and $shortcut.Description -ne "DashBear Research Kernel Manager") {
-    throw "Unmanaged shortcut: $Path"
+  return $shortcut.TargetPath -eq $electron -and $shortcut.Arguments -eq $projectArgument -and
+    $shortcut.Description -in @($productName, "DashBear Research Kernel Manager")
+}
+
+function Install-DashBearShortcut {
+  param([string]$Directory)
+  New-Item -ItemType Directory -Path $Directory -Force | Out-Null
+  $path = Join-Path $Directory "$productName.lnk"
+  $source = Join-Path $Directory "$productName（源码版）.lnk"
+  if (((Test-Path -LiteralPath $path) -and -not (Test-DashBearSourceShortcut $path)) -or
+      (Test-DashBearSourceShortcut $source)) {
+    $path = $source
   }
+  if ((Test-Path -LiteralPath $path) -and -not (Test-DashBearSourceShortcut $path)) {
+    throw "Unmanaged shortcut: $path"
+  }
+  # Only migrate the old link owned by this checkout. Installed copies use a different executable.
+  $legacy = Join-Path $Directory "DashBear Kernel Manager.lnk"
+  if (-not (Test-Path -LiteralPath $path) -and (Test-DashBearSourceShortcut $legacy)) {
+    Move-Item -LiteralPath $legacy -Destination $path
+  }
+  $shortcut = $shell.CreateShortcut($path)
   $shortcut.TargetPath = $electron
-  $shortcut.Arguments = "`"$project`""
+  $shortcut.Arguments = $projectArgument
   $shortcut.WorkingDirectory = $project
   $shortcut.IconLocation = "$iconPath,0"
-  $shortcut.Description = "DashBear Research Kernel Manager"
+  $shortcut.Description = $productName
   $shortcut.WindowStyle = 1
   $shortcut.Save()
-  Write-Output "Shortcut created: $Path"
+  if ((Test-DashBearSourceShortcut $path) -and (Test-DashBearSourceShortcut $legacy)) {
+    Remove-Item -LiteralPath $legacy
+  }
+  Write-Output "Shortcut ready: $path"
 }
 
 if (-not $Desktop -or -not $Programs) { throw "Cannot resolve shortcut directory" }
-$startMenu = $Programs
-New-DashBearShortcut (Join-Path $desktop "DashBear Kernel Manager.lnk")
-New-DashBearShortcut (Join-Path $startMenu "DashBear Kernel Manager.lnk")
+Install-DashBearShortcut $Desktop
+Install-DashBearShortcut $Programs
 
 if ($RepairTaskbarPin) {
   $taskbarPins = Join-Path $env:APPDATA "Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"
@@ -66,14 +88,14 @@ if ($RepairTaskbarPin) {
         [string]::IsNullOrWhiteSpace($pinned.Arguments)) {
       $backup = "$electronPin.dashbear-backup"
       Copy-Item -LiteralPath $electronPin -Destination $backup -Force
-      $pinned.Arguments = "`"$project`""
+      $pinned.Arguments = $projectArgument
       $pinned.WorkingDirectory = $project
       $pinned.IconLocation = "$iconPath,0"
-      $pinned.Description = "DashBear Research Kernel Manager"
+      $pinned.Description = $productName
       $pinned.Save()
       Write-Output "Repaired taskbar pin: $electronPin"
       Write-Output "Shortcut backup: $backup"
-      Write-Output "For a DashBear-labelled pin, unpin Electron and pin DashBear Kernel Manager from Start."
+      Write-Output "For a DashBear-labelled pin, unpin Electron and pin the DashBear shortcut from Start."
     } else {
       Write-Output "Taskbar Electron pin was not modified because it is not the empty DashBear development target."
     }

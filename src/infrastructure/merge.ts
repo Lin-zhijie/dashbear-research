@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { promises as fs } from "node:fs";
-import os from "node:os";
+import { tempDir } from "../../packages/user-data/index.cjs";
 import path from "node:path";
 import { promisify } from "node:util";
 
@@ -46,7 +46,7 @@ export async function threeWayMerge(
   if (looksBinary(ours) || looksBinary(base) || looksBinary(theirs)) {
     return { clean: false, conflictPreview: "binary content cannot be merged automatically" };
   }
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "dashbear-merge-"));
+  const directory = await fs.mkdtemp(path.join(tempDir(), "dashbear-merge-"));
   try {
     const oursPath = path.join(directory, "ours");
     const basePath = path.join(directory, "base");

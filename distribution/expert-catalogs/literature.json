@@ -2134,7 +2134,7 @@
   "files": {
     "dashbear-plugin.json": "1789d0875ca1aa8542580ba3b44a8ee3e0003dd1ae5bcd9784284ea70ef791fa",
     "dist/dashbear-entry.js": "642b88e2f277f429bf8bbcbfe181baa8a76c19f78b6b7a40e6672953d4ceed6e",
-    "package.json": "cae1311a731fe28cdf0c2fdc1da44bf9d6e9a8250d1c7a38818723200b3b4306",
+    "package.json": "d7ec85baea59cf8545c33f87eab666f50934237c0de6b379a4ebb08092d13262",
     "dist/cli/catalog.json": "473cac46b540c1c3c6c33d4a25c09a81e2646fddc12953bd56f00979c2f9475d",
     "dist/cli/main.js": "d01ebf80ab08a0e4dc5200359de40c1cd49a04e39cce7e294936e57b5859ea17"
   }

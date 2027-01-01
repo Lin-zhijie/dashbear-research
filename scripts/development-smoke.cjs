@@ -20,7 +20,7 @@ function electronFixture() {
     window.show = window.maximize = window.focus = () => {};
     window.webContents.once("did-finish-load", () => {
       process.on("message", async ({ name, args }) => {
-        if (name === "quit") return app.exit(0);
+        if (name === "quit") return app.quit();
         try {
           if (name === "installFromCard") {
             const value = await window.webContents.executeJavaScript(`(async () => {
@@ -47,7 +47,7 @@ function electronFixture() {
             return process.send({ value });
           }
           const value = name === "identity"
-            ? { userData: app.getPath("userData"), home: app.getPath("home"), name: app.getName(),
+            ? { userData: app.getPath("userData"), home: app.getPath("home"), name: app.getName(), title: window.getTitle(),
                 visible: window.isVisible(), badge: await window.webContents.executeJavaScript("document.querySelector('.db-dev-badge')?.textContent") }
             : await window.webContents.executeJavaScript("window.dashbear[" + JSON.stringify(name) + "](..." + JSON.stringify(args) + ")");
           process.send({ value });
@@ -143,12 +143,17 @@ async function test() {
     if (archive && archive !== "--online") run("plugin", "literature", "--source=" + path.resolve(archive));
     const dev = await boot(env, root);
     const left = await normal.call("identity"), right = await dev.call("identity");
+    for (const desktop of [left, right]) {
+      assert.equal(desktop.name, "DashBear");
+      assert.equal(desktop.title, "DashBear");
+    }
     assert(!left.visible && !right.visible);
     assert.equal(right.userData, env.DASHBEAR_USER_DATA_DIR);
     assert.equal(right.home, env.HOME);
     assert.notEqual(left.userData, right.userData);
     assert.equal(right.badge, "开发版");
     assert(!left.badge);
+    console.log("Verified application name and window title:", left.name, right.name, "with development badge only on the second window");
     for (const field of ["configPath", "databasePath", "traceLogPath", "endpoint"]) {
       assert.notEqual(dev.config[field], normal.config[field], field);
     }
@@ -165,7 +170,8 @@ async function test() {
     }
     await assert.rejects(dev.call("appUpdate", "check"), /源码/);
     await assert.rejects(dev.call("setAgentMcp", "codex", true), /MCP/);
-    await assert.rejects(dev.call("desk", "manage", { id: "codex", action: "install" }), /系统工具/);
+    // The terminal no longer exposes the former tool management operation.
+    await assert.rejects(dev.call("desk", "manage", { id: "codex", action: "install" }), /未知操作/);
     await assert.rejects(dev.call("openPluginStandalone", { pluginId: "literature" }), /嵌入式/);
     console.log("Scoped CLI, update and external client protections OK");
     const topics = async app => (await app.call("listTopics")).items;
@@ -228,7 +234,7 @@ async function test() {
     }
     for (const [dir, parent] of [[temp, os.tmpdir()], [source, scratch]]) {
       assert.equal(path.dirname(fs.realpathSync(dir)), fs.realpathSync(parent));
-      try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 250 }); }
+      try { await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 250 }); }
       catch (error) { console.error("Temporary fixture cleanup failed", error.message); process.exitCode = 1; }
     }
   }

@@ -1,5 +1,7 @@
 import { EventEmitter } from "node:events";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { createRequire } from "node:module";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -28,7 +30,10 @@ const response = (changes: unknown[]) => JSON.stringify({
 let output: string | null;
 let input: string;
 let started: Promise<void>;
+let home: string;
 beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), "db-background-"));
+  vi.stubEnv("DASHBEAR_HOME", home);
   vi.stubEnv("DASHBEAR_KERNEL_TOKEN", "private-token");
   vi.stubEnv("ANTHROPIC_API_KEY", "private-key");
   vi.spyOn(transport, "invocation").mockResolvedValue({ file: "stub", env: { TOKEN: "private" } });
@@ -53,6 +58,7 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+  rmSync(home, { recursive: true, force: true, maxRetries: 3 });
 });
 
 it("用独立目录和 CLI 原生登录态，只把补充和必要资料送到标准输入", async () => {
@@ -75,6 +81,8 @@ it("用独立目录和 CLI 原生登录态，只把补充和必要资料送到�
   expect(options.env.ANTHROPIC_API_KEY).toBeUndefined();
   expect(options.env.TOKEN).toBeUndefined();
   expect(options.cwd).toContain("dashbear-memory-");
+  expect(dirname(options.cwd)).toBe(join(home, "tmp"));
+  expect(options.env.TEMP).toBe(options.cwd);
   expect(existsSync(options.cwd)).toBe(false);
   expect(JSON.parse(input).addition).toBe(task.addition);
   expect(JSON.parse(input).turns[0].user).toBe(task.turns[0]!.user);

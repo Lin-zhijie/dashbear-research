@@ -10,7 +10,7 @@ const resources = path.join(output, "win-unpacked/resources");
 const load = createRequire(path.join(resources, "app/distribution/windows/package.json"));
 const { NsisUpdater } = load("electron-updater");
 const { ElectronHttpExecutor } = load("electron-updater/out/electronHttpExecutor");
-const { fetchFeed, download, verifyInstaller } = load("../../desktop/lib/windows-update.cjs");
+const { fetchFeed, download, verifyInstaller, configureCache } = load("../../desktop/lib/windows-update.cjs");
 const { verify } = load("../../desktop/lib/release-feed.cjs");
 const channel = load("../windows-channel.json");
 
@@ -42,6 +42,7 @@ async function test() {
       async whenReady() {}, onQuit() {}, quit() { throw Error("must not install"); },
     });
     updater.logger = null;
+    configureCache(updater, { DASHBEAR_HOME: home });
     updater.httpExecutor = new ElectronHttpExecutor();
     updater.httpExecutor.createRequest = (options, callback) => {
       assert.equal(options.hostname, "127.0.0.1");
@@ -52,6 +53,7 @@ async function test() {
     await assert.rejects(download(updater, { ...feed.desktop, sha512: "wrong" }, () => {}), /元数据/);
     assert.ok(requests.every(p => !p.endsWith(".exe")));
     const installer = await download(updater, feed.desktop, () => {});
+    assert.ok(installer.startsWith(path.join(home, "cache") + path.sep));
     await verifyInstaller(installer, feed.desktop);
     assert.equal(requests.filter(p => p.endsWith(".exe")).length, 1);
     assert.equal(updater.autoInstallOnAppQuit, false);

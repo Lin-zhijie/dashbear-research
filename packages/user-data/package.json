@@ -1,0 +1,9 @@
+{
+  "name": "@dashbear/user-data",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "main": "./index.cjs",
+  "types": "./index.d.cts",
+  "files": ["index.cjs", "index.d.cts"]
+}

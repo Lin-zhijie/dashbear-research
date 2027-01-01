@@ -1,6 +1,6 @@
 const { build, Platform, Arch } = require("electron-builder");
 const fs = require("node:fs");
-const os = require("node:os");
+const { tempDir } = require("../../packages/user-data/index.cjs");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 const { root, output, metadata, signing, plugins, digest, writeChannel } = require("./channel.cjs");
@@ -77,11 +77,10 @@ async function packageWindows() {
   const signer = signing(preview);
   await plugins();
   const authenticode = !preview && !signer.channel.githubBeta;
-  const { name, version, type, main, license, description } = metadata;
-  const productName = "DashBear";
+  const { name, version, type, main, license, description, productName } = metadata;
   const file = "DashBear-Setup-" + version + "-x64.exe";
   const url = signer.channel.base;
-  const stage = fs.mkdtempSync(path.join(os.tmpdir(), "dashbear-win-"));
+  const stage = fs.mkdtempSync(path.join(tempDir(), "dashbear-win-"));
   try {
     if (!authenticode) {
       process.env.CSC_IDENTITY_AUTO_DISCOVERY = "false";
@@ -110,7 +109,7 @@ async function packageWindows() {
             "examples/seed-is-all-you-need/history.bundle", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md",
             "distribution/official-plugins.v1.json", "distribution/windows/package.json",
             "packages/plugin-sdk/dist", "packages/plugin-sdk/package.json", "packages/plugin-sdk/src/layer1.cjs",
-            "packages/ui-tokens", "packages/document-kit", "docs/Windows安装版.md"]) place(name);
+            "packages/ui-tokens", "packages/document-kit", "packages/user-data", "docs/Windows安装版.md"]) place(name);
           // Never let an earlier pack:cli replace the small launcher with a full copy of Node.
           copy(path.join(root, "dist"), path.join(app, "dist"), file =>
             file !== path.join(root, "dist/cli/dashbear.exe") && !/\.(?:map|d\.ts)$/.test(file));

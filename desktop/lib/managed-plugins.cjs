@@ -1,6 +1,6 @@
 // The discovery paths are authoritative. A receipt alone never claims a user-selected path.
 const path = require("node:path");
-const os = require("node:os");
+const { tempDir } = require("../../packages/user-data/index.cjs");
 const fs = require("node:fs/promises");
 const { createWriteStream } = require("node:fs");
 const { pipeline } = require("node:stream/promises");
@@ -104,7 +104,7 @@ async function stage(plan, channel) {
       if (!response.ok || !response.body || (!channel.preview && new URL(response.url).protocol !== "https:")) {
         throw Error("插件下载失败，HTTP " + response.status);
       }
-      temp = await fs.mkdtemp(path.join(os.tmpdir(), "dashbear-plugin-"));
+      temp = await fs.mkdtemp(path.join(tempDir(), "dashbear-plugin-"));
       source = path.join(temp, candidate.file);
       await pipeline(response.body, createWriteStream(source, { flags: "wx" }));
     }
