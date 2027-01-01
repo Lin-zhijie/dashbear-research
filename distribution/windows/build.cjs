@@ -110,9 +110,12 @@ async function packageWindows() {
             "distribution/official-plugins.v1.json", "distribution/windows/package.json",
             "packages/plugin-sdk/dist", "packages/plugin-sdk/package.json", "packages/plugin-sdk/src/layer1.cjs",
             "packages/ui-tokens", "packages/document-kit", "packages/user-data", "docs/Windows安装版.md"]) place(name);
-          // Never let an earlier pack:cli replace the small launcher with a full copy of Node.
+          // Never let an earlier pack:cli replace the small launcher with a full copy of Node,
+          // and exclude local-only internal plugin catalogs from external installer payloads.
           copy(path.join(root, "dist"), path.join(app, "dist"), file =>
-            file !== path.join(root, "dist/cli/dashbear.exe") && !/\.(?:map|d\.ts)$/.test(file));
+            file !== path.join(root, "dist/cli/dashbear.exe") &&
+            file !== path.join(root, "dist/cli/experts/news.json") &&
+            !/\.(?:map|d\.ts)$/.test(file));
           buildLauncher(path.join(app, "dist/cli/dashbear.exe"));
           const docs = execFileSync("git", ["ls-files", "-z", "docs/"], { cwd: root, encoding: "utf8" });
           for (const name of docs.split("\0").filter(Boolean)) {

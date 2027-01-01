@@ -90,3 +90,6 @@ literature/
 # 旧文献台插件的构建产物残留（源码已迁到 dashbear-plugin-literature），不入库。
 packages/plugin-literature/
 
+# 个人内部自用插件的本机专家目录缓存，仅保留在本机源码环境，不进入公开版本库或外部分发包。
+distribution/expert-catalogs/news.json
+

@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useState } fro
 import type {
   CachedCatalogModel,
   ChatProvider,
+  ChatRole,
   ModelCatalogSnapshot,
   ModelPolicy,
   ModelRoute,
@@ -18,12 +19,12 @@ import { watchModelSettings } from "./sessions/modelCatalog.js";
 import { useAutoModelDiscovery } from "./modelCatalogSync.js";
 import { AgentSelect, mergeCatalogModels, ModelSelect } from "./ModelPicker.js";
 
-const ROLE_SLOTS = [
+const BUILTIN_ROLE_LEAD = [
   { id: "core", name: "课题 Bot（主统筹）", hint: "拆解任务、方案决策与最终验收" },
   { id: "general", name: "通用执行子会话", hint: "常规代码实现、文档与实验脚本" },
-  { id: "literature", name: "文献专家", hint: "文献检索、出处核验与长文精读" },
-  { id: "diagram", name: "绘图专家", hint: "架构梳理、配色版式与科研图示" },
-  { id: "news", name: "新闻专家", hint: "前沿线索追踪与信源整理" },
+];
+
+const BUILTIN_ROLE_TAIL = [
   { id: "fast", name: "快速核查（轻量档）", hint: "短平快探索、目录梳理与快速核对" },
 ];
 
@@ -72,6 +73,7 @@ const EMPTY_POLICY: ModelPolicy = {
 export function ModelPolicyPanel({ onEdit }: { onEdit?: (state: "clean" | "dirty" | "saving") => void } = {}) {
   const [policy, setPolicy] = useState<ModelPolicy>(EMPTY_POLICY);
   const [catalog, setCatalog] = useState<ModelCatalogSnapshot | null>(null);
+  const [roles, setRoles] = useState<ChatRole[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState("");
@@ -97,15 +99,19 @@ export function ModelPolicyPanel({ onEdit }: { onEdit?: (state: "clean" | "dirty
   }), []);
 
   const loadAll = useCallback(async () => {
-    const [pol, cat] = await Promise.all([
+    const [pol, cat, roleList] = await Promise.all([
       window.dashbear.chat.getModelPolicy().catch(() => EMPTY_POLICY),
       window.dashbear.chat.listModelCatalog().catch(() => ({ byProvider: {} })),
+      typeof window.dashbear.chat.listRoles === "function"
+        ? window.dashbear.chat.listRoles({}).catch(() => [] as ChatRole[])
+        : Promise.resolve([] as ChatRole[]),
     ]);
     const normalized = normalizePolicy(pol);
     setPolicy(normalized);
     setStrategyDraft(normalized.routing?.instructions || "");
     if (normalized.routing?.instructions) setNotesOpen(true);
     setCatalog(cat);
+    setRoles(Array.isArray(roleList) ? roleList : []);
     if (Object.keys(normalized.rolePolicies || {}).length > 0) setRolesOpen(true);
     setLoaded(true);
   }, [normalizePolicy]);
@@ -166,6 +172,18 @@ export function ModelPolicyPanel({ onEdit }: { onEdit?: (state: "clean" | "dirty
     for (const p of available) map[p] = mergeCatalogModels(p, catalog);
     return map;
   }, [catalog, available]);
+
+  const roleSlots = useMemo(() => {
+    const reserved = new Set(["core", "general", "fast"]);
+    const pluginSlots = roles
+      .filter((r) => r && !reserved.has(r.id))
+      .map((r) => ({ id: r.id, name: r.name, hint: r.description }));
+    const known = new Set([...reserved, ...pluginSlots.map((s) => s.id)]);
+    const extraSaved = Object.keys(policy.rolePolicies || {})
+      .filter((id) => !known.has(id))
+      .map((id) => ({ id, name: id, hint: "已保存自定义角色偏好" }));
+    return [...BUILTIN_ROLE_LEAD, ...pluginSlots, ...extraSaved, ...BUILTIN_ROLE_TAIL];
+  }, [roles, policy.rolePolicies]);
 
   const rules = policy.routing?.rules || [];
 
@@ -548,7 +566,7 @@ export function ModelPolicyPanel({ onEdit }: { onEdit?: (state: "clean" | "dirty
             {rolesOpen ? "收起" : "按角色设置"}
           </button>
         </SettingRow>
-        {rolesOpen && ROLE_SLOTS.map((slot) => {
+        {rolesOpen && roleSlots.map((slot) => {
           const saved = policy.rolePolicies[slot.id];
           const bound = saved && available.includes(saved.provider) ? saved : undefined;
           const list = bound ? modelsByProvider[bound.provider] || [] : [];
