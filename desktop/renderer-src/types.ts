@@ -297,6 +297,7 @@ export interface DashBearBridge {
   browser: import("./browser-api.js").BrowserApi;
   developmentRoot?: string;
   chat: import("./chat-types.js").ChatBridge;
+  speech: import("./speech-types.js").SpeechBridge;
   appUpdate: (action: AppUpdateAction) => Promise<AppUpdateState>;
   onAppUpdate: (callback: (state: AppUpdateState) => void) => () => void;
   listTopicFiles: (request: TopicFileRequest) => Promise<TopicFileEntry[]>;

@@ -5,6 +5,7 @@ import {
   ActivityIcon,
   BotIcon,
   HistoryIcon,
+  MicrophoneIcon,
   BlocksIcon,
   CloseIcon,
   CpuIcon,
@@ -37,8 +38,9 @@ const PolicyManager = React.lazy(() =>
 );
 
 const BackgroundSettings = React.lazy(() => import("./BackgroundSettings.js"));
+const SpeechSettings = React.lazy(() => import("./SpeechSettings.js"));
 
-export type SettingsSectionId = Exclude<GlobalViewId, "guidance"> | "background" | "memory";
+export type SettingsSectionId = Exclude<GlobalViewId, "guidance"> | "background" | "memory" | "speech";
 
 interface NavItem {
   id: SettingsSectionId;
@@ -63,6 +65,12 @@ const SETTINGS_NAV_GROUPS: NavGroup[] = [
         label: "外观与通用",
         keywords: "主题 浅色 深色 强调色 更新 自动清理 临时文件 run appearance general",
         icon: SettingsIcon,
+      },
+      {
+        id: "speech",
+        label: "语音输入",
+        keywords: "听写 录音 麦克风 标点 转写 整理 词库 后台 Agent speech voice",
+        icon: MicrophoneIcon,
       },
     ],
   },
@@ -353,7 +361,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             }}>放弃更改</button>
           </div>}
           <div className="db-settings-modal-body" inert={!!pending}>
-            {section === "background" || section === "memory" ? (
+            {section === "speech" ? (
+              <React.Suspense fallback={<div className="db-page-scroll">正在打开语音设置…</div>}>
+                <SpeechSettings onEdit={setEdit} />
+              </React.Suspense>
+            ) : section === "background" || section === "memory" ? (
               <React.Suspense fallback={<div className="db-page-scroll">正在打开设置…</div>}>
                 <BackgroundSettings key={section} section={section} topics={topics} topicId={topicId}
                   selectTopic={id => leave(() => setTopic(id))} onEdit={setEdit}

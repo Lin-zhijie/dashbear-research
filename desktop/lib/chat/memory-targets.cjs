@@ -1,5 +1,7 @@
 // 只列出有后台协议适配器的客户端。保留旧版顶层配置，未覆盖的整理任务与提炼共用。
 const supportedMemoryProviders = Object.freeze(["codex", "claude", "agy", "mcode", "dsh", "opencode"]);
+// agy 的沙箱和 mcode 的 --no-ptc 都不能关闭内置工具。
+const supportedDictationProviders = Object.freeze(["codex", "claude", "dsh", "opencode"]);
 
 function targetFor(config, kind, fallback) {
   const choice = kind === "tidy" && config.tidyTarget ? config.tidyTarget : config;
@@ -42,4 +44,4 @@ function hint(message) {
   return Object.assign(Error(message), { memoryHint: message });
 }
 
-module.exports = { supportedMemoryProviders, targetFor, validateTarget, hint };
+module.exports = { supportedMemoryProviders, supportedDictationProviders, targetFor, validateTarget, hint };

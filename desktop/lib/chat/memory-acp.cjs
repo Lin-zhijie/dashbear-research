@@ -37,6 +37,7 @@ async function acpSpec({ task, cwd }) {
           OPENCODE_DISABLE_PROJECT_CONFIG: "1",
           OPENCODE_DISABLE_CLAUDE_CODE: "1",
           OPENCODE_DISABLE_AUTOUPDATE: "1",
+          ...(task.kind === "dictation" && { OPENCODE_DB: path.join(cwd, "dictation.sqlite") }),
         },
       };
     default:
@@ -65,7 +66,8 @@ function selectModel({ provider, model }, options) {
 }
 
 async function acpMemory({ rpc, task, cwd, prompt, input }) {
-  const { provider, effort } = task;
+  const { provider } = task;
+  let effort = task.effort;
   const guard = provider === "agy" ? "mode" : provider === "mcode" ? "permission" : null;
   let sessionId, model, collecting = false, answer = "";
   function verify(options) {
@@ -111,6 +113,8 @@ async function acpMemory({ rpc, task, cwd, prompt, input }) {
   }
   if (guard) await select(guard, "default");
   await select("model", model);
+  if (task.kind === "dictation")
+    effort = require("./dictation.cjs").disabledEffort(options.models.find(row => row.id === model)?.efforts);
   if (effort) {
     if (!options.models.find(row => row.id === model)?.efforts.includes(effort))
       throw hint("所选记忆模型不支持此推理强度");

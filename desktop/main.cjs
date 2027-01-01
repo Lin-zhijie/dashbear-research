@@ -2140,6 +2140,9 @@ if (selectedRoot !== projectRoot) {
         lookupArtifact: lookupTopicArtifact,
       });
     refreshChatRoles = closeChatHost.refreshRoles;
+    require("./lib/speech/ipc.cjs").registerSpeech({
+      app, ipcMain, net, dialog, powerMonitor: require("electron").powerMonitor, session: require("electron").session,
+    }, () => mainWindow, workbenchDir(app.getPath("userData")), input => closeChatHost.polishDictation(input));
     background = createBackground({
       dir: workbenchDir(app.getPath("userData")),
       readConfig: () => closeChatHost.readBackgroundAgent(),

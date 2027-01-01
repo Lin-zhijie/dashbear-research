@@ -82,7 +82,27 @@ ipcRenderer.on("manager:topic-directory", (_event, id, failed) => {
   } else subscription.onChange();
 });
 
+function speechListener(channel, handler) {
+  const listener = (_event, value) => handler(value);
+  ipcRenderer.on(channel, listener);
+  return () => ipcRenderer.removeListener(channel, listener);
+}
+
 contextBridge.exposeInMainWorld("dashbear", {
+  speech: {
+    state: () => ipcRenderer.invoke("speech:state"),
+    install: () => ipcRenderer.invoke("speech:install"),
+    cancelInstall: () => ipcRenderer.invoke("speech:cancel-install"),
+    importFiles: () => ipcRenderer.invoke("speech:import"),
+    uninstall: () => ipcRenderer.invoke("speech:uninstall"),
+    configure: value => ipcRenderer.invoke("speech:configure", value),
+    arm: () => ipcRenderer.invoke("speech:arm"),
+    disarm: () => ipcRenderer.invoke("speech:disarm"),
+    transcribe: input => ipcRenderer.invoke("speech:transcribe", input),
+    cancel: id => ipcRenderer.invoke("speech:cancel", id),
+    subscribe: listener => speechListener("speech:changed", listener),
+    onSuspend: listener => speechListener("speech:suspend", listener),
+  },
   browser: {
     acquire: (topicId, mode) => ipcRenderer.invoke("browser:acquire", topicId, mode),
     release: lease => ipcRenderer.invoke("browser:release", lease),

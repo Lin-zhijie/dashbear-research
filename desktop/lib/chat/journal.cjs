@@ -422,11 +422,11 @@ class Journal {
     return out;
   }
   // 分支与主聊天接续共用 /clear 边界，兼容早期只有提示文字的记录。
-  contextFloor(sessionId) {
-    return this.db.prepare(`SELECT rowid FROM messages WHERE session=? AND
+  contextFloor(sessionId, after = 0) {
+    return this.db.prepare(`SELECT rowid FROM messages WHERE session=? AND rowid>? AND
       (json_extract(data,'$.boundary')=1 OR (json_extract(data,'$.type')='notice' AND
        json_extract(data,'$.text')='已清空模型上下文，以上记录仅供查阅')) ORDER BY rowid DESC LIMIT 1`)
-      .get(sessionId)?.rowid || 0;
+      .get(sessionId, after)?.rowid || 0;
   }
   messages(s) {
     return this.db

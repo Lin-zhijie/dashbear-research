@@ -1,0 +1,149 @@
+.bc-tools .bc-mic {
+  flex: none;
+  width: 30px;
+  padding: 0;
+  border-radius: 50%;
+  color: var(--fg);
+}
+.bc-voice {
+  --voice-button: 28px;
+  --voice-gap: 8px;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  gap: var(--voice-gap);
+  color: var(--fg);
+}
+.bc-voice-wave {
+  position: relative;
+  flex: 1;
+  width: 0;
+  height: 26px;
+  margin-inline: clamp(2px, 2cqw, 15px);
+}
+.bc-voice-wave canvas {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  color: color-mix(in srgb, var(--fg) 30%, var(--card));
+}
+.bc-voice-wave[data-processing] canvas {
+  transform-origin: center;
+  animation: bc-voice-breathe 2s ease-in-out -.5s infinite;
+}
+/* Override chat.css's blanket animation reset only for this progress signal. */
+@media (prefers-reduced-motion: reduce) {
+  .bc-voice-wave[data-processing] canvas {
+    --voice-rest-width: 1;
+    animation: bc-voice-breathe 2.4s ease-in-out -.6s infinite !important;
+  }
+}
+/* Light follows the recorded strokes. A fine neutral edge keeps white peaks visible on white. */
+@keyframes bc-voice-breathe {
+  0%, 100% {
+    transform: scale(var(--voice-rest-width, .965), .52);
+    filter: brightness(0) invert(.53) drop-shadow(0 0 .7px rgb(0 0 0 / .12)) drop-shadow(0 0 1px rgb(255 255 255 / .12));
+  }
+  48% {
+    transform: scale(1, 1.26);
+    filter: brightness(0) invert(1) drop-shadow(0 0 1px rgb(0 0 0 / .8)) drop-shadow(0 0 3px white);
+  }
+}
+/* Keep the meter's layout and cancel button fixed while the waveform breathes. */
+.bc-voice-wait {
+  flex: 0 0 calc(2 * var(--voice-button) + var(--voice-gap));
+  display: grid;
+  place-items: center;
+  height: var(--voice-button);
+  color: var(--muted);
+}
+.bc-voice-wait::before {
+  content: "";
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: -8px 0 currentColor, 8px 0 currentColor;
+}
+.bc-voice-wait span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+}
+.bc-voice > span {
+  flex: 1;
+  padding-right: 36px;
+  color: var(--muted);
+  text-align: center;
+}
+.bc .bc-voice :is(.bc-voice-close, .bc-voice-stop, .bc-voice-send) {
+  width: var(--voice-button);
+  height: var(--voice-button);
+  flex: none;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+}
+.bc .bc-voice .bc-voice-send {
+  border: none;
+  background: var(--fg);
+  color: var(--card);
+}
+.bc .bc-voice .bc-voice-send:not(:disabled):hover {
+  background: color-mix(in srgb, var(--fg) 85%, var(--card));
+  color: var(--card);
+}
+.bc-status-bar[data-dictating] { visibility: hidden; }
+.bc-voice-notice,
+.bc-voice-install > div {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  justify-content: space-between;
+}
+.bc-voice-notice {
+  padding: 4px 5px 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.bc-voice-notice span { flex: 1; overflow-wrap: anywhere; }
+.bc .bc-voice-notice button { padding: 4px; }
+.bc .bc-voice-notice button:not(.bc-voice-close) { color: var(--accent); }
+.bc .bc-popup.bc-voice-install {
+  left: auto;
+  right: max(20px, calc((100% - 760px) / 2));
+  width: min(300px, calc(100% - 40px));
+  max-height: min(320px, 45vh);
+  padding: 10px 14px 14px;
+  font-size: 13px;
+}
+.bc .bc-voice-install p {
+  margin: 6px 0;
+  padding: 0;
+  white-space: normal;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.bc .bc-voice-install p:not([role="alert"]) { color: var(--muted); }
+.bc .bc-voice-install button { width: auto; padding: 0 8px; }
+.bc .bc-voice-install .bc-voice-close { width: 24px; height: 24px; padding: 0; }
+.bc .bc-voice-install .bc-voice-primary {
+  width: 100%;
+  justify-content: center;
+  background: var(--fg);
+  color: var(--card);
+  margin-top: 4px;
+}
+.bc .bc-voice-install .bc-voice-primary:not(:disabled):hover {
+  background: color-mix(in srgb, var(--fg) 85%, var(--card));
+  color: var(--card);
+}
+.bc-voice-install progress { width: 100%; height: 6px; margin-block: 10px 4px; accent-color: var(--accent); }
+.bc .bc-voice-install small { max-width: none; margin-left: 0; font-variant-numeric: tabular-nums; }
+@container conversation (width < 460px) {
+  .bc-tools:has(.bc-mic) :is(.bc-model small, .bc-ring span) { display: none; }
+}

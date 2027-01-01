@@ -29,6 +29,7 @@ import type { PageContext } from "../../page-chat-types.js";
 import { currentPaneLocation } from "./PaneLocation.js";
 import { subscribeSessionPane } from "./session-pane-bus.js";
 import { materialReference } from "../page-chat/sidebar.js";
+import { useDictation } from "./useDictation.js";
 
 const chat = window.dashbear.chat;
 type Menu = "mention" | "model" | "effort" | "slash" | "context" | "";
@@ -70,7 +71,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
           },
       ),
     );
-  const [busy, lock] = useState(false),
+  const [locked, lock] = useState(false),
     [drag, highlight] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null),
     root = useRef<HTMLDivElement>(null),
@@ -109,6 +110,25 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
   const attempted = useRef<{ id: string; position: string | undefined } | null>(null);
   const [error, warn] = useState("");
   const [runningSendMode, setRunningSendMode] = useState<RunningSendMode>("queue");
+  const voice = useDictation({
+    scope, input, text,
+    onStart: () => display(""),
+    canSend: !offline && !locked && !failed && !(main && reading.pending),
+    apply: value => {
+      recall.current.index = 0;
+      update(value);
+    },
+    prepare: () => ({ position: currentPaneLocation(scope), included }),
+    submit: intent => {
+      if (busy || offline || failed || pending || editing || (main && reading.pending) ||
+          intent.included.length !== included.length || included.some((note, i) => note !== intent.included[i]))
+        return fail("会话或勾选的批注已变化，听写稿已保留，请核对后发送。");
+      if (text.trimStart().startsWith("/")) return fail("听写稿包含命令，请核对后手动发送。");
+      if (idle) void send(text, false, undefined, intent);
+      else void dispatch(runningSendMode === "steer" ? "steer" : "add", undefined, undefined, undefined, intent);
+    },
+  });
+  const busy = locked || voice.active;
   useEffect(() => {
     let active = true;
     void chat
@@ -527,7 +547,8 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
     display("");
   }
   // 新消息只从当前草稿生成。队列内操作一律带版本，过期页面不得按行号误投。
-  async function dispatch(action: QueueAction | "steer", id?: string, to?: number, replacement?: string) {
+  async function dispatch(action: QueueAction | "steer", id?: string, to?: number, replacement?: string,
+    intent?: { position: string | undefined }) {
     if (busy || offline || failed) return false;
     const fromDraft = !id && (action === "add" || action === "steer");
     if (fromDraft && notes?.length) {
@@ -551,7 +572,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
     lock(true);
     if (sendingReading) reading.shelf.start();
     const clientOperationId = crypto.randomUUID();
-    const location = fromDraft ? currentPaneLocation(scope) : undefined;
+    const location = fromDraft ? (intent ? intent.position : currentPaneLocation(scope)) : undefined;
     const optimisticSteer = action === "steer" && fromDraft;
     const snapText = text;
     const snapFiles = files;
@@ -687,7 +708,8 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
       fail(e);
     }
   }
-  async function send(value = text, afterStop = false, resumeOpts?: { recovery?: string }) {
+  async function send(value = text, afterStop = false, resumeOpts?: { recovery?: string },
+    intent?: { position: string | undefined }) {
     if (editing) return;
     if (!discovered && !detecting) return fail(unavailable + "，请点击模型按钮重新检测或选择。");
     const isResume = !!resumeOpts;
@@ -743,7 +765,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
     const confirmedReading = sendingReading ? composeMessage("", sendingReading) : undefined;
     const isLocalSlash = !isResume && /^\s*\//.test(value);
     const location = !isResume && !isLocalSlash
-      ? attempted.current?.id === clientOperationId ? attempted.current.position : currentPaneLocation(scope)
+      ? attempted.current?.id === clientOperationId ? attempted.current.position : intent ? intent.position : currentPaneLocation(scope)
       : undefined;
     attempted.current = { id: clientOperationId, position: location };
     const uploadedReadingFiles: ChatAttachment[] = [];
@@ -1194,7 +1216,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
           maxLength={1000000}
           readOnly={busy}
           aria-label="发送消息"
-          placeholder="输入消息，@ 引用资料，/ 查看命令"
+          placeholder={voice.active ? "" : "输入消息，@ 引用资料，/ 查看命令"}
           value={text}
           onChange={(e) => {
             const value = e.target.value;
@@ -1305,7 +1327,9 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
             }
           }}
         />
+        {voice.notice}
         <div className="bc-tools">
+          {voice.controls || <>
           <input
             hidden
             type="file"
@@ -1392,6 +1416,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
               {usage.ratio != null && <span>{usage.percent}</span>}
             </button>
           )}
+          {voice.microphone(busy || !!failed || !!pending || !!editing)}
           {(() => {
             const running = !idle && !offline;
             const hasDraft = !!(text.trim() || files.length || notes?.length || included.length);
@@ -1488,9 +1513,10 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
               </button>
             );
           })()}
+          </>}
         </div>
       </div>
-      <div className="bc-status-bar">
+      <div className="bc-status-bar" data-dictating={voice.active || undefined}>
         {s.serviceLimit?.blocked && (
           <button className="bc-status-pill is-warn" onClick={() => open(menu === "context" ? "" : "context")}>
             限额受限 · 点击核对

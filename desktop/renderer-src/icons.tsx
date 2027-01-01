@@ -20,6 +20,13 @@ const base = (size: number, className?: string) => ({
   "aria-hidden": true as const,
 });
 
+export const MicrophoneIcon: React.FC<IconProps> = ({ size = 16, className }) => (
+  <svg {...base(size, className)}>
+    <rect x="8.5" y="2" width="7" height="13" rx="3.5" />
+    <path d="M5 11a7 7 0 0 0 14 0M12 18v4" />
+  </svg>
+);
+
 export const SidebarToggleIcon: React.FC<IconProps> = ({ size = 16, className }) => (
   <svg {...base(size, className)}>
     <rect x="3" y="3" width="18" height="18" rx="3" />

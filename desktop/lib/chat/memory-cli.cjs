@@ -35,7 +35,7 @@ function environment(cwd, provider, launch) {
   return env;
 }
 
-function claudeArgs({ model, effort }, prompt) {
+function claudeArgs({ model, effort, kind }, prompt) {
   // --bare 会跳过订阅登录。safe-mode 保留认证；组织强制的托管策略仍由 CLI 执行。
   return [
     "--print", "--output-format", "json", "--safe-mode", "--restricted",
@@ -44,7 +44,8 @@ function claudeArgs({ model, effort }, prompt) {
     "--settings", '{"disableAllHooks":true,"autoMemoryEnabled":false}',
     "--no-session-persistence", "--system-prompt-snapshot", "off", "--system-prompt", prompt,
     ...(model ? ["--model", model] : []),
-    ...(effort ? ["--effort", effort] : []),
+    ...(kind === "dictation" ? ["--max-turns", "1", "--thinking", "disabled", "--effort", "low"]
+      : effort ? ["--effort", effort] : []),
   ];
 }
 
@@ -144,10 +145,16 @@ async function isolatedProposal(task, prompt, input) {
     const options = provider === "claude" ? { args: claudeArgs(task, prompt) }
       : provider === "codex" ? { args: ["-c", "features.apps=false", "-c", "features.plugins=false", "-c", "features.skill_mcp_dependency_install=false", "app-server", "--listen", "stdio://"] }
         : await require("./memory-acp.cjs").acpSpec({ task, cwd });
+    if (task.kind === "dictation" && provider === "codex") {
+      const features = ["hooks", "shell_tool", "unified_exec", "multi_agent", "multi_agent_v2",
+        "image_generation", "computer_use", "code_mode", "memories", "goals"];
+      options.args.unshift(...features.flatMap(feature => ["-c", `features.${feature}=false`]));
+    }
     const spec = {
       file: launch.file, args: [...(launch.prefix ?? []), ...options.args],
       env: { ...environment(cwd, provider, launch), ...options.env },
     };
+    if (task.kind === "dictation" && provider === "claude") spec.env.MAX_THINKING_TOKENS = "0";
     let proposal;
     if (provider === "claude") {
       proposal = claudeProposal(await execute(spec, cwd, input, signal));
@@ -176,4 +183,4 @@ async function reviewIssues({ target, issues, dir, signal }) {
   return review.decision(issues, result);
 }
 
-module.exports = { runMemoryCli, supportedMemoryProviders, reviewIssues };
+module.exports = { runMemoryCli, supportedMemoryProviders, reviewIssues, isolatedProposal };

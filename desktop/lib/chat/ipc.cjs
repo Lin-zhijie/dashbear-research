@@ -276,13 +276,17 @@ function registerChat({ app, ipcMain, shell }, window, lookup, {
     const error = await shell.openPath(result);
     if (error) throw Error(error);
   });
+  const stopDictation = new AbortController();
+  const dictationTasks = new Set();
   // 等编辑器同意退出后再终止连接，取消关闭窗口不会中断聊天。
   const shutdown = () => {
     closing = true;
+    stopDictation.abort();
     close();
-    if (!child) return null;
+    const stopping = Promise.allSettled(dictationTasks);
+    if (!child) return dictationTasks.size ? stopping : null;
     const worker = child;
-    return new Promise((resolve) => {
+    const stopped = new Promise((resolve) => {
       const timer = setTimeout(() => worker.kill(), 7500);
       worker.once("exit", () => {
         clearTimeout(timer);
@@ -290,8 +294,25 @@ function registerChat({ app, ipcMain, shell }, window, lookup, {
       });
       if (worker.connected) worker.send({ op: "shutdown" }, () => {});
     });
+    return Promise.all([stopping, stopped]);
   };
   shutdown.readBackgroundAgent = () => request("readBackgroundAgent");
+  // 仅主进程的语音入口可用。聊天子进程只收到原会话标识，不接收词库或听写稿。
+  shutdown.polishDictation = input => require("./dictation.cjs").polishDictation(input, {
+    dir: workbenchDir(app.getPath("userData")),
+    closing: stopDictation.signal,
+    run(...args) {
+      // 界面超时可以先回填原稿，桌面退出则等临时 CLI 与目录回收完毕。
+      const task = require("./memory-cli.cjs").isolatedProposal(...args).finally(() => dictationTasks.delete(task));
+      dictationTasks.add(task);
+      return task;
+    },
+    readDefault: shutdown.readBackgroundAgent,
+    readContext: async ({ topicId, sessionId }) => {
+      const scope = isCreatorTopicId(topicId) ? undefined : await readScope(topicId);
+      return request("dictationContext", { topicId, sessionId }, scope);
+    },
+  });
   shutdown.assertIdle = async () => {
     if (!child) return;
     if (pending.size) throw Error("聊天请求尚未完成，请稍后重试。");

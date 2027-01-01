@@ -2,6 +2,10 @@
 
 本文件供维护者和分发者核对课题聊天模块借鉴的来源。DashBear Research 自身许可见 [LICENSE](LICENSE)。下列声明随相关代码分发，独立安装的 CLI、模型和 SDK 各自适用其发布许可。
 
+## 可选的本地语音组件
+
+语音输入使用 [X-ASR 中英模型](https://huggingface.co/GilgameshWind/X-ASR-zh-en) 和 [sherpa-onnx 的离线 int8 版本](https://k2-fsa.github.io/sherpa/onnx/x-asr/index.html)。Windows x64 运行库取自 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 2.0.4 的官方 npm 包，包含 [ONNX Runtime](https://github.com/microsoft/onnxruntime)。各文件在用户选择安装时从上游取得，主程序不捆绑这些二进制文件。版本、来源和摘要见[组件清单](desktop/lib/speech/package.cjs)。
+
 ## Orca
 
 统一模型选择器参考了同一版本的 [AgentLaunchSetupPanel.tsx](https://github.com/stablyai/orca/blob/e6b40f5e8222837334f493b1cf0c1146a14f2a91/src/renderer/src/components/agent/AgentLaunchSetupPanel.tsx) 与 [AgentLaunchSetupFooter.tsx](https://github.com/stablyai/orca/blob/e6b40f5e8222837334f493b1cf0c1146a14f2a91/src/renderer/src/components/agent/AgentLaunchSetupFooter.tsx) 中的助手预览、模型搜索和推理强度交互。

@@ -1405,6 +1405,12 @@ class Host {
     if (typeof topicId !== "string" || !topicId) throw Error("缺少课题");
     const j = this.j;
     const isCreator = topicCreator.isCreatorTopicId(topicId);
+    if (op === "dictationContext") {
+      const s = j.session(d);
+      if (s.topicId !== topicId || s.role === "worker" || (!isCreator && (!cwd || s.cwd !== cwd)))
+        throw Error("请核对听写会话与课题目录");
+      return require("./dictation.cjs").recentContext(j, s.sessionId);
+    }
     if (["readTopicMemory", "editTopicMemory", "configureTopicMemory"].includes(op)) {
       if (isCreator || !cwd) throw Error("请先登记课题目录");
       return this.memory.call(op, d, cwd);

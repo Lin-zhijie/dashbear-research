@@ -22,7 +22,7 @@ interface EditorProps<View, Value> {
 }
 
 // 每个课题独立挂载。离开时取消订阅读取结果，保存时始终使用草稿对应的版本。
-function Editor<View, Value>({ read, saved, save, valid, onEdit, children }: EditorProps<View, Value>) {
+export function Editor<View, Value>({ read, saved, save, valid, onEdit, children }: EditorProps<View, Value>) {
   const [view, setView] = useState<View>();
   const [draft, setDraft] = useState<Value>();
   const [error, setError] = useState("");
@@ -85,7 +85,7 @@ export function BackgroundControls({ view, target, update }: {
   const picker = useTargetPicker(view.providers, target);
   return <section className="db-section-card">
     {picker("通用后台 Agent", target, update)}
-    <p>用于提炼和整理课题记忆。保存后，工作台会将新发现的工具异常交给后台 Agent 分析，合并重复报告，并允许工具自动修复插件元数据。</p>
+    <p>用于提炼和整理课题记忆，启用 AI 听写整理时也会用它校对听写稿。保存后，工作台会将新发现的工具异常交给后台 Agent 分析，合并重复报告，并允许工具自动修复插件元数据。</p>
     <p>后台任务会额外消耗额度，建议选择轻量、低成本的模型。问答、记忆或异常摘要可能发送给模型服务商。</p>
     <p>未设置时不自动处理工具异常。已单独指定模型的课题仍可使用记忆功能。</p>
     <ClientNotice targets={[target]} />
