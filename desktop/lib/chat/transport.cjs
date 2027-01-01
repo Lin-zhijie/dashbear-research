@@ -6,29 +6,7 @@ const { spawn, execFile } = require("node:child_process");
 const { nativeCodex, storeCodex } = require("../codex-cli.cjs");
 const providers = ["codex", "claude", "agy", "mcode", "dsh", "opencode"];
 const win = process.platform === "win32";
-function resolveSystemNode(cmdFile) {
-  const dirs = [
-    ...(cmdFile ? [path.dirname(cmdFile)] : []),
-    ...(process.env.PATH || "").split(path.delimiter),
-    process.env.NVM_SYMLINK,
-    process.env.VOLTA_HOME && path.join(process.env.VOLTA_HOME, "bin"),
-    process.env.FNM_MULTISHELL_PATH,
-    process.env.ProgramFiles && path.join(process.env.ProgramFiles, "nodejs"),
-    process.env["ProgramFiles(x86)"] && path.join(process.env["ProgramFiles(x86)"], "nodejs"),
-    path.join(os.homedir(), ".nvm/current/bin"),
-    path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData/Local"), "Programs/nodejs"),
-  ].filter((d) => d && path.isAbsolute(d));
-  const exe = win ? "node.exe" : "node";
-  for (const d of dirs) {
-    const candidate = path.join(d, exe);
-    if (fs.existsSync(candidate)) {
-      try {
-        if (fs.statSync(candidate).isFile()) return candidate;
-      } catch {}
-    }
-  }
-  return process.versions?.electron ? undefined : process.execPath;
-}
+const { resolveSystemNode } = require("../node-runtime.cjs");
 function resolveMcodeCli(cmdFile) {
   const base = path.dirname(cmdFile);
   for (const rel of ["node_modules/@minimax-ai/code/cli.js", "node_modules/@minimax-ai/code/dist/cli.js"]) {
@@ -162,25 +140,31 @@ async function invocation(provider, dir) {
   }
   return { file, env: childEnv, prefix: [] };
 }
-async function listProviders(dir) {
-  await refreshSearchPath();
-  return Promise.all(
-    providers.map(async (provider) => {
-      const { file, prefix, env: childEnv } = await invocation(provider, dir).catch(() => ({}));
-      if (!file) return { provider, available: false };
-      return new Promise((resolve) =>
-        execFile(
-          file,
-          [...prefix, "--version"],
-          { timeout: 6000, windowsHide: true, env: childEnv },
-          (e, out, err) => {
-            const version = !e && (out.trim() || err.trim()).split(/\r?\n/)[0].slice(0, 100);
-            resolve({ provider, available: Boolean(version), version: version || undefined });
-          },
-        ),
-      );
-    }),
+async function probeProvider(provider, dir) {
+  const { file, prefix, env: childEnv } = await invocation(provider, dir);
+  if (!file) return { provider, available: false };
+  return new Promise((resolve) =>
+    execFile(
+      file,
+      [...prefix, "--version"],
+      { timeout: 6000, windowsHide: true, env: childEnv },
+      (e, out, err) => {
+        const version = !e && (out.trim() || err.trim()).split(/\r?\n/)[0].slice(0, 100);
+        resolve({ provider, available: Boolean(version), version: version || undefined });
+      },
+    ),
   );
+}
+// 一轮检测只刷新一次 PATH。每个助手独立返回，单项失败也不影响其余结果。
+function scanProviders(dir) {
+  const ready = refreshSearchPath();
+  return new Map(providers.map(provider => [
+    provider,
+    ready.then(() => probeProvider(provider, dir)).catch(() => ({ provider, available: false })),
+  ]));
+}
+function listProviders(dir) {
+  return Promise.all(scanProviders(dir).values());
 }
 // 仅使用宿主核对过的目录。原生会话始终保留自己的 cwd，额外目录沿用客户端的授权方式。
 const runRoots = (g) => (g.runs || []).map((run) => run.directoryPath);
@@ -385,6 +369,7 @@ module.exports = {
   providers,
   binary,
   invocation,
+  scanProviders,
   listProviders,
   launch,
   connect,

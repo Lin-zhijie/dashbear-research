@@ -118,7 +118,6 @@ contextBridge.exposeInMainWorld("dashbear", {
   restartKernel: () => ipcRenderer.invoke("manager:restart-kernel"),
   detectAgents: () => ipcRenderer.invoke("manager:detect-agents"),
   setAgentMcp: (id, enabled) => ipcRenderer.invoke("manager:set-agent-mcp", id, enabled),
-  copyMcodeConfig: () => ipcRenderer.invoke("manager:copy-mcode-config"),
   listTools: () => ipcRenderer.invoke("manager:list-tools"),
   listCli: () => ipcRenderer.invoke("manager:list-cli"),
   listDocs: () => ipcRenderer.invoke("manager:list-docs"),

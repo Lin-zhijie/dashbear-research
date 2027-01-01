@@ -564,14 +564,67 @@ async function captureAgentConnections(win, basePng) {
     }
     throw Error("Connection state not observed: " + selector);
   }
+  if (!await evaluate("!!document.querySelector('[data-nav-global=mcp]')")) {
+    await evaluate("document.querySelector('[data-testid=sidebar-settings-open]').click()");
+    await wait("[data-nav-global=mcp]");
+  }
   await evaluate("document.querySelector('[data-nav-global=mcp]').click()");
   await wait(match(false));
   const scoped = await evaluate(`document.querySelector('[data-nav-global=mcp]').textContent.trim() === "MCP 连接" &&
     document.querySelector('[data-testid=settings-mcp] h1').textContent === "MCP 连接" &&
-    document.querySelectorAll('[data-agent]').length === 6 &&
-    !document.querySelector('[data-agent=codex], [data-agent=mcode] [role=switch]') &&
-    !!document.querySelector('[data-agent=mcode] button')`);
+    document.querySelectorAll('[data-agent]').length === 8 &&
+    document.querySelectorAll('[data-agent] [role=switch]').length === 8 &&
+    !document.querySelector('[data-agent=codex]') &&
+    !!document.querySelector('[data-agent=mcode] [role=switch][aria-checked=false]')`);
   const click = selector => evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
+  const mcode = '[data-testid=agent-switch-mcode]';
+  const file = path.resolve(process.env.DASHBEAR_SMOKE_AGENT_HOME, "../mcode-mcp.json");
+  if (process.env.DASHBEAR_MCODE_MCP_CONFIG !== file) throw Error("需要独立的 MiniMax Code 配置");
+  for (const on of [true, false]) {
+    await click(mcode);
+    await wait(mcode + '[aria-checked=' + on + ']:enabled');
+    const saved = JSON.parse(await fs.readFile(file, "utf8"));
+    if (!!saved.mcpServers?.["dashbear-research"] !== on) throw Error("MiniMax Code registration mismatch");
+    if (on) {
+      await evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))");
+      await capture(win, basePng, "-mcode");
+      const entry = saved.mcpServers["dashbear-research"];
+      const original = entry.headers.Authorization;
+      entry.headers.Authorization = "Bearer stale";
+      await fs.writeFile(file, JSON.stringify(saved));
+      await click("[data-testid=detect-agents]");
+      const repair = "[data-agent=mcode] .ag-control .db-btn";
+      await wait(repair + ":enabled");
+      await click(repair);
+      await wait(mcode + '[aria-checked=true]:enabled');
+      const updated = JSON.parse(await fs.readFile(file, "utf8"));
+      if (updated.mcpServers["dashbear-research"].headers.Authorization !== original ||
+        await evaluate('!!document.querySelector(' + JSON.stringify(repair) + ')')) throw Error("MiniMax Code credential refresh failed");
+    }
+  }
+  const home = process.env.DASHBEAR_SMOKE_AGENT_HOME;
+  const clients = [
+    ["alma", ".config/alma/mcp.json"],
+    ["claude-desktop", "AppData/Local/Claude-Data/claude_pzs8sxrjxfjjc/claude_desktop_config.json"],
+    ["windsurf", ".config/devin/mcp_config.json"],
+  ];
+  for (const on of [true, false]) {
+    for (const [id, relative] of clients) {
+      const control = '[data-testid=agent-switch-' + id + ']';
+      await click(control);
+      await wait(control + '[aria-checked=' + on + ']:enabled');
+      const text = await fs.readFile(path.join(home, relative), "utf8");
+      const saved = JSON.parse(text);
+      if (!!saved.mcpServers?.["dashbear-research"] !== on || text.includes(process.env.DASHBEAR_KERNEL_TOKEN)
+        || (id === "claude-desktop" && !saved.other)) throw Error(id + " registration mismatch");
+    }
+    if (on) {
+      await click("[data-testid=detect-agents]");
+      await wait('[data-testid=agent-switch-alma][aria-checked=true]:enabled');
+      await evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))");
+      await capture(win, basePng, "-connections");
+    }
+  }
   await click(toggle);
   await wait(match(true));
   await click("[data-testid=detect-agents]");
@@ -833,6 +886,11 @@ async function runDesktopSmoke({
     const credentials = await getRuntimeCredentials();
     const rootA = process.env.DASHBEAR_SMOKE_WORKSPACE;
     if (!rootA) throw Error("缺少桌面测试工作区");
+    if (process.env.DASHBEAR_DESKTOP_SMOKE_AGENTS_ONLY === "1") {
+      const agentChecks = await captureAgentConnections(mainWindow, smokeScreenshot);
+      await fs.writeFile(smokeScreenshot + ".json", JSON.stringify({ agentChecks }));
+      return;
+    }
     if (process.env.DASHBEAR_DESKTOP_SMOKE_RESTART === "1") {
       const { readJson, writeJson } = require("./kernel-runtime.cjs");
       if (configSummary.configPath !== path.resolve(rootA, "../config.json")) throw Error("需要隔离配置");

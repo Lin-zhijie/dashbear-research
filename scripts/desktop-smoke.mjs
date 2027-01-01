@@ -11,6 +11,7 @@ const projectRoot = installed ? path.resolve(installed, "resources/app") : path.
 const electronPath = installed ? path.resolve(installed, "DashBear.exe") : require("electron");
 const expectedVersion = require(path.join(projectRoot, "package.json")).version;
 const chatOnly = process.argv.includes("--chat-only");
+const agentsOnly = process.argv.includes("--agents-only");
 const paneOnly = process.argv.includes("--pane-only");
 const restartOnly = process.argv.includes("--restart-only");
 const reservation = createServer();
@@ -20,15 +21,18 @@ await new Promise(resolve => reservation.close(resolve));
 const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "dashbear-desktop-smoke-"));
 const agentHome = path.join(tempRoot, "agent-home");
 await fs.mkdir(path.join(agentHome, ".local/bin"), { recursive: true });
-for (const name of ["cursor", "code", "alma", "dsh"]) {
+for (const name of ["cursor", "code", "alma", "dsh", "windsurf"]) {
   await fs.writeFile(path.join(agentHome, ".local/bin", name + ".exe"), "");
 }
 await fs.mkdir(path.join(agentHome, ".config/opencode"), { recursive: true });
 await fs.writeFile(path.join(agentHome, ".config/opencode/opencode.jsonc"), '{\n  // preserve\n  "theme": "auto",\n}\n');
 await fs.writeFile(path.join(tempRoot, "mcode-mcp.json"), "{}");
+const claudeHome = path.join(agentHome, "AppData/Local/Claude-Data/claude_pzs8sxrjxfjjc");
+await fs.mkdir(claudeHome, { recursive: true });
+await fs.writeFile(path.join(claudeHome, "claude_desktop_config.json"), '{"other":true}');
 const workspace = path.join(tempRoot, "workspace");
 const configPath = path.join(tempRoot, "config.json");
-const evidenceName = paneOnly ? "desktop-pane" : restartOnly ? "desktop-restart" : chatOnly ? "desktop-chat" : "desktop-manager";
+const evidenceName = agentsOnly ? "desktop-mcp" : paneOnly ? "desktop-pane" : restartOnly ? "desktop-restart" : chatOnly ? "desktop-chat" : "desktop-manager";
 const screenshotPath = process.env.DASHBEAR_DESKTOP_SMOKE_SCREENSHOT
   ? path.resolve(process.env.DASHBEAR_DESKTOP_SMOKE_SCREENSHOT)
   : path.join(os.tmpdir(), "dashbear-desktop-smoke-evidence", evidenceName + ".png");
@@ -79,7 +83,7 @@ const child = spawn(electronPath, installed ? [] : [projectRoot], {
     DASHBEAR_KERNEL_CONFIG: configPath,
     DASHBEAR_HOME: path.join(tempRoot, ".dashbear"),
     DASHBEAR_NODE_EXE: installed ? path.join(projectRoot, "runtime/node.exe") : process.execPath,
-    ...(installed || paneOnly || process.env.DASHBEAR_DESKTOP_SMOKE_HIDDEN === "1"
+    ...(installed || paneOnly || agentsOnly || process.env.DASHBEAR_DESKTOP_SMOKE_HIDDEN === "1"
       ? { DASHBEAR_DESKTOP_SMOKE_HIDDEN: "1", LOCALAPPDATA: tempRoot, APPDATA: tempRoot, USERPROFILE: agentHome, HOME: agentHome } : {}),
     DASHBEAR_AUTO_REGISTER_CODEX: "0",
     DASHBEAR_SMOKE_AGENT_HOME: agentHome,
@@ -87,6 +91,7 @@ const child = spawn(electronPath, installed ? [] : [projectRoot], {
     DASHBEAR_CHAT_FIXTURE: "1",
     DASHBEAR_DESKTOP_SMOKE_PANE_ONLY: paneOnly ? "1" : "0",
     DASHBEAR_DESKTOP_SMOKE_CHAT_ONLY: chatOnly ? "1" : "0",
+    DASHBEAR_DESKTOP_SMOKE_AGENTS_ONLY: agentsOnly ? "1" : "0",
     DASHBEAR_DESKTOP_SMOKE_RESTART: restartOnly ? "1" : "0",
     DASHBEAR_KERNEL_TOKEN: "desktop-smoke-token-0123456789-abcdef",
     DASHBEAR_USER_DATA_DIR: path.join(tempRoot, "electron-user-data"),
@@ -165,7 +170,7 @@ const policy = await fs.readFile(path.join(projectRoot, "config/agent-policy.md"
 const expectPluginBlock = expectedPluginModule !== null && policy.includes("<!-- DASHBEAR:PLUGINS -->");
 const coreToolCount = pluginAudit.coreToolCount ?? 15;
 const expectedToolTotal = coreToolCount + (pluginAudit.enabledToolCount ?? 0);
-if (!chatOnly && !restartOnly && !paneOnly && state?.pluginUi?.available !== true) {
+if (!chatOnly && !restartOnly && !paneOnly && !agentsOnly && state?.pluginUi?.available !== true) {
   console.warn(
     `[skip] 插件 iframe UI 未验证：${state?.pluginUi?.reason ?? "插件前端未构建或未进入模块"}`,
   );
@@ -184,7 +189,10 @@ const chatAssertions = [
     state?.botAudit?.annotationReview && state.botAudit.sizes.review?.[0] === 1440],
   ["Electron 正常退出", exit.code === 0],
 ];
-const assertions = paneOnly ? [
+const assertions = agentsOnly ? [
+  ["独立工作台启动并退出", exit.code === 0 && !errorLog && aliveAfterManagerExit],
+  ["自动发现、MiniMax Code、Alma、Claude Desktop、Windsurf 与 Cursor 开关回读和只读复查", state?.agentChecks?.ok === true],
+] : paneOnly ? [
   ["独立工作台启动并退出", exit.code === 0 && !errorLog && aliveAfterManagerExit],
   ["首次收起、选择、复用和关闭", state?.workspaceTabs],
   ["多网页、划词提问、摘录、课题隔离和登录清除", state?.browser],
@@ -213,7 +221,7 @@ const assertions = paneOnly ? [
   ["双层 SOUL.md 保存、合并预览及角色隔离", state?.botAudit?.souls],
 ] : [
   ...chatAssertions,
-  ["自动发现、开关回读、手动例外及只读复查", state?.agentChecks?.ok === true],
+  ["自动发现、开关回读及只读复查", state?.agentChecks?.ok === true],
   ["课题会话、终端和本机 Agent 管理", state?.workspaceAudit?.ok === true],
   ["文件、README 和 AGENTS 双栏双向同步滚动", state?.filesUi?.fileScroll && state.filesUi.agentsScroll && state.filesUi.readmeScroll],
   ["集中工具目录显示全部主干 MCP", state?.catalog?.total === expectedToolTotal && state.catalog.coreRows === 15 && state.catalog.noProfiles],
@@ -409,5 +417,5 @@ if (failed.length > 0) {
 }
 
 if (restartOnly) console.log("Desktop", installed ? "installed" : "source", expectedVersion, "started and restarted with separate kernel on the same endpoint.");
-if (!chatOnly && !restartOnly && !paneOnly) console.log("All topics entry refresh (ms)", state.tabsAudit.entryRefreshMs);
+if (!chatOnly && !restartOnly && !paneOnly && !agentsOnly) console.log("All topics entry refresh (ms)", state.tabsAudit.entryRefreshMs);
 console.log(`Desktop smoke passed (${assertions.length}/${assertions.length} assertions). Evidence at: ${path.dirname(screenshotPath)}`);

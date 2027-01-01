@@ -13,11 +13,13 @@
 | [codex-cli.cjs](codex-cli.cjs) | 定位 Windows 商店版 Codex 内置 CLI 和 npm 安装的原生可执行文件。 |
 | [agent-connections.cjs](agent-connections.cjs) | 按客户端选择接入方式，共用一次协议探测，变更后复查登记。 |
 | [json-agent-registration.cjs](json-agent-registration.cjs) | 按客户端格式局部编辑 JSON 和 JSONC，保留注释、其他服务和手动配置。 |
+| [mcp-stdio.cjs](mcp-stdio.cjs) | 为 Alma 和 Claude Desktop 转发本机 MCP 消息。每次转发先核对登记，只向本机内核发送 Agent 凭据。 |
+| [node-runtime.cjs](node-runtime.cjs) | 供聊天和 MCP 接入定位独立的 Node.js 运行时。 |
 | [codex-registration.cjs](codex-registration.cjs) | 分开检查 Codex 注册配置与实际连通性，通过 Codex CLI 注册与解绑。 |
 | [command-runner.cjs](command-runner.cjs) | 运行短命子进程并收集输出；失败与超时通过返回值表达，不抛异常。 |
 | [agent-token-env.cjs](agent-token-env.cjs) | 维护各客户端共用的 `DASHBEAR_KERNEL_TOKEN` 用户环境变量，只写入或复用，不互相清除。 |
 | [dsh-registration.cjs](dsh-registration.cjs) | 读取并按标记增删 DeepSeek Harness 用户 patch 层的 MCP 条目，密钥只走环境变量表达式。 |
-| [mcode-registration.cjs](mcode-registration.cjs) | 只读检查 MiniMax Code 的 MCP 登记状态并生成可粘贴配置片段（请求头内嵌当前内核 token），不写入其文件。 |
+| [mcode-registration.cjs](mcode-registration.cjs) | 生成 MiniMax Code 的本机登记，识别旧片段和客户端补充的字段。JSON 适配器负责写入、更新凭据和移除。 |
 | [antigravity-registration.cjs](antigravity-registration.cjs) | 读写并解绑 Antigravity 全局 `mcp_config.json` 中的 `dashbear-research` 条目，保留其他服务器并分开报告登记、请求头与连通状态。 |
 | [mcp-client.cjs](mcp-client.cjs) | 外部 MCP 的协议兼容性与工具目录检查。桌面操作由内核的 operation-client 直连。 |
 | [mcp-readiness.cjs](mcp-readiness.cjs) | 独立旧版 HTTP 报文验证握手、工具发现及 bootstrap 调用，返回失败阶段与超时。 |

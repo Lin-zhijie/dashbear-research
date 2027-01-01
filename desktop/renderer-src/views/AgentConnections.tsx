@@ -1,6 +1,6 @@
 import { globalViewTitles } from "../types.js";
 import React, { useEffect, useRef, useState } from "react";
-import { ChevronRightIcon, CopyIcon, RefreshIcon } from "../icons.js";
+import { ChevronRightIcon, RefreshIcon } from "../icons.js";
 import type { AgentConnection, ManagerState } from "../types.js";
 import "./agents.css";
 
@@ -61,7 +61,7 @@ export function AgentConnections({ state, onStateUpdated, onToast }: Props) {
   const status = state?.agentStatus;
   const agents = status?.agents ?? [];
   const group = (agent: AgentConnection) => agent.kind === "blocked" || agent.needsHeader ? "需核对"
-    : agent.registered ? "已连接" : agent.kind === "manual" ? "手动连接" : "可一键连接";
+    : agent.registered ? "已连接" : "可一键连接";
   const endpoint = state?.config?.endpoint;
   const probe = status?.connectivity;
   const ready = state?.kernel.state === "running" && probe?.ready;
@@ -85,16 +85,8 @@ export function AgentConnections({ state, onStateUpdated, onToast }: Props) {
   const change = (agent: AgentConnection, enabled: boolean) => void act(agent.id, async () => {
     const result = await window.dashbear.setAgentMcp(agent.id, enabled);
     onStateUpdated(result.state);
-    onToast(result.message || agent.name + (enabled ? " 已登记，重新加载客户端后生效" : " 已解除登记，已有会话可能需要重启"));
-  });
-  const copy = (agent: AgentConnection) => void act(agent.id, async () => {
-    if (agent.id === "mcode") {
-      await window.dashbear.copyMcodeConfig();
-      onToast("已复制含凭据的片段，请只粘贴到 MiniMax Code。");
-    } else if (endpoint) {
-      await navigator.clipboard.writeText(endpoint);
-      onToast("已复制本机服务地址");
-    }
+    const action = enabled ? agent.needsHeader ? " 已更新凭据" : " 已登记" : " 已解除登记";
+    onToast(result.message || agent.name + action + "，若工具列表未变化，请刷新客户端");
   });
 
   if (window.dashbear.developmentRoot) return <div className="ag-connections">
@@ -127,7 +119,7 @@ export function AgentConnections({ state, onStateUpdated, onToast }: Props) {
         {status?.checkedAt && <small>上次检测 {new Date(status.checkedAt).toLocaleTimeString()}</small>}
       </header>
       {!agents.length && <p>{busy || !status ? "正在查找本机客户端…" : "未发现支持的客户端。安装后首次启动客户端，再点重新检测。"}</p>}
-      {["已连接", "可一键连接", "手动连接", "需核对"].map(label => {
+      {["已连接", "可一键连接", "需核对"].map(label => {
         const members = agents.filter(agent => group(agent) === label);
         return members.length ? <React.Fragment key={label}>
           <h3 className="ag-group">{label} · {members.length}</h3>
@@ -142,23 +134,24 @@ export function AgentConnections({ state, onStateUpdated, onToast }: Props) {
             <div>发现位置 <code>{agent.evidence}</code></div>
             {agent.config && agent.config !== agent.evidence && <div>用户配置 <code>{agent.config}</code></div>}
             {agent.kind === "switch" && <div>仅管理 dashbear-research。独立探测不代表该客户端会话已加载工具。</div>}
-            {agent.kind === "manual" && agent.id !== "mcode" && <div>服务名 dashbear-research，使用 Streamable HTTP。认证头 Authorization 使用 Bearer 和当前客户端的 DASHBEAR_KERNEL_TOKEN 值。</div>}
+            {(agent.id === "alma" || agent.id === "claude-desktop") && <div>客户端通过 DashBear 本地命令连接，配置中不保存访问凭据。</div>}
+            {agent.id === "windsurf" && <div>Cascade 通过 HTTP 连接，从 DASHBEAR_KERNEL_TOKEN 环境变量读取凭据。</div>}
           </div>
         </details>
         {agent.hint && <div className="ag-hint">{agent.hint}</div>}
+        {agent.id === "mcode" && agent.kind === "switch" && <div className="ag-hint">
+          {agent.needsHeader ? "访问凭据需要更新。也可以直接关闭连接。" : "开启时将访问凭据写入本机配置，关闭时一并移除。"}
+        </div>}
         <div className="ag-control">
           {busy === agent.id ? <small role="status">处理中…</small> :
-            <small>{agent.kind === "blocked" ? "需核对" : agent.needsHeader ? "待更新" :
-              agent.registered ? "已登记" : agent.kind === "manual" ? "手动连接" : "未登记"}</small>}
+            agent.needsHeader ? <button className="db-btn" disabled={!!busy} onClick={() => change(agent, true)}>更新凭据</button> :
+            <small>{agent.kind === "blocked" ? "需核对" : agent.registered ? "已登记" : "未登记"}</small>}
           {agent.kind === "switch" && <LinkSwitch label={agent.name + " MCP"} enabled={!!agent.registered} agentId={agent.id} busy={!!busy} change={value => change(agent, value)} />}
-          {agent.kind === "manual" && <button className="db-btn" disabled={!!busy || !endpoint} onClick={() => copy(agent)}>
-            <CopyIcon size={13} />{agent.id === "mcode" ? "复制配置" : "复制地址"}
-          </button>}
         </div>
           </div>)}
         </React.Fragment> : null;
       })}
     </section>
-    {agents.length > 0 && <p className="db-page-subtitle">连接后，重启客户端，在项目中新建会话并发送「把这个项目注册成课题」。</p>}
+    {agents.length > 0 && <p className="db-page-subtitle">连接后，在项目中新建会话并发送「把这个项目注册成课题」。若工具列表未更新，请刷新或重启客户端。</p>}
   </div>;
 }

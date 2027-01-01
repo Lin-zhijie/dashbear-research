@@ -2,6 +2,8 @@ const { promises: fs, constants } = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { storeCodex } = require("./codex-cli.cjs");
+const { mcodeUserDir } = require("./chat/mcode-home.cjs");
+const { bridgeNode } = require("./node-runtime.cjs");
 const { powershell } = require("./workbench-tools.cjs");
 
 async function present(file, executable = false) {
@@ -10,6 +12,19 @@ async function present(file, executable = false) {
     if (executable) await fs.access(file, constants.X_OK);
     return true;
   } catch { return false; }
+}
+
+// New Store builds migrate out of LocalCache and leave the old directory behind.
+async function claudeDesktopConfig(win, local, app) {
+  const file = "claude_desktop_config.json";
+  const standard = path.join(app, "Claude", file);
+  if (!win) return standard;
+  const family = "claude_pzs8sxrjxfjjc";
+  const migrated = path.join(local, "Claude-Data", family, file);
+  const cache = path.join(local, "Packages", "Claude_pzs8sxrjxfjjc", "LocalCache/Roaming/Claude");
+  if (await present(migrated) || await present(path.join(cache, ".user-data-left." + family))) return migrated;
+  const old = path.join(cache, file);
+  return await present(old) ? old : standard;
 }
 
 // Fixed, client-specific evidence. A shared parent, a skills folder or logs are not an installation.
@@ -36,6 +51,20 @@ async function discoverAgents({
   const openJson = path.join(openDir, "opencode.json");
   const codexHome = env.CODEX_HOME || user(".codex");
   const dshHome = env.DASHBEAR_DSH_HOME || env.DSH_HOME || user(".dsh");
+  const legacyCascade = user(".codeium/windsurf/mcp_config.json");
+  const cascade = path.join(win ? app : xdg, "devin/mcp_config.json");
+  const [claudeConfig, hasCascade, hasLegacy] = await Promise.all([
+    claudeDesktopConfig(win, local, app), present(cascade), present(legacyCascade),
+  ]);
+  let mcodeConfig;
+  const override = env.DASHBEAR_MCODE_MCP_CONFIG;
+  if (override) {
+    // Never resolve a credential-bearing file relative to the project being launched.
+    if (path.isAbsolute(override)) mcodeConfig = override;
+  } else {
+    try { mcodeConfig = path.join(mcodeUserDir(home, env), "mcp.json"); }
+    catch { /* An invalid profile must not redirect writes to the default profile. */ }
+  }
   const client = (id, name, commands, program, config, options = {}) =>
     ({ id, name, commands, program, config, ...options });
   const agents = [
@@ -63,17 +92,15 @@ async function discoverAgents({
     client("dsh", "DeepSeek Harness", ["dsh"], "DeepSeek Harness/DeepSeek Harness.exe",
       path.join(dshHome, "cordis.patch.yml"), { markers: [path.join(dshHome, "cordis.yml")] }),
     client("mcode", "MiniMax Code", ["mcode"], "MiniMax Code/MiniMax Code.exe",
-      env.DASHBEAR_MCODE_MCP_CONFIG || user(".minimax/mcp.json")),
-    client("alma", "Alma", ["alma"], "Alma/Alma.exe", null, {
-      manual: "在 Alma 的 MCP 设置中添加 HTTP 服务，关闭时在同一处停用或移除。",
+      mcodeConfig, { format: "mcode" }),
+    client("alma", "Alma", ["alma"], "Alma/Alma.exe", user(".config/alma/mcp.json"), { format: "stdio" }),
+    client("claude-desktop", "Claude Desktop", ["claude-desktop"], "Claude/Claude.exe", claudeConfig, {
+      bundle: "Claude", format: "stdio",
     }),
-    client("claude-desktop", "Claude Desktop", [], "Claude/Claude.exe", path.join(app, "Claude/claude_desktop_config.json"), {
-      bundle: "Claude", manual: "请在客户端管理连接器。如果只支持远程 HTTPS，请改用 Claude Code 接入本机内核。",
-    }),
-    client("windsurf", "Windsurf", ["windsurf"], "Windsurf/Windsurf.exe", user(".codeium/windsurf/mcp_config.json"), {
-      manual: "在 Cascade 的 MCP 设置中添加 HTTP 服务，关闭时在客户端移除。",
-    }),
+    client("windsurf", "Windsurf", ["windsurf"], "Windsurf/Windsurf.exe",
+      hasLegacy && !hasCascade ? legacyCascade : cascade, { format: "windsurf" }),
   ];
+  let node;
   const found = await Promise.all(agents.map(async agent => {
     const { program, commands, config, override, markers = [] } = agent;
     const candidates = override ? [override] : bins.flatMap(dir => commands.flatMap(cmd =>
@@ -94,7 +121,8 @@ async function discoverAgents({
     }
     if (!first) return;
     return { id: agent.id, name: agent.name, config, source: first.source, evidence: first.file,
-      format: agent.format, manual: agent.manual, cli: first.source === "命令行" ? first.file : undefined };
+      format: agent.format, command: agent.format === "stdio" ? (node ??= bridgeNode()) : undefined,
+      cli: first.source === "命令行" ? first.file : undefined };
   }));
   return found.filter(Boolean);
 }

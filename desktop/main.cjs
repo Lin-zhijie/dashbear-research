@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain: rawIpc, dialog, shell, clipboard, protocol, net } = require("electron");
+const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain: rawIpc, dialog, shell, protocol, net } = require("electron");
 const { mkdirSync, promises: fs } = require("node:fs");
 const path = require("node:path");
 const { assertHomeReady, desktopDir, workbenchDir } = require("../shared/dashbear-home.cjs");
@@ -22,7 +22,6 @@ const {
 } = require("./lib/config.cjs");
 const { createAgentConnections } = require("./lib/agent-connections.cjs");
 const { discoverAgents } = require("./lib/agent-discovery.cjs");
-const { prepareMcodeRegistration } = require("./lib/mcode-registration.cjs");
 const { installSelectedPlugins } = require("./lib/plugin-install.cjs");
 const { KernelProcess } = require("./lib/kernel-process.cjs");
 const { listTools, resetClients } = require("./lib/mcp-client.cjs");
@@ -314,6 +313,8 @@ const connections = createAgentConnections(projectRoot, smokeScreenshot && proce
   ? { discover: () => discoverAgents({ home: process.env.DASHBEAR_SMOKE_AGENT_HOME, platform: "win32", env: {
       DASHBEAR_MCODE_MCP_CONFIG: process.env.DASHBEAR_MCODE_MCP_CONFIG,
       DASHBEAR_DSH_HOME: process.env.DASHBEAR_DSH_HOME,
+      // A background CLI version check can create ~/.gemini/config during the test.
+      DASHBEAR_ANTIGRAVITY_MCP_CONFIG: process.env.DASHBEAR_ANTIGRAVITY_MCP_CONFIG,
     } }) } : {});
 let agentStatus = { agents: [] };
 let agentQueue = Promise.resolve();
@@ -699,7 +700,7 @@ function inspectAgentLinks(change) {
     if (failure) throw failure;
     if (change) {
       const row = agentStatus.agents.find(a => a.id === change.id);
-      if (row?.kind !== "switch" || row.registered !== change.enabled) {
+      if (row?.kind !== "switch" || row.registered !== change.enabled || row.needsHeader) {
         throw Error("未能核实客户端登记，请重新检测。");
       }
     }
@@ -937,12 +938,6 @@ function registerIpc() {
   ipcMain.handle("manager:set-agent-mcp", (event, id, enabled) => {
     if (event.senderFrame !== mainWindow.webContents.mainFrame) throw Error("请从管理台操作。");
     return inspectAgentLinks({ id, enabled });
-  });
-  ipcMain.handle("manager:copy-mcode-config", async event => {
-    if (event.senderFrame !== mainWindow.webContents.mainFrame ||
-        !agentStatus.agents.some(a => a.id === "mcode")) throw Error("请先检测 MiniMax Code。");
-    const prepared = await prepareMcodeRegistration();
-    clipboard.writeText(prepared.snippet);
   });
   ipcMain.handle("manager:list-tools", async () => {
     const { endpoint, token } = await getRuntimeCredentials({ agentOnly: true });

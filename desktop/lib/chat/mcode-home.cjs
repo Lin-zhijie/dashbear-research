@@ -12,19 +12,23 @@ function inside(base, dir) {
   return rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel);
 }
 
+function mcodeUserDir(user, env) {
+  const explicit = env.MINIMAX_DATA_DIR?.trim() || env.MAVIS_DATA_DIR?.trim();
+  const profile = env.MINIMAX_PROFILE || "default";
+  if (explicit && !path.isAbsolute(explicit)) throw Error("MiniMax Code 数据目录必须是绝对路径。");
+  if (!explicit && (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(profile) || profile.includes("..")))
+    throw Error("MiniMax Code 配置名称无效。");
+  return path.resolve(explicit || path.join(user, profile === "default" ? ".minimax" : ".minimax-" + profile));
+}
+
 function mcodePaths(dir, env = process.env) {
   const workbench = workbenchDir(desktopDir(env), env);
   const own = dir && path.relative(workbench, dir) !== "";
   const base = own ? dir : env.DASHBEAR_DEV_PROFILE ? homeDir(env) : env.DASHBEAR_USER_DATA_DIR || homeDir(env);
   const user = env.DASHBEAR_SMOKE_AGENT_HOME ||
     (process.platform === "win32" ? env.USERPROFILE || env.HOME : env.HOME || env.USERPROFILE) || os.homedir();
-  const explicit = env.MINIMAX_DATA_DIR?.trim() || env.MAVIS_DATA_DIR?.trim();
-  const profile = env.MINIMAX_PROFILE || "default";
-  if (explicit && !path.isAbsolute(explicit)) throw Error("MiniMax Code 数据目录必须是绝对路径。");
-  if (!explicit && (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(profile) || profile.includes("..")))
-    throw Error("MiniMax Code 配置名称无效。");
   return {
-    source: path.resolve(explicit || path.join(user, profile === "default" ? ".minimax" : ".minimax-" + profile)),
+    source: mcodeUserDir(user, env),
     target: path.resolve(base, "agents", "mcode-home"),
     workbench: path.resolve(dir || workbench),
   };
@@ -113,4 +117,4 @@ function isolateMcode(child, dir) {
     if (/^(?:MINIMAX_PROFILE|MINIMAX_DATA_DIR|MAVIS_DATA_DIR)$/i.test(key)) delete child[key];
   Object.assign(child, overrides);
 }
-module.exports = { mcodePaths, checkProfile, mcodeEnvironment, isolateMcode, accountState, selectRegion };
+module.exports = { mcodeUserDir, mcodePaths, checkProfile, mcodeEnvironment, isolateMcode, accountState, selectRegion };

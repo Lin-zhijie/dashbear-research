@@ -2,11 +2,12 @@ import { promises as fs } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const require = createRequire(import.meta.url);
 const dsh = require("../desktop/lib/dsh-registration.cjs");
-const mcode = require("../desktop/lib/mcode-registration.cjs");
+const { createAgentConnections } = require("../desktop/lib/agent-connections.cjs");
+const { discoverAgents } = require("../desktop/lib/agent-discovery.cjs");
 const antigravity = require("../desktop/lib/antigravity-registration.cjs");
 
 const TOKEN = "agent-links-test-token";
@@ -118,83 +119,113 @@ describe("DeepSeek Harness MCP 登记", () => {
 });
 
 describe("MiniMax Code MCP 接入", () => {
-  it("没有配置文件时报告未登记且不创建文件", async () => {
-    const state = await mcode.inspectMcodeRegistration();
-    expect(state.registered).toBe(false);
-    expect(state.configPath).toBe(path.join(tempRoot, "mcp.json"));
-    expect(await exists(state.configPath)).toBe(false);
+  const id = "dashbear-research";
+  const entry = {
+    type: "streamable-http", url: ENDPOINT, enabled: true,
+    headers: { Authorization: "Bearer " + TOKEN }, description: "DashBear 科研内核",
+  };
+  const target = () => process.env.DASHBEAR_MCODE_MCP_CONFIG!;
+  const raw = () => fs.readFile(target(), "utf8");
+  const config = async () => JSON.parse(await raw());
+  const document = (server: unknown) => JSON.stringify({ mcpServers: { [id]: server } });
+  const ensure = vi.fn();
+  const probe = vi.fn(async () => ({ ready: false }));
+  const manager = createAgentConnections("", {
+    discover: () => discoverAgents({ home: tempRoot, platform: "win32", env: {
+      PATH: tempRoot, DASHBEAR_MCODE_MCP_CONFIG: target(),
+    } }),
+    probe, ensure,
+  });
+  const toggle = (value: boolean) => manager.setEnabled("mcode", value);
+  const scan = async () => {
+    const result = await manager.scan();
+    expect(JSON.stringify(result)).not.toContain(TOKEN);
+    return result.agents.find((a: { id: string }) => a.id === "mcode");
+  };
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    await fs.writeFile(path.join(tempRoot, "mcode.cmd"), "");
+  });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it("检测只读，显式开启后写入本机凭据，重复切换幂等且不改环境变量", async () => {
+    expect(await scan()).toMatchObject({ kind: "switch", registered: false, config: target() });
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(await exists(target())).toBe(false);
+    await toggle(true);
+    expect(await config()).toEqual({ mcpServers: { [id]: entry } });
+    const write = vi.spyOn(fs, "writeFile");
+    await toggle(true);
+    expect(write).not.toHaveBeenCalled();
+    expect(await scan()).toMatchObject({ kind: "switch", registered: true, needsHeader: false });
+    await toggle(false);
+    expect(await raw()).not.toContain(TOKEN);
+    expect((await config()).mcpServers).toEqual({});
+    await toggle(false);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(ensure).not.toHaveBeenCalled();
   });
 
-  it("片段写入当前内核 token 且不写任何文件", async () => {
-    const prepared = await mcode.prepareMcodeRegistration();
-    expect(prepared.ok).toBe(true);
-    expect(prepared.snippet).toContain("Bearer " + TOKEN);
-    expect(prepared.snippet).not.toContain("${");
-    expect(await exists(mcode.configPath())).toBe(false);
+  it("识别客户端保存过的片段，重启用已停用条目，解绑只移除自己的配置", async () => {
+    const other = { custom: 1, mcpServers: { other: { command: "keep", args: ["--flag"] } } };
+    const saved = { ...entry, configured: true, builtin: false };
+    for (const enabled of [true, false]) {
+      await fs.writeFile(target(), JSON.stringify({ ...other, mcpServers: { ...other.mcpServers, [id]: { ...saved, enabled } } }));
+      expect(await scan()).toMatchObject({ kind: "switch", registered: enabled });
+      if (!enabled) await toggle(true);
+      expect((await config()).mcpServers[id].enabled).toBe(true);
+      await toggle(false);
+      expect(await config()).toEqual(other);
+    }
   });
 
-  it("已登记但请求头仍是占位符时报告待修正", async () => {
-    await fs.writeFile(mcode.configPath(), JSON.stringify({
-      mcpServers: {
-        "dashbear-research": {
-          type: "streamable-http",
-          url: ENDPOINT,
-          headers: { Authorization: "Bearer ${DASHBEAR_KERNEL_TOKEN}" },
-          enabled: true,
-        },
-      },
-    }, null, 2), "utf8");
-    const state = await mcode.inspectMcodeRegistration();
-    expect(state.registered).toBe(true);
-    expect(state.headerState).toBe("placeholder");
-    expect(state.message).toContain("Invalid Bearer token");
+  it.each([
+    { ...entry, description: undefined, headers: { authorization: "Bearer ${DASHBEAR_KERNEL_TOKEN}" } },
+    { ...entry, headers: { Authorization: "Bearer expired" } },
+    { ...entry, headers: undefined },
+  ])("旧凭据可主动更新或直接解绑", async saved => {
+    const original = document(saved);
+    await fs.writeFile(target(), original);
+    expect(await scan()).toMatchObject({ kind: "switch", registered: true, needsHeader: true });
+    expect(await raw()).toBe(original);
+    await toggle(true);
+    expect((await config()).mcpServers[id]).toEqual(entry);
+    expect((await scan()).needsHeader).toBe(false);
+    await fs.writeFile(target(), original);
+    await toggle(false);
+    expect((await config()).mcpServers).toEqual({});
   });
 
-  it("请求头是当前内核 token 时不报告待修正", async () => {
-    await fs.writeFile(mcode.configPath(), JSON.stringify({
-      mcpServers: {
-        "dashbear-research": {
-          type: "streamable-http",
-          url: ENDPOINT,
-          headers: { Authorization: "Bearer " + TOKEN },
-          enabled: true,
-        },
-      },
-    }, null, 2), "utf8");
-    const state = await mcode.inspectMcodeRegistration();
-    expect(state.registered).toBe(true);
-    expect(state.headerState).toBe("token");
-    expect(state.message).not.toContain("Invalid Bearer token");
+  it("保留损坏、重复、归属不明或手工扩展的配置", async () => {
+    for (const text of [
+      "{", "[]", '{"mcpServers":null}', '{"mcpServers":{},}', '{"mcpServers":{},"mcpServers":{}}',
+      document(null), document({ ...entry, url: "https://other.test/mcp" }),
+      document({ ...entry, builtin: true }), document({ ...entry, type: "stdio" }),
+      document({ ...entry, description: "用户配置" }), document({ ...entry, timeout: 123 }),
+      document({ ...entry, headers: { ...entry.headers, "X-Custom": "keep" } }),
+      document({ ...entry, headers: { Authorization: "Basic other" } }),
+      document({ ...entry, description: undefined, headers: { Authorization: "Bearer other" } }),
+      document(entry).replace('"url":', '"url":"other","url":'),
+      document(entry).replace('"Authorization":', '"Authorization":"other","Authorization":'),
+    ]) {
+      await fs.writeFile(target(), text);
+      expect((await scan()).kind).toBe("blocked");
+      for (const enabled of [false, true]) await expect(toggle(enabled)).rejects.toThrow();
+      expect(await raw()).toBe(text);
+    }
   });
 
-  it("读取已登记且启用的同名服务", async () => {
-    await fs.writeFile(mcode.configPath(), JSON.stringify({
-      mcpServers: {
-        "dashbear-research": {
-          type: "streamable-http",
-          url: ENDPOINT,
-          headers: { Authorization: "Bearer ${DASHBEAR_KERNEL_TOKEN}" },
-          enabled: true,
-        },
-      },
-    }, null, 2), "utf8");
-    const state = await mcode.inspectMcodeRegistration();
-    expect(state.registered).toBe(true);
-  });
-
-  it("端点不一致或停用时不算已登记", async () => {
-    await fs.writeFile(mcode.configPath(), JSON.stringify({
-      mcpServers: {
-        "dashbear-research": { type: "streamable-http", url: "http://127.0.0.1:2/mcp", enabled: true },
-      },
-    }, null, 2), "utf8");
-    expect((await mcode.inspectMcodeRegistration()).registered).toBe(false);
-    await fs.writeFile(mcode.configPath(), JSON.stringify({
-      mcpServers: {
-        "dashbear-research": { type: "streamable-http", url: ENDPOINT, enabled: false },
-      },
-    }, null, 2), "utf8");
-    expect((await mcode.inspectMcodeRegistration()).registered).toBe(false);
+  it("写入前 MiniMax 改动文件时保留对方内容并清理临时文件", async () => {
+    await fs.writeFile(target(), "{}");
+    const write = fs.writeFile;
+    vi.spyOn(fs, "writeFile").mockImplementationOnce(async (...args) => {
+      await write(...args);
+      await write(target(), '{"external":true}');
+    });
+    await expect(toggle(true)).rejects.toThrow("改变");
+    expect(await config()).toEqual({ external: true });
+    expect((await fs.readdir(tempRoot)).some(name => name.endsWith(".tmp"))).toBe(false);
   });
 });
 

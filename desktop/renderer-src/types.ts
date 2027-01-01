@@ -51,7 +51,7 @@ export interface AgentConnection {
   source: string;
   evidence: string;
   config?: string;
-  kind: "switch" | "manual" | "blocked";
+  kind: "switch" | "blocked";
   registered?: boolean;
   needsHeader?: boolean;
   hint?: string;
@@ -326,7 +326,6 @@ export interface DashBearBridge {
   restartKernel: () => Promise<ManagerState>;
   detectAgents: () => Promise<ManagerState>;
   setAgentMcp: (id: string, enabled: boolean) => Promise<{ state: ManagerState; message?: string }>;
-  copyMcodeConfig: () => Promise<void>;
   listCli: () => Promise<{ commands: Array<import("../../packages/plugin-sdk/src/index.js").CliCommand & {
     owner: string; executable: string;
   }>; errors: string[] }>;
