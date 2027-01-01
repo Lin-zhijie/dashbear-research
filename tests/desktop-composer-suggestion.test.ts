@@ -132,19 +132,20 @@ it("cycles only on an empty input, preserving IME, cursor movement, history and 
   expect(dismiss).toHaveBeenCalledOnce();
   expect(stopPropagation).toHaveBeenCalledTimes(4);
 });
-it("shows the selected direction and position and only offers navigation for multiple choices", () => {
+it("shows a passive suggestion with only the two navigation buttons for multiple choices", () => {
   const render = (index: number, count: number) => renderToStaticMarkup(createElement(SuggestionStrip, {
     suggestion: { current: current.suggestions[index], count, index, move: count > 1 ? vi.fn() : undefined, dismiss: vi.fn() },
-    accept: vi.fn(),
   }));
   for (const [index, label] of ["推进", "追问", "核验"].entries()) {
     const html = render(index, 3);
     expect(html).toContain(label);
     expect(html).toContain(current.suggestions[index]!.text);
+    expect(html).toContain('role="status"');
+    expect(html.match(/<button\b/g)).toHaveLength(2);
     expect(html).toContain(`${index + 1} / 3`);
     expect(html).toContain("上一条建议");
     expect(html).toContain("下一条建议");
   }
-  expect(render(0, 1)).not.toContain("上一条建议");
-  expect(render(0, 1)).toContain("Tab 填入");
+  expect(render(0, 1)).not.toContain("<button");
+  expect(render(0, 1)).toContain("<kbd>Tab</kbd>");
 });

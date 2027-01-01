@@ -10,20 +10,19 @@ export function suggestionHint({ current, index, count, move }: Suggestion) {
   return `${direction[current.kind]} · ${current.text} · ${position}Tab 填入，Esc 忽略`;
 }
 
-export function SuggestionStrip({ suggestion, accept }: { suggestion: Suggestion; accept: () => void }) {
+export function SuggestionStrip({ suggestion }: { suggestion: Suggestion }) {
   const { current, index, count, move } = suggestion;
   if (!current) return null;
   return (
     <div className="bc-suggestion">
-      <div className="bc-suggestion-line" onMouseDown={e => e.preventDefault()}>
-        <button type="button" tabIndex={-1} className="bc-suggestion-fill" aria-live="polite" aria-atomic="true"
-          title={suggestionHint(suggestion)} aria-label={"填入下一句建议：" + current.text} onClick={accept}>
+      <div className="bc-suggestion-line">
+        <div className="bc-suggestion-preview" role="status" aria-atomic="true">
           <span className="bc-suggestion-kind">{direction[current.kind]}</span>
           <span key={current.kind} className="bc-suggestion-text">{current.text}</span>
           <kbd>Tab</kbd>
-        </button>
+        </div>
         {move && (
-          <div className="bc-suggestion-nav" role="group" aria-label="切换下一句建议">
+          <div className="bc-suggestion-nav" role="group" aria-label="切换下一句建议" onMouseDown={e => e.preventDefault()}>
             <button type="button" tabIndex={-1} aria-label="上一条建议" title="上一条建议（←）"
               onClick={() => move(-1)}><ChevronRightIcon /></button>
             <span>{index + 1} / {count}</span>

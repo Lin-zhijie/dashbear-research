@@ -965,6 +965,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
   const [composing, setComposing] = useState(false);
   const suggestion = useSuggestion(snapshot, input, changeable && !composing && !menu && !editing && !aside &&
     !drag && !text && !files.length && !quote && !notes?.length && !included.length && !(main && reading.pending));
+  const hint = suggestionHint(suggestion);
   function acceptSuggestion() {
     const el = input.current;
     if (!el || !suggestion.current || el.value || latest.current.text || el.readOnly) return;
@@ -1223,7 +1224,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
             })()}
           </div>
         )}
-        <SuggestionStrip suggestion={suggestion} accept={acceptSuggestion} />
+        <SuggestionStrip suggestion={suggestion} />
         <textarea
           ref={input}
           role="combobox"
@@ -1235,7 +1236,8 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
           readOnly={busy}
           aria-label="发送消息"
           placeholder={suggestion.current ? "" : "输入消息，@ 引用资料，/ 查看命令"}
-          aria-description={suggestionHint(suggestion)}
+          aria-description={hint}
+          title={hint}
           onCompositionStart={() => setComposing(true)}
           onCompositionEnd={() => setComposing(false)}
           value={text}
