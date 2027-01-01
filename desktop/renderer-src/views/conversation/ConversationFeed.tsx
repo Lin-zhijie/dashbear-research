@@ -243,7 +243,7 @@ function Fold({
 
 // 整轮控制中间文字与调用。最终答复和需要用户处理的消息留在开关外；
 // 工具阶段推送的「待你决策」卡片统一落在对应回答之后（遇轮内插话先结算前段），便于先看结论再拍板。
-function TurnRows({ turn, messages, live, title, stats, reveal, row, group, prompt }: {
+function TurnRows({ turn, messages, live, title, stats, reveal, row, group, prompt, before }: {
   stats: string;
   prompt: boolean;
   turn: Turn;
@@ -252,6 +252,7 @@ function TurnRows({ turn, messages, live, title, stats, reveal, row, group, prom
   title: ReactNode;
   reveal: { id: string } | undefined;
   row: (index: number) => ReactNode;
+  before: Map<number, ReactNode[]>;
   group: (range: Group) => ReactNode;
 }) {
   const prefix = React.useId();
@@ -268,16 +269,18 @@ function TurnRows({ turn, messages, live, title, stats, reveal, row, group, prom
   };
   const emitRow = (idx: number) => {
     const m = messages[idx]!;
+    if (m.type === "user") flushDecisions();
+    if (before.has(idx)) output.push(before.get(idx));
     if (m.type === "notice" && m.decision) {
       deferredDecisions.push(row(idx));
       return;
     }
-    if (m.type === "user") flushDecisions();
     output.push(row(idx));
   };
   let i = prompt ? turn.start + 1 : turn.start;
   for (const [index, part] of turn.activities.entries()) {
     while (i < part.start) emitRow(i++);
+    if (before.has(part.start)) output.push(before.get(part.start));
     output.push(
       <div key={part.id} id={controls[index]} hidden={!open}
         className={part.kind === "reply" ? "ct-interim ct-activities" : "ct-work ct-activities"}>
@@ -290,6 +293,7 @@ function TurnRows({ turn, messages, live, title, stats, reveal, row, group, prom
   flushDecisions();
   return (
     <>
+      {prompt && before.get(turn.start)}
       {prompt && row(turn.start)}
       {!!controls.length && (
         <div className="ct-work">
@@ -428,6 +432,8 @@ type Props<M extends Entry> = {
     key: string | undefined;
     select: (key?: string) => void;
     scroll: React.RefObject<HTMLDivElement | null>;
+    locate: (id: string) => void;
+    readOrigin: (id: string) => Promise<M[]>;
   };
   sessionTitle?: (id: string) => string | undefined;
   decorate: (m: M, i: number, body: ReactNode) => ReactNode;
@@ -442,14 +448,15 @@ export function ConversationFeed<M extends Entry>(props: Props<M>) {
 // 详情和主记录是两个滚动区。由会话决定详情的定位范围，不触碰工作台分栏。
 export function useConversationFeed<M extends Entry>(props: Props<M>) {
   const { messages, session, later, reveal, dispatchView, dispatchDock } = props;
-  const { rows, indices, batches, pinned } = useMemo(() => dispatchLayout(messages, session, later, dispatchDock),
-    [messages, session?.sessionId, session?.reportQueue, later, !!dispatchDock, dispatchDock?.anchors, dispatchDock?.tail]);
-  const all = pinned.length ? [...pinned, ...batches] : batches;
+  const { rows, indices, batches, pinned, byKey } = useMemo(
+    () => dispatchLayout(messages, session, later, dispatchDock, dispatchView?.key),
+    [messages, session?.sessionId, session?.reportQueue, later, !!dispatchDock, dispatchDock?.anchors, dispatchDock?.tail, dispatchView?.key]);
   const [choice, setChoice] = useState<{ key: string | undefined; reveal: typeof reveal }>();
   const activeKey = dispatchView ? dispatchView.key : choice?.reveal === reveal ? choice?.key :
-    reveal && all.find(b => b.messages.some(m => m.id === reveal.id))?.key;
+    reveal && [...byKey.values()].find(b => b.messages.some(m => m.id === reveal.id))?.key;
   const open = dispatchView?.select ?? ((key?: string) => setChoice({ key, reveal }));
-  const selected = activeKey ? all.find(b => b.key === activeKey) : undefined;
+  const selected = activeKey ? byKey.get(activeKey) : undefined;
+  const inDock = !!selected && pinned.includes(selected);
   const trigger = React.useRef<HTMLButtonElement | null>(null);
   const panelId = React.useId();
   // 翻页或切换批次后，不让已移出窗口的详情阻止主聊天确认已读。
@@ -459,11 +466,11 @@ export function useConversationFeed<M extends Entry>(props: Props<M>) {
       if (activeKey) open(undefined);
     }
   }, [activeKey, !!selected]);
-  const bar = (batch: DispatchBatch<M>) => (
-    <DispatchBar key={batch.key} batch={batch} sessionTitle={props.sessionTitle}
-      expanded={selected === batch} panelId={panelId}
+  const bar = (batch: DispatchBatch<M>, docked = false) => (
+    <DispatchBar key={docked ? "dock" : batch.key} batch={batch} batches={docked ? pinned : [batch]}
+      sessionTitle={props.sessionTitle} expanded={docked ? inDock : selected === batch} panelId={panelId}
       choose={button => {
-        const closing = selected === batch && !dispatchDock?.reveal;
+        const closing = (docked ? inDock : selected === batch) && !dispatchDock?.reveal;
         dispatchDock?.reveal?.();
         trigger.current = closing ? null : button;
         open(closing ? undefined : batch.key);
@@ -471,93 +478,162 @@ export function useConversationFeed<M extends Entry>(props: Props<M>) {
   );
   const close = () => {
     open(undefined);
-    trigger.current?.focus({ preventScroll: true });
+    const panel = dispatchView?.scroll.current?.closest(".bc-conversation, .bc-stream");
+    // 按 Esc 时原入口可能已归档或恢复，优先归还到本批现在的位置。
+    const target = panel?.querySelector<HTMLButtonElement>(inDock ? ".ct-dispatch-dock button" :
+      '.ct-dispatch[data-fold-anchor="' + CSS.escape(selected!.terminalId || selected!.id) + '"]');
+    (target ?? trigger.current)?.focus({ preventScroll: true });
     trigger.current = null;
   };
   const feed = <FeedTurns {...props} messages={rows} indices={indices} batches={batches} bar={bar} />;
   const dock = pinned.length ? (
     <section className="ct-dispatch-dock" aria-label="当前派工">
-      {pinned.map(bar)}
+      {bar(pinned.find(b => b.state === "waiting") ?? pinned[0]!, true)}
     </section>
   ) : null;
+  const locate = dispatchDock?.locate ?? dispatchView?.locate;
   const drawer = selected && (
-    <DispatchDrawer key={selected.key} id={panelId} batch={selected} close={close}
+    <DispatchDrawer id={panelId} batch={selected} close={close}
+      sessionTitle={props.sessionTitle} choices={inDock ? pinned : []} select={open}
       scroll={dispatchView?.scroll} focus={trigger.current?.isConnected === true}>
-      {dispatchDock && selected.indices[0] === -1 && (
-        <button className="ct-dispatch-locate" type="button" onClick={() => dispatchDock.locate(selected.id)}>
+      {locate && (selected.indices[0] === -1 || selected.messages[0]?.id !== selected.id) && (
+        <button className="ct-dispatch-locate" type="button" onClick={() => locate(selected.id)}>
           定位派工起点
         </button>
       )}
-      <FeedTurns {...props} messages={selected.messages} indices={selected.indices}
-        earlier={!!props.earlier && selected.indices[0] === 0} />
+      {locate && selected.terminalId && !messages.some(m => m.id === selected.terminalId) && (
+        <button className="ct-dispatch-locate" type="button" onClick={() => locate(selected.terminalId!)}>
+          {selected.state === "completed" ? "定位最终汇报" : "定位中断处"}
+        </button>
+      )}
+      <DispatchDetails {...props} batch={selected} />
     </DispatchDrawer>
   );
   return { feed, dock, drawer };
+}
+
+// 汇报可能独占尾页。仅在展开时补读起点所在页，不改变正文窗口或复用其消息操作下标。
+function DispatchDetails<M extends Entry>({ batch, ...props }: Props<M> & { batch: DispatchBatch<M> }) {
+  const [origin, setOrigin] = useState<M[]>();
+  const read = !batch.messages.length && batch.terminalId && props.dispatchView?.readOrigin;
+  React.useEffect(() => {
+    if (!read) return;
+    let current = true;
+    void read(batch.id).then(messages => {
+      if (current) setOrigin(dispatchLayout(messages, props.session).byKey.get(batch.key)?.messages ?? []);
+    }, () => { if (current) setOrigin([]); });
+    return () => { current = false; };
+  }, [read, batch.key]);
+  const messages = read ? origin : batch.messages;
+  if (!messages) return <span role="status">正在读取派工过程…</span>;
+  if (!messages.length && !batch.queued.length) return <span>当前未能读取派工过程。</span>;
+  const indices = read ? messages.map(() => -1) : batch.indices;
+  return <>
+    {(props.later || indices.includes(-1) || (props.earlier && messages[0]?.id !== batch.id)) &&
+      <span className="ct-dispatch-partial">仅显示已加载的记录</span>}
+    <DispatchCounts messages={messages} queued={batch.queued} />
+    <FeedTurns {...props} messages={messages} indices={indices}
+      earlier={!!props.earlier && indices[0] === 0} />
+  </>;
 }
 
 const dispatchTitles = {
   running: "正在派工中",
   completed: "派工已完成",
   interrupted: "派工中断",
-  waiting: "等待处理",
+  waiting: "等你确认",
 };
 
-function DispatchBadge({ state }: Pick<DispatchBatch<Entry>, "state">) {
+function DispatchBadge({ state, summaryInterrupted, label }: Pick<DispatchBatch<Entry>, "state" | "summaryInterrupted"> & { label?: string | undefined }) {
   return <span className="ct-receipt-badge" data-state={state}>
     <span className="ct-receipt-dot" aria-hidden="true" />
-    {state ? dispatchTitles[state] : "派工过程"}
+    {label ?? (state === "interrupted" && summaryInterrupted ? "汇报中断" : state ? dispatchTitles[state] : "派工过程")}
   </span>;
 }
 
-function DispatchBar({ batch, sessionTitle, expanded, panelId, choose }: {
-  batch: DispatchBatch<Entry>;
-  sessionTitle: Props<Entry>["sessionTitle"];
-  expanded: boolean;
-  panelId: string;
-  choose: (button: HTMLButtonElement) => void;
-}) {
+function DispatchCounts({ messages, queued }: Pick<DispatchBatch<Entry>, "messages" | "queued">) {
   const workers = new Set<string>();
   let reports = 0;
-  for (const m of batch.messages) {
+  for (const m of messages) {
     if (m.dispatchedSessionId) workers.add(m.dispatchedSessionId);
     if (m.internalDispatch && m.type === "user") {
       const count = /^【子会话批量回报（共\s*(\d+)\s*条）】/.exec(m.text);
       reports += count ? Number(count[1]) : 1;
     }
   }
-  const names = [...workers].slice(0, 2).map(id => sessionTitle?.(id)).filter(Boolean);
-  const title = names.length ? names.join("、") + (workers.size > 2 ? " 等" : "") : batch.queued[0]?.title || "派工记录";
   const counts = [
     workers.size && workers.size + " 位执行者",
     reports && reports + " 条回报",
-    batch.queued.length && batch.queued.length + " 条待交接",
+    queued.length && queued.length + " 条待交接",
   ].filter(Boolean).join(" · ");
+  return counts ? <span className="ct-dispatch-count">{counts}</span> : null;
+}
+
+function batchTitle(batch: DispatchBatch<Entry>, sessionTitle: Props<Entry>["sessionTitle"]) {
+  const first = batch.messages.find(m => m.dispatchedSessionId);
+  return batch.title || (first?.dispatchedSessionId && sessionTitle?.(first.dispatchedSessionId)) ||
+    first?.expertProposal?.task.slice(0, 32) || batch.queued[0]?.title || "派工记录";
+}
+
+function DispatchBar({ batch, batches, sessionTitle, expanded, panelId, choose }: {
+  batch: DispatchBatch<Entry>;
+  batches: DispatchBatch<Entry>[];
+  sessionTitle: Props<Entry>["sessionTitle"];
+  expanded: boolean;
+  panelId: string;
+  choose: (button: HTMLButtonElement) => void;
+}) {
+  const waiting = batches.filter(b => b.state === "waiting").length;
+  const label = batches.length < 2 ? undefined :
+    waiting ? `${batches.length} 批 · ${waiting} 批等你确认` : `${batches.length} 批派工中`;
+  const title = batches.slice(0, 3).map(b => batchTitle(b, sessionTitle)).join("、") + (batches.length > 3 ? " 等" : "");
   return (
     <button className="ct-dispatch" type="button" aria-expanded={expanded}
       data-state={batch.state}
-      aria-controls={expanded ? panelId : undefined} data-fold-anchor={batch.id}
-      onClick={e => choose(e.currentTarget)} title={[title, counts, "查看派工过程"].filter(Boolean).join(" · ")}>
-      <DispatchBadge state={batch.state} />
+      aria-controls={expanded ? panelId : undefined} data-fold-anchor={batch.terminalId || batch.id}
+      onClick={e => choose(e.currentTarget)} title={title + " · 查看派工过程"}>
+      <DispatchBadge state={batch.state} summaryInterrupted={batch.summaryInterrupted} label={label} />
       <span className="ct-receipt-title">{title}</span>
-      {counts && <span className="ct-dispatch-count">{counts}</span>}
       <span className="ct-dispatch-go">查看过程</span>
       <ChevronRightIcon className="ct-chevron" />
     </button>
   );
 }
 
-function DispatchDrawer({ id, batch, close, focus, scroll, children }: {
+function DispatchDrawer({ id, batch, close, focus, scroll, children, choices, select, sessionTitle }: {
   scroll: React.Ref<HTMLDivElement> | undefined;
   id: string;
   batch: DispatchBatch<Entry>;
+  choices: DispatchBatch<Entry>[];
+  select: (key: string) => void;
+  sessionTitle: Props<Entry>["sessionTitle"];
   close: () => void;
   focus: boolean;
   children: ReactNode;
 }) {
   const exit = React.useRef<HTMLButtonElement>(null);
+  const lastChoice = React.useRef<HTMLButtonElement | null>(null);
+  const activeChoice = React.useRef<HTMLButtonElement>(null);
   React.useLayoutEffect(() => {
     if (focus) exit.current?.focus({ preventScroll: true });
   }, [focus]);
+  React.useLayoutEffect(() => {
+    const item = activeChoice.current;
+    const list = item?.parentElement;
+    if (!item || !list) return;
+    if (item.offsetTop < list.scrollTop) list.scrollTop = item.offsetTop;
+    else if (item.offsetTop + item.offsetHeight > list.scrollTop + list.clientHeight)
+      list.scrollTop = item.offsetTop + item.offsetHeight - list.clientHeight;
+  }, [batch.key, choices.length]);
+  React.useLayoutEffect(() => {
+    // 用户正在切换批次时该批可能恰好交付。只接回消失的按钮焦点，避免影响输入框。
+    const button = lastChoice.current;
+    if (button && !button.isConnected) {
+      if (button.ownerDocument.activeElement === button.ownerDocument.body)
+        exit.current?.focus({ preventScroll: true });
+      lastChoice.current = null;
+    }
+  }, [choices.length]);
   return (
     <aside className="ct-dispatch-panel" id={id} aria-label="派工过程"
       onKeyDown={e => {
@@ -569,12 +645,22 @@ function DispatchDrawer({ id, batch, close, focus, scroll, children }: {
       }}>
       <div className="ct-dispatch-head">
         <strong>派工过程</strong>
-        <DispatchBadge state={batch.state} />
+        <DispatchBadge state={batch.state} summaryInterrupted={batch.summaryInterrupted} />
+        <span className="ct-receipt-title">{batchTitle(batch, sessionTitle)}</span>
         <button type="button" ref={exit} aria-label="关闭派工过程" title="关闭派工过程 (Esc)" onClick={close}>
           <CloseIcon size={16} />
         </button>
       </div>
-      <div className="ct-dispatch-scroll" ref={scroll} tabIndex={0} aria-label="派工记录">
+      {choices.length > 1 && <div className="ct-dispatch-choices" role="group" aria-label="切换派工批次">
+        {choices.map((item, i) => (
+          <button type="button" key={item.key} ref={batch === item ? activeChoice : null}
+            aria-pressed={batch === item} onClick={() => select(item.key)}
+            onFocus={e => { lastChoice.current = e.currentTarget; }} onBlur={() => { lastChoice.current = null; }}>
+            {i + 1} · {batchTitle(item, sessionTitle)}{item.state === "waiting" && " · 等你确认"}
+          </button>
+        ))}
+      </div>}
+      <div className="ct-dispatch-scroll" key={batch.key} ref={scroll} tabIndex={0} aria-label="派工记录">
         <div className="bc-feed ct-dispatch-body">
           {children}
           {batch.queued.map(item => (
@@ -601,10 +687,19 @@ function FeedTurns<M extends Entry>({
   topicLinksOnly,
   decorate,
   indices,
-  batches = [],
+  batches: history = [],
   bar,
 }: Props<M> & { indices: number[] | undefined; batches?: DispatchBatch<M>[]; bar?: (batch: DispatchBatch<M>) => ReactNode }) {
   const turns = useMemo(() => conversationTurns(messages, earlier, later), [messages, earlier, later]);
+  // 历史条直接插在对应正文之前，即使同一轮内先有一段插话答复。缺少收尾依据的旧条仍沿用原位置。
+  const before = new Map<number, ReactNode[]>();
+  const batches = history.filter(batch => {
+    if (!batch.terminalId) return true;
+    const items = before.get(batch.position) ?? [];
+    items.push(bar!(batch));
+    before.set(batch.position, items);
+    return false;
+  });
   function row(i: number) {
     const m = messages[i]!;
     const origin = scope(m);
@@ -656,7 +751,7 @@ function FeedTurns<M extends Entry>({
   let next = 0;
   for (const turn of turns) {
     const first = messages[turn.start]!;
-    // 首次派发常早于首答到达。两者同轮时让首答先显示，后续回报不移动折叠条。
+    // 旧记录的首次派发常早于首答到达。两者同轮时让首答先显示。
     while (next < batches.length && batches[next]!.position <= turn.start) {
       const anchor = batches[next]!.messages[0];
       if (anchor?.dispatch?.kind === "assignment" && anchor.turnId && anchor.turnId === first.turnId &&
@@ -676,6 +771,7 @@ function FeedTurns<M extends Entry>({
         live={live}
         stats={activity ? activityStats(messages.slice(turn.start, turn.end)) : ""}
         reveal={target}
+        before={before}
         row={row}
         group={group}
         title={
@@ -689,5 +785,6 @@ function FeedTurns<M extends Entry>({
     );
   }
   while (next < batches.length) output.push(bar!(batches[next++]!));
+  if (before.has(messages.length)) output.push(before.get(messages.length));
   return output;
 }

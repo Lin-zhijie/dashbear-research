@@ -1,4 +1,5 @@
 import { ArtifactSearch } from "./RunPicker.js";
+import { acceptedInput } from "./DispatchWait.js";
 import { isImeKey } from "../../ime.js";
 // 自动队列由宿主按会话管理。旧手动草稿与授权续发分开呈现。
 import React, { useContext, useEffect, useState } from "react";
@@ -262,7 +263,8 @@ export function Queue({
   const [editingId, setEditingId] = useState<string>();
   const [editDraft, setEditDraft] = useState("");
   const [expand, show] = useState(true);
-  const items = box?.items || [];
+  const offset = acceptedInput(box) ? 1 : 0;
+  const items = box?.items.slice(offset) ?? [];
   const paused = box?.paused;
   const hiddenIssue = !expand && items.slice(2).some((item) => item.failure);
   const [index, setIndex] = useState(0);
@@ -293,7 +295,7 @@ export function Queue({
               {hiddenIssue && " · 有异常"}
             </button>
             <span role="status" title={paused || ""}>
-              {paused || (needsYou ? "等待审批或回答" : "完成本轮后按序发送 · Ctrl+Enter 可引导发出")}
+              {paused || (needsYou ? "等待审批或回答" : offset ? "上一条消息处理后按序发送" : "完成本轮后按序发送 · Ctrl+Enter 可引导发出")}
             </span>
             <button type="button" disabled={locked} onClick={() => void dispatch(paused ? "resume" : "pause")}>
               {paused ? "继续自动发" : "暂停"}
@@ -317,7 +319,7 @@ export function Queue({
                   draggable={!locked && !isEditing}
                   onKeyDown={(e) => {
                     if (isEditing || locked) return;
-                    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && running) {
+                    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && running && !offset) {
                       e.preventDefault();
                       void dispatch("steer", m.clientOperationId);
                     }
@@ -333,7 +335,7 @@ export function Queue({
                       e.dataTransfer.getData("application/x-dashbear-order") ===
                       items[index]?.clientOperationId
                     )
-                      void dispatch("move", items[index]!.clientOperationId, i);
+                      void dispatch("move", items[index]!.clientOperationId, i + offset);
                   }}
                 >
                   {isEditing ? (
@@ -382,7 +384,7 @@ export function Queue({
                         {m.text}
                       </span>
                       <div className="bc-waiting-actions">
-                        {running && (
+                        {running && !offset && (
                           <button
                             type="button"
                             className="bc-steer-btn"
@@ -403,7 +405,7 @@ export function Queue({
                               type="button"
                               aria-label="上移"
                               disabled={!i || locked}
-                              onClick={() => void dispatch("move", m.clientOperationId, i - 1)}
+                              onClick={() => void dispatch("move", m.clientOperationId, i + offset - 1)}
                             >
                               ↑
                             </button>
@@ -411,7 +413,7 @@ export function Queue({
                               type="button"
                               aria-label="下移"
                               disabled={i === items.length - 1 || locked}
-                              onClick={() => void dispatch("move", m.clientOperationId, i + 1)}
+                              onClick={() => void dispatch("move", m.clientOperationId, i + offset + 1)}
                             >
                               ↓
                             </button>

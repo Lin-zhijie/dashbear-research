@@ -72,6 +72,9 @@ export type DispatchBatch<M extends Entry> = {
   key: string;
   id: string;
   state?: Dispatch["state"];
+  title?: Dispatch["title"];
+  summaryInterrupted?: Dispatch["summaryInterrupted"];
+  terminalId?: Dispatch["terminalId"];
   queued: QueuedReport[];
   messages: M[];
   indices: number[];
@@ -105,38 +108,45 @@ export type DispatchDock<M extends Entry> = { anchors: M[] | undefined; tail: M[
 
 export function dispatchLayout<M extends Entry>(
   messages: M[], session?: Pick<ChatSession, "sessionId" | "reportQueue">, later = false,
-  dock?: DispatchDock<M>,
+  dock?: DispatchDock<M>, selectedKey?: string,
 ) {
   const queue = session?.reportQueue;
   const pinned: DispatchBatch<M>[] = [];
-  if (!queue?.length && !dock?.anchors?.length && !messages.some(m => m.dispatch?.id))
-    return { rows: messages, batches: [], indices: undefined, pinned };
+  const byKey = new Map<string, DispatchBatch<M>>();
+  if (!queue?.length && !dock?.anchors?.length && !selectedKey && !messages.some(m => m.dispatch?.id))
+    return { rows: messages, batches: [], indices: undefined, pinned, byKey };
   const rows: M[] = [];
   const indices: number[] = [];
-  const batches: DispatchBatch<M>[] = [];
-  const byId = new Map<string, DispatchBatch<M>>();
-  const anchors = new Map<string, NonNullable<Dispatch["state"]>>();
+  const anchors = new Map<string, Dispatch>();
+  const terminals = new Map<string, { id: string; position: number; kind: Dispatch["kind"] }>();
   function getBatch(id: string, m?: M) {
     const key = dispatchKey(id, m, session?.sessionId);
-    let batch = byId.get(key);
+    let batch = byKey.get(key);
     if (!batch) {
       batch = { key, id, messages: [], indices: [], queued: [], position: rows.length };
-      byId.set(key, batch);
+      byKey.set(key, batch);
     }
     return batch;
   }
   for (const [index, m] of messages.entries()) {
-    if (m.dispatch?.id) {
-      const batch = getBatch(m.dispatch.id, m);
-      if (m.dispatch.state) {
-        if (m.dispatch.kind === "assignment" && m.id === batch.id) anchors.set(batch.key, m.dispatch.state);
-        batch.state = anchors.get(batch.key) ?? m.dispatch.state;
+    const d = m.dispatch;
+    if (d?.id) {
+      const batch = getBatch(d.id, m);
+      if (d.kind === "assignment" && m.id === d.id && d.state) anchors.set(batch.key, d);
+      const source = anchors.get(batch.key) ?? d;
+      batch.state = source.state ?? batch.state;
+      batch.title ??= source.title ?? d.title;
+      batch.summaryInterrupted = source.summaryInterrupted ?? batch.summaryInterrupted;
+      batch.terminalId = source.terminalId ?? d.terminalId ?? batch.terminalId;
+      // 新记录只认宿主指定的收尾行。旧记录需要同批、明确完成且有正文的对外答复。
+      const answer = m.type === "assistant" && (d.kind === "final" || d.kind === "attention") && m.text.trim();
+      const previous = terminals.get(batch.key);
+      if (batch.terminalId ? batch.terminalId === m.id && (answer || m.type === "notice") :
+        answer && d.state === "completed" && (!previous || (previous.kind === "attention" && d.kind === "final"))) {
+        terminals.set(batch.key, { id: m.id, position: rows.length, kind: d.kind });
       }
       if (isDispatchDetail(m)) {
-        if (!batch.messages.length) {
-          batch.position = rows.length;
-          batches.push(batch);
-        }
+        if (!batch.messages.length) batch.position = rows.length;
         batch.messages.push(m);
         batch.indices.push(index);
         continue;
@@ -152,48 +162,73 @@ export function dispatchLayout<M extends Entry>(
       if (later && !dock) continue;
       batch.position = rows.length;
       batch.state ??= "running";
-      batches.push(batch);
     }
     batch.queued.push(item);
   }
-  if (!dock) return { rows, indices, batches, pinned };
   // 首条通知可能在阅读窗口和尾页之外。保留原页下标，额外记录不参与正文的回退/定位计算。
   const live = new Map<string, DispatchBatch<M>>();
-  for (const m of dock.anchors ?? []) {
+  for (const m of dock?.anchors ?? []) {
     if (m.inherited || m.dispatch?.kind !== "assignment" || m.dispatch.id !== m.id || !isActiveDispatch(m.dispatch.state))
       continue;
     const batch = getBatch(m.id, m);
     batch.state = m.dispatch.state;
+    batch.title = m.dispatch.title ?? batch.title;
+    batch.terminalId = undefined;
+    batch.summaryInterrupted = undefined;
     if (batch.messages[0]?.id !== m.id) {
       batch.messages.unshift(m);
       batch.indices.unshift(-1);
     }
     live.set(batch.key, batch);
   }
-  const history = batches.filter(batch => {
-    if (live.has(batch.key)) return false;
-    if (batch.messages[0]?.inherited || !isActiveDispatch(batch.state)) return true;
-    // 旧版宿主未提供会话级列表时仍能依据当前页显示。新快照的空列表优先于旧阅读页。
-    if (dock.anchors) {
-      batch.state = undefined;
-      return !later || !!batch.messages.length;
+  const batches: DispatchBatch<M>[] = [];
+  for (const batch of byKey.values()) {
+    if (live.has(batch.key)) continue;
+    const terminal = terminals.get(batch.key);
+    if (batch.state === "completed" || batch.state === "interrupted") {
+      // 搜索页只含过程、尾页只含汇报时，前者仍能打开详情，横条只跟随后者。
+      if (batch.terminalId && terminal?.id !== batch.terminalId) continue;
+      if (terminal) {
+        batch.terminalId = terminal.id;
+        batch.position = terminal.position;
+        batches.push(batch);
+        continue;
+      }
+      if (batch.state === "completed" && !anchors.has(batch.key)) continue;
     }
-    live.set(batch.key, batch);
-    return false;
-  });
-  if (later && live.size) {
+    if (!batch.messages.length && !batch.queued.length) continue;
+    if (dock && !batch.messages[0]?.inherited && isActiveDispatch(batch.state)) {
+      if (!dock.anchors) {
+        live.set(batch.key, batch);
+        continue;
+      }
+      batch.state = undefined;
+      if (later && !batch.messages.length) continue;
+    }
+    batches.push(batch);
+  }
+  if (dock && later && (live.size || selectedKey)) {
     const seen = new Set(messages.map(m => m.id));
     for (const m of dock.tail) {
-      if (m.inherited || !isDispatchDetail(m) || seen.has(m.id) || m.id === m.dispatch!.id) continue;
-      const batch = live.get(dispatchKey(m.dispatch!.id, m, session?.sessionId));
-      if (batch) {
+      if (m.inherited || !m.dispatch || seen.has(m.id)) continue;
+      const key = dispatchKey(m.dispatch.id, m, session?.sessionId);
+      const batch = live.get(key) ?? (key === selectedKey ? getBatch(m.dispatch.id, m) : undefined);
+      if (!batch) continue;
+      if (!live.has(key) && m.dispatch.terminalId) {
+        batch.state = m.dispatch.state;
+        batch.terminalId = m.dispatch.terminalId;
+        batch.summaryInterrupted = m.dispatch.summaryInterrupted;
+        batch.title ??= m.dispatch.title;
+      }
+      if (isDispatchDetail(m) && batch.messages[0]?.id !== m.id) {
         batch.messages.push(m);
         batch.indices.push(-1);
       }
     }
   }
   pinned.push(...live.values());
-  return { rows, indices, batches: history, pinned };
+  batches.sort((a, b) => a.position - b.position);
+  return { rows, indices, batches, pinned, byKey };
 }
 
 // 只有确认后面还有答复时才折叠中间文字。中断、缺页和无终态的旧消息保留最后可见的答复。

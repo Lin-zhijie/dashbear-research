@@ -2,6 +2,7 @@
 const { randomUUID, createHash } = require("node:crypto");
 const { paneLocation, paneBlock } = require("./pane-location.cjs");
 const { emptyDraft } = require("./journal.cjs");
+const dispatch = require("./dispatch.cjs");
 const { timeout } = require("./transport.cjs");
 const digest = (v) => createHash("sha256").update(JSON.stringify(v)).digest("hex");
 function validate(text, ids, reading) {
@@ -180,6 +181,7 @@ function change(host, s, d, quote) {
     d.confirmedReading,
     d.version,
     d.turnId,
+    ...(d.waitingForDispatch ? ["waitingForDispatch"] : []),
   ]);
   const prior = j.operation(s, d.clientOperationId, hash);
   if (prior) return prior;
@@ -196,6 +198,8 @@ function change(host, s, d, quote) {
     switch (d.action) {
       case "add": {
         if (s.turnId !== d.turnId || s.status === "idle") throw Error("当前轮已结束，请重新确认发送");
+        if (d.waitingForDispatch && (!dispatch.internalBusy(s) || d.internalDispatch || list.length || box.paused))
+          throw Error("内部核验或待发状态已变化，请重新确认发送");
         if (list.length >= 20) throw Error("最多 20 条待发消息");
         const attachmentIds = d.attachmentIds || [];
         validate(d.text, attachmentIds, d.confirmedReading);
@@ -205,6 +209,7 @@ function change(host, s, d, quote) {
         const next = {
           text: d.text,
           ...(d.internalDispatch ? { internalDispatch: true } : {}),
+          ...(d.waitingForDispatch ? { waitingForDispatch: true } : {}),
           paneLocation: paneLocation(d.paneLocation),
           attachmentIds,
           attachments,
@@ -219,6 +224,7 @@ function change(host, s, d, quote) {
       }
       case "move":
         if (!Number.isInteger(d.to) || d.to < 0 || d.to >= list.length) throw Error("目标位置无效");
+        if (item.waitingForDispatch || list[d.to].waitingForDispatch) throw Error("不能更改已受理消息的位置");
         list.splice(index, 1);
         list.splice(d.to, 0, item);
         break;
@@ -233,8 +239,8 @@ function change(host, s, d, quote) {
         list.splice(index, 1);
         break;
       case "clear":
-        for (const queued of list) host.pages?.detached(s, queued.clientOperationId);
-        list.length = 0;
+        for (const queued of list.splice(list[0]?.waitingForDispatch ? 1 : 0))
+          host.pages?.detached(s, queued.clientOperationId);
         break;
       case "pause":
         box.paused = "已暂停";
@@ -260,15 +266,14 @@ function change(host, s, d, quote) {
   if (["resume", "once"].includes(d.action)) host.advance(s);
   return result;
 }
-// 只有宿主能调度。重复的完成通知在进入会话锁后再次检查状态。
+function ready(s) {
+  return !!s.outbox?.items.length && !s.outbox.paused;
+}
+// 真人消息按原顺序优先。队列暂停不妨碍独立的后台交接。
 async function advance(host, s, bot) {
-  if (s.reportQueue?.length) {
-    if (s.status !== "idle" || s.archived || s.deliveryOp) return;
-    await advanceReport(host, s, bot);
-    return;
-  }
+  if (s.status !== "idle" || s.archived || s.deliveryOp) return;
+  if (!ready(s)) return advanceReport(host, s, bot);
   const box = s.outbox;
-  if (!box?.items.length || box.paused || s.status !== "idle" || s.archived || s.deliveryOp) return;
   const [head] = box.items;
   const version = box.version;
   let checking = 0;
@@ -295,6 +300,7 @@ async function advance(host, s, bot) {
     current.paused ||= "已暂停";
     current.version = randomUUID();
     host.j.update(s);
+    if (s.reportQueue?.length) host.advance(s);
   }
 }
 // 与普通轮次分开登记，绝不改写主轮回执。进入调用区间后失败不降级为下一轮。
@@ -306,6 +312,11 @@ async function steer(host, s, d, quote, bot) {
   const prev = j.operation(s, d.clientOperationId, hash);
   if (prev) return prev;
   if (d.id && (!queued || d.version !== s.outbox.version)) throw Error("队列已变化");
+  if (s.outbox?.items[0]?.waitingForDispatch) {
+    if (!queued?.waitingForDispatch || !d.forceInterrupt || d.internalDispatch ||
+        !live?.active() || !dispatch.internalBusy(s) || d.turnId !== s.turnId || s.outbox.paused)
+      throw Error("核验状态已变化，请核对已受理的消息");
+  }
   const isNativeSteerable = () =>
     !d.forceInterrupt &&
     Boolean(
@@ -338,6 +349,8 @@ async function steer(host, s, d, quote, bot) {
       const item = queued || d;
       const ids = item.attachmentIds || [];
       validate(item.text, ids, item.confirmedReading);
+      if (queued) for (const [i, id] of ids.entries())
+        j.file(s, id, "read", item.attachments[i]?.sha256 ?? null);
       const citation = quote(j, s, item.quote);
       // 若上一条消息在 AI 尚未产生任何回复或工具输出前就被紧接着打断补充，
       // 自动携带上一条正文与附图一并交给模型，避免第一条及截图丢失。
@@ -351,7 +364,7 @@ async function steer(host, s, d, quote, bot) {
             .get(s.sessionId, prevReceipt.messageId);
           if (row) {
             const prevMsg = JSON.parse(row.data);
-            if (prevMsg.type === "user" && !prevMsg.synthetic) {
+            if (prevMsg.type === "user" && !prevMsg.synthetic && !prevMsg.internalDispatch && !prevMsg.dispatch) {
               const prevAttachmentIds = Array.isArray(prevMsg.attachments)
                 ? prevMsg.attachments.map((f) => f?.id).filter((id) => typeof id === "string")
                 : [];
@@ -374,28 +387,23 @@ async function steer(host, s, d, quote, bot) {
         attachmentIds: ids,
         quote: citation,
         ...(item.confirmedReading !== undefined ? { confirmedReading: item.confirmedReading } : {}),
-        clientOperationId: d.clientOperationId,
+        clientOperationId: queued ? d.id : d.clientOperationId,
+        ...(queued && d.clientOperationId !== d.id ? { steerIntent: { id: d.clientOperationId, hash } } : {}),
         bypassOutbox: true,
         replacingTurn: true,
         ...(carryover ? { carryover } : {}),
         ...(d.internalDispatch || item.internalDispatch ? { internalDispatch: true } : {}),
       };
-      if (queued) {
-        j.transaction(() => {
-          host.pages?.detached(s, d.id);
-          take(s, d.id);
-          j.update(s);
-        });
-      }
       if (!queued && !d.internalDispatch) host.memory?.spoken(s);
       if (live && !live.closed) {
         await live.interruptForSteer({ mergedIntoNext: Boolean(carryover) });
       }
       try {
-        return await host.send(s, payload, bot, false);
+        return await host.send(s, payload, bot, !!queued);
       } catch (error) {
-        if (s.status !== "idle") {
+        if (s.status !== "idle" || (queued && s.outbox?.items.includes(queued))) {
           j.transaction(() => {
+            if (queued) hold(s, "未能立即投递，请确认后继续");
             s.status = "idle";
             j.update(s);
           });
@@ -476,6 +484,7 @@ async function steer(host, s, d, quote, bot) {
   return j.receipt(s, d.clientOperationId);
 }
 module.exports = {
+  ready,
   change,
   advance,
   steer,

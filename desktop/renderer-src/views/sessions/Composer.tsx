@@ -20,6 +20,7 @@ import { PermissionPicker } from "./PermissionPicker.js";
 import { effortLabel, reroutes } from "./modelChoices.js";
 import { builtin, deliveryError, matches, providers, scopeOf, usageInfo } from "./logic.js";
 import type { Insert } from "./MessageActions.js";
+import { acceptedInput, dispatchOnly } from "./DispatchWait.js";
 import { Aside, Queue, ReportQueue, Mentions } from "./DraftTools.js";
 import { ServiceControls, modeLabel } from "./ServiceControls.js";
 import { FileChip, isImageAttachment, type OptimisticSend } from "./Timeline.js";
@@ -114,6 +115,10 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
   const [error, warn] = useState("");
   const [runningSendMode, setRunningSendMode] = useState<RunningSendMode>("queue");
   const revealHistory = React.useContext(RevealHistoryContext);
+  const box = snapshot.draft.outbox;
+  const handoff = !offline && dispatchOnly(s, box);
+  const acceptedMessage = acceptedInput(box);
+  const runningAction = !handoff && !acceptedMessage && runningSendMode === "steer" ? "steer" : "add";
   const voice = useDictation({
     scope, input, text,
     onStart: () => {
@@ -132,7 +137,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
         return fail("会话或勾选的批注已变化，听写稿已保留，请核对后发送。");
       if (text.trimStart().startsWith("/")) return fail("听写稿包含命令，请核对后手动发送。");
       if (idle) void send(text, false, undefined, intent);
-      else void dispatch(runningSendMode === "steer" ? "steer" : "add", undefined, undefined, undefined, intent);
+      else void dispatch(runningAction, undefined, undefined, undefined, intent);
     },
   });
   const busy = locked || voice.active;
@@ -531,7 +536,6 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
       lock(false);
     }
   }
-  const box = snapshot.draft.outbox;
   const canSteer = !!s.canSteer && s.status === "replying" && !offline;
   const [aside, setAside] = useState<{
     offer: BranchOffer;
@@ -630,8 +634,11 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
       };
       const receipt =
         action === "steer"
-          ? await chat.steerMessage({ ...data, fallbackInterrupt: true })
-          : await chat.queueMessage({ ...data, action });
+          ? await chat.steerMessage({
+              ...data,
+              ...(id && acceptedMessage?.clientOperationId === id ? { forceInterrupt: true } : { fallbackInterrupt: true }),
+            })
+          : await chat.queueMessage({ ...data, action, ...(action === "add" && handoff ? { waitingForDispatch: true } : {}) });
       accepted = true;
       if (fromDraft && !optimisticSteer) clearInput();
       if (receipt.delivery === "unknown") fail("插话结果未知，请核对原轮，未重发");
@@ -963,7 +970,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
   const exactUsage = usage.label + (usage.high && !compactDisabled ? " · 建议使用 /compact" : "");
   const changeable = idle && !busy && !failed && !pending && !box;
   const [composing, setComposing] = useState(false);
-  const suggestion = useSuggestion(snapshot, input, changeable && !composing && !menu && !editing && !aside &&
+  const suggestion = useSuggestion(snapshot, input, (changeable || (handoff && !busy && !failed)) && !composing && !menu && !editing && !aside &&
     !drag && !text && !files.length && !quote && !notes?.length && !included.length && !(main && reading.pending));
   const hint = suggestionHint(suggestion);
   function acceptSuggestion() {
@@ -1292,6 +1299,8 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
               }
               // Ctrl/Cmd + Enter：立即引导发出（输入有内容发输入，输入为空则直接引导队首！）
               if (e.ctrlKey || e.metaKey) {
+                if (acceptedMessage && hasContent)
+                  return fail("上一条消息正在等待主 Bot。可点击该消息下方的「立即打断」，或按 Enter 续发。");
                 if (hasContent) {
                   void dispatch("steer");
                 } else if (box?.items?.length) {
@@ -1300,7 +1309,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
                 return;
               }
               if (hasContent) {
-                void dispatch(runningSendMode === "steer" ? "steer" : "add");
+                void dispatch(runningAction);
               }
               return;
             }
@@ -1444,7 +1453,8 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
           {(() => {
             const running = !idle && !offline;
             const hasDraft = !!(text.trim() || files.length || notes?.length || included.length);
-            const showStop = running && !hasDraft;
+            // 内部交接时，正文有针对这条消息的打断操作，避免把停止整轮误当作优先处理。
+            const showStop = running && !hasDraft && !handoff && !acceptedMessage;
             const turn = s.activeTurnId;
             const lastMsg = snapshot.messages[snapshot.messages.length - 1];
             const canContinue =
@@ -1484,15 +1494,15 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
                 </button>
               );
             }
-            if (running && hasDraft) {
-              const isSteer = runningSendMode === "steer";
+            if (running && hasDraft && !handoff) {
+              const isSteer = runningAction === "steer";
               return (
                 <button
                   type="button"
                   className={`bc-send ${isSteer ? "is-steer" : "is-queue"}`}
                   aria-label={isSteer ? "立即引导发送" : "加入待发队列"}
                   title={
-                    isSteer
+                    acceptedMessage ? "Enter 排在上一条消息之后发送" : isSteer
                       ? "Enter 立即引导发送 · Ctrl+Enter 立即引导"
                       : "Enter 加入待发队列 · Ctrl+Enter 立即引导发出"
                   }
@@ -1519,8 +1529,8 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
                 className="bc-send"
                 aria-label="发送"
                 title="Enter 发送，Shift + Enter 换行"
-                disabled={!changeable || (main && reading.pending) || !hasDraft}
-                onClick={() => void send()}
+                disabled={(!changeable && !handoff) || busy || !!failed || (main && reading.pending) || !hasDraft}
+                onClick={() => handoff ? void dispatch("add") : void send()}
               >
                 <svg
                   width="17"
@@ -1551,15 +1561,23 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
             上下文占用偏高 · 建议 /compact
           </button>
         )}
-        <button
-          type="button"
-          className="bc-status-pill bc-mode-toggle"
-          title="点击切换生成中按 Enter 的默认行为（排队续发 / 立即引导）"
-          onClick={() => void toggleRunningSendMode()}
-        >
-          Enter：{runningSendMode === "steer" ? "立即引导" : "排队续发"}
-        </button>
-        <small className="bc-status-hint">Ctrl+Enter 立即引导 · Esc 停止</small>
+        {handoff || acceptedMessage ? (
+          <span className="bc-status-pill">Enter：{handoff ? "发送" : "排队续发"}</span>
+        ) : (
+          <button
+            type="button"
+            className="bc-status-pill bc-mode-toggle"
+            title="点击切换生成中按 Enter 的默认行为（排队续发 / 立即引导）"
+            onClick={() => void toggleRunningSendMode()}
+          >
+            Enter：{runningSendMode === "steer" ? "立即引导" : "排队续发"}
+          </button>
+        )}
+        <small className="bc-status-hint">
+          {acceptedMessage
+            ? text.trim() || files.length || included.length || notes?.length ? "上一条消息将优先处理" : "Ctrl+Enter 打断核验并处理上一条"
+            : "Ctrl+Enter 立即引导 · Esc 停止"}
+        </small>
       </div>
     </div>
   );

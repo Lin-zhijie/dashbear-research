@@ -124,6 +124,7 @@ export default function Conversation({
             pendingJump={preview ? undefined : pendingJump}
             anchor={anchor}
             snapshot={view}
+            offline={offline}
             optimistic={optimistic}
             onOptimisticSettled={handleOptimisticSettled}
             title={topic.title}

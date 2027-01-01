@@ -163,6 +163,8 @@ export interface ChatSession extends ChatScope, ChatSelection {
   canSteer?: boolean;
   queuedCount?: number;
   reportQueue?: QueuedReport[];
+  /** 主 Bot 只在处理折叠的内部回报，尚无对外答复或待决请求。 */
+  internalDispatchBusy?: true;
   /** 活跃派工的批次锚点，独立于当前阅读页。 */
   activeDispatches?: ChatMessage[];
   title: string;
@@ -306,6 +308,9 @@ export interface ChatMessage {
     id: string;
     kind: "assignment" | "report" | "question" | "approval" | "work" | "final" | "attention";
     state?: "running" | "completed" | "interrupted" | "waiting";
+    terminalId?: string;
+    summaryInterrupted?: true;
+    title?: string;
   };
   expertProposal?: { roleId: string; task: string; runId?: string; artifactRefs?: string[]; inputs?: string[] };
   decision?: ChatDecision;
@@ -383,6 +388,8 @@ export interface ChatMessage {
 }
 export type QueueAction = "add" | "move" | "edit" | "remove" | "pause" | "once" | "resume" | "clear";
 export type QueuedInput = {
+  waitingForDispatch?: true;
+  confirmedReading?: string;
   paneLocation?: string;
   failure?:
     | { reason: "prepare" }
@@ -596,8 +603,8 @@ export interface ChatBridge extends TopicMemoryBridge {
   getBranchOffer(
     input: ChatScope & { messageId: string },
   ): Promise<BranchOffer | { mode: "unsupported"; reason: string }>;
-  queueMessage(input: QueueInput & { action: QueueAction }): Promise<ChatSendResult>;
-  steerMessage(input: QueueInput & { fallbackInterrupt?: boolean; decisionAnswer?: ChatDecisionAnswer }): Promise<ChatSendResult>;
+  queueMessage(input: QueueInput & { action: QueueAction; waitingForDispatch?: true }): Promise<ChatSendResult>;
+  steerMessage(input: QueueInput & { forceInterrupt?: boolean; fallbackInterrupt?: boolean; decisionAnswer?: ChatDecisionAnswer }): Promise<ChatSendResult>;
   branchSession(
     input: ChatScope & {
       messageId: string;

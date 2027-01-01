@@ -7,7 +7,7 @@ import type { PageMember, PageState } from "../desktop/renderer-src/page-chat-ty
 import { Messages } from "../desktop/renderer-src/views/page-chat/Messages.js";
 import { ConversationFeed } from "../desktop/renderer-src/views/conversation/ConversationFeed.js";
 import { project, replyGroup, turns } from "../desktop/renderer-src/views/sessions/logic.js";
-import { dispatchLayout } from "../desktop/renderer-src/views/conversation/work.js";
+import { dispatchKey, dispatchLayout } from "../desktop/renderer-src/views/conversation/work.js";
 import { elapsed, turnTime, conversationTurns, type Entry } from "../desktop/renderer-src/views/conversation/work.js";
 
 const row = (id: string, type: ChatMessage["type"], rest: Partial<Entry> = {}): Entry => ({
@@ -98,9 +98,9 @@ it("消息操作留在首答下方，派工入口独立，自动回报不触发�
   expect(await render(4)).not.toContain("正在思考");
   expect(await render(6)).not.toMatch(/核验中|核验者|test-verify/);
   const html = await render(9);
-  expect(html).toMatch(/首答.*aria-expanded="false".*派工已完成.*插话.*报告/s);
+  expect(html).toMatch(/首答.*插话.*aria-expanded="false".*派工已完成.*报告/s);
   expect(html.match(/class="ct-dispatch"/g)).toHaveLength(1);
-  expect(html).toMatch(/id="msg-首答".*?<\/article><button class="ct-dispatch".*?1 位执行者 · 1 条回报.*?查看过程/s);
+  expect(html).toMatch(/id="msg-插话".*?<\/article><button class="ct-dispatch".*?查看过程<\/span>.*?<\/button><article[^>]*id="msg-报告"/s);
   const first = html.split('id="msg-首答"')[1]!.split("</article>")[0]!;
   expect(first).toContain('aria-label="复制消息"');
   expect(first).toContain('aria-label="回复"');
@@ -148,8 +148,8 @@ it("聊天记录与输入区共用派工详情的定位容器，输入区在滚�
 });
 
 it("多批次固定在滚动区外、输入框上方，插话、后续答复和待处理提示留在主区", async () => {
-  const a = row("A", "notice", { dispatch: { id: "A", kind: "assignment", state: "running" } });
-  const b = row("B", "notice", { dispatch: { id: "B", kind: "assignment", state: "waiting" } });
+  const a = row("A", "notice", { dispatch: { id: "A", kind: "assignment", state: "running", title: "全译批注" } });
+  const b = row("B", "notice", { dispatch: { id: "B", kind: "assignment", state: "waiting", title: "排版精修" } });
   const html = await timeline({
     session: { sessionId: "s", topicId: "p", seq: 10, provider: "codex", status: "idle", activeDispatches: [a, b] },
     messages: [a, ...dispatchRows.slice(2, 7), b,
@@ -160,8 +160,84 @@ it("多批次固定在滚动区外、输入框上方，插话、后续答复和�
   const [stream, dock] = html.split('<section class="ct-dispatch-dock"');
   expect(stream).toMatch(/首答.*插话.*需确认.*补充问题.*后续答复.*<\/article><\/div><\/div>.*<\/div>$/s);
   expect(stream).not.toMatch(/ct-dispatch|核验中|核验者/);
-  expect(dock).toMatch(/正在派工中.*查看过程.*等待处理.*查看过程.*<\/section><div class="bc-composer-area">/s);
-  expect(html.match(/class="ct-dispatch"/g)).toHaveLength(2);
+  expect(dock).toMatch(/data-fold-anchor="B".*2 批 · 1 批等你确认.*全译批注、排版精修.*查看过程.*<\/section><div class="bc-composer-area">/s);
+  expect(html.match(/class="ct-dispatch"/g)).toHaveLength(1);
+  for (const selected of [a, b]) {
+    const open = dispatchFeed([a, b], [a, b], selected.id);
+    expect(open).toContain('role="group" aria-label="切换派工批次"');
+    expect(open).toContain('aria-pressed="true">' + (selected === a ? "1 · 全译批注" : "2 · 排版精修"));
+    expect(open).toContain('data-row="' + selected.id + '"');
+    expect(open).not.toContain('data-row="' + (selected === a ? "B" : "A") + '"');
+  }
+});
+
+function dispatchFeed(messages: Entry[], anchors: Entry[], selected?: string, tail = messages) {
+  return renderToStaticMarkup(React.createElement(ConversationFeed<Entry>, {
+    messages, session: { sessionId: "s" }, earlier: true, later: tail !== messages,
+    dispatchView: { key: selected ? dispatchKey(selected, undefined, "s") : undefined,
+      select: vi.fn(), scroll: { current: null }, locate: vi.fn(), readOrigin: vi.fn() },
+    dispatchDock: { anchors, tail, reveal: null, locate: vi.fn() },
+    scope: () => ({ topicId: "p", sessionId: "s" }), active: () => false,
+    decorate: m => React.createElement("article", { "data-row": m.id }),
+  }));
+}
+
+it.each(["final", "attention"] as const)("旧派工在页外，追问答复后紧接多段 %s，仍能打开一次过程", kind => {
+  const dispatch = { id: "A", state: "completed" as const, kind };
+  const rows = [
+    row("追问", "user", { steer: true }), row("回答", "assistant", { settled: true }),
+    row("首段", "assistant", { dispatch, phase: "final_answer" }),
+    row("末段", "assistant", { dispatch, phase: "final_answer" }),
+  ];
+  const html = dispatchFeed(rows, [], "A");
+  expect(html).toMatch(/data-row="回答"><\/article><button class="ct-dispatch".*派工已完成.*<\/button><article data-row="首段".*data-row="末段"/s);
+  expect(html.match(/class="ct-dispatch"/g)).toHaveLength(1);
+  expect(html).toMatch(/定位派工起点.*正在读取派工过程/s);
+  expect(dispatchFeed([row("待确认", "assistant", { dispatch: { ...dispatch, state: "waiting" } })], []))
+    .not.toContain("派工已完成");
+  expect(dispatchFeed([row("空", "assistant", { text: " ", dispatch })], [])).not.toContain("派工已完成");
+});
+
+it("两批逆序交付时按正文排，先交付的一批保持选中，新派工单列在输入区", () => {
+  const assignment = (id: string, done: boolean) => row(id, "notice", {
+    dispatch: { id, kind: "assignment", state: done ? "completed" : "running", title: "任务" + id,
+      ...(done ? { terminalId: id + "首段" } : {}) },
+  });
+  const answer = (id: string, kind: "final" | "attention") => ["首段", "末段"].map(part =>
+    row(id + part, "assistant", { dispatch: { id, kind, state: "completed", terminalId: id + "首段" } }));
+  const a = assignment("A", false);
+  const b = assignment("B", true);
+  const c = assignment("C", false);
+  const question = row("早先确认", "assistant", { dispatch: { id: "B", kind: "attention", state: "completed", terminalId: "B首段" } });
+  const first = [a, b, question, ...answer("B", "attention")];
+  const open = dispatchFeed(first, [a], "B");
+  expect(open).toMatch(/早先确认.*派工已完成.*任务B.*data-row="B首段".*ct-dispatch-dock.*任务A.*ct-dispatch-panel.*任务B.*data-row="B"/s);
+  expect(open).not.toContain("切换派工批次");
+  const done = [assignment("A", true), ...first.slice(1), ...answer("A", "final")];
+  expect(dispatchFeed(done, [])).not.toContain("ct-dispatch-dock");
+  const next = dispatchFeed([...done, c], [c]);
+  expect(next).toMatch(/派工已完成.*任务B.*data-row="B首段".*data-row="B末段".*派工已完成.*任务A.*data-row="A首段".*ct-dispatch-dock.*任务C/s);
+  expect(next.match(/class="ct-dispatch"/g)).toHaveLength(3);
+  expect(dispatchFeed([question], [], "B", first)).toMatch(/ct-dispatch-panel.*任务B/);
+});
+
+it("搜索过程、翻到末段不重复挂条，汇报中断跟在原位置，恢复后只剩实时入口", () => {
+  const d = { id: "A", state: "completed", terminalId: "首段" } as const;
+  const work = row("过程", "assistant", { dispatch: { ...d, kind: "work" } });
+  const end = row("末段", "assistant", { dispatch: { ...d, kind: "final" } });
+  const origin = dispatchFeed([work], [], "A", [end]);
+  expect(origin).toMatch(/ct-dispatch-panel.*定位最终汇报.*data-row="过程"/s);
+  expect(origin).not.toContain('class="ct-dispatch"');
+  expect(dispatchFeed([end], [])).not.toContain("派工已完成");
+  const interrupted = row("stop", "notice", { dispatch: {
+    id: "A", kind: "work", state: "interrupted", summaryInterrupted: true, terminalId: "stop",
+  } });
+  const messages = [row("上次答复", "assistant"), interrupted, row("重发", "user")];
+  expect(dispatchFeed(messages, [])).toMatch(/上次答复.*汇报中断.*data-row="重发"/s);
+  const resumed = row("A", "notice", { dispatch: { id: "A", kind: "assignment", state: "running" } });
+  const live = dispatchFeed(messages, [resumed]);
+  expect(live).not.toContain("汇报中断");
+  expect(live.match(/class="ct-dispatch"/g)).toHaveLength(1);
 });
 
 it("旧页无首条通知也能查看实时批次，跨页去重，不把继承或已完结批次固定在输入区", () => {
@@ -196,10 +272,16 @@ it("实时帧更新会话派工列表，跨页收尾、延迟旧帧和其他会�
   expect(first.session.activeDispatches).toEqual([start.message]);
   const tail = { ...first, earlier: true, messages: [dispatchRows[3]!] };
   const end = project(tail, { ...scope, seq: 3, type: "replacement", message: row("A", "notice", {
-    dispatch: { id: "A", kind: "assignment", state: "completed" },
+    dispatch: { id: "A", kind: "assignment", state: "completed", terminalId: "汇报", title: "翻译" },
   }) })!;
   expect(end.session.activeDispatches).toEqual([]);
-  expect(end.messages[0]?.dispatch?.state).toBe("completed");
+  expect(end.messages[0]?.dispatch).toEqual({ id: "A", kind: "report", state: "completed", terminalId: "汇报", title: "翻译" });
+  const updated = project(end, { ...scope, seq: 4, type: "replacement", message: row("A", "notice", {
+    dispatch: { id: "A", kind: "assignment", state: "completed", terminalId: "首段" },
+  }) })!;
+  expect(updated.messages[0]?.dispatch?.terminalId).toBe("首段");
+  const resumed = project(updated, { ...start, type: "replacement", seq: 5 })!;
+  expect(resumed.messages[0]?.dispatch).toEqual({ id: "A", kind: "report", state: "running" });
   expect(project(end, start)).toBe(end);
   expect(project(end, { ...start, seq: 4, sessionId: "other" })).toBe(end);
 });
@@ -236,7 +318,11 @@ it.each([false, true])("同一派工中断、恢复、再中断和收齐时只�
     snapshot = project(snapshot, {
       ...scope, type: "replacement", seq: snapshot.session.seq + 1, message: anchor(state),
     })!;
-    await check(label);
+    if (state === "completed" && outside) {
+      expect(await timeline(snapshot)).not.toContain('class="ct-dispatch"');
+      snapshot = project(snapshot, { ...scope, type: "appended", seq: snapshot.session.seq + 1, message: dispatchRows.at(-1)! })!;
+      expect(await timeline(snapshot)).toMatch(/补充.*派工已完成.*id="msg-报告"/s);
+    } else await check(label);
   }
 });
 
@@ -274,7 +360,7 @@ it("定位展开派工与轮内工具，沿用二级回报条、消息身份和�
   }));
   expect(html.match(/aria-expanded="true"/g)).toHaveLength(2);
   const [outer, side] = html.split('class="ct-dispatch-panel"');
-  expect(outer).toMatch(/首答:2.*查看过程.*插话:6.*报告:8/s);
+  expect(outer).toMatch(/首答:2.*插话:6.*查看过程.*报告:8/s);
   expect(outer).not.toContain("核验中:5");
   expect(side).toMatch(/关闭派工过程.*assign:1.*report:3.*ct-receipt.*data-history="verify".*核验中:5.*again:7/s);
   expect(side).not.toMatch(/插话:6|报告:8/);
@@ -300,7 +386,7 @@ it("交错批次、跨会话同名派工、历史片段和人工介入互不影�
   expect(batches.map(b => [b.state, b.indices])).toEqual([["waiting", [0, 3]], ["interrupted", [1]], [undefined, [2]]]);
   expect(outer).toEqual(rows.slice(4));
   const html = page(rows);
-  expect(html).toMatch(/等待处理.*派工中断.*派工过程/s);
+  expect(html).toMatch(/等你确认.*派工中断.*派工过程/s);
   expect(html).not.toContain('<details class="ct-receipt"');
   expect(page([row("old", "user", { text: receiptText })])).toContain('<details class="ct-receipt"');
 });
@@ -319,7 +405,7 @@ it("重新交接信任首条派工的新状态，队列随原批展开，缺页�
     decorate: (m, index, body) => body,
   }));
   expect(html).toMatch(/正在派工中.*待交接.*核验.*补充结果/s);
-  expect(html).not.toContain("等待处理");
+  expect(html).not.toContain("等你确认");
   expect(html.match(/class="ct-dispatch"/g)).toHaveLength(1);
   expect(dispatchLayout([], session, true).batches).toHaveLength(0);
   expect(dispatchLayout([], session).batches.map(b => b.id)).toEqual(["A", "B"]);
@@ -343,7 +429,9 @@ it("侧边查看按执行者去重并计算批量回报，用户决策和最终�
     decorate: m => React.createElement("div", { "data-key": m.id }),
   }));
   const [outer, detail] = html.split('class="ct-dispatch-panel"');
-  expect(outer).toMatch(/派工已完成.*1 位执行者 · 4 条回报.*data-key="决定".*data-key="报告"/s);
+  expect(outer).toMatch(/data-key="决定".*派工已完成.*data-key="报告"/s);
+  expect(outer).not.toContain("位执行者");
+  expect(detail).toContain("1 位执行者 · 4 条回报");
   expect(html).not.toContain("ct-dispatch-layer");
   expect(detail).toContain('data-key="收齐"');
   expect(detail).not.toMatch(/data-key="决定"|data-key="报告"/);
@@ -361,7 +449,9 @@ it("首页通知已滑出阅读窗口时同步派工状态，旧帧不回滚结�
     const next = applyChange(page, { ...change, message: { ...before, dispatch: {
       id: "batch", kind: "assignment", state: "completed",
     } } }, false);
-    expect(dispatchLayout(next.messages).batches[0]?.state).toBe("completed");
+    const layout = dispatchLayout(next.messages);
+    expect(layout.batches).toHaveLength(0);
+    expect(layout.byKey.get(dispatchKey("batch"))?.state).toBe("completed");
     expect(applyChange(next, { ...change, seq: 10, message: before }, false)).toBe(next);
   } finally {
     vi.unstubAllGlobals();

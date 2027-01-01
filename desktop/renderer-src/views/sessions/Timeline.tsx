@@ -17,6 +17,7 @@ import {
 } from "../../icons.js";
 import type { ChatMessage, ChatSnapshot, ChatScope, ChatAttachment, Quote } from "../../chat-types.js";
 import { useConversationFeed } from "../conversation/ConversationFeed.js";
+import { acceptedInput, dispatchPreview, DispatchWait } from "./DispatchWait.js";
 import { isDispatchDetail } from "../conversation/work.js";
 import { MessageActions, type Insert } from "./MessageActions.js";
 import { providers, scopeOf, turns, replyGroup, branchName } from "./logic.js";
@@ -687,6 +688,7 @@ export function Timeline({
   children,
   snapshot: s,
   optimistic,
+  offline = false,
   onOptimisticSettled,
   listener,
   insert,
@@ -700,6 +702,7 @@ export function Timeline({
   children?: React.ReactNode;
   snapshot: ChatSnapshot;
   optimistic?: OptimisticSend;
+  offline?: boolean;
   onOptimisticSettled?: (clientOperationId: string) => void;
   listener: Parameters<typeof useHistory>[3];
   insert: (v: Insert) => void;
@@ -733,6 +736,19 @@ export function Timeline({
     busy,
     loadError,
   } = history;
+  // 队首在主 Bot 交接时可见。用户行和队列快照分帧送达时也只保留一份。
+  const box = s.draft?.outbox;
+  const accepted = children ? acceptedInput(box) : undefined;
+  const acceptedId = accepted?.clientOperationId;
+  const previousAccepted = useRef(acceptedId);
+  useLayoutEffect(() => {
+    const prev = previousAccepted.current;
+    previousAccepted.current = acceptedId;
+    if (acceptedId && acceptedId !== prev && (page.later || !follow.current)) bottom();
+  }, [acceptedId]);
+  const preview = React.useMemo(() =>
+    accepted && !page.later && !page.messages.some(m => m.clientOperationId === acceptedId)
+      ? dispatchPreview(accepted) : undefined, [accepted, page.messages, page.later]);
   const optimisticMatched =
     !!optimistic && page.messages.some((m) => m.clientOperationId === optimistic.clientOperationId);
   const showOptimistic = !!optimistic && !page.later && !optimisticMatched;
@@ -742,6 +758,7 @@ export function Timeline({
     }
   }, [optimisticMatched, optimistic?.clientOperationId, onOptimisticSettled]);
   const messages = React.useMemo<ChatMessage[]>(() => {
+    if (preview) return [...page.messages, preview];
     if (!showOptimistic || !optimistic || optimistic.resume) return page.messages;
     const synthetic: ChatMessage = {
       id: "opt-" + optimistic.clientOperationId,
@@ -758,7 +775,7 @@ export function Timeline({
       createdAt: Date.now(),
     };
     return [...page.messages, synthetic];
-  }, [page.messages, showOptimistic, optimistic]);
+  }, [page.messages, showOptimistic, optimistic, preview]);
   useLayoutEffect(() => {
     if (!showOptimistic) return;
     const el = pane.current;
@@ -866,7 +883,7 @@ export function Timeline({
   }, [s.session.seq, away, history.dispatchView.key, owner]);
   function decorate(m: ChatMessage, i: number, content: React.ReactNode) {
     const body = m.type === "user" || m.type === "media" || m.agent
-      ? <SessionMessage m={m} scope={scope} insert={insert} locate={locateNote}>{content}</SessionMessage>
+      ? <SessionMessage m={m} scope={scope} {...(m !== preview && { insert })} locate={locateNote}>{content}</SessionMessage>
       : content;
     const assigned =
       m.expertProposal &&
@@ -1070,7 +1087,8 @@ export function Timeline({
         scope={scope}
         key={m.type === "user" && m.clientOperationId ? "op:" + m.clientOperationId : m.id}
         m={m}
-        controls={controls}
+        controls={controls && m !== preview}
+        transient={m === preview}
         text={!user && controls && group ? group.text : m.text}
         first={user ? m.id : group?.first || m.id}
         reason={m.steer ? "请从开轮消息回退" : reason}
@@ -1078,6 +1096,11 @@ export function Timeline({
         branch={branch}
       >
         {body}
+        {m === preview && accepted && box && (
+          <DispatchWait scope={scope} id={accepted.clientOperationId} version={box.version}
+            turnId={s.session.internalDispatchBusy ? s.session.activeTurnId : undefined}
+            offline={offline} fail={fail} />
+        )}
         {m.steer && (
           <small className="bc-steered">
             轮内插话 ·{" "}
@@ -1310,7 +1333,7 @@ export function Timeline({
               </div>
             )}
             {feed}
-            {(showOptimistic ||
+            {!preview && (showOptimistic ||
               (s.session.status === "replying" &&
                 !page.later &&
                 messages[messages.length - 1]?.type === "user" &&
@@ -1343,7 +1366,7 @@ export function Timeline({
         </div>
         <MessageTurnRail
           scope={scope}
-          messages={messages}
+          messages={preview ? page.messages : messages}
           hasLater={page.later}
           scrollerRef={pane}
           bodyRef={body}

@@ -37,6 +37,9 @@ it("tracks the first, steered and final external answers across folded work and 
   expect(suggestionTurn({ ...snapshot, session: { ...snapshot.session,
     pendingDecision: { title: "需要补充信息" } as ChatSnapshot["session"]["pendingDecision"] } })).toBe("first");
   expect(suggestionTurn({ ...snapshot, session: { ...snapshot.session, status: "replying", activeTurnId: "report" } })).toBeUndefined();
+  const internal = { ...snapshot.session, status: "replying" as const, activeTurnId: "report", internalDispatchBusy: true as const };
+  expect(suggestionTurn({ ...snapshot, session: internal })).toBe("first");
+  expect(suggestionTurn({ ...snapshot, session: { ...internal, queuedCount: 1 } })).toBeUndefined();
   expect(suggestionTurn({ ...snapshot, earlier: true, messages: snapshot.messages.slice(1) }, "first")).toBe("first");
   expect(suggestionTurn({ ...snapshot, messages: [] }, "first")).toBeUndefined();
   const answer = snapshot.messages[0]!;

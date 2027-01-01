@@ -20,6 +20,7 @@
 | [ConversationFeed.tsx](../conversation/ConversationFeed.tsx) 与 [work.ts](../conversation/work.ts) | 两种聊天共同渲染消息、审批和工具详情。按会话和轮次折叠，连续同类活动成组，插话、审批和派工卡保留原位。 |
 | [Timeline.tsx](Timeline.tsx) | 主聊天消息操作、附件预览、历史定位和跟随滚动 |
 | [DraftTools.tsx](DraftTools.tsx) | 自动续发、插话、旧手动草稿、旁问和课题内路径、会话预览引用 |
+| [DispatchWait.tsx](DispatchWait.tsx) | 内部核验期间的首条真人消息按操作号在正文显示，打断和撤回都核对原轮与版本 |
 | [Composer.tsx](Composer.tsx) | 草稿、附件、切换服务确认、命令和上下文指示 |
 | [ModelPicker.tsx](ModelPicker.tsx) 与 [modelChoices.ts](modelChoices.ts) | 助手预览、跨目录搜索、当前模型及推理强度选择 |
 | [modelCatalog.ts](modelCatalog.ts) | 合并同一会话和配置的模型目录请求，设置变更时失效。 |

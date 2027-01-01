@@ -270,6 +270,7 @@ class Journal {
     }
     // 活跃轮可能已有数百条工具记录，停止生成不能依赖本页仍有首条用户消息。
     if (s.status !== "idle") session.activeTurnId = turnId;
+    if (dispatch.internalBusy(s)) session.internalDispatchBusy = true;
     if (pendingHandoff) session.pendingHandoff = true;
     // 当前页可能已没有派工通知。只按仍有交接关系的批次主键取锚点，不扫描消息正文。
     if (s.role === "home" || s.role === "parallel") {
@@ -277,9 +278,11 @@ class Journal {
       if (dispatchTurn) ids.add(dispatchTurn.id);
       if (s.pendingDecision?.dispatchId) ids.add(s.pendingDecision.dispatchId);
       for (const report of reportQueue ?? []) if (report.dispatchId) ids.add(report.dispatchId);
+      // 固定先迭代少量批次再按主键取通知，避免 SQLite 对长会话选择顺序扫描。
       session.activeDispatches = ids.size ? this.db.prepare(
-        "SELECT data FROM messages WHERE session=? AND id IN (SELECT value FROM json_each(?)) ORDER BY rowid"
-      ).all(s.sessionId, JSON.stringify([...ids])).map(row => this.publicMessage(s, row.data))
+        "SELECT m.data FROM json_each(?) AS batch CROSS JOIN messages m ON m.id=batch.value " +
+        "WHERE m.session=? ORDER BY m.rowid"
+      ).all(JSON.stringify([...ids]), s.sessionId).map(row => this.publicMessage(s, row.data))
         .filter(m => m.dispatch?.kind === "assignment" && ["running", "waiting"].includes(m.dispatch.state)) : [];
     }
     const dispatched =
@@ -584,6 +587,12 @@ class Journal {
     else this.publish(frame);
   }
   update(s) {
+    // 需要用户处理、重启或暂停后，原消息回到可编辑、可恢复的待发列表。旧的打断按钮随版本失效。
+    if (s.outbox?.items[0]?.waitingForDispatch &&
+        (s.outbox.paused || s.status === "needs_you" || s.pendingDecision || s.dispatchTurn?.human)) {
+      delete s.outbox.items[0].waitingForDispatch;
+      s.outbox.version = randomUUID();
+    }
     s.seq++;
     this.save(s);
     this.frame(s, { type: "updated", session: this.public(s), usage: s.usage, draft: this.viewDraft(s) });
@@ -675,11 +684,13 @@ class Journal {
     const row = this.db
       .prepare("SELECT result FROM operations WHERE session=? AND op=?")
       .get(s.sessionId, id);
-    return row ? this.decode(row.result) : null;
+    return row ? this.decode(row.result, s) : null;
   }
   // 旧版本只有本机回执，无法从它推断 CLI 是否已执行。
-  decode(value) {
+  decode(value, s) {
     const result = JSON.parse(value);
+    // 强制打断只提前投递队列原项。按钮请求与自动投递共用同一份可恢复回执。
+    if (result.sentQueuedId) return this.receipt(s, result.sentQueuedId);
     if (result.turnId && !result.delivery) result.delivery = "unknown";
     return result;
   }
@@ -690,7 +701,7 @@ class Journal {
       .get(s.sessionId, id);
     if (row) {
       if (hash !== row.hash) throw Error("重复操作标识对应不同消息");
-      return this.decode(row.result);
+      return this.decode(row.result, s);
     }
     if (result)
       this.db

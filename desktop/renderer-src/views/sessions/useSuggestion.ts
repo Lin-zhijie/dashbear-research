@@ -21,7 +21,7 @@ export function suggestionKey(e: KeyboardEvent<HTMLTextAreaElement>, accept: () 
 
 // 本地输入、附件和输入法状态由 Composer 实时判断。草稿异步落盘，不能用旧快照阻止删空后的恢复。
 export function suggestionTurn({ session: s, messages, earlier, draft }: ChatSnapshot, cachedTurn?: string) {
-  if (s.status !== "idle" || s.pendingCount || s.queuedCount ||
+  if ((s.status !== "idle" && !s.internalDispatchBusy) || s.pendingCount || s.queuedCount ||
       s.lastTurnFailed || s.interruptedByRestart || draft.clientOperationId || draft.outbox) return;
   // 内部回报可能接在首答之后，甚至占满整个尾页。只认外显答复和真人新发言。
   for (let i = messages.length - 1; i >= 0; i--) {

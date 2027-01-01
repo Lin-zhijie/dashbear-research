@@ -1599,7 +1599,8 @@ class Host {
         return outbox.purgeReportsForSession(this, s, d.sourceSessionId);
       case enqueueReport:
         if (s.role === "worker") return false;
-        if (s.status === "idle" && !s.reportQueue?.length) {
+        if (!dispatch.currentReport(s, d, j)) return false;
+        if (s.status === "idle" && !s.reportQueue?.length && !outbox.ready(s)) {
           await this.send(
             s,
             {
@@ -2186,6 +2187,7 @@ class Host {
       }
       if (queued) {
         const once = s.outbox.once;
+        if (d.steerIntent) j.operation(s, d.steerIntent.id, d.steerIntent.hash, { sentQueuedId: d.clientOperationId });
         outbox.take(s, d.clientOperationId);
         if (once) outbox.hold(s, "仅发送一条，队列已暂停");
       }

@@ -20,6 +20,7 @@ export function MessageActions({
   scope,
   m,
   controls,
+  transient,
   text,
   first,
   reason,
@@ -30,6 +31,7 @@ export function MessageActions({
   scope: ChatScope;
   m: ChatMessage;
   controls: boolean;
+  transient?: boolean;
   text: string;
   first: string;
   reason: string;
@@ -122,10 +124,11 @@ export function MessageActions({
     <article
       ref={root}
       className="bc-message"
-      data-history={m.id}
-      id={"msg-" + m.id}
+      data-history={transient ? undefined : m.id}
+      id={transient ? undefined : "msg-" + m.id}
       data-user={user}
       onContextMenu={(e) => {
+        if (transient) return;
         e.preventDefault();
         const target = e.target as HTMLElement,
           sel = window.getSelection();

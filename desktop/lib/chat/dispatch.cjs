@@ -9,10 +9,24 @@ function anchor(j, parent, id) {
   return m?.dispatch?.kind === "assignment" && m.dispatch.id === id ? m : undefined;
 }
 
-function state(j, parent, id, value) {
+function state(j, parent, id, value, terminalId, summaryInterrupted) {
   const m = anchor(j, parent, id);
-  if (m && m.dispatch.state !== value)
-    j.message(parent, { dispatch: { ...m.dispatch, state: value } }, m);
+  if (!m) return;
+  const title = m.dispatch.title || shortTitle(m.expertProposal?.task);
+  const info = { state: value, ...(title && { title }), ...(terminalId && { terminalId }),
+    ...(summaryInterrupted && { summaryInterrupted: true }) };
+  if (m.dispatch.state !== value || m.dispatch.terminalId !== terminalId)
+    j.message(parent, { dispatch: { id, kind: "assignment", ...info } }, m);
+  return info;
+}
+
+function shortTitle(text) {
+  return Array.from((text || "").trim().replace(/\s+/g, " ")).slice(0, 32).join("");
+}
+
+function internalBusy(s) {
+  return s.status === "replying" && s.dispatchTurn?.origin === "report" && !s.dispatchTurn.human &&
+    !s.dispatchTurn.decision && !s.pendingDecision && !s.pendingCount && !s.steerOp;
 }
 
 // 首次派工和核验后的续派都在同一条里。没有开启自动交接的派工沿用原显示。
@@ -43,13 +57,16 @@ function recordAssignment(j, parent, child, notice) {
       expertProposal: { roleId: child.roleId || "general", task: child.title },
     }),
     ...(!current ? { id } : {}),
-    dispatch: { id, kind: "assignment", ...(!current ? { state: "running" } : {}) },
+    dispatch: { id, kind: "assignment", ...(!current ? {
+      state: "running", title: shortTitle(child.title || notice?.expertProposal?.task),
+    } : {}) },
   });
+  if (!current) j.update(parent);
 }
 
 function source(child) {
   const link = child.dispatchLink;
-  return link ? { dispatchId: link.id, dispatchTicket: link.ticket } : {};
+  return link ? { dispatchId: link.id, dispatchTicket: link.ticket, sourceTurnId: child.turnId } : {};
 }
 
 function pending(parent, id) {
@@ -113,17 +130,15 @@ function asksUser(text = "") {
 }
 
 // 一份报告可能拆成多段。只外显结尾连续的明确答复，末段由 Live 连同用时一起落盘。
-function showAnswerParts(host, s, answer, dispatch) {
-  if (answer?.dispatch?.kind !== "work" || answer.phase !== "final_answer") return;
+function answerParts(host, s, answer) {
+  if (answer?.dispatch?.kind !== "work" || answer.phase !== "final_answer") return [];
   const parts = [];
   for (const m of host.live.get(s.sessionId)?.items.values() ?? []) {
-    if (m === answer) {
-      for (const part of parts) host.j.message(s, { dispatch }, part);
-      break;
-    }
+    if (m === answer) return parts;
     if (m.type === "assistant" && m.phase === "final_answer" && m.dispatch?.kind === "work") parts.push(m);
     else parts.length = 0;
   }
+  return [];
 }
 
 function finish(host, s, answer) {
@@ -139,13 +154,17 @@ function finish(host, s, answer) {
   const attention = decision || review || interrupted || (more && t.decision) ||
     (origin === "report" && (directReply || asksUser(answer?.text)));
   const status = decision || review ? "waiting" : more ? "running" : interrupted ? "interrupted" : "completed";
-  if (interrupted && !decision && !review && !answer?.text?.trim())
-    host.j.message(s, { type: "notice", text: "派工尚未收到完整汇报，请核对执行结果。" });
-  state(host.j, s, id, status);
   // 首答和真人插话后的回复始终外显。只将确认为中间交接的正文和提醒消音。
   const kind = attention ? "attention" : !more ? "final" : origin === "report" ? "work" : undefined;
-  const dispatch = kind && { id, kind, ...(kind !== "work" ? { state: status } : {}) };
-  if (dispatch && kind !== "work") showAnswerParts(host, s, answer, dispatch);
+  const parts = kind === "final" || kind === "attention" ? answerParts(host, s, answer) : [];
+  const missing = status === "interrupted" && !answer?.text?.trim();
+  const terminalId = missing ? randomUUID() :
+    status === "completed" || status === "interrupted" ? parts[0]?.id || answer?.id : undefined;
+  const info = state(host.j, s, id, status, terminalId);
+  const dispatch = kind && { id, kind, ...(kind !== "work" && info) };
+  if (missing)
+    host.j.message(s, { id: terminalId, type: "notice", dispatch, text: "派工尚未收到完整汇报，请核对执行结果。" });
+  for (const part of parts) host.j.message(s, { dispatch }, part);
   return {
     quiet: decision || review || (!attention && more),
     promoteRequest: review,
@@ -158,24 +177,123 @@ function history(j, sessionId, messages) {
   const missing = new Set();
   for (const m of messages) if (m.dispatch && !m.inherited) missing.add(m.dispatch.id);
   if (!missing.size) return messages;
-  for (const m of messages) missing.delete(m.id);
-  if (!missing.size) return messages;
-  const states = new Map(j.db.prepare(
-    "SELECT id,json_extract(data,'$.dispatch.state') AS state FROM messages " +
-    "WHERE session=? AND id IN (SELECT value FROM json_each(?))",
-  ).all(sessionId, JSON.stringify([...missing])).map(row => [row.id, row.state]));
+  const states = new Map();
+  for (const m of messages) if (!m.inherited && missing.delete(m.id)) states.set(m.id, m.dispatch);
+  if (missing.size) {
+    const rows = j.db.prepare(
+      "SELECT m.id,json_extract(m.data,'$.dispatch') AS info, " +
+      "substr(json_extract(m.data,'$.expertProposal.task'),1,80) AS task " +
+      "FROM json_each(?) AS batch CROSS JOIN messages m ON m.id=batch.value WHERE m.session=?",
+    ).all(JSON.stringify([...missing]), sessionId);
+    for (const row of rows) if (row.info) {
+      const info = JSON.parse(row.info);
+      info.title ||= shortTitle(row.task);
+      states.set(row.id, info);
+    }
+  }
+  // 旧版终稿已各自记下交付时状态。早先的请示不能替代交付。
+  const legacy = new Set();
   for (const m of messages) {
-    const value = m.dispatch && states.get(m.dispatch.id);
-    if (value) m.dispatch.state = value;
+    if (m.inherited || !m.dispatch) continue;
+    const info = states.get(m.dispatch.id);
+    if (info?.state !== "completed" || info.terminalId) continue;
+    if (m.id === info.id) {
+      info.title ||= shortTitle(m.expertProposal?.task);
+      legacy.add(m.id);
+    }
+    if (m.type === "assistant" && m.text?.trim() && m.dispatch.state === "completed" &&
+        ["final", "attention"].includes(m.dispatch.kind)) {
+      info.terminalId = m === messages[0] && m.phase === "final_answer" ? firstPart(j, sessionId, m) : m.id;
+      legacy.delete(info.id);
+    }
+  }
+  // 仅旧派工起点和结论分属不同页时，从本页末向后沿 history(session) 找齐即停，不重写历史。
+  if (legacy.size) {
+    const later = j.db.prepare(
+      "SELECT id,json_extract(data,'$.dispatch.id') AS batch FROM messages " +
+      "WHERE session=? AND rowid>(SELECT rowid FROM messages WHERE id=?) " +
+      "AND json_extract(data,'$.dispatch.state')='completed' AND json_extract(data,'$.type')='assistant' " +
+      "AND json_extract(data,'$.dispatch.kind') IN ('final','attention') " +
+      "AND length(trim(json_extract(data,'$.text')))>0 ORDER BY rowid",
+    ).iterate(sessionId, messages.at(-1).id);
+    for (const row of later) {
+      if (legacy.delete(row.batch)) states.get(row.batch).terminalId = row.id;
+      if (!legacy.size) break;
+    }
+  }
+  for (const m of messages) {
+    const info = !m.inherited && m.dispatch && states.get(m.dispatch.id);
+    if (!info?.state || info === m.dispatch) continue;
+    if (info.state === "completed" && !info.terminalId && m.dispatch.kind === "attention") continue;
+    for (const key of ["state", "title", "terminalId", "summaryInterrupted"]) {
+      if (info[key] !== undefined) m.dispatch[key] = info[key];
+      else delete m.dispatch[key];
+    }
   }
   return messages;
 }
 
-function interrupt(j, s) {
+// history(session) 可直接从页首反向读取，碰到首个不连续的片段立即停止。
+function firstPart(j, sessionId, m) {
+  let id = m.id;
+  const previous = j.db.prepare(
+    "SELECT data FROM messages WHERE session=? AND rowid<(SELECT rowid FROM messages WHERE id=?) ORDER BY rowid DESC",
+  ).iterate(sessionId, id);
+  for (const row of previous) {
+    const prev = JSON.parse(row.data);
+    if (prev.turnId !== m.turnId || prev.type !== "assistant" || prev.phase !== "final_answer" ||
+        prev.dispatch?.id !== m.dispatch.id || prev.dispatch.kind !== m.dispatch.kind ||
+        prev.dispatch.state !== "completed") break;
+    id = prev.id;
+  }
+  return id;
+}
+
+function interrupted(j, s, id, summary) {
+  const terminalId = randomUUID();
+  const info = state(j, s, id, "interrupted", terminalId, summary);
+  if (info) j.message(s, {
+    id: terminalId, type: "notice", dispatch: { id, kind: "work", ...info },
+    text: summary ? "汇报中断，尚未交付核验结果。" : "派工中断，请核对执行结果。",
+  });
+}
+
+function currentReport(s, item, j) {
+  if (!item.dispatchId || !item.dispatchTicket) return true;
+  const link = s.dispatchOpen?.[item.sourceSessionId];
+  if (link) return link.id === item.dispatchId && link.ticket === item.dispatchTicket;
+  // 交接后研究者仍能在原执行会话追问。只接收该会话新一轮的真实回报，不能复用旧轮回报。
+  if (!item.sourceTurnId) return false;
+  const child = j.session({ topicId: s.topicId, sessionId: item.sourceSessionId });
+  return !child.archived && child.parentSessionId === s.sessionId && child.reportToParent &&
+    child.dispatchLink?.id === item.dispatchId && child.dispatchLink.ticket === item.dispatchTicket &&
+    child.turnId === item.sourceTurnId && child.lastReportedTurnId !== item.sourceTurnId;
+}
+
+// 停轮重发只中止当前回答。票据还必须对应同一名仍在执行、恢复、待审或正在交接的执行者。
+function continuing(host, s, id) {
+  if (s.reportQueue?.some(item => item.dispatchId === id)) return true;
+  for (const [sessionId, link] of Object.entries(s.dispatchOpen || {})) {
+    if (link.id !== id) continue;
+    let child;
+    try { child = host.j.session({ topicId: s.topicId, sessionId }); } catch { continue; }
+    if (child.archived || child.userOwned || !child.reportToParent || child.parentSessionId !== s.sessionId ||
+        child.dispatchLink?.id !== id || child.dispatchLink.ticket !== link.ticket) continue;
+    if (host.live.get(sessionId)?.active() || host.resumingWorkers.has(sessionId) ||
+        (child.workerState === "running" && host.locks.has(sessionId)) ||
+        (child.turnId && child.lastReportedTurnId !== child.turnId &&
+          host.reportingGuards.get(sessionId) === child.turnId)) return true;
+  }
+  return false;
+}
+
+function interrupt(j, s, replacingHost) {
   const t = s.dispatchTurn;
   if (!t) return;
-  state(j, s, t.id, "interrupted");
   delete s.dispatchTurn;
+  if (replacingHost && s.pendingDecision?.dispatchId === t.id) state(j, s, t.id, "waiting");
+  else if (replacingHost && continuing(replacingHost, s, t.id)) state(j, s, t.id, "running");
+  else interrupted(j, s, t.id, t.origin === "report" && !t.failed && !pending(s, t.id));
 }
 
 function parentOf(j, child) {
@@ -213,10 +331,11 @@ function abandon(j, child) {
   if (release(s, { ...source(child), sourceSessionId: child.sessionId })) {
     if (!pending(s, child.dispatchLink.id)) {
       if (s.dispatchTurn?.id === child.dispatchLink.id) s.dispatchTurn.failed = true;
-      state(j, s, child.dispatchLink.id, "interrupted");
+      if (anchor(j, s, child.dispatchLink.id)?.dispatch.state !== "interrupted")
+        interrupted(j, s, child.dispatchLink.id);
     }
     j.update(s);
   }
 }
 
-module.exports = { assign, source, begin, finish, interrupt, resume, abandon, guidance, history };
+module.exports = { assign, source, begin, finish, interrupt, resume, abandon, guidance, history, internalBusy, currentReport };

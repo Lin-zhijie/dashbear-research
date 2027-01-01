@@ -2,7 +2,7 @@
 import { revealSelection } from "./Notes.js";
 import { dispatchKey, isDispatchDetail } from "../conversation/work.js";
 import type { ChatNote } from "../../chat-types.js";
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
 import type { ChatFrame, ChatSnapshot, ChatScope, HistoryPage } from "../../chat-types.js";
 import { rememberHistory } from "./recentHistory.js";
 import { syncDispatchState } from "./logic.js";
@@ -87,9 +87,14 @@ export function useHistory(
     [position, move] = useState(0);
   const [matches, found] = useState<string[]>([]);
   const [looking, wait] = useState(false);
-  function mark(): Mark | null {
+  const readOrigin = useCallback(async (around: string) => {
+    const page = await chat.readHistory({ ...scope, around });
+    return page.messages;
+  }, [scope.topicId, scope.sessionId]);
+  function mark(skipDispatch = false): Mark | null {
     const y = pane.current!.getBoundingClientRect().top;
     for (const el of body.current!.querySelectorAll<HTMLElement>("[data-history], [data-fold-anchor]")) {
+      if (skipDispatch && el.classList.contains("ct-dispatch")) continue;
       const box = el.getBoundingClientRect();
       if (box.height && box.bottom > y) return {
         id: el.dataset.history || el.dataset.foldAnchor!,
@@ -118,7 +123,8 @@ export function useHistory(
     const hidden = target?.closest(".ct-activities[hidden]");
     if (!node || !target || hidden) {
       // 重新定位同一条已被手动收起的工具，也要先展开本轮并挂载长组。
-      if (hidden || ((drawerKey !== key || reveal?.id !== m.id) && page.messages.some(item => item.id === m.id))) {
+      if (m.top === undefined && (hidden || ((drawerKey !== key || reveal?.id !== m.id) &&
+          page.messages.some(item => item.id === m.id)))) {
         pending.current = m;
         if (!key) pin(false);
         mount({ id: m.id });
@@ -143,7 +149,7 @@ export function useHistory(
     const offset = el.getBoundingClientRect().top - node.getBoundingClientRect().top;
     const targetY = m.top ?? (m.alignTop ? 20 : Math.max(0, (node.clientHeight - el.offsetHeight) / 2));
     node.scrollTop += offset - targetY;
-    if (m.top === undefined) {
+    if (m.top === undefined && !el.ownerDocument.defaultView?.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
       const highlightEl = m.alignTop ? el.querySelector<HTMLElement>(".bc-user") ?? el : el;
       highlightEl.animate?.(
         m.alignTop
@@ -256,6 +262,10 @@ export function useHistory(
       } else if (frame.type === "appended" || frame.type === "replacement") {
         changes.current?.push(frame);
         const pinned = follow.current;
+        const d = frame.message.dispatch;
+        // 只在入口可能迁移的帧测量正文，避开流式文本和用户主动定位。
+        if (!pinned && !pending.current && d && (d.id === frame.message.id || d.terminalId === frame.message.id))
+          pending.current = mark(true);
         set((prev) => applyChange(prev, frame, pinned));
       }
     };
@@ -352,7 +362,8 @@ export function useHistory(
   return {
     page,
     reveal,
-    dispatchView: { key: drawerKey, select: selectDrawer, scroll: drawerScroll },
+    dispatchView: { key: drawerKey, select: selectDrawer, scroll: drawerScroll, readOrigin,
+      locate: (id: string) => void load("around", { id }) },
     dismissOnChatClick: drawerKey ? (e: React.MouseEvent<HTMLDivElement>) => {
       if (shouldDismissDispatch(e)) selectDrawer(undefined);
     } : undefined,

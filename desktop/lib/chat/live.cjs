@@ -210,7 +210,7 @@ class Live {
     });
   }
   ask({ id, ...body }) {
-    if (!this.active()) return Promise.reject(Error("请求已过期"));
+    if (this.redirecting || !this.active()) return Promise.reject(Error("请求已过期"));
     this.flush();
     this.last = null;
     // 只使用当前轮直接收到的执行者 ID。请求可早于活动摘要，先建立同轮锚点。
@@ -374,7 +374,7 @@ class Live {
       this.j.update(s);
       return;
     }
-    if (!this.active() && e.type !== "native" && e.type !== "prefixSync") return;
+    if ((this.redirecting || !this.active()) && e.type !== "native" && e.type !== "prefixSync") return;
     if (e.type === "agentEnded") {
       // 同一个任务重新运行时，旧记录保留原审批链接，新实例另起一条。
       if (e.replaced) {
@@ -605,7 +605,7 @@ class Live {
       if (this.lastAnswer && Number.isFinite(turnDurationMs))
         this.j.message(s, { turnDurationMs }, this.lastAnswer);
       // 主动发新消息打断上一轮，绝不标成 unknown（发送未确认），改标 superseded。
-      dispatch.interrupt(this.j, s);
+      dispatch.interrupt(this.j, s, this.host);
       this.j.interrupt(s, "superseded", extraPatch, turnDurationMs);
       delete s.approvalEscalated;
     });
@@ -616,7 +616,7 @@ class Live {
       try {
         const reused = await this.adapter.interruptTurn();
         if (reused && !this.closed) {
-          this.redirecting = false;
+          // 直到 start 安装新轮次，旧连接的尾包都不能进入主对话。
           this.items.clear();
           this.last = null;
           this.lastAnswer = null;

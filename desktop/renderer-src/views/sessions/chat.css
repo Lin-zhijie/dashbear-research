@@ -1686,6 +1686,30 @@
   font-variant-numeric: tabular-nums;
   margin-inline: 6px;
 }
+.bc-dispatch-wait {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-height: 28px;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.bc-dispatch-wait [role="status"] {
+  margin-right: 4px;
+}
+.bc .bc-dispatch-wait button {
+  min-height: 26px;
+  padding: 2px 7px;
+  color: var(--fg-2);
+}
+.bc .bc-dispatch-wait button:first-of-type {
+  background: var(--pill);
+  color: var(--fg);
+  font-weight: 500;
+}
 .bc-message[data-user="true"] .bc-actions {
   justify-content: flex-end;
 }

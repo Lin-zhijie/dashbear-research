@@ -272,10 +272,12 @@ export function status(s: ChatSession) {
 export function syncDispatchState(messages: ChatMessage[], message: ChatMessage) {
   const d = message.dispatch;
   if (message.inherited || d?.kind !== "assignment" || d.id !== message.id || !d.state) return;
-  const state = d.state;
+  const { state, terminalId, summaryInterrupted, title } = d;
   for (const [i, m] of messages.entries()) {
-    if (!m.inherited && m.dispatch?.id === d.id && m.dispatch.state !== state)
-      messages[i] = { ...m, dispatch: { ...m.dispatch, state } };
+    const old = m.dispatch;
+    if (!m.inherited && old?.id === d.id && (old.state !== state || old.terminalId !== terminalId ||
+      old.summaryInterrupted !== summaryInterrupted || old.title !== title))
+      messages[i] = { ...m, dispatch: { ...d, kind: old.kind } };
   }
 }
 
