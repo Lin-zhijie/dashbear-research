@@ -127,9 +127,9 @@ function validateChanges(proposal, { kind, items, turns = [] }) {
   }).filter(Boolean);
 }
 
-// 部分客户端给 JSON 加上 Markdown 围栏。听写仅接受完整的单个对象，仍由校对入口核对字段。
+// 部分客户端给 JSON 加上 Markdown 围栏。仅解开完整的单个围栏，仍由对应入口核对字段。
 function parseProposal(output, kind) {
-  if (kind === "dictation") {
+  if (kind === "dictation" || kind === "enhance") {
     const fenced = /^```(?:json)?[ \t]*\r?\n([\s\S]+)\r?\n```$/iu.exec(output.trim());
     if (fenced) output = fenced[1];
   }

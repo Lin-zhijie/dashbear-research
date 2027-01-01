@@ -2,20 +2,14 @@
 .ag-connections .db-btn { white-space: nowrap; }
 .ag-connections [role=alert] { color: var(--db-danger); font-size: 13px; }
 .ag-connections small, .ag-hint, .ag-detail { color: var(--db-ink-muted); font-size: 12px; line-height: 1.6; }
-.ag-connections :is(.ag-service, header, summary, .ag-control) { display: flex; align-items: center; gap: 10px; }
+.ag-connections :is(summary, .ag-control) { display: flex; align-items: center; gap: 10px; }
 .ag-connections code { font: 12px/1.6 var(--db-font-mono); overflow-wrap: anywhere; }
-.ag-service { margin: 0 0 16px; padding: 12px 18px; background: var(--db-bg-hover); border-radius: 9px; font-size: 12px; }
-.ag-service code { color: var(--db-ink-secondary); }
-.ag-service span { margin-left: auto; }
-.ag-service .is-ready { color: var(--db-success); }
-.ag-list.db-section-card { padding-block: 0; }
-.ag-list header { justify-content: space-between; min-height: 48px; }
-.ag-list h2 { margin: 0; font-size: 14px; font-weight: 600; }
-.ag-list h2 span { margin-left: 4px; font-weight: 400; color: var(--db-ink-muted); }
+.ag-connections .is-ready { color: var(--db-success); }
+.ag-connections > .db-setting-row { margin-bottom: 16px; }
 .ag-list > p { padding-block: 26px; font-size: 13px; text-align: center; color: var(--db-ink-muted); }
 .ag-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; padding: 12px 0; border-top: 1px solid var(--db-border-subtle); column-gap: 16px; }
-.ag-row summary { cursor: pointer; list-style: none; min-height: 28px; font-size: 13px; }
-.ag-row summary strong { font-weight: inherit; }
+.ag-row summary { flex-wrap: wrap; overflow-wrap: anywhere; cursor: pointer; list-style: none; min-height: 28px; font-size: 13px; }
+.ag-row summary strong { font-weight: 550; }
 .ag-row summary svg { color: var(--db-ink-muted); }
 .ag-row details[open] svg { transform: rotate(90deg); }
 .ag-row summary:hover { color: var(--db-accent); }
@@ -30,4 +24,10 @@
 .ag-switch:disabled { opacity: .68; cursor: wait; }
 @media (prefers-reduced-motion: reduce) { .ag-switch, .ag-switch span { transition: none; } }
 
-.ag-group { margin: 14px 0 4px; font-size: 12px; color: var(--muted); }
+.ag-group { margin: 12px 0 6px; font-size: 12px; color: var(--muted); }
+@container settings (max-width: 460px) {
+  .ag-row { column-gap: 8px; }
+  .ag-connections .ag-control { flex-wrap: wrap; justify-content: flex-end; max-width: 90px; }
+  .ag-connections summary { gap: 4px; }
+  .ag-row summary small { flex-basis: 100%; padding-left: 17px; }
+}

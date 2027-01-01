@@ -1,12 +1,13 @@
 import { pluginLabel } from "../plugin-labels.js";
 import React, { useEffect, useRef, useState } from "react";
 import type { AppUpdateAction, AppUpdateState } from "../types.js";
+import { SettingGroup, SettingHelp, SettingRow } from "./SettingRow.js";
 import "./AppUpdateCard.css";
 
 const restartHint = "当前运行的管理台尚未加载更新功能。请在系统托盘右键点击 DashBear，选择「退出管理台（内核继续运行）」，再从快捷方式或 run.cmd 重新打开。";
 const pluginRestartHint = "安装或升级会重启工作台和运行中的内核。手动停止的内核会保持停止。";
 const pluginCliHint = "同时配置命令行，保留已有同名命令。";
-const sourceRestartHint = "安装或更新后请先保存工作，再手动点击右上角「重启内核和插件」使插件生效。";
+const sourceRestartHint = "安装或更新后请先保存工作，再手动点击上方「重启内核和插件」使插件生效。";
 
 function updateError(e: unknown) {
   return /No handler registered for ['"]manager:app-update/.test(String(e))
@@ -119,113 +120,84 @@ export function AppUpdateCard() {
   const packaged = state?.packaged === true;
   const bridgeUnavailable = error === restartHint;
 
-  if (window.dashbear.developmentRoot) {
+  if (typeof window !== "undefined" && window.dashbear?.developmentRoot) {
     return (
-      <section className="db-section-card db-app-update" data-testid="app-updates">
-        <h3>独立开发模式</h3>
-        <p className="db-page-subtitle">使用当前源码。更新后运行 npm run build 并重启。课题请放在开发目录的 topics 子目录内。</p>
-        <p className="db-app-update-meta" style={{ overflowWrap: "anywhere" }}>{window.dashbear.developmentRoot}</p>
-        <p className="db-app-update-note">可选插件的安装与更新位于「插件管理」。</p>
-      </section>
+      <div className="db-app-update" data-testid="app-updates" data-setting-anchor="update">
+        <SettingGroup title="软件更新">
+          <SettingRow label="独立开发模式" description={window.dashbear.developmentRoot}
+            help="课题请放在开发目录的 topics 子目录内。可选插件的安装与更新位于「插件管理」。">
+            更新源码后运行 npm run build 并重启
+          </SettingRow>
+        </SettingGroup>
+      </div>
     );
   }
 
-  if (packaged) {
-    const plugin = state?.plugin;
-    const pluginName = plugin ? pluginLabel(plugin.id, plugin.displayName || plugin.id) : "";
-    const desktopUpdate = state?.available === true;
-    const pluginUpdateBundled = desktopUpdate && plugin?.action === "update";
-    const checking = activeAction === "check"
-      || (!activeAction && !!progress && progress.step === undefined && progress.label.includes("检查"));
-    const lastChecked = formatCheckTime(state?.lastChecked);
-    return (
-      <div className="db-section-card db-app-update" data-testid="app-updates">
-        <div className="db-section-head">
-          <h3>软件更新</h3>
+  const plugin = state?.plugin;
+  const pluginName = plugin ? pluginLabel(plugin.id, plugin.displayName || plugin.id) : "";
+  const desktopUpdate = state?.available === true;
+  const checking = activeAction === "check" ||
+    (!activeAction && !!progress && progress.step === undefined && progress.label.includes("检查"));
+  const lastChecked = formatCheckTime(state?.lastChecked);
+  return (
+    <div className="db-app-update" data-testid="app-updates" data-setting-anchor="update">
+      <SettingGroup title="软件更新">
+        <SettingRow label={`DashBear Research${state ? " v" + state.current : ""}`}
+          description={packaged ? <>最近成功检查 {state?.lastChecked && lastChecked
+            ? <time dateTime={state.lastChecked} title={state.lastChecked}>{lastChecked}</time>
+            : "暂无记录"}</> : "从 GitHub 检查正式版。"}>
           <button type="button" className="db-btn" disabled={busy || bridgeUnavailable} onClick={() => void run("check")}>
             {checking ? "检查中…" : "检查更新"}
           </button>
-        </div>
-        <strong>DashBear Research {state && "v" + state.current}{desktopUpdate && state?.latest ? ` → v${state.latest}` : ""}</strong>
-        {desktopUpdate && state?.downloadBytes && <p className="db-app-update-meta">
-          完整安装包 {(state.downloadBytes / 1_000_000).toFixed(1)} MB。更新会重启工作台和运行中的内核。
-        </p>}
-        {state?.gitMissing && <p className="db-app-update-note">未检测到 Git。使用课题版本管理和补丁功能前，请安装 Git for Windows。</p>}
+          {!packaged && <SettingHelp label="源码更新">新版本在独立目录构建，原安装目录和本机数据会保留。可选插件的安装与更新位于「插件管理」。</SettingHelp>}
+        </SettingRow>
         <UpdateProgress progress={progress} />
-        {failure ? (
-          <p role="alert" className="db-app-update-error">{failure}</p>
-        ) : !progress && state?.message ? (
-          <p role="status" className="db-app-update-message">{state.message}</p>
-        ) : null}
-        <p className="db-app-update-meta">最近成功检查 {state?.lastChecked && lastChecked
-          ? <time dateTime={state.lastChecked} title={state.lastChecked}>{lastChecked}</time>
-          : "暂无记录"}</p>
-        {desktopUpdate && (
-          <div className="db-app-update-actions">
+        {failure ? <p role="alert" className="db-app-update-error">{failure}</p>
+          : !progress && state?.message && <p role="status" className="db-app-update-message">{state.message}</p>}
+        {packaged && state?.gitMissing && <p className="db-app-update-note">未检测到 Git。使用课题版本管理和补丁功能前，请安装 Git for Windows。</p>}
+        {packaged && desktopUpdate && (
+          <SettingRow label={state.latest ? `新版本 v${state.latest}` : "有可用更新"}
+            description={<>{state.downloadBytes ? `完整安装包 ${(state.downloadBytes / 1_000_000).toFixed(1)} MB。` : ""}更新会重启工作台和运行中的内核。</>}>
             <button type="button" className="db-btn db-btn-primary" disabled={busy || bridgeUnavailable}
               title={state.latest ? `更新到 v${state.latest} 并重启` : "更新并重启"}
-              onClick={() => void run("install")}>
-              更新并重启
-            </button>
-          </div>
+              onClick={() => void run("install")}>更新并重启</button>
+          </SettingRow>
         )}
-        <p className="db-app-update-note" data-testid="plugin-management-hint">
-          {pluginUpdateBundled ? (
-            <>可选插件 <strong>{pluginName}</strong> 也有更新，点击“更新并重启”时会一起更新。插件详情见「插件管理」。</>
-          ) : plugin?.action === "update" && pluginName ? (
-            <>可选插件 <strong>{pluginName}</strong> 有更新，请到「插件管理」查看并更新。</>
-          ) : (
-            <>可选插件的安装与更新位于「插件管理」。</>
-          )}
-        </p>
-        <div className="db-app-update-auto">
-          <label className="db-switch">
-            <input type="checkbox" checked={state?.autoCheck === true} disabled={busy || bridgeUnavailable}
-              onChange={event => void run(event.target.checked ? "auto-on" : "auto-off")} />
-            自动检查更新
-          </label>
-          <p className="db-app-update-note">工作台运行时自动检查，成功后 6 小时再查，失败会稍后重试。发现新版本时提醒。</p>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="db-section-card" data-testid="app-updates">
-      <div className="db-section-head">
-        <h3>软件更新</h3>
-        <button type="button" className="db-btn" disabled={busy || bridgeUnavailable} onClick={() => void run("check")}>
-          {progress && !progress.step ? "检查中…" : "检查更新"}
-        </button>
-      </div>
-      <strong>DashBear Research {state && "v" + state.current}</strong>
-      <p className="db-page-subtitle">
-        从 GitHub 检查正式版。新版本在独立目录构建，原安装目录和本机数据会保留。
-      </p>
-      <UpdateProgress progress={progress} />
-      {failure ? <p role="alert" style={{ color: "var(--db-danger)" }}>{failure}</p>
-        : !progress && state?.message && <p role="status">{state.message}</p>}
-      {(ready || state?.available || state?.previous) && (
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 12 }}>
-          {state?.available && (
-            <button className={ready === state.latest ? "db-btn" : "db-btn db-btn-primary"}
+        {packaged && plugin?.action === "update" && (
+          <p className="db-app-update-note" data-testid="plugin-management-hint">
+            {desktopUpdate ? <>可选插件 <strong>{pluginName}</strong> 也会一起更新。详情见「插件管理」。</>
+              : <>可选插件 <strong>{pluginName}</strong> 有更新，请到「插件管理」查看并更新。</>}
+          </p>
+        )}
+        {packaged && <SettingRow label="自动检查更新" description="工作台运行时每 6 小时检查一次，有新版本时提醒。"
+          help={<>检查失败会稍后重试。{plugin?.action !== "update" && <span data-testid="plugin-management-hint">可选插件的安装与更新位于「插件管理」。</span>}</>}>
+          <input className="db-setting-toggle" type="checkbox" role="switch" aria-label="自动检查更新"
+            checked={state?.autoCheck === true} disabled={busy || bridgeUnavailable}
+            onChange={event => void run(event.target.checked ? "auto-on" : "auto-off")} />
+        </SettingRow>}
+        {!packaged && desktopUpdate && (
+          <SettingRow label={state.latest ? `新版本 v${state.latest}` : "有可用更新"} description="在独立目录下载并构建。">
+            <button type="button" className={ready === state.latest ? "db-btn" : "db-btn db-btn-primary"}
               disabled={busy} onClick={() => void run("prepare")}>
               {ready === state.latest ? "重新准备" : "下载并准备"} v{state.latest}
             </button>
-          )}
-          {ready && (
-            <button className="db-btn db-btn-primary" disabled={busy} onClick={() => void run("activate")}>
+          </SettingRow>
+        )}
+        {!packaged && ready && (
+          <SettingRow label="切换版本" description="保存当前工作后再重启。">
+            <button type="button" className="db-btn db-btn-primary" disabled={busy} onClick={() => void run("activate")}>
               重启并切换到 v{ready}
             </button>
-          )}
-          {state?.previous && (
-            <button className="db-btn" disabled={busy} onClick={() => void run("rollback")}>
+          </SettingRow>
+        )}
+        {!packaged && state?.previous && (
+          <SettingRow label="恢复上一版本" description="保留本机数据。">
+            <button type="button" className="db-btn" disabled={busy} onClick={() => void run("rollback")}>
               切回 v{state.previous}
             </button>
-          )}
-        </div>
-      )}
-      <p className="db-app-update-note">可选插件的安装与更新位于「插件管理」。</p>
+          </SettingRow>
+        )}
+      </SettingGroup>
     </div>
   );
 }
@@ -237,7 +209,7 @@ export function OptionalPluginCard() {
   const busy = pending || !!progress;
   const failure = error || state?.error;
   const packaged = state?.packaged === true;
-  const developmentMode = !!window.dashbear.developmentRoot;
+  const developmentMode = typeof window !== "undefined" && !!window.dashbear?.developmentRoot;
   const plugin = state?.plugin;
   const bridgeUnavailable = error === restartHint;
   const showCard = packaged || !!plugin || !!failure;
@@ -261,31 +233,24 @@ export function OptionalPluginCard() {
   }
 
   return (
-    <section className="db-section-card db-app-update db-app-update-plugin-card" data-testid="plugin-updates">
-      <div className="db-section-head">
-        <div>
-          <h3>可安装插件</h3>
-          <p className="db-page-subtitle db-app-update-plugin-subtitle">
-            从插件自己的 GitHub Releases 下载并校验。{developmentMode ? "开发模式只添加测试副本。" : pluginCliHint}
-          </p>
-        </div>
-        {packaged && (
+    <section className="db-app-update" data-testid="plugin-updates">
+      <SettingGroup title={<>可安装插件 <SettingHelp label="可安装插件">从插件自己的 GitHub Releases 下载并校验。{developmentMode ? "开发模式只添加测试副本。" : pluginCliHint}</SettingHelp></>}
+        actions={packaged && (
           <button type="button" className="db-btn" disabled={busy || bridgeUnavailable} onClick={() => void run("check")}>
             {checking ? "检查中…" : "检查更新"}
           </button>
-        )}
-      </div>
-      {!state && !failure && <p className="db-app-update-note">正在读取可选插件状态…</p>}
-      <UpdateProgress progress={progress} />
-      {failure && <p role="alert" className="db-app-update-error">{failure}</p>}
-      {plugin ? (
-        <>
-          <div className="db-app-update-plugin-row">
-            <div className="db-app-update-plugin-name">
-              <strong>{pluginName}</strong>
-              {pluginStatus && <span className="db-pill">{pluginStatus}</span>}
-              {pluginVersion && <span className="db-app-update-plugin-version">{pluginVersion}</span>}
-            </div>
+        )}>
+        <UpdateProgress progress={progress} />
+        {failure && <p role="alert" className="db-app-update-error">{failure}</p>}
+        {plugin ? (
+          <SettingRow label={pluginName} description={<>
+            {[pluginStatus, pluginVersion].filter(Boolean).join(" · ")}
+            {updateBlockedByDesktop && <span>。请到「外观与通用 → 软件更新」点击“更新并重启”，一起更新 {pluginName}。</span>}
+            {plugin.note && <span className="db-app-update-detail">{plugin.note}</span>}
+            {plugin.cli && <span className="db-app-update-detail">{plugin.cli}</span>}
+            {(canInstall || canUpdate) && !updateBlockedByDesktop && !sourceRestartNeeded &&
+              <span className="db-app-update-detail">{packaged ? pluginRestartHint : sourceRestartHint}</span>}
+          </>}>
             {canInstall && (
               <button type="button" className="db-btn db-btn-primary" disabled={busy || bridgeUnavailable}
                 title={plugin.latest ? `安装 v${plugin.latest}` : `安装 ${pluginName}`}
@@ -300,27 +265,15 @@ export function OptionalPluginCard() {
                 {activeAction === "install-plugin" ? "正在更新…" : "更新" + pluginName}
               </button>
             )}
-          </div>
-          {updateBlockedByDesktop && (
-            <p className="db-app-update-note">
-              桌面端也有更新。请到「外观与通用 → 软件更新」点击“更新并重启”，会一起更新 {pluginName}。
-            </p>
-          )}
-          {plugin.note && <p className="db-app-update-note">{plugin.note}</p>}
-          {plugin.cli && <p className="db-app-update-note db-app-update-plugin-cli">{plugin.cli}</p>}
-          {(canInstall || canUpdate) && !updateBlockedByDesktop && (
-            <p className="db-app-update-note">{packaged ? pluginRestartHint : sourceRestartHint}</p>
-          )}
-        </>
-      ) : !failure && state ? (
-        <p className="db-app-update-note">当前版本未提供可选插件。</p>
-      ) : null}
-      {!sourceRestartNeeded && !progress && !failure && state?.message && (
-        <p role="status" className="db-app-update-message">{state.message}</p>
-      )}
-      {sourceRestartNeeded && (
-        <p role="status" className="db-app-update-message">{sourceRestartHint}</p>
-      )}
+          </SettingRow>
+        ) : !failure && state ? (
+          <p className="db-app-update-note">当前版本未提供可选插件。</p>
+        ) : null}
+        {!sourceRestartNeeded && !progress && !failure && state?.message && (
+          <p role="status" className="db-app-update-message">{state.message}</p>
+        )}
+        {sourceRestartNeeded && <p role="status" className="db-app-update-message">{sourceRestartHint}</p>}
+      </SettingGroup>
     </section>
   );
 }

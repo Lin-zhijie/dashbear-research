@@ -57,13 +57,22 @@
 }
 .tm-dialog header select { max-width: 55%; margin-right: auto; }
 :is(.tm-dialog, .tm-settings) textarea { width: 100%; resize: vertical; }
-.tm-settings .tm-experience-title { margin-right: auto; }
-.tm-settings input[type=checkbox] { accent-color: var(--accent); margin: 4px 0 0; }
+.tm-settings .tm-block { display: block; }
+.tm-settings .tm-target {
+  max-width: min(26ch, 100%);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--fg-2);
+}
+.tm-settings fieldset.tm-config {
+  display: grid;
+  gap: 8px;
+  padding: 4px 0 14px;
+}
+.tm-config > section { min-width: 0; }
+.tm-config p { margin: 0; }
 .tm-dialog .tm-scroll { min-height: 0; flex: 1; overflow: auto; padding: 14px 22px 22px; overscroll-behavior: contain; }
-.tm-settings .tm-switch { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 12px; cursor: pointer; }
-.tm-settings .tm-switch small { display: block; margin-top: 2px; }
-.tm-settings .tm-fields { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); }
-.tm-settings .tm-fields label { display: grid; gap: 4px; }
 .tm-settings .tm-picker { flex-wrap: wrap; margin: 4px 0 10px; }
 .tm-settings .tm-picker .mp-picker-pair { flex: 1 1 340px; min-width: 0; }
 .tm-settings .tm-picker .mp-model-sel { flex-basis: 185px; }
@@ -106,7 +115,6 @@
 .tm-settings .db-page-header, .tm-settings .tm-line { flex-wrap: wrap; }
 .tm-settings .db-page-header select { max-width: 100%; }
 .tm-settings fieldset { padding: 0; margin: 0; border: 0; min-width: 0; }
-.tm-settings .tm-fields input, .tm-settings .tm-picker select { width: 100%; max-width: 100%; }
 .tm-settings .tm-picker .mp-rule-agent-sel { width: auto; }
 .tm-settings .tm-picker .mp-picker-pair { flex-wrap: wrap; }
 .tm-settings .tm-picker .mp-effort-sel { flex: 1 1 115px; }

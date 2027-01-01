@@ -57,7 +57,6 @@ export function TargetPicker({ available, target, change, enroll }: {
   const title = "通用后台 Agent";
   const directory = agent && directories[agent];
   return <section aria-label={title}>
-    <strong>{title}</strong>
     <div className="tm-line tm-picker">
       {agent && <ToolIcon kind={agent} />}
       <AgentSelect provider={agent} options={options} ariaLabel={title}
@@ -72,17 +71,11 @@ export function TargetPicker({ available, target, change, enroll }: {
         </button>
       </>}
     </div>
-    {!options.length && <small role="status">{pending ? "正在检测本机 CLI…" : failed ? "检测未完成，请在「Agent 管理」重试。" : "未发现支持后台任务的本机 CLI。"}</small>}
+    {!options.length && <small role="status">{pending ? "正在检测本机 CLI…" : failed ? "检测未完成，请在「Agent 管理」重试。" : "未发现可用的本机客户端。"}</small>}
     {provider && !agent && !pending && !enroll && <small>之前选择的 Agent 当前不可用，已保留原设置。</small>}
     {provider && !agent && !pending && !enroll && <button type="button" className="db-btn db-btn-ghost"
       onClick={() => change({ provider: "", model: "", effort: "" })}>清除原设置</button>}
     {directory?.error ? <small role="alert">读取模型失败，仍可使用 CLI 默认模型。{directory.error}</small>
       : directory && !directory.loading && !directory.models.length && <small>暂无模型列表，可使用 CLI 默认模型。</small>}
   </section>;
-}
-
-export function ClientNotice({ target }: { target: MemoryTarget }) {
-  return ["agy", "mcode", "opencode"].includes(target.provider)
-    ? <p>所选 CLI 可能加载本机规则、调用内置工具并保留本地会话。DashBear 会拒绝后台授权请求，无法阻止客户端自行执行已获准的操作。</p>
-    : null;
 }

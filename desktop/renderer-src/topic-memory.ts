@@ -22,7 +22,6 @@ export interface BackgroundAgent {
   target: MemoryTarget;
   version: string;
   providers: string[];
-  enhancementProviders: string[];
 }
 
 export interface BackgroundHistoryItem {

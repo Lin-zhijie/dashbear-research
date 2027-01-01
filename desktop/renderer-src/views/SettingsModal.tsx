@@ -1,10 +1,10 @@
 import { matchesPluginName } from "../plugin-labels.js";
+import { isImeKey } from "../ime.js";
 import { useDialogFocus } from "../useDialogFocus.js";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIcon,
   BotIcon,
-  SparklesIcon,
   MicrophoneIcon,
   BlocksIcon,
   CloseIcon,
@@ -41,8 +41,14 @@ const SpeechSettings = React.lazy(() => import("./SpeechSettings.js"));
 
 export type SettingsSectionId = Exclude<GlobalViewId, "guidance"> | "background" | "memory" | "speech";
 
+type Page = Exclude<SettingsSectionId, "background" | "memory">;
+export function settingsPage(id: SettingsSectionId): Page {
+  return id === "background" || id === "memory" ? "policy" : id;
+}
+
 interface NavItem {
-  id: SettingsSectionId;
+  id: Page;
+  match?: { anchor: string; label: string };
   label: string;
   keywords: string;
   icon: React.ComponentType<{ size?: number }>;
@@ -68,7 +74,7 @@ const SETTINGS_NAV_GROUPS: NavGroup[] = [
       {
         id: "speech",
         label: "语音输入",
-        keywords: "听写 录音 麦克风 标点 转写 整理 词库 后台 Agent speech voice",
+        keywords: "听写 录音 麦克风 标点 转写 整理 词库 speech voice",
         icon: MicrophoneIcon,
       },
     ],
@@ -90,18 +96,6 @@ const SETTINGS_NAV_GROUPS: NavGroup[] = [
         icon: SlidersIcon,
       },
       {
-        id: "background",
-        label: "后台 Agent",
-        keywords: "通用 默认 模型 强度 记忆 工具 异常 修复 额度 background",
-        icon: BotIcon,
-      },
-      {
-        id: "memory",
-        label: "体验增强",
-        keywords: "预测 下一句建议 课题记忆 自动整理 提炼 memory experience",
-        icon: SparklesIcon,
-      },
-      {
         id: "mcp",
         label: "MCP 连接",
         keywords: "mcp 外部 平台 客户端 接入 连接 探测 codex claude code",
@@ -116,7 +110,7 @@ const SETTINGS_NAV_GROUPS: NavGroup[] = [
       {
         id: "plugins",
         label: "插件管理",
-        keywords: "插件 启停 安装 路径 plugins",
+        keywords: "插件 启停 安装 路径 发现目录 独立运行 依赖 plugins",
         icon: BlocksIcon,
       },
       {
@@ -134,18 +128,64 @@ const SETTINGS_NAV_GROUPS: NavGroup[] = [
       {
         id: "kernel",
         label: "内核服务",
-        keywords: "内核 启动 停止 重启 端口 pid 日志 kernel",
+        keywords: "内核 启动 停止 重启 端口 pid 日志 端点 配置目录 kernel",
         icon: CpuIcon,
       },
       {
         id: "diagnostics",
         label: "诊断与日志",
-        keywords: "诊断 日志 轨迹 后台 异常 历史 wire 监控 diagnostics",
+        keywords: "诊断 日志 轨迹 后台 异常 历史 wire 监控 记录类型 工具异常 diagnostics",
         icon: ActivityIcon,
       },
     ],
   },
 ];
+
+// 搜索定位到原页的设置项。旧的独立页 ID 只作入口使用，不再占用导航栏。
+const searchRows: Partial<Record<Page, [anchor: string, label: string, terms: string][]>> = {
+  appearance: [
+    ["update", "软件更新", "版本 下载 检查更新"],
+    ["theme", "主题外观", "颜色 深色 浅色 色彩模式 跟随系统 点缀色 强调色"],
+    ["cleanup", "任务清理", "自动清理 临时文件 清理记录 回收站 run"],
+  ],
+  speech: [
+    ["speech-package", "本地语音包", "安装 离线 导入 卸载 识别"],
+    ["speech-enabled", "启用语音输入", "录音 麦克风"],
+    ["speech-cleanup", "AI 听写整理", "转写 标点"],
+    ["speech-terms", "科研词库", "术语 自定义词"],
+  ],
+  policy: [
+    ["background", "后台 Agent", "通用后台 后台模型 工具异常 修复 额度 background"],
+    ["memory", "体验增强", "预测 下一句建议 课题记忆 自动整理 提炼 memory experience"],
+    ["policy-send", "生成中按 Enter", "排队 引导 消息发送 回车"],
+    ["policy-autostart", "自动启动子会话", "派工确认"],
+    ["policy-wakeup", "完工后唤醒主 Bot", "回报"],
+    ["policy-approval", "派工 Bot 代审权限", "审查"],
+    ["policy-permission", "子会话默认权限", "完全访问 继承"],
+    ["policy-routing", "自主选择模型", "路由"],
+    ["policy-rules", "调用策略", "调用偏好"],
+    ["policy-strategy", "全局用人原则", "派工规则 策略模板"],
+    ["policy-defaults", "默认模型与推理强度", "模型默认值 档位"],
+    ["policy-roles", "角色默认模型", "角色偏好"],
+  ],
+};
+export function searchSettings(query: string, plugins: PluginDescriptor[]): NavGroup[] {
+  const q = query.trim().toLowerCase().replace(/\s+/g, "");
+  if (!q) return SETTINGS_NAV_GROUPS;
+  const matches = (text: string) => text.toLowerCase().replace(/\s+/g, "").includes(q);
+  return SETTINGS_NAV_GROUPS.map(group => ({
+    ...group,
+    items: group.items.flatMap(item => {
+      if (matches(item.label) || matches(group.label)) return [item];
+      const rows = searchRows[item.id]?.filter(([, label, terms]) => matches(label) || matches(terms));
+      if (rows?.length) return rows.map(([anchor, label]) => ({ ...item, match: { anchor, label } }));
+      if (matches(item.keywords) ||
+          (item.id === "plugins" && plugins.some(p => matchesPluginName(p.manifest, query.trim().toLowerCase()))))
+        return [item];
+      return [];
+    }),
+  })).filter(group => group.items.length > 0);
+}
 
 interface SettingsModalProps {
   open: boolean;
@@ -190,17 +230,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const [query, setQuery] = useState("");
   const [edit, setEdit] = useState<"clean" | "dirty" | "saving">("clean");
+  // 模型调度与后台设置同页，两份草稿各自维护，任一未保存都要提示。
+  const [policyEdit, setPolicyEdit] = useState<"clean" | "dirty" | "saving">("clean");
   const [pending, setPending] = useState<() => void>();
-  // 只在由体验增强主动转入的配置流程内允许联动开启。
-  const [enroll, setEnroll] = useState(false);
-  function navigate(next: SettingsSectionId, enable = false) {
-    setQuery("");
-    setEnroll(enable);
-    onSelectSection(next);
+  const page = settingsPage(section);
+  const body = useRef<HTMLDivElement>(null);
+  const [target, setTarget] = useState<{ page: Page; anchor?: string }>();
+  function navigate(next: Page, anchor?: string) {
+    if (pending) return;
+    const go = () => {
+      setQuery("");
+      setTarget({ page: next, anchor });
+      if (next !== section) onSelectSection(next);
+    };
+    if (page === next) go();
+    else leave(go);
   }
   function leave(action: () => void) {
-    if (edit === "saving" || pending) return;
-    if (edit === "dirty") setPending(() => action);
+    if (edit === "saving" || policyEdit === "saving" || pending) return;
+    if (edit === "dirty" || policyEdit === "dirty") setPending(() => action);
     else action();
   }
   const dismiss = () => pending ? setPending(undefined) : leave(onClose);
@@ -208,26 +256,51 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   useEffect(() => {
     if (!open) {
       setQuery("");
-      setEnroll(false);
+      setTarget(undefined);
       setPending(undefined);
       setEdit("clean");
+      setPolicyEdit("clean");
     }
   }, [open]);
 
-  const filteredGroups = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return SETTINGS_NAV_GROUPS;
-    return SETTINGS_NAV_GROUPS.map((group) => ({
-      ...group,
-      items: group.items.filter(
-        (item) =>
-          item.label.toLowerCase().includes(q) ||
-          item.keywords.toLowerCase().includes(q) ||
-          (item.id === "plugins" && plugins.some(p => matchesPluginName(p.manifest, q))) ||
-          group.label.toLowerCase().includes(q),
-      ),
-    })).filter((group) => group.items.length > 0);
-  }, [query, plugins]);
+  const filteredGroups = useMemo(() => searchSettings(query, plugins), [query, plugins]);
+  // 分组和模型数据会分开到达。只观察本次跳转，命中后立即解除，切页时取消旧定位。
+  useLayoutEffect(() => {
+    const container = body.current;
+    if (!open || !container) return;
+    const anchor = target?.page === page ? target.anchor : section !== page ? section : undefined;
+    if (!anchor) {
+      container.querySelector(".db-page-scroll")?.scrollTo(0, 0);
+      return;
+    }
+    let found: HTMLElement | null = null;
+    const locate = () => {
+      found = container.querySelector<HTMLElement>(`[data-setting-anchor="${anchor}"]`);
+      if (!found) return;
+      observer.disconnect();
+      found.tabIndex = -1;
+      found.dataset.located = "";
+      found.focus({ preventScroll: true });
+      found.scrollIntoView({ block: "center", inline: "nearest" });
+    };
+    const observer = new MutationObserver(locate);
+    const cancel = () => observer.disconnect();
+    locate();
+    if (!found) {
+      observer.observe(container, { childList: true, subtree: true });
+      container.addEventListener("pointerdown", cancel, { once: true });
+      container.addEventListener("keydown", cancel, { once: true });
+    }
+    return () => {
+      observer.disconnect();
+      container.removeEventListener("pointerdown", cancel);
+      container.removeEventListener("keydown", cancel);
+      if (found) {
+        delete found.dataset.located;
+        found.removeAttribute("tabindex");
+      }
+    };
+  }, [open, page, section, target]);
 
   if (!open) return null;
 
@@ -263,6 +336,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               placeholder="搜索设置…"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={e => {
+                if (e.key !== "Enter" || isImeKey(e) || !query.trim()) return;
+                const first = filteredGroups[0]?.items[0];
+                if (first) navigate(first.id, first.match?.anchor);
+              }}
             />
           </div>
 
@@ -275,20 +353,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="db-settings-group-label">{group.label}</div>
                   {group.items.map((item) => {
                     const Icon = item.icon;
-                    const active = section === item.id;
+                    const active = page === item.id && !item.match;
                     return (
                       <button
-                        key={item.id}
+                        key={item.match?.anchor ?? item.id}
                         type="button"
                         className={`db-settings-nav-item ${active ? "is-active" : ""}`}
                         data-nav-global={item.id}
                         aria-current={active ? "page" : undefined}
-                        onClick={() => !active && leave(() => { setEnroll(false); onSelectSection(item.id); })}
+                        onClick={() => navigate(item.id, item.match?.anchor)}
                       >
                         <span className="db-settings-nav-icon">
                           <Icon size={15} />
                         </span>
-                        <span className="db-settings-nav-text">{item.label}</span>
+                        <span className="db-settings-nav-text">{item.match?.label ?? item.label}
+                          {item.match && <small>{item.label}</small>}
+                        </span>
                       </button>
                     );
                   })}
@@ -352,21 +432,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <button className="db-btn db-btn-danger" onClick={() => {
               setPending(undefined);
               setEdit("clean");
+              setPolicyEdit("clean");
               pending();
             }}>放弃更改</button>
           </div>}
-          <div className="db-settings-modal-body" inert={!!pending}>
-            {section === "speech" ? (
+          <div ref={body} className="db-settings-modal-body" inert={!!pending}>
+            {page === "speech" ? (
               <React.Suspense fallback={<div className="db-page-scroll">正在打开语音设置…</div>}>
                 <SpeechSettings onEdit={setEdit} />
               </React.Suspense>
-            ) : section === "background" || section === "memory" ? (
-              <React.Suspense fallback={<div className="db-page-scroll">正在打开设置…</div>}>
-                <BackgroundSettings key={section} section={section} onEdit={setEdit} enroll={enroll}
-                  onNavigate={(next, enable) => leave(() => navigate(next, enable))}
-                  onEnrolled={() => { setEdit("clean"); navigate("memory"); }} />
-              </React.Suspense>
-            ) : section === "agents" ? (
+            ) : page === "agents" ? (
               <React.Suspense
                 fallback={
                   <div className="db-page-scroll">正在打开 {globalViewTitles.agents}…</div>
@@ -374,19 +449,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               >
                 <AgentManager key={agentTarget} agent={agentTarget} />
               </React.Suspense>
-            ) : section === "policy" ? (
+            ) : page === "policy" ? (
               <React.Suspense
                 fallback={
                   <div className="db-page-scroll">正在打开 {globalViewTitles.policy}…</div>
                 }
               >
-                <PolicyManager />
+                <PolicyManager onEdit={setPolicyEdit}>
+                  <BackgroundSettings onEdit={setEdit} onNavigate={navigate} />
+                </PolicyManager>
               </React.Suspense>
             ) : (
               <SettingsView
                 state={state}
                 plugins={plugins}
-                section={section}
+                section={page}
+                onEdit={setEdit}
                 toolsNavRequest={toolsNavRequest}
                 onToolsNavChange={onToolsNavChange}
                 theme={theme}

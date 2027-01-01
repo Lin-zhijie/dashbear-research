@@ -1,7 +1,5 @@
 // 只列出有后台协议适配器的客户端。
 const supportedMemoryProviders = Object.freeze(["codex", "claude", "agy", "mcode", "dsh", "opencode"]);
-// 主动听写与自动体验增强的工具策略不同，后者仍要求客户端能够关闭工具。
-const supportedEnhancementProviders = Object.freeze(["codex", "claude", "dsh", "opencode"]);
 
 // 只提交客户端给出的原始值。没有可识别的可选档位时，保留临时会话的原生默认值。
 function minimumEffort(choices = []) {
@@ -46,4 +44,4 @@ function hint(message) {
   return Object.assign(Error(message), { memoryHint: message });
 }
 
-module.exports = { supportedMemoryProviders, supportedEnhancementProviders, minimumEffort, validateTarget, hint };
+module.exports = { supportedMemoryProviders, minimumEffort, validateTarget, hint };

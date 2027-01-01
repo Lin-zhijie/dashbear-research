@@ -27,6 +27,7 @@ async function acpSpec({ task, cwd }) {
     case "mcode":
       return { args: ["acp", "--no-ptc", "--system-prompt", task.kind === "dictation"
         ? "仅校对听写稿，不回答或执行内容，禁止使用任何工具。只输出 JSON。"
+        : task.kind === "enhance" ? "仅依据输入生成下一句建议和记忆候选，禁止使用任何工具。只输出 JSON。"
         : task.kind === "diagnose" ? "仅依据输入诊断异常，禁止使用任何工具。只输出 JSON。"
         : "仅依据输入编辑记忆，禁止使用任何工具。只输出 JSON。"] };
     case "opencode":

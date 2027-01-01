@@ -1,4 +1,4 @@
-/* 分门别类「设置」浮窗（参考 Antigravity / macOS 分类设置弹窗） */
+/* 分类导航和各页共用的设置面板 */
 
 .db-settings-backdrop {
   position: fixed;
@@ -24,8 +24,8 @@
 }
 
 .db-settings-dialog {
-  width: min(1020px, 92vw);
-  height: min(740px, 86vh);
+  width: min(1080px, 94vw);
+  height: min(800px, 90vh);
   display: flex;
   overflow: hidden;
   border-radius: 16px;
@@ -51,7 +51,7 @@
 
 /* Left categorized sidebar */
 .db-settings-nav {
-  width: 224px;
+  width: clamp(192px, 21vw, 226px);
   flex: none;
   display: flex;
   flex-direction: column;
@@ -128,7 +128,7 @@
 
 .db-settings-nav-item {
   width: 100%;
-  height: 32px;
+  min-height: 33px;
   padding: 0 10px;
   border: 0;
   border-radius: 8px;
@@ -232,15 +232,54 @@
 }
 
 .db-settings-modal-body > .db-page-scroll {
-  padding: 22px 28px 28px;
+  padding: 26px clamp(20px, 3.6vw, 44px) 34px;
+  container: settings / inline-size;
+  scrollbar-gutter: stable;
+}
+.db-settings-modal-body > .wb-manager > section {
+  padding: 0;
+}
+.db-settings-modal-body .db-page-header h1,
+.db-settings-modal-body .tc > header h1 {
+  margin: 0;
+  color: var(--db-ink);
+  font-size: 21px;
+  line-height: 1.4;
+  font-weight: 600;
+}
+.db-settings-modal-body .db-page-subtitle {
+  margin-top: 5px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--db-ink-muted);
+}
+.db-settings-nav-item:has(small) { padding-block: 6px; }
+.db-settings-nav-text small {
+  display: block;
+  color: var(--db-ink-muted);
+  font-weight: 400;
+  font-size: 11.5px;
+  margin-top: 2px;
+}
+.db-settings-nav-item:focus-visible {
+  outline: 2px solid var(--db-accent);
+  outline-offset: -2px;
+}
+[data-setting-anchor] { scroll-margin-block: 12px; }
+[data-setting-anchor][data-located]:focus {
+  outline: 2px solid color-mix(in srgb, var(--db-accent) 55%, transparent);
+  outline-offset: 5px;
+  border-radius: 5px;
 }
 
 .db-settings-modal-body .db-page-header {
   padding-right: 36px;
+  margin-bottom: 24px;
+  flex-wrap: wrap;
 }
 
 .db-settings-modal-body .db-split {
-  height: calc(min(740px, 86vh) - 172px) !important;
+  height: calc(min(800px, 90vh) - 172px) !important;
 }
 
 @media (max-width: 720px) {
@@ -254,38 +293,42 @@
   }
   .db-settings-nav {
     width: 100%;
-    max-height: 200px;
+    max-height: min(195px, 34vh);
     border-right: 0;
     border-bottom: 1px solid var(--db-border-subtle);
   }
+  .db-settings-groups {
+    flex-direction: row;
+    overflow: auto;
+    min-height: 42px;
+    flex: none;
+    padding-block: 2px 5px;
+    gap: 6px;
+    scrollbar-width: thin;
+  }
+  .db-settings-group { flex-direction: row; flex: none; }
+  .db-settings-group-label { display: none; }
+  .db-settings-nav-item { width: auto; flex: none; }
+  .db-settings-nav-foot { flex-direction: row; align-items: center; padding: 0 10px 3px; overflow-x: auto; }
+  .db-settings-status-line { margin-left: auto; white-space: nowrap; }
+  .db-settings-modal-body > .db-page-scroll { padding: 16px 18px 24px; scrollbar-gutter: auto; }
+  .db-settings-close { top: 10px; right: 10px; }
 }
 
-.db-kernel-metrics {
-  display: grid;
-  gap: 10px;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  margin-bottom: 16px;
+@media (prefers-reduced-motion: reduce) {
+  .db-settings-dialog, .db-settings-backdrop { animation: none; }
 }
-.db-kernel-metrics .db-metric-card:has(.db-endpoint) { grid-column: 1 / -1; order: 1; }
-.db-endpoint {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  background: transparent;
+.db-settings-modal-body .db-local-agents { gap: 0; }
+.db-settings-modal-body .db-local-agents > header { margin-bottom: 8px; }
+.db-settings-modal-body .db-local-agent {
   border: none;
-  color: var(--fg);
-  text-align: left;
-  padding: 0;
-  cursor: pointer;
+  background: none;
+  border-top: 1px solid var(--db-border-subtle);
+  border-radius: 0;
+  padding: 14px 0;
 }
-.db-endpoint code { overflow-wrap: anywhere; user-select: text; }
-.db-endpoint span { color: var(--muted); flex: none; }
-[data-testid="settings-kernel"] .db-page-header { flex-direction: column; }
-[data-plugin-card] { overflow-wrap: anywhere; }
-[data-plugin-card] .db-section-head > div { min-width: 0; }
-[data-plugin-card] .db-section-head h3 { flex-wrap: wrap; }
-[data-plugin-card] .db-pill { white-space: nowrap; }
+.db-settings-modal-body .db-local-agent strong { font-weight: 550; }
+
 .db-plugin-paths summary { cursor: pointer; font-size: 13px; padding: 12px 0; color: var(--muted); }
 .db-accent-swatch { display: inline-block; width: 9px; height: 9px; margin-right: 6px; border-radius: 50%; background: var(--fg); }
 .db-accent-swatch[data-accent="indigo"] { background: #4f46e5; }
@@ -301,7 +344,6 @@
   font-size: 13px;
 }
 .db-settings-discard span { flex: 1 1 180px; }
-[data-testid="settings-diagnostics"] .db-page-header { flex-wrap: wrap; }
 .db-background-history article { overflow-wrap: anywhere; padding: 12px 0; border-top: 1px solid var(--line); }
 .db-background-history article p { margin: 6px 0; }
 .db-background-history small { color: var(--muted); }

@@ -1,5 +1,5 @@
 import { isImeKey } from "../ime.js";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import type {
   CachedCatalogModel,
   ChatProvider,
@@ -9,15 +9,9 @@ import type {
   PolicyRule,
   RunningSendMode,
 } from "../chat-types.js";
-import {
-  ChevronRightIcon,
-  CloseIcon,
-  CpuIcon,
-  RefreshIcon,
-  SparklesIcon,
-  UsersIcon,
-} from "../icons.js";
+import { CloseIcon, PlusIcon, RefreshIcon } from "../icons.js";
 import { ToolIcon } from "./ToolIcon.js";
+import { SettingGroup, SettingRow } from "./SettingRow.js";
 import { useLocalAgents } from "./localAgents.js";
 import { providers } from "./sessions/logic.js";
 import { watchModelSettings } from "./sessions/modelCatalog.js";
@@ -75,7 +69,7 @@ const EMPTY_POLICY: ModelPolicy = {
   fallback: { mode: "prompt", order: [] },
 };
 
-export function ModelPolicyPanel() {
+export function ModelPolicyPanel({ onEdit }: { onEdit?: (state: "clean" | "dirty" | "saving") => void } = {}) {
   const [policy, setPolicy] = useState<ModelPolicy>(EMPTY_POLICY);
   const [catalog, setCatalog] = useState<ModelCatalogSnapshot | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -84,7 +78,6 @@ export function ModelPolicyPanel() {
   const [strategyDraft, setStrategyDraft] = useState("");
   const [notesOpen, setNotesOpen] = useState(false);
   const [rolesOpen, setRolesOpen] = useState(false);
-  const strategyRef = useRef<HTMLTextAreaElement>(null);
 
   const normalizePolicy = useCallback((pol: Partial<ModelPolicy> | null | undefined): ModelPolicy => ({
     ...EMPTY_POLICY,
@@ -281,12 +274,20 @@ export function ModelPolicyPanel() {
     void commit({ ...policy, rolePolicies: nextRoles });
   }
 
+  const strategyDirty = strategyDraft.replace(/\r\n?/g, "\n").trim() !== (policy.routing?.instructions || "");
+  useLayoutEffect(() => {
+    onEdit?.(saving ? "saving" : strategyDirty ? "dirty" : "clean");
+  }, [onEdit, saving, strategyDirty]);
+
   if (!loaded) {
     return <div className="mp-loading wb-muted">正在加载调度偏好与已缓存模型…</div>;
   }
 
+  function setDispatch<K extends keyof ModelPolicy["dispatch"]>(key: K, value: ModelPolicy["dispatch"][K]) {
+    void commit({ ...policy, dispatch: { ...policy.dispatch, [key]: value } });
+  }
+
   const routingEnabled = policy.routing?.enabled !== false;
-  const strategyDirty = strategyDraft.replace(/\r\n?/g, "\n").trim() !== (policy.routing?.instructions || "");
   const roleCount = Object.values(policy.rolePolicies || {}).filter(slot => slot && available.includes(slot.provider)).length;
 
   return (
@@ -297,376 +298,212 @@ export function ModelPolicyPanel() {
         </div>
       )}
 
-      {/* 1. 结构化模型调用偏好与策略（无序规则卡） */}
-      <div className="mp-card mp-card-hero">
-        <div className="mp-card-head">
-          <div className="mp-card-title">
-            <SparklesIcon size={15} />
-            <div>
-              <strong>模型调用倾向与策略</strong>
-              <small>按需添加偏好的 Agent、模型与调用倾向，课题 Bot按场景择优派工（非固定顺序）</small>
-            </div>
-          </div>
-          <div className="mp-head-actions">
-            <label className="mp-switch" title="开启后，课题 Bot可按此策略自主指定子会话的助手与模型">
-              <input
-                type="checkbox"
-                checked={routingEnabled}
-                onChange={(e) =>
-                  void commit({
-                    ...policy,
-                    routing: {
-                      enabled: e.target.checked,
-                      instructions: policy.routing?.instructions || "",
-                      rules,
-                    },
-                  })
-                }
-              />
-              <span>允许自主选型</span>
-            </label>
-            <button
-              type="button"
-              className="db-btn primary mp-add-rule-btn"
-              disabled={!routingEnabled || saving || !available.length}
-              onClick={addPolicyRule}
-            >
-              ＋ 添加一条策略
-            </button>
-          </div>
-        </div>
-
-        {!available.length ? <p role="status">{detecting ? "正在检测本机 CLI…" : scanFailed ? "检测未完成，请在「Agent 管理」重试。" : "未发现本机 CLI，可在「Agent 管理」重新检测。"}</p> : visibleRules.length === 0 ? (
-          <div className="mp-rules-empty">
-            <p>还没有配置具体模型的调用倾向。点击右上角「＋ 添加一条策略」，为不同 Agent 与模型写明擅长场景或禁用说明。</p>
-          </div>
-        ) : (
-          <div className="mp-rules-list">
-            {visibleRules.map((rule) => {
-              const list = modelsByProvider[rule.provider] || [];
-              return (
-                <div
-                  key={rule.id}
-                  className={`mp-rule-card is-official-provider ${rule.enabled && routingEnabled ? "" : "is-muted"}`}
-                >
-                  <div className="mp-rule-top">
-                    <label className="mp-rule-toggle" title={rule.enabled ? "已启用" : "已停用"}>
-                      <input
-                        type="checkbox"
-                        checked={rule.enabled}
-                        disabled={!routingEnabled}
-                        onChange={(e) => updatePolicyRule(rule.id, { enabled: e.target.checked })}
-                      />
-                    </label>
-                    <div className="mp-rule-agent-wrap">
-                      <ToolIcon kind={rule.provider} />
-                      <AgentSelect options={available}
-                        provider={rule.provider}
-                        ariaLabel="选择 Agent"
-                        disabled={!routingEnabled}
-                        onChange={(picked) => {
-                          if (!picked) return;
-                          ensureProviderModels(picked);
-                          const pool = modelsByProvider[picked] || [];
-                          updatePolicyRule(rule.id, {
-                            provider: picked,
-                            model: pool[0]?.id || "",
-                            effort: "",
-                          });
-                        }}
-                      />
-                    </div>
-                    <div className="mp-rule-model-wrap">
-                      <ModelSelect
-                        provider={rule.provider}
-                        model={rule.model}
-                        effort={rule.effort}
-                        models={list}
-                        ariaLabel={`${providers[rule.provider]} 策略`}
-                        probing={!!probing[rule.provider]}
-                        disabled={!routingEnabled}
-                        onEnsureModels={() => ensureProviderModels(rule.provider)}
-                        onChange={(next) => updatePolicyRule(rule.id, next)}
-                      />
-                    </div>
-                    <button
-                      type="button"
-                      className="mp-icon-btn is-danger"
-                      title="删除这条策略"
-                      aria-label="删除这条策略"
-                      onClick={() => removePolicyRule(rule.id)}
-                    >
-                      <CloseIcon size={12} />
-                    </button>
-                  </div>
-                  <div className="mp-rule-tendency">
-                    <input
-                      type="text"
-                      className="db-input mp-tendency-input"
-                      maxLength={1000}
-                      disabled={!routingEnabled}
-                      placeholder="填写调用倾向或限制，例如：常规编码与批量整理优先使用；主线架构审查别用；额度紧张时停用…"
-                      value={rule.tendency}
-                      onChange={(e) => updatePolicyRule(rule.id, { tendency: e.target.value }, false)}
-                      onBlur={(e) => {
-                        const clean = e.target.value.trim();
-                        if (clean !== (policy.routing?.rules?.find((x) => x.id === rule.id)?.tendency || "")) {
-                          updatePolicyRule(rule.id, { tendency: clean }, true);
-                        } else {
-                          saveRules(rules, "调用倾向已保存");
-                        }
-                      }}
-                      onKeyDown={(e) => {
-                        if (!isImeKey(e) && e.key === "Enter") {
-                          e.preventDefault();
-                          e.currentTarget.blur();
-                        }
-                      }}
-                    />
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        <div className="mp-subfold mp-notes-fold">
-          <button
-            type="button"
-            className="mp-fold-trigger"
-            aria-expanded={notesOpen}
-            onClick={() => setNotesOpen((v) => !v)}
-          >
-            <ChevronRightIcon size={13} className={notesOpen ? "is-open" : ""} />
-            <strong>补充全局用人原则（可选）</strong>
-            <span className="mp-count-tag">{policy.routing?.instructions ? "已填写" : "未填写"}</span>
-            <small>与上方条目合并注入，适合写总体节奏或跨模型规则</small>
-          </button>
-          {notesOpen && (
-            <div className="mp-fold-body">
-              <div className="mp-toolbar-row">
-                <span className="mp-mini-label">参考模板：</span>
-                <div className="mp-pill-strip">
-                  {STRATEGY_TEMPLATES.map((tpl) => (
-                    <button
-                      key={tpl.id}
-                      type="button"
-                      className="mp-pill-btn"
-                      onClick={() => setStrategyDraft(tpl.text)}
-                    >
-                      {tpl.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <textarea
-                ref={strategyRef}
-                className="mp-strategy-box"
-                rows={4}
-                maxLength={8000}
-                disabled={!routingEnabled}
-                placeholder="例如：优先并行拆分独立子任务；先用轻量模型初探，核心结论再交旗舰模型复核。"
-                value={strategyDraft}
-                onChange={(e) => setStrategyDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
-                    e.preventDefault();
-                    if (strategyDirty) saveStrategy();
-                  }
-                }}
-              />
-              <div className="mp-strategy-foot">
-                <small className="wb-muted">
-                  通过会话增量实时送达课题 Bot（0 断线、不破坏缓存）。优先级：本轮口头点名 &gt; 课题 SOUL.md 限制 &gt; 以上策略 &gt; 默认配置。
-                </small>
-                <div className="mp-strategy-actions">
-                  {strategyDraft && (
-                    <button
-                      type="button"
-                      className="db-btn ghost"
-                      disabled={saving}
-                      onClick={() => {
-                        setStrategyDraft("");
-                        if (policy.routing?.instructions) {
-                          void commit(
-                            { ...policy, routing: { enabled: routingEnabled, instructions: "", rules } },
-                            "已清空补充原则",
-                          );
-                        }
-                      }}
-                    >
-                      清空
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="db-btn primary"
-                    disabled={saving || !strategyDirty}
-                    onClick={saveStrategy}
-                  >
-                    保存补充
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* 2. 主 Bot 派工、审批与输入交互偏好 */}
-      <div className="mp-card">
-        <div className="mp-card-title">
-          <UsersIcon size={14} />
-          <strong>派工协作与发送交互</strong>
-        </div>
-        <div className="mp-dispatch-perm">
-          <div className="mp-dispatch-perm-copy">
-            <strong>生成中按 Enter 的默认行为</strong>
-            <small>回复尚未结束时直接发送新消息：默认排队续发；无论选哪项，Ctrl + Enter 始终立即引导发出</small>
-          </div>
-          <div className="mp-mode-seg" role="group" aria-label="生成中按 Enter 的默认行为">
-            <button
-              type="button"
-              className={(policy.dispatch.runningSendMode || "queue") === "queue" ? "is-active" : ""}
-              onClick={() =>
-                void commit(
-                  { ...policy, dispatch: { ...policy.dispatch, runningSendMode: "queue" as RunningSendMode } },
-                  "默认：生成中 Enter 排队续发",
-                )
-              }
-            >
-              排队续发（默认）
-            </button>
-            <button
-              type="button"
-              className={policy.dispatch.runningSendMode === "steer" ? "is-active" : ""}
-              onClick={() =>
-                void commit(
-                  { ...policy, dispatch: { ...policy.dispatch, runningSendMode: "steer" as RunningSendMode } },
-                  "默认：生成中 Enter 立即引导",
-                )
-              }
-            >
-              立即引导插话
-            </button>
-          </div>
-        </div>
-        <div className="mp-toggles-grid">
-          <label className="mp-toggle-row">
-            <input
-              type="checkbox"
-              checked={policy.dispatch.autoStart}
-              onChange={(e) =>
-                void commit({
-                  ...policy,
-                  dispatch: { ...policy.dispatch, autoStart: e.target.checked },
-                })
-              }
-            />
-            <div>
-              <strong>后台自动直启子会话（推荐）</strong>
-              <small>关闭后改为弹出派工确认卡，点击确认后再启动。</small>
-            </div>
-          </label>
-          <label className="mp-toggle-row">
-            <input
-              type="checkbox"
-              checked={policy.dispatch.wakeupParent}
-              onChange={(e) =>
-                void commit({
-                  ...policy,
-                  dispatch: { ...policy.dispatch, wakeupParent: e.target.checked },
-                })
-              }
-            />
-            <div>
-              <strong>子会话完工自动回报并唤醒主 Bot</strong>
-              <small>主 Bot 发完派工即结束本轮，子会话完成后自动投递回执。</small>
-            </div>
-          </label>
-          <label className="mp-toggle-row">
-            <input
-              type="checkbox"
-              checked={policy.dispatch.botApproval !== false}
-              onChange={(e) =>
-                void commit({
-                  ...policy,
-                  dispatch: { ...policy.dispatch, botApproval: e.target.checked },
-                })
-              }
-            />
-            <div>
-              <strong>由派工 Bot 回答执行问题并代审权限（推荐）</strong>
-              <small>Bot 在任务范围内回答执行者的提问、审查操作。敏感表单和未解决的请求留给你确认。</small>
-            </div>
-          </label>
-        </div>
-        <div className="mp-dispatch-perm">
-          <div className="mp-dispatch-perm-copy">
-            <strong>派工子会话默认权限</strong>
-            <small>新派出的独立执行子会话默认采用哪种沙箱与审批级别</small>
-          </div>
-          <select
-            className="db-select mp-perm-sel"
-            aria-label="派工子会话默认权限"
+      <SettingGroup title="派工与消息">
+        <SettingRow data-setting-anchor="policy-send" label="生成中按 Enter"
+          description="选择回复尚未结束时，新消息何时发出。"
+          help="默认排队，等当前回复结束后再发送。选择立即引导会直接补充到当前轮次。Ctrl + Enter 始终立即引导。">
+          <select className="db-select" aria-label="生成中按 Enter 的默认行为"
+            value={policy.dispatch.runningSendMode || "queue"}
+            onChange={e => setDispatch("runningSendMode", e.target.value as RunningSendMode)}>
+            <option value="queue">排队续发（默认）</option>
+            <option value="steer">立即引导</option>
+          </select>
+        </SettingRow>
+        <SettingRow data-setting-anchor="policy-autostart" label="自动启动子会话"
+          description="开启后，派工无需逐次确认。"
+          help="关闭后，工作台会先显示派工确认卡，等你确认后再启动子会话。">
+          <input type="checkbox" className="db-setting-toggle" role="switch" aria-label="自动启动子会话"
+            checked={policy.dispatch.autoStart} onChange={e => setDispatch("autoStart", e.target.checked)} />
+        </SettingRow>
+        <SettingRow data-setting-anchor="policy-wakeup" label="完工后唤醒主 Bot"
+          description="子会话完成任务后，自动回报结果并唤醒主 Bot。"
+          help="主 Bot 派工后可以结束本轮，收到子会话的回执后再继续。">
+          <input type="checkbox" className="db-setting-toggle" role="switch" aria-label="完工后唤醒主 Bot"
+            checked={policy.dispatch.wakeupParent} onChange={e => setDispatch("wakeupParent", e.target.checked)} />
+        </SettingRow>
+        <SettingRow data-setting-anchor="policy-approval" label="派工 Bot 代审权限"
+          description="Bot 在任务范围内答疑和审批，敏感请求仍由你确认。"
+          help="派工 Bot 会回答执行者的问题并审查操作。敏感表单和未解决的请求会交给你。">
+          <input type="checkbox" className="db-setting-toggle" role="switch" aria-label="派工 Bot 代审权限"
+            checked={policy.dispatch.botApproval !== false} onChange={e => setDispatch("botApproval", e.target.checked)} />
+        </SettingRow>
+        <SettingRow data-setting-anchor="policy-permission" label="子会话默认权限"
+          description="设置新派出的子会话可访问的范围和审批方式。"
+          help="推荐跟随发起会话。完全访问模式不会弹出审批请求。">
+          <select className="db-select" aria-label="派工子会话默认权限"
             value={policy.dispatch.workerPermission || "inherit"}
-            onChange={(e) =>
-              void commit({
-                ...policy,
-                dispatch: {
-                  ...policy.dispatch,
-                  workerPermission: e.target.value as ModelPolicy["dispatch"]["workerPermission"],
-                },
-              })
-            }
-          >
-            <option value="inherit">跟随主聊天 / 发起会话（推荐）</option>
+            onChange={e => setDispatch("workerPermission", e.target.value as ModelPolicy["dispatch"]["workerPermission"])}>
+            <option value="inherit">跟随发起会话（推荐）</option>
             <option value="autoReview">自动审查（工作区可写）</option>
             <option value="fullAccess">完全访问（不弹审批）</option>
-            <option value="default">每次请求批准（最保守）</option>
+            <option value="default">每次请求批准</option>
           </select>
-        </div>
-      </div>
+        </SettingRow>
+      </SettingGroup>
 
-      {/* 3. 各 Agent 默认模型与强度（真实缓存模型下拉） */}
-      <div className="mp-card">
-        <div className="mp-card-head">
-          <div className="mp-card-title">
-            <CpuIcon size={14} />
-            <div>
-              <strong>各 Agent 默认模型与强度</strong>
-              <small>新建会话或未指定具体模型时的基准选型；直接复用已缓存的真实模型列表</small>
+      <SettingGroup title="模型调度">
+        <SettingRow data-setting-anchor="policy-routing" label="自主选择模型"
+          description="允许课题 Bot 按任务选择子会话的 Agent 和模型。"
+          help="课题 Bot 会结合调用策略和全局原则选择模型，策略的排列顺序不代表优先级。">
+          <input type="checkbox" className="db-setting-toggle" role="switch" aria-label="自主选择模型"
+            checked={routingEnabled}
+            onChange={e => void commit({
+              ...policy,
+              routing: { enabled: e.target.checked, instructions: policy.routing?.instructions || "", rules },
+            })} />
+        </SettingRow>
+        <SettingRow data-setting-anchor="policy-rules" label="调用策略"
+          description={available.length ? "为不同模型指定优先使用或避开的场景。" :
+            <span aria-live="polite">{detecting ? "正在检测本机 CLI…" : scanFailed ? "检测未完成，请在「Agent 管理」重试。" : "未发现本机 CLI，可在「Agent 管理」重新检测。"}</span>}
+          help="每条策略可单独停用。填写调用倾向后按 Enter 或移开焦点即可保存，下一轮生效。">
+          <button type="button" className="db-btn" disabled={!routingEnabled || saving || !available.length}
+            onClick={addPolicyRule}><PlusIcon size={14} />添加策略</button>
+        </SettingRow>
+        {visibleRules.map((rule, index) => (
+          <div key={rule.id} className="mp-rule-editor" role="group" aria-label={`策略 ${index + 1}`}
+            data-enabled={routingEnabled && rule.enabled}>
+            <div className="mp-rule-agent">
+              <ToolIcon kind={rule.provider} />
+              <AgentSelect options={available}
+                provider={rule.provider}
+                ariaLabel={`策略 ${index + 1} 的 Agent`}
+                disabled={!routingEnabled}
+                onChange={(picked) => {
+                  if (!picked) return;
+                  ensureProviderModels(picked);
+                  const pool = modelsByProvider[picked] || [];
+                  updatePolicyRule(rule.id, {
+                    provider: picked,
+                    model: pool[0]?.id || "",
+                    effort: "",
+                  });
+                }}
+              />
+            </div>
+            <ModelSelect compact
+              provider={rule.provider}
+              model={rule.model}
+              effort={rule.effort}
+              models={modelsByProvider[rule.provider] || []}
+              ariaLabel={`策略 ${index + 1} 的 ${providers[rule.provider]}`}
+              probing={!!probing[rule.provider]}
+              disabled={!routingEnabled}
+              onEnsureModels={() => ensureProviderModels(rule.provider)}
+              onChange={(next) => updatePolicyRule(rule.id, next)}
+            />
+            <input type="checkbox" className="db-setting-toggle" role="switch" aria-label={`启用策略 ${index + 1}`}
+              checked={rule.enabled} disabled={!routingEnabled}
+              onChange={e => updatePolicyRule(rule.id, { enabled: e.target.checked })} />
+            <button
+              type="button"
+              className="mp-icon-btn is-danger"
+              title="删除这条策略"
+              aria-label={`删除策略 ${index + 1}`}
+              onClick={() => removePolicyRule(rule.id)}
+            >
+              <CloseIcon size={14} />
+            </button>
+            <textarea
+              rows={1}
+              className="db-textarea mp-tendency-input"
+              maxLength={1000}
+              disabled={!routingEnabled}
+              aria-label={`策略 ${index + 1} 的调用倾向`}
+              placeholder="例如，优先处理常规编码，不用于架构审查"
+              value={rule.tendency}
+              onChange={(e) => updatePolicyRule(rule.id, { tendency: e.target.value }, false)}
+              onBlur={(e) => {
+                const clean = e.target.value.trim();
+                if (clean !== (policy.routing?.rules?.find((x) => x.id === rule.id)?.tendency || "")) {
+                  updatePolicyRule(rule.id, { tendency: clean }, true);
+                } else {
+                  saveRules(rules, "调用倾向已保存");
+                }
+              }}
+              onKeyDown={(e) => {
+                if (!isImeKey(e) && e.key === "Enter") {
+                  e.preventDefault();
+                  e.currentTarget.blur();
+                }
+              }}
+            />
+          </div>
+        ))}
+        <SettingRow data-setting-anchor="policy-strategy" label="全局用人原则"
+          description="补充适用于所有模型的派工规则。"
+          help="本轮点名优先，其次是课题 SOUL.md 的限制、调用策略和默认配置。选择模板会替换草稿，保存后下一轮生效。">
+          <button type="button" className="db-btn" aria-expanded={notesOpen} onClick={() => setNotesOpen(v => !v)}>
+            {notesOpen ? "收起" : policy.routing?.instructions ? "编辑原则" : "添加原则"}
+          </button>
+        </SettingRow>
+        {notesOpen && (
+          <div className="mp-notes">
+            <div className="mp-templates">
+              {STRATEGY_TEMPLATES.map(tpl => (
+                <button key={tpl.id} type="button" className="db-btn" disabled={!routingEnabled}
+                  onClick={() => setStrategyDraft(tpl.text)}>{tpl.label}</button>
+              ))}
+            </div>
+            <textarea
+              aria-label="全局用人原则"
+              className="mp-strategy-box"
+              rows={4}
+              maxLength={8000}
+              disabled={!routingEnabled}
+              placeholder="例如：优先并行拆分独立子任务；先用轻量模型初探，核心结论再交旗舰模型复核。"
+              value={strategyDraft}
+              onChange={(e) => setStrategyDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+                  e.preventDefault();
+                  if (strategyDirty) saveStrategy();
+                }
+              }}
+            />
+            <div className="mp-strategy-actions">
+              {strategyDraft && (
+                <button
+                  type="button"
+                  className="db-btn db-btn-ghost"
+                  disabled={saving}
+                  onClick={() => {
+                    setStrategyDraft("");
+                    if (policy.routing?.instructions) {
+                      void commit(
+                        { ...policy, routing: { enabled: routingEnabled, instructions: "", rules } },
+                        "已清空补充原则",
+                      );
+                    }
+                  }}
+                >
+                  清空
+                </button>
+              )}
+              <button
+                type="button"
+                className="db-btn db-btn-primary"
+                disabled={saving || !strategyDirty}
+                onClick={saveStrategy}
+              >
+                保存原则
+              </button>
             </div>
           </div>
-        </div>
-        <div className="mp-grid">
-          {available.map((p) => {
-            const def = policy.agentDefaults[p] || {};
-            const list = modelsByProvider[p] || [];
-            const memories = Object.entries(def.effortByModel || {}).filter(([id, level]) =>
-              list.some(m => m.id === id && m.efforts?.includes(level)));
-            const isProbing = !!probing[p];
-            return (
-              <div key={p} className="mp-row-card">
-                <div className="mp-row-top">
-                  <div className="mp-row-id">
-                    <ToolIcon kind={p} />
-                    <strong>{providers[p]}</strong>
-                    <span className="mp-count-tag">
-                      {list.length > 0 ? `${list.length} 个可选模型` : "尚未缓存模型"}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    className={`mp-refresh-btn ${isProbing ? "is-spinning" : ""}`}
-                    disabled={isProbing}
-                    title={`重新拉取 ${providers[p]} 的可用模型列表`}
-                    onClick={() => void refreshProviderModels(p)}
-                  >
-                    <RefreshIcon size={12} />
-                    <span>{isProbing ? "拉取中…" : "刷新模型"}</span>
-                  </button>
-                </div>
+        )}
+      </SettingGroup>
+
+      <SettingGroup title="默认模型与推理强度" data-setting-anchor="policy-defaults">
+        {available.map((p) => {
+          const def = policy.agentDefaults[p] || {};
+          const list = modelsByProvider[p] || [];
+          const memories = Object.entries(def.effortByModel || {}).filter(([id, level]) =>
+            list.some(m => m.id === id && m.efforts?.includes(level)));
+          const isProbing = !!probing[p];
+          return (
+            <SettingRow key={p} className="mp-default" label={providers[p]}
+              description={list.length ? `${list.length} 个可选模型` : "尚未缓存模型"}
+              help="新会话未指定模型时使用此配置。刷新可重新获取该 Agent 的可用模型。">
+              <div className="mp-pickers">
                 <ModelSelect
                   provider={p}
                   model={def.model}
@@ -677,99 +514,87 @@ export function ModelPolicyPanel() {
                   onEnsureModels={() => ensureProviderModels(p)}
                   onChange={(next) => updateAgentDefault(p, next)}
                 />
-                {memories.length > 0 && (
-                  <div className="mp-memories">
-                    <span>已记住档位：</span>
-                    {memories.map(([mId, eff]) => (
-                      <span key={mId} className="mp-chip">
-                        {mId} · {eff}
-                        <button
-                          type="button"
-                          title="移除此模型的档位记忆"
-                          aria-label={`移除 ${mId} 档位记忆`}
-                          onClick={() => removeEffortMemory(p, mId)}
-                        >
-                          <CloseIcon size={10} />
-                        </button>
-                      </span>
-                    ))}
-                  </div>
+                <button type="button" className={`mp-icon-btn ${isProbing ? "is-spinning" : ""}`}
+                  disabled={isProbing} title={isProbing ? "正在刷新…" : "刷新模型"}
+                  aria-label={`刷新 ${providers[p]} 的模型列表`} onClick={() => void refreshProviderModels(p)}>
+                  <RefreshIcon size={14} />
+                </button>
+              </div>
+              {memories.length > 0 && (
+                <div className="mp-memories">
+                  <span>已记住档位：</span>
+                  {memories.map(([mId, eff]) => (
+                    <span key={mId} className="mp-chip">
+                      {mId} · {eff}
+                      <button
+                        type="button"
+                        title="移除此模型的档位记忆"
+                        aria-label={`移除 ${mId} 档位记忆`}
+                        onClick={() => removeEffortMemory(p, mId)}
+                      >
+                        <CloseIcon size={10} />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </SettingRow>
+          );
+        })}
+        <SettingRow data-setting-anchor="policy-roles" label="角色默认模型"
+          description={roleCount ? `已为 ${roleCount} 个角色指定偏好。` : "未指定时跟随课题设置。"}
+          help="课题 Bot 派工时，如果没有明确指定模型，会按角色选择 Agent、模型和推理强度。">
+          <button type="button" className="db-btn" aria-expanded={rolesOpen} onClick={() => setRolesOpen(v => !v)}>
+            {rolesOpen ? "收起" : "按角色设置"}
+          </button>
+        </SettingRow>
+        {rolesOpen && ROLE_SLOTS.map((slot) => {
+          const saved = policy.rolePolicies[slot.id];
+          const bound = saved && available.includes(saved.provider) ? saved : undefined;
+          const list = bound ? modelsByProvider[bound.provider] || [] : [];
+          return (
+            <SettingRow key={slot.id} className="mp-role" label={slot.name} description={slot.hint}>
+              <div className="mp-pickers">
+                <AgentSelect options={available}
+                  provider={bound?.provider}
+                  allowEmpty
+                  emptyLabel={saved && !bound && !detecting ? "原选择不可用" : "跟随课题默认"}
+                  className="db-select mp-agent-sel"
+                  ariaLabel={`${slot.name} 使用的助手`}
+                  onChange={(picked) => {
+                    if (!picked) {
+                      updateRolePolicy(slot.id, null);
+                      return;
+                    }
+                    ensureProviderModels(picked);
+                    updateRolePolicy(slot.id, { provider: picked });
+                  }}
+                />
+                {saved && !bound && !detecting && <button type="button" className="db-btn db-btn-ghost"
+                  onClick={() => updateRolePolicy(slot.id, null)}>恢复默认</button>}
+                {bound && (
+                  <ModelSelect
+                    provider={bound.provider}
+                    model={bound.model}
+                    effort={bound.effort}
+                    models={list}
+                    ariaLabel={slot.name}
+                    probing={!!probing[bound.provider]}
+                    onEnsureModels={() => ensureProviderModels(bound.provider)}
+                    onChange={(next) =>
+                      updateRolePolicy(slot.id, {
+                        provider: bound.provider,
+                        ...(next.model ? { model: next.model } : {}),
+                        ...(next.effort ? { effort: next.effort } : {}),
+                      })
+                    }
+                  />
                 )}
               </div>
-            );
-          })}
-        </div>
-
-        {/* 常用角色默认指定（可选折叠区） */}
-        <div className="mp-subfold">
-          <button
-            type="button"
-            className="mp-fold-trigger"
-            aria-expanded={rolesOpen}
-            onClick={() => setRolesOpen((v) => !v)}
-          >
-            <ChevronRightIcon size={13} className={rolesOpen ? "is-open" : ""} />
-            <strong>常用角色默认指定（可选）</strong>
-            <span className="mp-count-tag">{roleCount > 0 ? `已设 ${roleCount} 项` : "全部跟随默认"}</span>
-            <small>当课题 Bot 派工未显式指定模型时，按角色使用的默认线路</small>
-          </button>
-          {rolesOpen && (
-            <div className="mp-grid mp-fold-body">
-              {ROLE_SLOTS.map((slot) => {
-                const saved = policy.rolePolicies[slot.id];
-                const bound = saved && available.includes(saved.provider) ? saved : undefined;
-                const list = bound ? modelsByProvider[bound.provider] || [] : [];
-                return (
-                  <div key={slot.id} className="mp-row-card mp-role-row">
-                    <div className="mp-role-meta">
-                      <strong>{slot.name}</strong>
-                      <small>{slot.hint}</small>
-                    </div>
-                    <div className="mp-controls">
-                      <AgentSelect options={available}
-                        provider={bound?.provider}
-                        allowEmpty
-                        emptyLabel={saved && !bound && !detecting ? "原选择不可用" : "跟随课题默认"}
-                        className="db-select mp-agent-sel"
-                        ariaLabel={`${slot.name} 使用的助手`}
-                        onChange={(picked) => {
-                          if (!picked) {
-                            updateRolePolicy(slot.id, null);
-                            return;
-                          }
-                          ensureProviderModels(picked);
-                          updateRolePolicy(slot.id, { provider: picked });
-                        }}
-                      />
-                      {saved && !bound && !detecting && <button type="button" className="db-btn db-btn-ghost"
-                        onClick={() => updateRolePolicy(slot.id, null)}>恢复默认</button>}
-                      {bound && (
-                        <ModelSelect
-                          provider={bound.provider}
-                          model={bound.model}
-                          effort={bound.effort}
-                          models={list}
-                          ariaLabel={slot.name}
-                          probing={!!probing[bound.provider]}
-                          onEnsureModels={() => ensureProviderModels(bound.provider)}
-                          onChange={(next) =>
-                            updateRolePolicy(slot.id, {
-                              provider: bound.provider,
-                              ...(next.model ? { model: next.model } : {}),
-                              ...(next.effort ? { effort: next.effort } : {}),
-                            })
-                          }
-                        />
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </div>
-
+            </SettingRow>
+          );
+        })}
+      </SettingGroup>
     </section>
   );
 }

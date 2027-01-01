@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { memoryDays, memorySummary, type BackgroundAgent, type MemoryItem, type MemoryView } from "../desktop/renderer-src/topic-memory.js";
 import { ModelSelect } from "../desktop/renderer-src/views/ModelPicker.js";
-import { BackgroundControls, ExperienceControls, experienceBlock } from "../desktop/renderer-src/views/BackgroundSettings.js";
+import { BackgroundRow, BackgroundControls, ExperienceControls, experienceBlock } from "../desktop/renderer-src/views/BackgroundSettings.js";
 import { readMemoryModels } from "../desktop/renderer-src/views/MemorySettings.js";
 import * as switches from "../desktop/renderer-src/views/AgentConnections.js";
 import TopicMemory from "../desktop/renderer-src/views/TopicMemory.js";
@@ -22,8 +22,8 @@ const view: MemoryView = {
 };
 const target = { provider: "claude", model: "", effort: "" };
 const background: BackgroundAgent = {
-  version: "v1", providers: ["claude", "opencode", "mcode"], target,
-  enhancementProviders: ["claude", "opencode"], experience: { enabled: false, version: "e1" },
+  version: "v1", providers: ["claude", "opencode", "agy", "mcode"], target,
+  experience: { enabled: false, version: "e1" },
 };
 
 describe("课题记忆前台", () => {
@@ -76,74 +76,98 @@ describe("课题记忆前台", () => {
     const html = renderToStaticMarkup(React.createElement(BackgroundControls, {
       view: { ...background, target }, target, update() {}, enroll: false, onNavigate() {},
     }));
-    for (const text of ["通用后台 Agent", "Claude Code", "原模型不在当前目录", "额外消耗额度", "低成本", "模型服务商", "自动修复插件元数据", "异常摘要"]) {
-      expect(html).toContain(text);
-    }
+    for (const text of ["通用后台 Agent", "Claude Code", "原模型不在当前目录"]) expect(html).toContain(text);
+    const summary = renderToStaticMarkup(React.createElement(BackgroundRow, {
+      target, editing: false, saving: false, edit() {},
+    }));
+    expect(summary).toContain('data-setting-anchor="background"');
+    expect(summary).toContain("Claude Code · compact · low");
+    expect(summary).not.toContain("<select");
+    for (const text of ["额外消耗额度", "模型服务商", "异常摘要", "低成本", "自动修复插件元数据"]) expect(summary).toContain(text);
   });
-  it("增强页只展示一个全局开关，说明费用与材料，默认模型可用", () => {
+  it("增强行只展示一个全局开关，说明费用与材料，默认模型可用", () => {
     expect(experienceBlock(background, available, false)).toBeUndefined();
     for (const enabled of [false, true]) {
       const html = renderToStaticMarkup(React.createElement(ExperienceControls, {
-        view: { ...background, experience: { enabled, version: "e1" } }, saving: false, toggle() {}, onNavigate() {},
+        view: { ...background, experience: { enabled, version: "e1" } }, saving: false, toggle() {}, configure() {},
       }));
       expect(html.match(/role="switch"/g)).toHaveLength(1);
       expect(html).toContain('aria-checked="' + enabled + '"');
-      for (const text of ["所有课题", "下一句建议", "不会自动发送", "近期文字问答", "额外消耗额度", "保存在本机"]) expect(html).toContain(text);
+      for (const text of ['data-setting-anchor="memory"', "所有课题", "下一句建议", "不会自动发送", "近期文字问答", "额外消耗额度", "保存在本机"]) expect(html).toContain(text);
       expect(html).not.toMatch(/<select|选择课题|推理强度|警戒线|提示词|保存更改/);
     }
   });
-  it("缺少接收方、未安装、检测失败和不支持隔离的客户端分别引导", () => {
+  it("区分未设置、暂时不可用与检测失败，已发现的后台 Agent 一律可用", () => {
     const withProvider = (provider: string) => ({ ...background, target: { ...target, provider } });
     expect(experienceBlock(withProvider(""), available, false)).toContain("尚未设置");
     expect(experienceBlock(background, [], false)).toContain("不可用");
     expect(experienceBlock(background, [], true)).toContain("未能检测");
-    expect(experienceBlock(withProvider("mcode"), ["mcode"], false)).toContain("禁用内置工具");
+    for (const provider of background.providers)
+      expect(experienceBlock(withProvider(provider), [provider], false)).toBeUndefined();
   });
-  it("一次点击即提交，缺少合格接收方仅导航，离线也能关闭", () => {
+  it("只有未配置时才展开表单，已保存的客户端直接切换，暂时离线也不要求重选", () => {
     const change = vi.spyOn(switches, "LinkSwitch");
     try {
-      const toggle = vi.fn(), onNavigate = vi.fn();
+      const toggle = vi.fn(), configure = vi.fn();
       const click = (provider: string, enabled = false) => {
         const view = { ...background, target: { ...target, provider }, experience: { enabled, version: "e1" } };
-        renderToStaticMarkup(React.createElement(ExperienceControls, { view, saving: false, toggle, onNavigate }));
+        renderToStaticMarkup(React.createElement(ExperienceControls, { view, saving: false, toggle, configure }));
         change.mock.calls.at(-1)![0].change(!enabled);
       };
       click("");
-      click("mcode");
-      expect(onNavigate.mock.calls).toEqual([["background", true], ["background", true]]);
+      expect(configure).toHaveBeenCalledOnce();
       expect(toggle).not.toHaveBeenCalled();
+      click("agy");
+      click("mcode");
       click("claude");
       click("unavailable", true);
-      expect(toggle.mock.calls).toEqual([[true], [false]]);
-      expect(onNavigate).toHaveBeenCalledTimes(2);
+      expect(toggle.mock.calls).toEqual([[true], [true], [true], [false]]);
+      expect(configure).toHaveBeenCalledOnce();
     } finally {
       change.mockRestore();
     }
   });
-  it("按宿主返回的四个增强客户端筛选，普通配置保留原有选项", () => {
+  it("未找到受支持的客户端时可前往 Agent 管理或重新检测", () => {
+    const html = renderToStaticMarkup(React.createElement(BackgroundControls, {
+      view: { ...background, providers: ["codex"] }, target, update() {}, enroll: true, onNavigate() {},
+    }));
+    expect(html).toContain("前往 Agent 管理");
+    expect(html).toContain("重新检测");
+    expect(html).not.toContain("内置工具");
+  });
+  it("切换后台 Agent 后继续启用增强，清除时才提示联动关闭", () => {
+    const render = (provider: string) => renderToStaticMarkup(React.createElement(BackgroundControls, {
+      view: { ...background, experience: { enabled: true, version: "e2" } },
+      target: { ...target, provider }, update() {}, enroll: false, onNavigate() {},
+    }));
+    expect(render("mcode")).not.toContain("同时关闭体验增强");
+    expect(render("agy")).not.toContain("同时关闭体验增强");
+    expect(render("")).toContain("同时关闭体验增强");
+  });
+  it("普通设置和联动开启共用同一份完整后台列表", () => {
     const providers = ["codex", "claude", "agy", "mcode", "dsh", "opencode"];
-    const enhancementProviders = ["codex", "claude", "dsh", "opencode"];
     const current = available.slice();
     available.splice(0, available.length, ...providers);
     try {
       const render = (enroll: boolean) => renderToStaticMarkup(React.createElement(BackgroundControls, {
-        view: { ...background, providers, enhancementProviders }, target, update() {}, enroll, onNavigate() {},
+        view: { ...background, providers }, target, update() {}, enroll, onNavigate() {},
       }));
       const regular = render(false), combined = render(true);
       for (const provider of providers) {
         expect(regular).toContain('value="' + provider + '"');
-        expect(combined.includes('value="' + provider + '"')).toBe(enhancementProviders.includes(provider));
+        expect(combined).toContain('value="' + provider + '"');
       }
+      expect(combined).not.toMatch(/禁用内置工具|请重新选择/);
     } finally {
       available.splice(0, available.length, ...current);
     }
   });
-  it("增强名单随宿主能力变化，联动开启提示只在主动开启时出现", () => {
+  it("联动开启提示只在主动开启时出现", () => {
     const html = (enroll: boolean) => renderToStaticMarkup(React.createElement(BackgroundControls, {
-      view: { ...background, enhancementProviders: ["claude"] }, target, update() {}, enroll, onNavigate() {},
+      view: background, target, update() {}, enroll, onNavigate() {},
     }));
     expect(html(false)).toContain('value="opencode"');
-    expect(html(true)).not.toContain('value="opencode"');
+    expect(html(true)).toContain('value="opencode"');
     expect(html(true)).toContain("将为所有课题开启体验增强");
     expect(html(false)).not.toContain("将为所有课题开启体验增强");
   });

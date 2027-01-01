@@ -414,10 +414,10 @@ it("开关、后台 Agent 的版本独立，首次配置可原子开启，缺少
   await expect(
     host.call("configureBackgroundAgent", {
       version: v.version,
-      target: { ...inherit, provider: "agy" },
+      target: inherit,
       enableExperience: v.experience.version,
     }),
-  ).rejects.toThrow("内置工具");
+  ).rejects.toThrow("后台 Agent");
   expect(await background()).toEqual(v);
   const active = await host.call("configureBackgroundAgent", {
     version: v.version,
@@ -442,7 +442,46 @@ it("开关、后台 Agent 的版本独立，首次配置可原子开启，缺少
     }),
   ).rejects.toThrow("已变更");
   await configure();
-  expect((await setBackground({ ...inherit, provider: "mcode" })).experience.enabled).toBe(false);
+  expect((await setBackground({ ...inherit, provider: "mcode" })).experience.enabled).toBe(true);
+  expect((await setBackground(inherit)).experience.enabled).toBe(false);
+});
+
+it("每个后台 Agent 均可直接开启，更换模型不转投之前的消息", async () => {
+  const initial = await background();
+  expect(initial.providers).toEqual(expect.arrayContaining(["agy", "mcode"]));
+  for (const provider of initial.providers) {
+    const target = { ...inherit, provider, model: provider === "agy" ? "gemini-example" : "" };
+    const saved = await setBackground(target);
+    expect(saved.experience.enabled).toBe(false);
+    const activated = await configure();
+    expect(activated.target).toEqual(target);
+    expect(activated.version).toBe(saved.version);
+    await send("问题 " + provider);
+    await drain();
+    expect(cli.mock.calls.at(-1)![0]).toMatchObject({
+      ...target, kind: "enhance", turns: [{ user: "问题 " + provider }], history: [],
+    });
+    await configure(false);
+  }
+  expect(cli).toHaveBeenCalledTimes(initial.providers.length);
+});
+
+it("首次设置 Antigravity 可一起开启，切到 MiniMax Code 后只发新问答", async () => {
+  const v = await background();
+  const result = await host.call("configureBackgroundAgent", {
+    version: v.version,
+    target: { ...inherit, provider: "agy" },
+    enableExperience: v.experience.version,
+  });
+  expect(result.experience.enabled).toBe(true);
+  await send("第一轮");
+  await drain();
+  const changed = await setBackground({ ...inherit, provider: "mcode" });
+  expect(changed.experience.enabled).toBe(true);
+  await send("第二轮");
+  await drain();
+  expect(cli.mock.calls[0]![0]).toMatchObject({ provider: "agy", turns: [{ user: "第一轮" }] });
+  expect(cli.mock.calls[1]![0]).toMatchObject({ provider: "mcode", turns: [{ user: "第二轮" }], history: [] });
 });
 
 it("旧课题授权不扩大，清空边界和来源保留，旧的积压问答不会被转投", async () => {

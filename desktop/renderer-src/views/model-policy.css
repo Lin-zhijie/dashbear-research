@@ -1,8 +1,26 @@
-.mp-root {
+/* ModelPicker 同时供调度偏好与后台 Agent 使用。 */
+.mp-rule-agent-sel {
+  min-width: 148px;
+  max-width: 240px;
+}
+.mp-picker-pair {
   display: flex;
-  flex-direction: column;
-  gap: 14px;
-  padding-top: 4px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  width: 100%;
+}
+.mp-model-sel {
+  flex: 1 1 220px;
+  min-width: 180px;
+}
+.mp-effort-sel {
+  flex: 0 0 128px;
+}
+
+.mp-root {
+  container-type: inline-size;
+  min-width: 0;
 }
 .mp-loading {
   padding: 20px 0;
@@ -60,228 +78,129 @@
   }
 }
 
-.mp-card {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 16px 18px;
-  border-radius: 13px;
-  background: var(--card, var(--bg));
-  border: 1px solid var(--line-2);
-}
-.mp-card-hero {
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--accent) 4.5%, var(--card, var(--bg))) 0%,
-    var(--card, var(--bg)) 52%
-  );
-  border-color: color-mix(in srgb, var(--accent) 22%, var(--line-2));
-}
-.mp-card-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-.mp-card-title {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  font-size: 13.5px;
-}
-.mp-card-title svg {
-  color: var(--accent);
-  flex: none;
-  margin-top: 2px;
-}
-.mp-card-title strong {
-  display: block;
-  font-size: 13.5px;
-  font-weight: 650;
-}
-.mp-card-title small {
-  display: block;
-  margin-top: 2px;
-  font-size: 12px;
-  color: var(--muted);
-  font-weight: 400;
-}
-
-.mp-switch {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: var(--bg);
-  border: 1px solid var(--line-2);
-  font-size: 12px;
-  font-weight: 550;
-  cursor: pointer;
-  flex: none;
-}
-
-.mp-head-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.mp-add-rule-btn {
-  height: 29px;
-  padding: 0 12px;
-  font-size: 12px;
-  border-radius: 999px;
-}
-.mp-rules-empty {
-  padding: 16px 14px;
-  border-radius: 10px;
-  border: 1px dashed var(--line);
-  background: color-mix(in srgb, var(--bg) 75%, transparent);
-  font-size: 12.5px;
-  color: var(--muted);
-  line-height: 1.55;
-}
-.mp-rules-empty p {
-  margin: 0;
-}
-.mp-rules-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.mp-rule-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px 14px;
-  border-radius: 11px;
-  background: var(--bg);
-  border: 1px solid var(--line-2);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
-  transition: border-color 0.16s, opacity 0.16s;
-}
-.mp-rule-card.is-custom-provider {
-  border-left: 3px solid color-mix(in srgb, #d97706 72%, var(--accent));
-  background: linear-gradient(
-    90deg,
-    color-mix(in srgb, #f59e0b 6%, var(--bg)) 0%,
-    var(--bg) 38%
-  );
-}
-.mp-rule-card:hover {
-  border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
-}
-.mp-rule-card.is-custom-provider:hover {
-  border-color: color-mix(in srgb, #d97706 46%, var(--line));
-  border-left-color: color-mix(in srgb, #d97706 86%, var(--accent));
-}
-.mp-rule-card.is-muted {
-  opacity: 0.56;
-}
-.mp-rule-top {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.mp-rule-toggle {
-  display: inline-flex;
-  align-items: center;
-  cursor: pointer;
-  flex: none;
-}
-.mp-rule-agent-wrap {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex: 0 0 auto;
-}
-.mp-rule-agent-sel {
-  min-width: 148px;
-  max-width: 240px;
-}
-.mp-origin-badge {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 7px;
-  border-radius: 999px;
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.01em;
-  white-space: nowrap;
-  flex: none;
-}
-.mp-origin-badge.is-official {
-  color: var(--muted);
-  background: var(--pill, var(--card-2));
-  border: 1px solid var(--line-2);
-}
-.mp-origin-badge.is-custom {
-  color: color-mix(in srgb, #b45309 88%, var(--fg));
-  background: color-mix(in srgb, #f59e0b 14%, var(--bg));
-  border: 1px solid color-mix(in srgb, #d97706 36%, transparent);
-}
-.mp-rule-model-wrap {
-  flex: 1 1 280px;
+.mp-root :is(.mp-default, .mp-role) .db-setting-controls {
+  flex: 1 1 62%;
+  max-width: 72%;
   min-width: 0;
 }
-.mp-rule-tendency {
-  display: flex;
-  padding-left: 22px;
-}
-.mp-tendency-input {
-  width: 100%;
-  font-size: 12.5px;
-}
-.mp-notes-fold {
-  margin-top: 2px;
-}
 
-.mp-toolbar-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-}
-.mp-mini-label {
-  flex: none;
-  font-size: 11.5px;
-  color: var(--muted);
-  line-height: 24px;
-}
-.mp-pill-strip {
+.mp-pickers,
+.mp-templates,
+.mp-strategy-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   flex-wrap: wrap;
   gap: 6px;
+  min-width: 0;
+  width: 100%;
 }
-.mp-pill-btn {
-  height: 24px;
-  padding: 0 9px;
-  border-radius: 999px;
-  border: 1px solid var(--line-2);
-  background: var(--bg);
-  color: var(--fg-2);
-  font-size: 11.5px;
-  cursor: pointer;
-  transition: border-color 0.14s, color 0.14s, background 0.14s;
+.mp-root .mp-picker-pair {
+  flex: 1 1 234px;
+  min-width: 0;
+  width: auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(96px, 36%);
 }
-.mp-pill-btn:hover {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
-  color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 6%, var(--bg));
+.mp-root :is(.mp-pickers, .mp-rule-editor) .db-select {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  text-overflow: ellipsis;
 }
-.mp-model-chip {
-  font-family: var(--mono, ui-monospace, monospace);
-  font-size: 11px;
+.mp-root .mp-pickers .mp-agent-sel {
+  flex: 0 1 135px;
 }
-.mp-model-chip.is-custom {
-  border-style: dashed;
-  color: var(--accent);
+/* 每条策略独占整行，选择区和说明共用左右边界。 */
+.mp-rule-editor {
+  display: grid;
+  grid-template-columns: 164px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 7px 10px;
+  padding-block: 11px;
+  border-top: 1px solid var(--db-border-subtle);
 }
-
+.mp-rule-agent {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.mp-rule-agent > :is(img, svg) {
+  position: absolute;
+  left: 9px;
+  pointer-events: none;
+}
+.mp-root .mp-rule-editor .mp-picker-pair {
+  grid-template-columns: minmax(0, 1fr) 122px;
+  gap: 10px;
+}
+.mp-root .mp-rule-editor .db-select {
+  height: 31px;
+  padding: 0 28px 0 10px;
+  font-size: 13px;
+  border-color: var(--db-border-subtle);
+}
+@media (forced-colors: none) {
+  .mp-root .mp-rule-editor .db-select {
+    appearance: none;
+    background: var(--db-bg-surface) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' width='14' height='14'%3E%3Cpath d='m4 6 4 4 4-4' fill='none' stroke='%2385858f' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 9px center;
+  }
+}
+.mp-root .mp-rule-agent .db-select {
+  padding-inline-start: 33px;
+  font-weight: 550;
+}
+.mp-rule-editor .mp-model-sel {
+  font-weight: 550;
+}
+.mp-rule-editor .db-select:hover:not(:disabled, :focus) {
+  border-color: var(--db-border);
+}
+.mp-rule-editor .db-select:focus {
+  border-color: var(--db-accent);
+}
+.mp-rule-editor .mp-icon-btn {
+  background: transparent;
+  border-color: transparent;
+  color: var(--db-ink-muted);
+}
+.mp-rule-editor[data-enabled=false] :is(.mp-rule-agent, .mp-picker-pair, .mp-tendency-input) {
+  color: var(--db-ink-muted);
+}
+.mp-root .mp-tendency-input {
+  grid-column: 1 / -1;
+  width: 100%;
+  min-width: 0;
+  field-sizing: content;
+  min-height: 32px;
+  max-height: 10lh;
+  resize: none;
+  padding: 5px 10px;
+  text-wrap-style: pretty;
+  overflow-wrap: anywhere;
+  border-color: transparent;
+  background: var(--card-2);
+  color: var(--db-ink-secondary);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.mp-tendency-input:enabled:hover {
+  border-color: var(--db-border);
+}
+.mp-root .mp-tendency-input:focus {
+  border-color: var(--db-accent);
+  background: var(--db-bg-surface);
+  color: var(--db-ink);
+}
+.mp-notes {
+  display: grid;
+  gap: 10px;
+  padding-block: 8px 16px;
+}
+.mp-templates {
+  justify-content: flex-start;
+}
 .mp-strategy-box {
   width: 100%;
   box-sizing: border-box;
@@ -306,209 +225,13 @@
   opacity: 0.55;
   cursor: not-allowed;
 }
-.mp-strategy-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-.mp-strategy-foot small {
-  flex: 1 1 280px;
-  font-size: 11.5px;
-  line-height: 1.45;
-}
-.mp-strategy-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-}
-
-.mp-toggles-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 8px;
-}
-.mp-toggle-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: var(--bg);
-  border: 1px solid var(--line-2);
-  cursor: pointer;
-}
-.mp-toggle-row input {
-  margin-top: 3px;
-  flex: none;
-}
-.mp-toggle-row strong {
-  display: block;
-  font-size: 12.5px;
-  font-weight: 600;
-}
-.mp-toggle-row small {
-  display: block;
-  margin-top: 2px;
-  font-size: 11.5px;
-  color: var(--muted);
-}
-.mp-dispatch-perm {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  background: var(--bg);
-  border: 1px solid var(--line-2);
-}
-.mp-dispatch-perm-copy strong {
-  display: block;
-  font-size: 12.5px;
-  font-weight: 600;
-}
-.mp-dispatch-perm-copy small {
-  display: block;
-  margin-top: 2px;
-  font-size: 11.5px;
-  color: var(--muted);
-}
-.mp-perm-sel {
-  flex: 0 0 240px;
-}
-
-.mp-grid {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.mp-row-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 11px 13px;
-  border-radius: 10px;
-  background: var(--bg);
-  border: 1px solid var(--line-2);
-}
-.mp-row-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.mp-row-id {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-}
-.mp-count-tag {
-  padding: 1px 7px;
-  border-radius: 999px;
-  font-size: 11px;
-  color: var(--muted);
-  background: var(--pill, var(--card-2));
-  border: 1px solid var(--line-2);
-  font-weight: 500;
-}
-.mp-refresh-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 9px;
-  border-radius: 999px;
-  border: 1px solid var(--line-2);
-  background: transparent;
-  color: var(--muted);
-  font-size: 11.5px;
-  cursor: pointer;
-  transition: color 0.14s, border-color 0.14s, background 0.14s;
-}
-.mp-refresh-btn:hover:not(:disabled) {
-  color: var(--fg);
-  border-color: var(--line);
-  background: var(--pill, var(--card-2));
-}
-.mp-refresh-btn:disabled {
-  opacity: 0.65;
-  cursor: wait;
-}
-.mp-refresh-btn.is-spinning svg {
-  animation: mp-spin 0.9s linear infinite;
-}
-@keyframes mp-spin {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
-}
-
-.mp-root .db-select,
-.mp-root .db-input {
-  height: 36px;
-  min-height: 36px;
-  padding: 4px 10px;
-  line-height: 1.4;
-  font-size: 13px;
-  box-sizing: border-box;
-}
-.mp-picker-pair {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  width: 100%;
-}
-.mp-controls .mp-picker-pair {
-  flex: 1 1 260px;
-  width: auto;
-}
-.mp-model-sel {
-  flex: 1 1 220px;
-  min-width: 180px;
-}
-.mp-manual-input {
-  flex: 1 1 160px;
-  min-width: 140px;
-}
-.mp-effort-sel {
-  flex: 0 0 128px;
-}
-.mp-agent-sel {
-  flex: 0 0 138px;
-}
-
-.mp-role-meta {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.mp-role-meta strong {
-  font-size: 12.5px;
-  font-weight: 600;
-}
-.mp-role-meta small {
-  font-size: 11.5px;
-  color: var(--muted);
-}
-.mp-controls {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
 .mp-memories {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 5px;
+  justify-content: flex-end;
+  overflow-wrap: anywhere;
   font-size: 11px;
   color: var(--muted);
 }
@@ -535,77 +258,18 @@
   color: var(--fg);
 }
 
-.mp-subfold {
-  border-top: 1px solid var(--line-2);
-  padding-top: 10px;
-  margin-top: 2px;
+.mp-icon-btn.is-spinning svg {
+  animation: mp-spin 0.9s linear infinite;
 }
-.mp-fold-trigger {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 7px;
-  padding: 2px 0;
-  border: 0;
-  background: none;
-  color: var(--fg);
-  text-align: left;
-  cursor: pointer;
-}
-.mp-fold-trigger svg {
-  color: var(--muted);
-  transition: transform 0.16s ease;
-  flex: none;
-}
-.mp-fold-trigger svg.is-open {
-  transform: rotate(90deg);
-}
-.mp-fold-trigger strong {
-  font-size: 13px;
-  font-weight: 600;
-}
-.mp-fold-trigger small {
-  font-size: 11.5px;
-  color: var(--muted);
-  margin-left: auto;
-}
-.mp-fold-body {
-  margin-top: 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.mp-mode-seg {
-  display: inline-flex;
-  padding: 2px;
-  border-radius: 8px;
-  background: var(--pill, var(--card-2));
-  border: 1px solid var(--line-2);
-  gap: 2px;
-}
-.mp-mode-seg button {
-  height: 24px;
-  padding: 0 9px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--muted);
-  font-size: 11.5px;
-  font-weight: 500;
-  cursor: pointer;
-}
-.mp-mode-seg button.is-active {
-  background: var(--bg);
-  color: var(--fg);
-  font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+@keyframes mp-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
 }
 
 .mp-icon-btn {
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -626,4 +290,26 @@
 .mp-icon-btn.is-danger:hover:not(:disabled) {
   color: var(--danger, #c62828);
   border-color: color-mix(in srgb, var(--danger, #c62828) 40%, transparent);
+}
+
+@container (max-width: 620px) {
+  .mp-root :is(.mp-default, .mp-role) .db-setting-controls {
+    max-width: 100%;
+    flex-basis: 100%;
+  }
+}
+@container (max-width: 580px) {
+  .mp-rule-editor {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+  .mp-rule-editor .mp-picker-pair {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+}
+@container (max-width: 340px) {
+  .mp-root .mp-rule-editor .mp-picker-pair {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
 }

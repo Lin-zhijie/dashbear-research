@@ -1,7 +1,7 @@
 const { randomUUID } = require("node:crypto");
 const path = require("node:path");
 const { MemoryStore } = require("./memory-store.cjs");
-const { supportedMemoryProviders, supportedEnhancementProviders, validateTarget } = require("./memory-targets.cjs");
+const { supportedMemoryProviders, validateTarget } = require("./memory-targets.cjs");
 const { snapshots, empty } = require("./memory-delivery.cjs");
 const { schedule, eligibleText, visibleReply, extraction, batches, lastNight } = require("./memory-maintenance.cjs");
 
@@ -76,8 +76,7 @@ class TopicMemory {
   }
 
   readBackgroundAgent() {
-    return { ...this.background, providers: supportedMemoryProviders,
-      enhancementProviders: supportedEnhancementProviders, experience: { ...this.experience } };
+    return { ...this.background, providers: supportedMemoryProviders, experience: { ...this.experience } };
   }
 
   saveExperience({ version, enabled, migrated }) {
@@ -94,14 +93,11 @@ class TopicMemory {
     if (input?.version !== this.background.version) throw Error("后台 Agent 设置已变更，请刷新后再试");
     const target = validateTarget(input.target, false);
     if (input.enableExperience !== undefined && input.enableExperience !== this.experience.version) throw notCurrent();
-    return this.configure(target, input.enableExperience !== undefined ||
-      (this.experience.enabled && supportedEnhancementProviders.includes(target.provider)));
+    return this.configure(target, input.enableExperience !== undefined || (this.experience.enabled && !!target.provider));
   }
 
   configure(target, enabled) {
     if (enabled && !target.provider) throw Error("请先设置后台 Agent");
-    if (enabled && !supportedEnhancementProviders.includes(target.provider))
-      throw Error("所选后台 Agent 无法禁用内置工具，请在后台 Agent 设置中更换客户端。");
     const changed = JSON.stringify(target) !== JSON.stringify(this.background.target);
     if (!changed && enabled === this.experience.enabled) return this.readBackgroundAgent();
     const background = changed ? { version: randomUUID(), target } : this.background;

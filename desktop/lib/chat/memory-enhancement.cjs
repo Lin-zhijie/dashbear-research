@@ -1,4 +1,4 @@
-const { supportedEnhancementProviders, minimumEffort, hint } = require("./memory-targets.cjs");
+const { minimumEffort, hint } = require("./memory-targets.cjs");
 const { prompts } = require("./memory-prompts.cjs");
 
 const sessions = new Map();
@@ -64,7 +64,6 @@ async function resetEnhancementSessions(scope) {
 }
 
 async function runEnhancement(source, { openEnhancement, isolatedProposal, validateChanges }) {
-  if (!supportedEnhancementProviders.includes(source.provider)) throw hint("所选后台 Agent 无法关闭工具");
   const signal = source.signal ? AbortSignal.any([source.signal, generation.signal]) : generation.signal;
   signal.throwIfAborted();
   const task = { ...source, signal, effort: "", usage: undefined };

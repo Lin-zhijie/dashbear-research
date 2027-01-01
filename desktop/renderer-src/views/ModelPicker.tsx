@@ -83,7 +83,12 @@ export function AgentSelect({
   );
 }
 
+function modelName(model: CachedCatalogModel) {
+  return model.label && model.label !== model.id ? `${model.label} (${model.id})` : model.id;
+}
+
 export function ModelSelect({
+  compact,
   provider,
   model,
   effort,
@@ -97,6 +102,7 @@ export function ModelSelect({
   provider: ChatProvider;
   model?: string | undefined;
   effort?: string | undefined;
+  compact?: boolean;
   models: CachedCatalogModel[];
   ariaLabel: string;
   probing?: boolean;
@@ -107,6 +113,11 @@ export function ModelSelect({
   const currentValue = model || "";
   const inCatalog = !model || models.some((m) => m.id === model);
   const selectedMeta = models.find(item => item.id === currentValue);
+  // 策略列表只简写名称唯一的模型，同名的不同路由仍需显示 ID。
+  const names = new Map<string, number>();
+  if (compact) {
+    for (const m of models) names.set(m.label, (names.get(m.label) || 0) + 1);
+  }
   const effortChoices = [...new Set(selectedMeta?.efforts?.filter(Boolean) ?? [])];
   const selectedEffort = effort && effortChoices.includes(effort) ? effort : "";
 
@@ -114,6 +125,7 @@ export function ModelSelect({
     <div className="mp-picker-pair">
       <select
         className="db-select mp-model-sel"
+        title={compact && selectedMeta ? modelName(selectedMeta) : undefined}
         aria-label={`${ariaLabel}模型`}
         disabled={disabled}
         value={inCatalog ? currentValue : "__unavailable__"}
@@ -139,8 +151,8 @@ export function ModelSelect({
         {models.length > 0 && (
           <optgroup label={`${providers[provider]} 可用模型`}>
             {models.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.label !== m.id ? `${m.label} (${m.id})` : m.id}
+              <option key={m.id} value={m.id} title={compact ? modelName(m) : undefined}>
+                {m.label && names.get(m.label) === 1 ? m.label : modelName(m)}
               </option>
             ))}
           </optgroup>
