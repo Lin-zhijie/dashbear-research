@@ -8,7 +8,7 @@
 
 另外 11 项操作只提供 CLI，交接拆成两个方向，共 12 条业务命令。CLI 以当前身份直接请求本机内核的命令处理器，复用业务校验、审计与实时建议。无需第二个 MCP 服务。管理台的经验编辑仅供内部使用。
 
-在回答中引用工作台材料时，调用 MCP [research_get_topic](MCP接口/research_get_topic.md)，传 `link.type=catalog` 查询链接类型、工具页和插件对象类型。选定 `linkCatalog.views` 中的页面后传 `link={type:"view",view:"tasks"}` 等参数，用返回的 `link.href` 写 Markdown 链接。链接生成由该 MCP 接口提供，CLI 命令表保持不变。
+在回答中引用工作台材料时，调用 MCP [research_get_topic](MCP接口/research_get_topic.md)，传 `link.type=catalog` 查询链接类型、工具页和插件对象类型。按 `linkCatalog.usage` 选择材料所属入口。具体对象用 `run`、`report` 或 `plugin`，普通文件、附件和明确的源文件编辑用 `file`。只需要整页时，选定 `linkCatalog.views` 中的页面后传 `link={type:"view",view:"tasks"}` 等参数，用返回的 `link.href` 写 Markdown 链接。链接生成由该 MCP 接口提供，CLI 命令表保持不变。
 
 管理台从主干和已启用插件的静态目录发现命令。插件自行安装和构建，见[插件 CLI 目录规范](插件CLI.md)。
 

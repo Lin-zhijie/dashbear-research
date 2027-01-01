@@ -1,6 +1,7 @@
+import { referenceReader } from "../desktop/renderer-src/annotations/reveal.js";
 import { describe, expect, it, vi } from "vitest";
 import { clickedMarkdownHref, markdownHref, renderMarkdown } from "@dashbear/document-kit/markdown";
-import { formatLink, parseLink, resolveReportTarget, type LinkTarget } from "../desktop/renderer-src/links.js";
+import { formatLink, parseLink, resolveReportTarget, resolveRunReference, type LinkTarget } from "../desktop/renderer-src/links.js";
 import type { PluginDescriptor } from "../desktop/renderer-src/types.js";
 import { subscribeSessionPane } from "../desktop/renderer-src/views/sessions/session-pane-bus.js";
 
@@ -105,8 +106,52 @@ describe("工作台链接", () => {
     for (const href of ["reports/b.pdf#L4", "dashbear://file/reports/b.pdf", "other/README.md"]) {
       expect((await resolve(href)).type).toBe("file");
     }
-    expect((await resolve("reports/b.pdf", "README.md")).type).toBe("file");
     expect(list).not.toHaveBeenCalled();
+    expect((await resolve("reports/b.pdf", "README.md")).type).toBe("report");
+    const ref = { ...request, href: "../甲/README.md", docPath: "reports/乙/README.md" };
+    const link = parseLink(ref, []);
+    if (link.type === "web") throw Error();
+    expect(await resolveReportTarget(link, ref, list)).toMatchObject({type:"report",path:"reports/甲"});
+  });
+
+  it("批注按来源区分任务或报告原文和主动打开的文件", () => {
+    const path = "runs/explore/book/artifacts/a.md";
+    expect(referenceReader({source:"任务",path})).toBe("tasks");
+    expect(referenceReader({source:"报告",path:"reports/甲/index.md"})).toBe("reports");
+    for (const source of ["报告", "文件", "旧版来源"]) expect(referenceReader({source,path})).toBe("files");
+    expect(referenceReader({source:"文件",path:"reports/甲/index.md"})).toBe("files");
+  });
+
+  it("从聊天、任务正文和报告定位同一任务。旧目录名不能冒用其他登记", async () => {
+    const relativeDirectory = "runs/change/book";
+    const marker = { id: "run_book", topicId: request.topicId };
+    const bridge = {
+      getRun: vi.fn(async () => ({run:{ ...marker, relativeDirectory }})),
+      readTopicFile: vi.fn(async () => ({kind:"code" as const, relativePath:"run.json", content:JSON.stringify(marker)})),
+    };
+    const resolve = async (href: string, docPath = "") => {
+      const ref = { ...request, href, docPath };
+      const link = parseLink(ref, []);
+      if (link.type !== "file" && link.type !== "run") throw Error();
+      return resolveRunReference(link, ref, bridge);
+    };
+    const path = "artifacts/第五册.md";
+    for (const [href, doc] of [
+      [relativeDirectory + "/" + path + "#表", ""],
+      [path + "#表", relativeDirectory + "/README.md"],
+      ["../" + relativeDirectory + "/" + path + "#表", "reports/总报.md"],
+      ["dashbear://run/run_book?path=" + encodeURIComponent(path) + "#表", ""],
+    ] as const) {
+      expect(await resolve(href,doc)).toEqual({ key:marker.id,path,anchor:"表" });
+    }
+    expect(await resolve("../runs/change/book/", "reports/总报.md")).toEqual({key:marker.id,path:"README.md"});
+    bridge.readTopicFile.mockClear();
+    expect(await resolve("dashbear://file/runs/change/book/README.md")).toBeUndefined();
+    expect(await resolve("other/book/README.md")).toBeUndefined();
+    expect(bridge.readTopicFile).not.toHaveBeenCalled();
+    await expect(resolve("runs/change/other/README.md")).rejects.toThrow("登记目录");
+    bridge.readTopicFile.mockRejectedValueOnce(Error("未登记"));
+    expect(await resolve("runs/change/unregistered/a.md")).toBeUndefined();
   });
 
   it("新插件无须注册专家，冲突、停用、旧版本和卸载按当前目录处理", () => {
@@ -121,6 +166,7 @@ describe("工作台链接", () => {
     const path = "maps/A.SVG";
     expect(parse(path)).toEqual({ type: "plugin", topicId: "source", pluginId: "atlas", kind: "map", path, available: true });
     expect(parse("dashbear://file/maps/A.SVG").type).toBe("file");
+    expect(parse("file:///D:/work/maps/A.SVG").type).toBe("file");
     expect(parse("maps-other/A.SVG").type).toBe("file");
     expect(parse(path, [plugin, { ...plugin, manifest: { ...plugin.manifest, id: "second" } }]).type).toBe("file");
     for (const plugins of [[], [{ ...plugin, enabled: false }], [{ ...plugin, loadError: "missing" }],

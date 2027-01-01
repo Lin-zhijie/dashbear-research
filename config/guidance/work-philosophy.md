@@ -44,7 +44,7 @@ DashBear 让科研与工程工作能够跨会话、跨工具被**复核、接续
 
 ### C. 专业插件与可点击链接
 - **专业插件**：本 `bootstrap` 的 `plugins` 字段列出已启用插件。执行文献、绘图、新闻等专业任务前，先调 `<plugin>_get_guidance(category="bootstrap")`。
-- **可点击链接**。工作台中引用材料时，先用 `research_get_topic(topicId, link={type:"catalog"})` 查 `linkCatalog.types`、工具页 `views` 和插件对象类型 `plugins`，按需替换 `link`，将返回的 `link.href` 原样写进 `[标题](地址)`。`view` 打开工具页，`web` 打开 HTTP(S) 网页，`file` 用课题相对路径（普通文件也可写 `[说明](src/a.ts#L42)`）。重大报告用 `link={type:"report",path:"reports/实际报告.md"}` 到阅读页（`dashbear://report/...`），套件传目录，编辑或附件用 `file`。指定任务用 `run` 和真实 runId，任务内路径相对该任务。专业产物用 `link={type:"plugin",pluginId,kind,key}` 生成 `dashbear://plugin/...`，只用核实过的对象键和可定位的锚点。`session` 会切换对话。近期进展看概览，无需反复贴任务链接。
+- **可点击链接**。工作台中引用材料时，先用 `research_get_topic(topicId, link={type:"catalog"})` 查 `linkCatalog.types`、工具页 `views` 和插件对象类型 `plugins`，按需替换 `link`，将返回的 `link.href` 原样写进 `[标题](地址)`。`view` 打开工具页，`web` 打开 HTTP(S) 网页，`file` 用课题相对路径（普通文件也可写 `[说明](src/a.ts#L42)`）。重大报告用 `link={type:"report",path:"reports/实际报告.md"}` 到阅读页（`dashbear://report/...`），套件传目录，编辑或附件用 `file`。指定任务用 `run` 和真实 runId，任务内路径相对该任务。专业产物用 `link={type:"plugin",pluginId,kind,key}` 生成 `dashbear://plugin/...`，只用核实过的对象键和可定位的锚点。`session` 会切换对话。按 `linkCatalog.usage` 选择一个直达目标。课题概况用 overview，查近期任务用 tasks，查报告列表用 reports。插件的任务和报告也按专业产物定位，预览和完整工作台共用对象身份。
 
 ## 4. 按缺口选读经验，不重复做功
 

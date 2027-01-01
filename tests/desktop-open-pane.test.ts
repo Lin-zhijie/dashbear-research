@@ -161,6 +161,21 @@ it("手动点击和助手定位都在任务页打开教材章节，只有省略�
   } finally { unsubscribe(); }
 });
 
+it("同一产物的预览被拒绝时交还所属工作台，不把附带的文件冒充预览", async () => {
+  const { open, navigate, bridge } = await setup();
+  const events = vi.fn();
+  const unsubscribe = subscribeSessionPane(events);
+  try {
+    bridge.pluginInvoke.mockRejectedValueOnce(Error("无预览"));
+    await open("dashbear://plugin/atlas/pdf/item?path=maps%2Fother.pdf");
+    expect(navigate).toHaveBeenLastCalledWith(expect.objectContaining({
+      module: "plugin:atlas", object: expect.objectContaining({kind:"pdf",key:"item",path:"maps/other.pdf"}),
+    }), "push", "chat");
+    expect(events).not.toHaveBeenCalled();
+    expect(bridge.validateLinkFile).not.toHaveBeenCalled();
+  } finally { unsubscribe(); }
+});
+
 it("任务页被其他会话占用或任务归属不符时，定位失败且不退回概览", async () => {
   const { open, navigate, guard, bridge } = await setup();
   guard.mockImplementation((_, page) => page === "tasks" ? "busy" : undefined);

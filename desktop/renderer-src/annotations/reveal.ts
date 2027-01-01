@@ -1,5 +1,13 @@
 import type { Note } from "./model.js";
 
+// Only restore a reader when the captured source and its path agree.
+// Old annotations and explicit file selections retain their original file route.
+export function referenceReader(note: Pick<Note, "source" | "path">) {
+  if (note.source === "任务" && note.path?.startsWith("runs/")) return "tasks";
+  if (note.source === "报告" && note.path?.startsWith("reports/")) return "reports";
+  return "files";
+}
+
 // Locate by quote, not a stale DOM node. The file can have changed since capture.
 function locate(root: Element, quote: string) {
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -33,7 +41,7 @@ function locate(root: Element, quote: string) {
   return true;
 }
 
-export function revealReference(topic: string, note: Note, missing: () => void) {
+export function revealReference(topic: string, note: Note, missing: () => void, sessionId?: string) {
   let timeout = 0;
   let frame = 0;
   function stop() {
@@ -43,9 +51,14 @@ export function revealReference(topic: string, note: Note, missing: () => void) 
   }
   function check() {
     frame = 0;
-    const slot = document.querySelector<HTMLElement>('[data-topic-slot="' + CSS.escape(topic) + '"][data-topic-visible="true"]');
-    const pane = slot?.querySelector<HTMLElement>('.db-topic-slot:not(.is-hidden) [data-testid="topic-file-preview"]');
-    if (!pane || pane.dataset.documentPath !== note.path) return;
+    if (!note.path) return;
+    const page = referenceReader(note);
+    const reader = page === "files" ? '[data-testid="topic-file-preview"]' : '[data-pane-page="' + page + '"]';
+    const owner = '[data-pane-topic="' + CSS.escape(topic) + '"]' +
+      (sessionId ? '[data-pane-session="' + CSS.escape(sessionId) + '"]' : "");
+    const pane = Array.from(document.querySelectorAll<HTMLElement>(owner + " [data-document-path]"))
+      .find(el => el.dataset.documentPath === note.path && el.closest(reader) && el.checkVisibility());
+    if (!pane) return;
     if (note.page) {
       const page = pane.querySelector<HTMLElement>('[data-pdf-page="' + note.page + '"]');
       if (!page) return;
@@ -54,7 +67,7 @@ export function revealReference(topic: string, note: Note, missing: () => void) 
       locate(page, note.quote);
       stop();
     } else {
-      const doc = pane.querySelector(".db-prose, .cm-content, .db-code-block");
+      const doc = pane.matches(".db-prose") ? pane : pane.querySelector(".db-prose, .cm-content, .db-code-block");
       if (!doc || !doc.textContent) return;
       if (locate(doc,note.quote)) stop();
     }

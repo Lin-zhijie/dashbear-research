@@ -50,6 +50,17 @@ const createOutputSchema = z.object({
 });
 
 const key = z.string().min(1);
+// Only returned on catalog discovery. An object's owner, not a filename or a
+// word such as "task" in a plugin label, determines the reading destination.
+const linkUsage = {
+  web: "HTTP(S) 网页，仅给可点击链接",
+  file: "普通课题文件、附件或明确要求查看源码和编辑原件，path 相对课题根目录",
+  report: "课题根 reports/ 中的重大报告正文，套件传目录",
+  run: "已登记的 Run 和任务内材料，传 runId，path 相对该任务目录，省略时读 README.md",
+  session: "会话或消息，仅给可点击链接，会切换对话",
+  plugin: "专业产物优先用插件实际返回的 pluginId、kind、key，含插件自己的任务或报告。预览与工作台共用同一对象链接",
+  view: "仅打开整页。overview 看课题概况，tasks 查任务，reports 查报告，plugin:<pluginId> 打开完整工作台",
+};
 const linkInput = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("catalog") }),
   z.strictObject({ type: z.literal("view"), view: key.describe("取 linkCatalog.views 中的 view。terminal 仅显示当前课题会话的终端面板") }),
@@ -59,7 +70,7 @@ const linkInput = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("session"), sessionId: key, messageId: key.optional() }),
   z.strictObject({ type: z.literal("web"), url: key }),
   z.strictObject({
-    type: z.literal("plugin"), pluginId: key, kind: key, key,
+    type: z.literal("plugin"), pluginId: key, kind: key, key: key.describe("使用插件核实过的对象键。仅在目标支持时附加对应路径、页码或锚点"),
     path: key.optional(), page: z.number().int().positive().optional(), anchor: key.optional(),
   }),
 ]);
@@ -67,7 +78,7 @@ const linkInput = z.discriminatedUnion("type", [
 function topicLink(topicId: string, input: z.infer<typeof linkInput>, manifests: readonly PluginManifest[]) {
   const plugins = linkCatalog(manifests);
   if (input.type === "catalog") return { linkCatalog: {
-    types: ["web", "file", "report", "run", "session", "plugin", "view"], views: linkViews(manifests), plugins,
+    types: Object.keys(linkUsage), usage: linkUsage, views: linkViews(manifests), plugins,
   } };
   if (input.type === "view") {
     const item = linkViews(manifests).find(entry => entry.view === input.view);
@@ -103,6 +114,7 @@ const getOutputSchema = z.object({
   link: z.object({ label: z.string(), href: z.string() }).optional(),
   linkCatalog: z.object({
     types: z.array(z.string()),
+    usage: z.record(z.string(), z.string()),
     views: z.array(z.object({ view: z.string(), label: z.string() })),
     plugins: z.array(z.object({
       pluginId: z.string(), workspaceDir: z.string(), kind: z.string(), label: z.string(), extensions: z.array(z.string()),

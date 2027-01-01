@@ -5,7 +5,7 @@ import { usePaneWidth } from "./pane-width.js";
 import React, { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ImageReader, PdfReader } from "@dashbear/document-kit";
 import { clickedMarkdownHref } from "@dashbear/document-kit/markdown";
-import { usePaneSurface, usePaneTarget, useReadingHeading } from "./PaneLocation.js";
+import { focusPaneLocation, usePaneSurface, usePaneTarget, useReadingHeading } from "./PaneLocation.js";
 import type { ChatSession } from "../../chat-types.js";
 import type { TopicRecord } from "../../types.js";
 import {
@@ -151,21 +151,19 @@ export function SessionRightPane({
   const lower = !picking && isSplit ? activeBottomTab : null;
   const size = usePaneWidth(open && active);
   usePaneSurface({ topicId: topic.id, sessionId }, active && (owner?.visible ?? windows.mainVisible()), open ? primary : null, open ? lower : null);
-  const focusBottom = useRef(false);
-  const bottomPanel = useRef<HTMLDivElement>(null);
+  const focusPanel = useRef<PaneTab | null>(null);
   React.useLayoutEffect(() => {
     if (!open) setNewTab(false);
-    if (focusBottom.current) {
-      focusBottom.current = false;
-      bottomPanel.current?.focus({ preventScroll: true });
-    }
-  }, [open, view]);
+    const target = focusPanel.current;
+    focusPanel.current = null;
+    if (target && open && lower) focusPaneLocation({ topicId: topic.id, sessionId }, target);
+  }, [open, view, lower, topic.id, sessionId]);
 
   // Links and page navigation both reveal an existing target in place.
   // Only an explicit tab click swaps an already visible lower pane.
   const reveal = useCallback((id: PaneTab, patch: Partial<SessionPaneSnapshot> = {}) => {
     const current = getSessionPaneSnapshot(topic.id, sessionId);
-    focusBottom.current = current.bottomTab === id;
+    focusPanel.current = id;
     update({ ...openPaneTab(current, id), ...patch });
     setNewTab(false);
     onToggleOpen(true);
@@ -384,7 +382,7 @@ export function SessionRightPane({
           topic={topic}
           item={art}
           refreshToken={refreshToken}
-          onOpenPluginPage={() => onOpenPluginPage(art)}
+          onOpenPluginPage={onOpenPluginPage}
           onOpenFile={openFile}
           onNotify={onNotify}
         />
@@ -517,7 +515,7 @@ export function SessionRightPane({
                 />
                 {!activeBottomTab.startsWith("web:") && <div
                   className="db-split-pane"
-                  ref={bottomPanel} tabIndex={-1} role="region"
+                  tabIndex={-1} role="region"
                   id={`srp-panel-${activeBottomTab}`} aria-labelledby={`srp-label-${activeBottomTab}`}
                   data-testid="srp-pane-bottom"
                   style={{ flex: `${1 - split.ratio} 1 0` }}
@@ -783,7 +781,7 @@ function ArtifactPreviewTab({
   topic: TopicRecord;
   item: ArtifactTabItem;
   refreshToken: number;
-  onOpenPluginPage: () => void;
+  onOpenPluginPage: Props["onOpenPluginPage"];
   onOpenFile: (relativePath: string) => void;
   onNotify: (message: string, error?: boolean) => void;
 }) {
@@ -802,9 +800,11 @@ function ArtifactPreviewTab({
   const pluginName = pluginLabel(item.pluginId, item.pluginName);
   usePaneTarget(topic.id, `artifact:${item.id}`, true, {
     title: pluginName + " · " + preview.title,
-    key: item.key,
+    // 档案和文件列表描述磁盘入口。预览描述原插件对象，不能把生成摘要的来源文件当作对象。
+    key: show === "preview" ? item.key : undefined,
+    objectType: item.pluginId + "/" + item.objectKind,
     path: show === "readme" ? workspace?.readmePath : show === "files" ? workspace?.relativeDir
-      : preview.kind === "image" ? imagePath || preview.path : preview.path,
+      : item.path || (item.key ? undefined : preview.path),
     anchor: show === "readme" ? "档案" : show === "files" ? "工作区文件"
       : preview.kind === "pdf" ? "第 " + (pdf?.source === preview ? pdf.page : preview.page || 1) + " 页"
       : preview.kind === "image" ? variant?.name : heading || preview.anchor,
@@ -926,7 +926,9 @@ function ArtifactPreviewTab({
       <div className="srp-detail-bar">
         <span className="srp-chip is-change">{pluginName}</span>
         <span className="srp-detail-title" title={preview.title}>{preview.title}</span>
-        <button type="button" className="srp-ghost-btn" onClick={onOpenPluginPage}>
+        <button type="button" className="srp-ghost-btn" onClick={() => onOpenPluginPage(
+          preview.kind === "pdf" && pdf?.source === preview ? { ...item, page: pdf.page } : item,
+        )}>
           <ExternalLinkIcon size={12} />在{pluginName}打开
         </button>
       </div>

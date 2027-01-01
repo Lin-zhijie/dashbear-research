@@ -42,7 +42,7 @@
 }
 ```
 
-返回的 `linkCatalog.types` 列出可生成的链接类型。`catalog` 只查目录。插件取自内核装载时的注册清单，路径热插拔随内核刷新，清单改写随实例重启生效。
+返回的 `linkCatalog.types` 列出可生成的链接类型。`linkCatalog.usage` 说明每种类型的用途，只有 `catalog` 查询会返回。先确定材料归属，再选择一个能直达它的链接。专业插件里的任务和报告仍用 `plugin`。轻预览与完整工作台共用同一对象身份。插件取自内核装载时的注册清单，路径热插拔随内核刷新，清单改写随实例重启生效。
 
 - `linkCatalog.views` 逐项给出 `view` 和 `label`。内置工具包括 `overview`、`tasks`、`reports`、`files`、`git`、`terminal`。已启用且有嵌入界面的插件提供 `plugin:<pluginId>`，无须注册专家或对象类型。
 - `linkCatalog.plugins` 逐项给出 `pluginId`、`kind`、`label`、`workspaceDir` 与 `extensions`。这些是支持的对象类型。具体对象的 `key` 从材料或插件的实际结果取得。

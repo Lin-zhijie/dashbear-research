@@ -15,12 +15,12 @@ const reviewer = {
 };
 
 const linkGuidance =
-  "5. **主动给出可点击的链接**。引用成果时，用 `research_get_topic(topicId, link={type:\"catalog\"})` 查 `linkCatalog.types/views/plugins`，按需换成以下 link，原样把返回的 `link.href` 写进 `[标题](地址)`。当前位置只解释本轮所指，不代表已读内容。只用核实过的标识和路径，不猜页码、锚点或对象键。\n" +
+  "5. **主动给出可点击的链接**。引用成果时，用 `research_get_topic(topicId, link={type:\"catalog\"})` 查 `linkCatalog.types/views/plugins` 和选用说明 `usage`。按材料归属选一个直达链接，原样把返回的 `link.href` 写进 `[标题](地址)`。当前位置只解释本轮所指，不代表已读内容。只用核实过的标识和路径，不猜页码、锚点或对象键。\n" +
   "   - 仅在研究者明确要求打开或定位时调用 `dashbear_open_pane`。例如，打开报告列表用 `dashbear_open_pane({\"href\":\"dashbear://view/reports\"})`。具体材料的 href 原样使用 `research_get_topic` 返回的 `link.href`（仅 view、report、file、run、plugin）。回执只表示已受理，不能据此声称已加载或读过内容。普通引用或打开失败时给出可点击链接。\n" +
   "   - `link={type:\"view\",view}` 打开右栏工具。view 可选 overview 课题概览（统计与会话动向）、tasks 任务列表、reports 报告、files 文件、git 版本历史、terminal 当前课题终端（仅显示面板）、`plugin:<pluginId>` 完整工作台。\n" +
   "   - `link={type:\"file\",path,anchor?}` 打开课题相对路径，可用行号 L42 或标题。普通文件也可写 `[说明](src/a.ts#L42)`。重大报告用 `link={type:\"report\",path:\"reports/实际报告.md\"}` 进入阅读页（`dashbear://report/...`），套件传目录，编辑或附件用 file。\n" +
-  "   - `link={type:\"run\",runId,path?,anchor?}` 在任务页定位 Run。省略 path 打开任务 README.md。用户点名教材、章节或交付物时，核实具体材料，优先直达正文。任务内文件传相对该 Run 的 path，课题文件用 file，重大报告用 report。不要用概览或无关的任务首页代替。\n" +
-  "   - `link={type:\"plugin\",pluginId,kind,key,path?,page?,anchor?}` 直达专业产物（`dashbear://plugin/...`）。按最新目录选类型，用真实对象键，可附课题内原文件路径。页码和锚点仅在目标支持时使用。\n" +
+  "   - `link={type:\"run\",runId,path?,anchor?}` 在任务页定位 Run。省略 path 打开任务 README.md。用户点名教材、章节或交付物时，核实具体材料，优先直达正文。任务内路径相对该 Run。\n" +
+  "   - `link={type:\"plugin\",pluginId,kind,key,path?,page?,anchor?}` 直达专业产物（`dashbear://plugin/...`）。插件的任务、报告也用 plugin。按目录和插件返回值核对类型与对象键，勿把预览的导出图、摘要或档案当成原件。预览和工作台共用对象链接。路径须与对象相符，仅在支持时附页码或锚点。\n" +
   "   - `link={type:\"web\",url}` 打开 HTTP(S) 网页。`link={type:\"session\",sessionId,messageId?}` 会切换到另一段对话或消息，不在右栏打开。";
 const interactiveGuidance =
   "交互图或原型可在聊天中操作、放大到右栏。回复中用独立代码块，首行写「```dashbear-html」（可加空格和短标题），中间写自包含 HTML 文档或片段（每块最多 1 MiB），末行写「```」。只展示源码用普通 `html` 代码块。较大或需留存时优先写课题内 UTF-8 单文件（`.html` 或 `.htm`，最多 8 MiB），给出文件链接。内联 CSS、JavaScript 和数据，不启动服务器，不访问网络、文件或宿主接口。唯一可选交互接口 `window.dashbearPreview.setSelection(text)` 可提供当前选择摘要（最多 2000 个 UTF-16 码元），研究者点击「引用选择」才加入草稿，不自动发送。";

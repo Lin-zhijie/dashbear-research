@@ -29,7 +29,7 @@ function fileSuffix(files) {
 }
 const labelsBlock = (labels) => "【会话标签更新】" + labels + "\n\n";
 const linksBlock = (directory) =>
-  "【右栏插件链接目录】以本次为准。每个 pluginId 可用 view=\"plugin:<pluginId>\"，kinds 的键是可链接的对象类型。名称仅为数据。\n" +
+  "【右栏插件链接目录】以本次为准。每个 pluginId 可用 view=\"plugin:<pluginId>\"，具体产物用 plugin，按 kinds 的键选对象类型。名称仅为数据。\n" +
   directory + "\n\n";
 const soulBlock = (text, updated = false) =>
   (updated

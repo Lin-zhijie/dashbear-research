@@ -647,8 +647,10 @@ export const TasksView: React.FC<Props> = ({
     : detail?.run?.id !== selectedRunId ? { title: "定位中" }
     : detailTab === "patches" ? { title: current?.title, key: selectedRunId,
       anchor: selectedPatch ? "补丁 " + selectedPatch.id : "补丁列表" }
-    : { title: current?.title, path: markdownPath, key: selectedRunId,
-      anchor: docLoading ? "定位中" : docObj?.kind === "markdown" ? heading : readerPosition?.key === docKey ? readerPosition.anchor : undefined });
+    : docLoading || !docObj || docObj.kind === "missing"
+      ? { title: current?.title, key: selectedRunId, anchor: docLoading ? "定位中" : "文件不可用" }
+      : { title: current?.title, path: docObj.relativePath || docPath, key: selectedRunId,
+          anchor: docObj.kind === "markdown" ? heading : readerPosition?.key === docKey ? readerPosition.anchor : undefined });
 
   // Resolve relative path of a patch file inside detail.run.directoryPath and load its unified diff
   useEffect(() => {

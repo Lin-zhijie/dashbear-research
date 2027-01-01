@@ -52,7 +52,7 @@ describe("topic-reports scanner", () => {
       "",
       "## 核心结论",
       "",
-      "详情见 [主实验 Run](../runs/change/2026-12-20-rdma-tune/README.md) 以及 [架构图](dashbear://plugin/diagram/main.drawio)。",
+      "详情见 [主实验 Run](../runs/change/2026-12-20-rdma-tune/README.md) 以及 [架构图](dashbear://plugin/diagram/diagram/main)。",
       "",
       "![吞吐曲线](assets/throughput.png)",
       "",
@@ -78,6 +78,16 @@ describe("topic-reports scanner", () => {
     expect(meta.stats.files).toBe(1);
     expect(meta.references.some((r: any) => r.kind === "run")).toBe(true);
     expect(meta.references.some((r: any) => r.kind === "plugin")).toBe(true);
+  });
+
+  it("报告把不同材料按任务身份计数，明确的源文件链接仍是文件", () => {
+    const meta = parseMarkdownSummary([
+      "[证据](dashbear://run/run_abc?topic=top_test&path=evidence%2Ftable.md#result)",
+      "[报告](dashbear://run/run_abc?topic=top_test)",
+      "[源文件](dashbear://file/runs/change/test/README.md)",
+    ].join("\n"));
+    expect(meta.stats).toMatchObject({runs:1,files:1});
+    expect(meta.references.map((r: any) => r.kind)).toEqual(["run","run","file"]);
   });
 
   it("parses date prefix and fallback title cleanly", () => {

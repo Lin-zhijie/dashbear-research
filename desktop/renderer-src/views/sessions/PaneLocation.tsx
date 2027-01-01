@@ -12,6 +12,7 @@ type Target = {
   title?: string | undefined;
   path?: string | undefined;
   key?: string | undefined;
+  objectType?: string | undefined;
   anchor?: string | undefined;
   dirty?: boolean | undefined;
 };
@@ -52,13 +53,18 @@ export function describePosition(tab: Tab, target: Target = {}) {
   const label = tab.startsWith("plugin:") ? "工作台"
     : tab.startsWith("artifact:") ? "产物" : labels[tab as keyof typeof labels];
   const relative = target.path?.replaceAll("\\", "/");
-  const key = stable(relative) || stable(target.key);
+  const id = stable(target.key);
+  const kind = stable(target.objectType);
+  const file = stable(relative);
+  const object = (id && kind && stable(kind + "/" + id)) || id;
+  const owned = tab === "tasks" || tab.startsWith("artifact:") || tab.startsWith("plugin:");
+  // 任务路径和产物变体需要与原对象一起定位。保留完整字段，不能截断后当成另一个键。
+  const pair = owned && object && file && object !== file ? stable(object + " · " + file) : "";
+  const key = pair || (owned || tab === "reports" ? object || file : file || object);
   const anchor = part(target.anchor, 65);
-  // A very deep path may exceed the per-pane budget. Keep a human
-  // breadcrumb in that case, never a partial path disguised as an ID.
-  const leaf = !key && relative && relative.length > 130 && stable(relative, 2048)
+  const leaf = !pair && (!key || owned) && relative && relative !== key && stable(relative, 2048)
     ? relative.split("/").at(-1) : undefined;
-  const title = part(target.title || leaf || (tab.startsWith("plugin:")
+  const title = part((owned && leaf) || target.title || leaf || (tab.startsWith("plugin:")
     ? tab.slice(tab.indexOf(":") + 1) : undefined), 48);
   const fields = [label, title, key, anchor, target.dirty ? "未保存" : ""];
   const unique = fields.filter((field, i) => field && fields.indexOf(field) === i);
@@ -108,6 +114,8 @@ export class PaneLocations {
 }
 const locations = new PaneLocations();
 export const currentPaneLocation = (scope: ChatScope) => locations.read(scope);
+// Programmatic navigation selects a visible slot without stealing keyboard focus from chat.
+export const focusPaneLocation = (scope: ChatScope, tab: Tab) => locations.focus(scope, tab);
 export function usePaneSurface({ topicId, sessionId }: ChatScope, active: boolean, top: Tab | null, bottom: Tab | null) {
   const owner = windows.paneOwner(topicId, sessionId)?.child;
   const previous = useRef<Surface | undefined>(undefined);

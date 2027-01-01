@@ -42,6 +42,17 @@ describe("右栏位置", () => {
     expect(paneBlock("a\n\rb").trim().split("\n")).toHaveLength(1);
     expect(paneBlock("a".repeat(361))).toBe("");
   });
+  it("位置优先保留能重建原链接的任务、报告套件和插件对象身份", () => {
+    expect(describePosition("tasks",{key:"run_abc", path:"docs/教材.md",anchor:"第五章"}))
+      .toBe("任务 · run_abc · docs/教材.md · 第五章");
+    expect(describePosition("reports",{key:"reports/交付",path:"reports/交付/README.md"}))
+      .toBe("报告 · reports/交付");
+    expect(describePosition("artifact:k",{objectType:"atlas/map",key:"k",path:"maps/plan.svg"}))
+      .toBe("产物 · atlas/map/k · maps/plan.svg");
+    const long = describePosition("tasks",{key:"run_abc",path:"many/".repeat(30)+"目标.md",dirty:true});
+    expect(long).toBe("任务 · 目标.md · run_abc · 未保存");
+  });
+
   it("超长相对路径保留文件名，无法确认材料时只识别工具", () => {
     const path = "chapters/".repeat(25) + "对照表.md";
     expect(describePosition("files", { path, anchor: "第 7 行" })).toBe("文件 · 对照表.md · 第 7 行");

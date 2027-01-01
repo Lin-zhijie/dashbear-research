@@ -36,7 +36,7 @@
 ## 4. 引用证据，绝不复制搬家
 
 - **交付阅读入口**。交付或引用重大报告时，优先用报告标题作 Markdown 链接，指向会话右栏的「报告」阅读页。调用 `research_get_topic(topicId, link={type:"report", path:"reports/实际报告.md"})` 取返回的 `link.href`（`dashbear://report/...`），套件传目录。需要编辑时另给 `type:"file"` 源文件链接，附件和行号按文件处理。
-- **引用原位真值**：报告正文用相对路径链接到 Run 报告或证据（如 `../runs/explore/2026-12-10-09-night-temperature/evidence/bench.log`），或用 `dashbear://plugin/...` 链接到文献/图示/新闻产物；
+- **引用原位真值**：报告正文引用任务和证据时，使用 `research_get_topic` 的 `link={type:"run",runId,path:"evidence/bench.log"}` 生成直达地址，path 相对任务根目录。需要脱离工作台阅读的版本可保留核实过的相对路径，或用 `dashbear://plugin/...` 链接到文献/图示/新闻产物；
 - **避免双份拷贝**：除对外提交打包必须冻结的最终导出件（如定稿 PDF、PPTX、独立配图）外，不要把大体积原始数据或代码从 Run 复制进 `reports/`；
 - **检查引用能否长期使用**。不要把 `tmp/` 用作证据入口。若原 Run 可能先于报告被清理，把不可替代的材料保存到课题正式位置，更新链接并核实可打开。
 

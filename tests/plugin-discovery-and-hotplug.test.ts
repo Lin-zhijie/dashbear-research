@@ -278,7 +278,11 @@ describe("插件路径热拔插：路径增删在下一个请求生效", () => {
     expect(await catalog()).toMatchObject({ linkCatalog: { plugins: [{ ...link, pluginId: "fake", workspaceDir: "fake" }] } });
     const views = ["overview", "tasks", "reports", "files", "git", "terminal", "plugin:fake"];
     const types = ["web", "file", "report", "run", "session", "plugin", "view"];
-    expect(await catalog()).toMatchObject({ linkCatalog: { types, views: views.map(view => ({ view })) } });
+    const { linkCatalog: directory } = await catalog() as { linkCatalog: { usage: Record<string, string> } };
+    expect(directory).toMatchObject({ types, views: views.map(view => ({ view })) });
+    expect(Object.keys(directory.usage)).toEqual(types);
+    expect(directory.usage.plugin).toContain("pluginId");
+    expect(directory.usage.run).toContain("runId");
     const { common } = createRequire(import.meta.url)("../desktop/lib/chat/bot-context.cjs");
     for (const type of types) expect(common).toContain(`link={type:"${type}"`);
     for (const view of views) {

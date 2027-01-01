@@ -37,7 +37,6 @@ interface Props {
   navRequest?: { seq: number; reportKey?: string; index?: TopicReportsPayload | undefined } | null;
   onNavChange?: (reportKey: string | undefined, mode?: "push" | "replace") => void;
   onOpenFile: (path: string) => void;
-  onOpenRun?: (runId: string) => void;
   onAskBot: (prompt: string) => void;
   onToast: (message: string, isError?: boolean) => void;
 }
@@ -87,13 +86,6 @@ function stripHeadingMarkdown(raw: string): string {
     .trim();
 }
 
-function referencedRunDirectory(href: string) {
-  const match = /(?:^|\/)(runs\/(?:explore|change|daily|archive\/[^/#?]+)\/[^/#?]+)\/?$/i.exec(href);
-  if (!match) return;
-  const relativeDirectory = decodeURIComponent(match[1]);
-  if (!relativeDirectory.split("/").some(part => !part || part.startsWith(".") || part.includes("\\"))) return relativeDirectory;
-}
-
 function draftPromptForNewReport(topicTitle: string): string {
   return `请帮我基于课题「${topicTitle}」近期关键 Run 与结论，起草一份正式的阶段重大报告并放入 reports/（命名按 YYYY-MM-DD-主题.md）。写之前请先读取 AI 指导中心的重大报告规范（gent_usage_major_report）。`;
 }
@@ -122,7 +114,6 @@ export const TopicReportsView: React.FC<Props> = ({
   navRequest,
   onNavChange,
   onOpenFile,
-  onOpenRun,
   onAskBot,
   onToast,
 }) => {
@@ -433,58 +424,22 @@ export const TopicReportsView: React.FC<Props> = ({
     }
   }, [topic.id, onToast]);
 
-  const handleMarkdownClick = useCallback(
-    (e: React.MouseEvent) => {
-      const href = clickedMarkdownHref(e);
-      if (!href) return;
-      if (href.startsWith("#")) {
-        try {
-          revealAnchor(paperRef.current, decodeURIComponent(href.slice(1)), onToast);
-        } catch {
-          onToast("链接编码无效", true);
-        }
-        return;
-      }
-      requestLink({
-        topicId: topic.id,
-        href,
-        workspaceRoot: topic.workspaceRoot,
-        docPath: selectedItem?.primaryPath || data.directory,
-      });
-    },
-    [topic.id, topic.workspaceRoot, selectedItem, data.directory, onToast],
-  );
-
-  const handleReferenceClick = useCallback(
-    async (ref: TopicReportReference) => {
-      if (ref.kind === "run" && onOpenRun) {
-        try {
-          const directory = referencedRunDirectory(ref.href);
-          if (directory) {
-            const file = await window.dashbear.readTopicFile({topicId:topic.id,relativePath:directory + "/run.json"});
-            const marker = JSON.parse(file.content || "{}");
-            if (!marker.id || marker.topicId !== topic.id) throw Error("任务标记与课题不符");
-            const {run} = await window.dashbear.getRun(marker.id);
-            if (run?.id !== marker.id || run.topicId !== topic.id || run.relativeDirectory !== directory) {
-              throw Error("任务目录与当前登记不符");
-            }
-            onOpenRun(run.id);
-            return;
-          }
-        } catch (error) {
-          onToast(error instanceof Error ? error.message : String(error),true);
-          return;
-        }
-      }
-      requestLink({
-        topicId: topic.id,
-        href: ref.href,
-        workspaceRoot: topic.workspaceRoot,
-        docPath: selectedItem?.primaryPath || data.directory,
-      });
-    },
-    [topic.id, topic.workspaceRoot, selectedItem, data.directory, onOpenRun, onToast],
-  );
+  // 正文和参考目录中的同一链接共用目标解析。
+  const follow = (href: string) => {
+    if (href.startsWith("#")) {
+      try { revealAnchor(paperRef.current, decodeURIComponent(href.slice(1)), onToast); }
+      catch { onToast("链接编码无效", true); }
+      return;
+    }
+    requestLink({
+      topicId: topic.id, href, workspaceRoot: topic.workspaceRoot,
+      docPath: selectedItem?.primaryPath || data.directory,
+    });
+  };
+  const handleMarkdownClick = (e: React.MouseEvent) => {
+    const href = clickedMarkdownHref(e);
+    if (href) follow(href);
+  };
 
   const handleAssetClick = useCallback(
     (asset: TopicReportAsset) => {
@@ -823,7 +778,7 @@ export const TopicReportsView: React.FC<Props> = ({
                           key={`${ref.kind}:${ref.href}`}
                           type="button"
                           className="db-rpt-ref-item"
-                          onClick={() => handleReferenceClick(ref)}
+                          onClick={() => follow(ref.href)}
                           title={ref.href}
                         >
                           <span className="db-rpt-ref-label">{ref.label}</span>

@@ -1,6 +1,6 @@
 import { resolveDocumentPath } from "@dashbear/document-kit/paths";
 import { linkCatalog, linkPath, linkViews, parseAddress, type LinkTarget } from "../../src/domain/links.js";
-import type { PluginDescriptor } from "./types.js";
+import type { DashBearBridge, PluginDescriptor } from "./types.js";
 
 export { formatLink, type LinkTarget } from "../../src/domain/links.js";
 
@@ -44,6 +44,7 @@ export function parseLink(request: LinkRequest, plugins: readonly PluginDescript
   if (!resolved) throw Error("链接协议不支持，或文件超出当前课题范围。");
   const path = linkPath(resolved);
   const file = { topicId, path, ...(anchor ? { anchor } : {}) };
+  if (!documentReference(request)) return { type: "file", ...file };
   const matches = catalog.filter(item => path.startsWith(item.workspaceDir + "/") &&
     item.extensions.some(ext => path.toLowerCase().endsWith(ext.toLowerCase())));
   if (matches.length === 1) {
@@ -53,14 +54,50 @@ export function parseLink(request: LinkRequest, plugins: readonly PluginDescript
   return { type: "file", ...file };
 }
 
-// Older chat replies may point at an entry file. Keep explicit file URIs,
-// line links and attachments in the editor.
+// Explicit source links always keep their editor. Only ordinary document
+// references can be promoted to a registered task or a report index entry.
+function documentReference(request: LinkRequest) {
+  return !/^(?:dashbear|file):/i.test(request.href.trim());
+}
+
+export async function resolveRunReference(
+  target: Extract<LinkTarget, {type: "file" | "run"}>, request: LinkRequest,
+  bridge: Pick<DashBearBridge, "readTopicFile" | "getRun">,
+) {
+  let directory: string | undefined;
+  let runId: string;
+  let path = target.path;
+  if (target.type === "run") {
+    runId = target.runId;
+  } else {
+    if (!documentReference(request)) return;
+    const match = /^(runs\/(?:explore|change|daily|archive\/[^/]+)\/[^/]+)(?:\/(.+))?$/.exec(target.path);
+    if (!match) return;
+    directory = match[1]!;
+    path = match[2];
+    let marker;
+    try {
+      const file = await bridge.readTopicFile({topicId:target.topicId, relativePath:directory + "/run.json"});
+      marker = JSON.parse(file.content || "{}");
+    } catch { return; } // An unregistered directory may still contain ordinary files.
+    if (typeof marker?.id !== "string" || !/^run_[\w.-]+$/.test(marker.id) || marker.topicId !== target.topicId) return;
+    runId = marker.id;
+  }
+  // A local marker alone cannot select a different task, even in the same topic.
+  const {run} = await bridge.getRun(runId);
+  if (!run || run.topicId !== target.topicId || run.id !== runId ||
+      (directory && run.relativeDirectory?.replaceAll("\\", "/") !== directory)) {
+    throw Error("任务与课题或登记目录不符。");
+  }
+  return { key:runId, path:path || "README.md", ...(target.anchor ? {anchor:target.anchor} : {}) };
+}
+
 export async function resolveReportTarget(
   target: Exclude<LinkTarget, { type: "web" }>, request: LinkRequest,
   list: (topicId: string) => Promise<{ items: { key: string; primaryPath: string | null }[] }>,
 ) {
   if (target.type !== "report" && !(target.type === "file" && target.path.startsWith("reports/") &&
-    !target.anchor && !request.docPath && !/^dashbear:/i.test(request.href.trim()))) return target;
+    !target.anchor && documentReference(request))) return target;
   const index = await list(target.topicId).catch(error => {
     if (target.type === "report") throw error;
     return undefined;

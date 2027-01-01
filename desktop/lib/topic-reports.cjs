@@ -181,7 +181,10 @@ function parseMarkdownSummary(rawText) {
     } else if (/^https?:\/\//i.test(href)) {
       externalRefs.add(href);
       pushSample("external", label, href);
-    } else if (/(^|\/)runs\/(explore|change|daily|archive)\/[^/]+/i.test(href)) {
+    } else if (/^dashbear:\/\/run\/[\w.-]+(?:[?#]|$)/.test(href)) {
+      runRefs.add(href.split(/[?#]/, 1)[0]);
+      pushSample("run", label, href);
+    } else if (!/^dashbear:/i.test(href) && /(^|\/)runs\/(explore|change|daily|archive)\/[^/]+/i.test(href)) {
       const runKey = href.match(/(runs\/(?:explore|change|daily|archive\/[^/#?]+)\/[^/#?]+)/i)?.[1] || href;
       runRefs.add(runKey);
       pushSample("run", label, href);

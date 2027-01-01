@@ -1,3 +1,4 @@
+import { usePaneTarget } from "./sessions/PaneLocation.js";
 import { canCloseEditors } from "./file-editors.js";
 import React, { useEffect, useState } from "react";
 import { friendlyTopicDocError, useTopicDoc } from "../topic-doc.js";
@@ -32,6 +33,9 @@ export const TopicOverviewView: React.FC<Props> = ({
   const [deleting, setDeleting] = useState(false);
   const [docTab, setDocTab] = useState<"readme" | "agents">("readme");
 
+  const [readingDoc, setReadingDoc] = useState(false);
+  useEffect(() => { if (!visible) setReadingDoc(false); }, [visible]);
+
   const reportDocError = (message: string) => onToast(friendlyTopicDocError(message), true);
 
   const readme = useTopicDoc({
@@ -53,6 +57,16 @@ export const TopicOverviewView: React.FC<Props> = ({
     pickContent: data => data?.userContent ?? "",
     onError: reportDocError,
   });
+
+  // 仅在用户实际进入课题文档时标注文件。概览初次显示的默认页签不代表阅读意图。
+  const activeDoc = docTab === "agents" ? agents : readme;
+  usePaneTarget(topic.id, "board", visible && readingDoc, {
+    path: docTab === "agents" ? "AGENTS.md" : "README.md",
+    anchor: activeDoc.loading ? "定位中" : "课题文档",
+    dirty: activeDoc.dirty,
+  });
+  const trackDocument = (event: React.SyntheticEvent) =>
+    setReadingDoc(!!(event.target as Element).closest('[data-testid="topic-docs-card"]'));
 
   const handleSaveReadme = async () => {
     if (await readme.save()) onToast("已保存课题 README.md");
@@ -101,7 +115,8 @@ export const TopicOverviewView: React.FC<Props> = ({
   const stateObj = handoff?.state ?? {};
 
   return (
-    <div className="db-page-scroll" data-testid="view-overview">
+    <div className="db-page-scroll" data-testid="view-overview"
+      onFocusCapture={trackDocument} onPointerDownCapture={trackDocument} onWheelCapture={trackDocument}>
       <div className="db-page-header">
         <div>
           <p className="db-page-subtitle">{topic.goal || "未填写课题目标"}</p>

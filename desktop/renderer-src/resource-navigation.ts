@@ -2,17 +2,9 @@ import { windows } from "./windows/manager.js";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PluginDescriptor, TopicModuleId, TopicRecord, TopicReportsPayload } from "./types.js";
 import type { MaterialLocation, NavLocation } from "./navigation-history.js";
-import { parseLink, resolveReportTarget, type LinkRequest } from "./links.js";
+import { parseLink, resolveReportTarget, resolveRunReference, type LinkRequest } from "./links.js";
 import { dispatchSessionPane, type ArtifactPreview, type SessionPaneRequest } from "./views/sessions/session-pane-bus.js";
 import type { PaneRequest, PaneReceipt } from "./chat-types.js";
-
-function fallbackPreviewFromPath(path: string, title: string, page?: number, anchor?: string): ArtifactPreview | null {
-  const lower = path.toLowerCase();
-  if (lower.endsWith(".pdf")) return { kind: "pdf", title, path, page };
-  if (/\.(?:png|jpe?g|svg|webp|gif)$/i.test(lower)) return { kind: "image", title, path };
-  if (/\.(?:md|markdown)$/i.test(lower)) return { kind: "markdown", title, path, anchor };
-  return null;
-}
 
 async function resolvePluginArtifactPreview(
   topicId: string,
@@ -38,16 +30,7 @@ async function resolvePluginArtifactPreview(
       return data as ArtifactPreview;
     }
   } catch {
-    // 插件未声明 object.preview 或调用失败时，回退至原生路径轻预览。
-  }
-  if (path) {
-    const name = path.slice(path.lastIndexOf("/") + 1);
-    const preview = fallbackPreviewFromPath(path, key || name, page, anchor);
-    if (preview && key) {
-      try { await window.dashbear.validateLinkFile(topicId, path); }
-      catch { return null; }
-    }
-    return preview;
+    // The workspace owns the object even when it has no lightweight preview.
   }
   return null;
 }
@@ -222,12 +205,6 @@ export function useResourceNavigation(options:Options) {
           loc={kind:"topic",topicId:dest,module:"sessions",chat:{sessionId:target.sessionId,messageId:target.messageId}};
           break;
         }
-        case "run": {
-          const {run} = await window.dashbear.getRun(target.runId);
-          if (!run || run.topicId !== dest || run.id !== target.runId) throw Error("找不到该课题下的任务");
-          loc=linkedLocation(dest,"tasks",{key:run.id,path:target.path || "README.md",anchor:target.anchor});
-          break;
-        }
         case "plugin":
           if (target.available) {
             if (!target.key && target.path) await window.dashbear.validateLinkFile(dest,target.path);
@@ -267,7 +244,17 @@ export function useResourceNavigation(options:Options) {
           if (inSessionsSameTopic) return reveal({ topicId: dest, kind: "file", path: target.path, anchor: target.anchor });
           loc=linkedLocation(dest,"files",{path:target.path,anchor:target.anchor});
           break;
+        case "run":
         case "file":
+          if (target.type === "run" || target.path.startsWith("runs/")) {
+            const task = await resolveRunReference(target, request, window.dashbear);
+            if (sequence.current !== ticket) return;
+            if (task) {
+              loc = linkedLocation(dest, "tasks", task);
+              break;
+            }
+            if (target.type === "run") throw Error("找不到该课题下的任务");
+          }
           await window.dashbear.validateLinkFile(dest,target.path);
           if (inSessionsSameTopic) {
             if (sequence.current !== ticket) return;

@@ -44,7 +44,8 @@ import {
   type TasksSubRoute,
   type ToolsSubRoute,
 } from "./navigation-history.js";
-import { revealReference } from "./annotations/reveal.js";
+import { referenceReader, revealReference } from "./annotations/reveal.js";
+import { requestLink } from "./links.js";
 import { globalViewTitles } from "./types.js";
 import type {
   AccentMode,
@@ -387,7 +388,6 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
             onNavigateTopicLocation("reports", { reportKey }, mode)
           }
           onOpenFile={openTopicFile}
-          onOpenRun={handleOpenRun}
           onAskBot={handleAskBot}
           onToast={onToast}
         />
@@ -561,6 +561,7 @@ export const App: React.FC = () => {
       string,
       {
         tasks?: TasksSubRoute;
+        reportKey?: string;
         git?: GitSubRoute;
         pluginState?: Record<string, unknown>;
         guidance?: GuidanceSubRoute;
@@ -789,7 +790,8 @@ export const App: React.FC = () => {
         const merged = { ...cached?.tasks, ...subOverride?.tasks };
         if (Object.keys(merged).length > 0) loc.tasks = merged;
       } else if (module === "reports") {
-        if (subOverride?.reportKey) loc.reportKey = subOverride.reportKey;
+        const key = subOverride ? subOverride.reportKey : cached?.reportKey;
+        if (key) loc.reportKey = key;
       } else if (module === "files") {
         loc.filePath = subOverride?.filePath ?? sessionsRef.current[topicId]?.filePath ?? "";
       } else if (module === "git") {
@@ -806,6 +808,7 @@ export const App: React.FC = () => {
       if (subOverride) {
         lastSubRef.current.set(cacheKey, {
           ...(cached ?? {}),
+          ...(module === "reports" ? { reportKey: loc.reportKey } : {}),
           ...(loc.tasks ? { tasks: loc.tasks } : {}),
           ...(loc.git ? { git: loc.git } : {}),
           ...(loc.pluginState ? { pluginState: loc.pluginState } : {}),
@@ -906,6 +909,7 @@ export const App: React.FC = () => {
     const cacheKey = `topic:${loc.topicId}:${loc.module}`;
     lastSubRef.current.set(cacheKey, {
       ...(loc.tasks ? { tasks: loc.tasks } : {}),
+      ...(loc.reportKey ? { reportKey: loc.reportKey } : {}),
       ...(loc.git ? { git: loc.git } : {}),
       ...(loc.pluginState ? { pluginState: loc.pluginState } : {}),
     });
@@ -2299,10 +2303,12 @@ export const App: React.FC = () => {
                                 const filePath = note.path;
                                 dismissOrigin();
                                 if (!outer) setGlobalView(null);
-                                openPage(tid, "files", { filePath });
+                                const sessionId = windows.focusedSession(tid);
                                 cancelReveal.current?.();
+                                if (referenceReader(note) === "files") openPage(tid, "files", { filePath });
+                                else requestLink({ topicId: tid, href: encodeURIComponent(filePath), ...(sessionId && {sessionId}) });
                                 cancelReveal.current = revealReference(tid, note,
-                                  () => showToast("已尝试打开来源，未找到完全匹配的原文。", true));
+                                  () => showToast("已尝试打开来源，未找到完全匹配的原文。", true), sessionId);
                               }}
                               refreshToken={session.refreshToken ?? 0}
                               activate={() => updateTopicSession(tid, { activeModule: "sessions" })}
