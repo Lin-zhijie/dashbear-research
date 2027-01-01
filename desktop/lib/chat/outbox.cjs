@@ -244,6 +244,7 @@ function change(host, s, d, quote) {
     j.update(s);
     return receipt;
   });
+  if (["add", "edit"].includes(d.action) && !d.internalDispatch) host.memory?.spoken(s);
   if (["resume", "once"].includes(d.action)) host.advance(s);
   return result;
 }
@@ -374,6 +375,7 @@ async function steer(host, s, d, quote, bot) {
           j.update(s);
         });
       }
+      if (!queued && !d.internalDispatch) host.memory?.spoken(s);
       if (live && !live.closed) {
         await live.interruptForSteer({ mergedIntoNext: Boolean(carryover) });
       }
@@ -383,7 +385,6 @@ async function steer(host, s, d, quote, bot) {
         if (s.status !== "idle") {
           j.transaction(() => {
             s.status = "idle";
-            host.memory?.completed(s);
             j.update(s);
           });
         }
@@ -440,6 +441,7 @@ async function steer(host, s, d, quote, bot) {
     });
     j.update(s);
   });
+  if (!queued && !d.internalDispatch) host.memory?.spoken(s);
   try {
     await timeout(live.adapter.steer(body, files, d.clientOperationId), 8000);
     if (s.steerOp === d.clientOperationId) return j.delivery(s, "dispatching", "completed", "steerOp");

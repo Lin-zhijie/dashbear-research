@@ -2078,6 +2078,13 @@ class Host {
         .get(s.sessionId, receipt.messageId);
       position = paneLocation(receipt ? (prior && JSON.parse(prior.data).paneLocation) : d.paneLocation);
     }
+    // 在启动客户端前计时。队列和插话在用户提交时已记录，自动投递不再延后提炼。
+    if (!queued && !d.replacingTurn && !receipt && !isResume && !d.internalDispatch && !fromReportQueue)
+      this.memory.spoken(s);
+    // 建连期间可能切换提炼模型。按接收问题时的设置判断，不能把旧问答送给新模型。
+    const memoryRevision = !command && !delegation && !isResume && !fromReportQueue && !d.internalDispatch &&
+      !d.replacingTurn && !d.decisionAnswer && !ids.length && !notes && !reading && !citation && !carryover && !receipt
+      ? this.memory.candidateRevision(s, text) : undefined;
     // 仅由新的普通消息触发。旧回执、队列和后台回报不重放失败轮次。
     const repair = !command && !receipt && !queued && !fromReportQueue && !d.internalDispatch &&
       !d.replacingTurn && rejectedAgyThread(j, s);
@@ -2128,6 +2135,7 @@ class Host {
       await live.close();
       throw e;
     }
+    let pageText;
     j.transaction(() => {
       s.status = "replying";
       delete s.approvalEscalated;
@@ -2170,7 +2178,7 @@ class Host {
         if (first && !first.startsWith("/")) s.title = Array.from(clean(first, 160)).slice(0, 36).join("");
       }
       result.turnId = s.turnId = crypto.randomUUID();
-      const pageText = this.pages.recordTurn(s, d.clientOperationId);
+      pageText = this.pages.recordTurn(s, d.clientOperationId);
       s.deliveryOp = d.clientOperationId;
       result.delivery = "stored";
       const attachments = ids.map((id) => j.file(s, id, "claim"));
@@ -2212,9 +2220,7 @@ class Host {
     try {
       if (!command) this.memory.attach(s, live.adapter);
       else { delete live.adapter.memoryDelivery; delete live.adapter.pendingMemory; }
-      live.memoryCandidate = !command && !delegation && !isResume && !fromReportQueue && !d.internalDispatch &&
-        !d.replacingTurn && !d.decisionAnswer && !ids.length && !notes && !reading && !citation && !carryover && !receipt
-        ? this.memory.candidate(s, result.messageId) : undefined;
+      live.memoryCandidate = memoryRevision && !pageText ? { user: result.messageId, revision: memoryRevision } : undefined;
       live.adapter.labels = s.topicCreator
         ? { 角色: "AI 建课题助手" }
         : s.role === "subchat"

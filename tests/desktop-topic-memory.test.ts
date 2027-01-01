@@ -11,13 +11,15 @@ import { runInNewContext } from "node:vm";
 const load = createRequire(import.meta.url);
 const { Host } = load("../desktop/lib/chat/host.cjs");
 const { contextBlocks, resetDeltaState } = load("../desktop/lib/chat/bot-context.cjs");
-const { defaults, schedule, batches } = load("../desktop/lib/chat/memory-maintenance.cjs");
+const { defaults, schedule, batches, extraction } = load("../desktop/lib/chat/memory-maintenance.cjs");
+const { memoryInput, inputLimit } = load("../desktop/lib/chat/memory-prompts.cjs");
 const { MemoryStore } = load("../desktop/lib/chat/memory-store.cjs");
 const topicId = "top_memory_test";
 let dir: string, root: string, home: string, host: any;
 const calls: string[][] = [];
 let verifyRoot: string;
 const cli = vi.fn(async (_task: any): Promise<any[]> => []);
+let delayed: (() => void) | undefined;
 
 function start() {
   host = new Host(dir, undefined, (s: any, _: string, emit: Function) => {
@@ -34,6 +36,7 @@ function start() {
         }
         if (text === "模拟失败") throw Error("未完成");
         if (text === "模拟等待") return new Promise<void>(() => {});
+        if (text === "长任务") await new Promise<void>(done => { delayed = done; });
         emit({ type: "text", delta: "已确认", phase: "final_answer" });
       },
       async close() {},
@@ -48,6 +51,7 @@ beforeEach(async () => {
   root = verifyRoot = join(dir, "topic");
   await mkdir(root);
   calls.length = 0;
+  delayed = undefined;
   cli.mockReset();
   start();
   home = (await host.call("listBotSessions", topicId, root)).bot.homeChatId;
@@ -166,7 +170,88 @@ it("提炼只采新完成主聊天，空闲合批；本机句子不进入子会�
   expect(state().data.q.refs).toEqual([]);
 });
 
-it("主聊天连续空闲 90 秒即提炼，同课题的子会话和并行对话不影响计时", async () => {
+it("六轮合格问答即触发，下一批只回看前三轮，重启不扫描更早的聊天", async () => {
+  await send("启用以前");
+  await configure({ autoExtract: true });
+  for (const text of ["一", "二", "密码：敏感", "三", "四", "五"]) await send(text);
+  await drain();
+  expect(cli).not.toHaveBeenCalled();
+  await send("六");
+  await drain();
+  expect(cli).toHaveBeenCalledTimes(1);
+  const first = cli.mock.calls[0]![0];
+  expect(first.turns.map((t: any) => t.user)).toEqual(["一", "二", "三", "四", "五", "六"]);
+  expect(first.history).toEqual([]);
+  expect(JSON.stringify(state().data.q)).not.toContain("四");
+  await host.close();
+  start();
+  await read();
+  await send("七");
+  await extractNow();
+  const second = cli.mock.calls[1]![0];
+  expect(second.history).toEqual(["四", "五", "六"].map(user => ({ user, assistant: "已确认" })));
+  expect(second.turns).toEqual([{ id: "1", user: "七", assistant: "已确认" }]);
+  await send("八");
+  await extractNow();
+  expect(cli.mock.calls[2]![0].history.map((p: any) => p.user)).toEqual(["五", "六", "七"]);
+});
+
+it.each(["/clear", "换模型", "停用", "取消"])("%s 后不带入此前的三轮背景", async action => {
+  await configure({ autoExtract: true });
+  await send("不再提供");
+  await extractNow();
+  if (action === "/clear") await send(action);
+  if (action === "换模型") await configure({ model: "next" });
+  if (action === "停用") {
+    await configure({ autoExtract: false });
+    await send("停用中");
+    await configure({ autoExtract: true });
+  }
+  if (action === "取消") await edit({ op: "cancel" });
+  await send("新问题");
+  await extractNow();
+  expect(cli.mock.calls[1]![0]).toMatchObject({ history: [], turns: [{ user: "新问题" }] });
+});
+
+it("发言 90 秒时 AI 尚未完成，返回后立即提炼，无须再等一次", async () => {
+  await configure({ autoExtract: true });
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  await send("长任务");
+  vi.advanceTimersByTime(300_000);
+  await drain();
+  expect(cli).not.toHaveBeenCalled();
+  host.memory.tick();
+  expect(state().cache).toBeUndefined();
+  delayed!();
+  await vi.waitFor(() => expect(cli).toHaveBeenCalledTimes(1));
+  await drain();
+  expect(cli.mock.calls.map(([t]) => t.turns)).toMatchObject([[{ user: "长任务" }]]);
+});
+
+it("排队提交重置用户时钟，自动出队和内部回报不再推迟提炼", async () => {
+  await configure({ autoExtract: true });
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  await send("长任务");
+  vi.advanceTimersByTime(50_000);
+  const s = host.live.get(home).s;
+  await host.call("queueMessage", { topicId, sessionId: home, action: "add", text: "紧接着",
+    version: 0, turnId: s.turnId, clientOperationId: randomUUID() }, root);
+  const at = Date.now() + 90_000;
+  expect(state().data.q.idleAt).toBe(at);
+  vi.advanceTimersByTime(45_000);
+  delayed!();
+  await vi.waitFor(() => expect(state().data.q.refs).toHaveLength(2));
+  await host.call("sendMessage", { topicId, sessionId: home, internalDispatch: true, text: "自动回报",
+    clientOperationId: randomUUID() }, root);
+  await drain();
+  expect(state().data.q.idleAt).toBe(at);
+  expect(cli).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(at - Date.now());
+  await drain();
+  expect(cli.mock.calls[0]![0].turns.map((t: any) => t.user)).toEqual(["长任务", "紧接着"]);
+});
+
+it("主聊天发言后 90 秒即提炼，同课题的子会话和并行对话不影响计时", async () => {
   await configure({ autoExtract: true });
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   await send("按面积加权");
@@ -186,7 +271,7 @@ it("主聊天连续空闲 90 秒即提炼，同课题的子会话和并行对话
   expect(cli.mock.calls[0]![0].turns).toMatchObject([{ user: "按面积加权" }]);
 });
 
-it("忙碌的主聊天只推迟自己，停止后重新计时，到点仍与另一个课题串行", async () => {
+it("主聊天忙碌时只提炼已完成的问答，停止不延时，跨课题仍串行", async () => {
   await configure({ autoExtract: true });
   const other = { topicId: "top_other" };
   const otherRoot = join(dir, "other");
@@ -200,6 +285,7 @@ it("忙碌的主聊天只推迟自己，停止后重新计时，到点仍与另�
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   await send("本课题的待办");
   await send("模拟等待");
+  const due = Date.now() + 90_000;
   const pending = host.live.get(home);
   expect(pending.active()).toBe(true);
   await host.call("sendMessage", {
@@ -211,10 +297,9 @@ it("忙碌的主聊天只推迟自己，停止后重新计时，到点仍与另�
   try {
     vi.advanceTimersByTime(90_000);
     await vi.waitFor(() => expect(cli).toHaveBeenCalledTimes(1));
-    expect(cli.mock.calls[0]![0].turns).toMatchObject([{ user: "另一个课题的待办" }]);
+    expect(cli.mock.calls[0]![0].turns).toMatchObject([{ user: "本课题的待办" }]);
     await host.call("stopTurn", { topicId, sessionId: home, turnId: pending.s.turnId }, root);
-    expect(state().data.q.idleAt).toBe(Date.now() + 90_000);
-    vi.advanceTimersByTime(90_000);
+    expect(state().data.q.idleAt).toBe(due);
     host.memory.wake();
     await next();
     expect(cli).toHaveBeenCalledTimes(1);
@@ -224,7 +309,7 @@ it("忙碌的主聊天只推迟自己，停止后重新计时，到点仍与另�
   }
   await drain();
   expect(cli).toHaveBeenCalledTimes(2);
-  expect(cli.mock.calls[1]![0].turns).toMatchObject([{ user: "本课题的待办" }]);
+  expect(cli.mock.calls[1]![0].turns).toMatchObject([{ user: "另一个课题的待办" }]);
 });
 
 it("失败和命令轮次只重新计算空闲时间，不混入待提炼的问答", async () => {
@@ -244,18 +329,89 @@ it("失败和命令轮次只重新计算空闲时间，不混入待提炼的问�
   expect(cli.mock.calls.map(([t]) => t.turns)).toMatchObject([[{ user: "仅这一轮参与提炼" }]]);
 });
 
-it("提炼启动前主聊天重新活跃，保留原待办且不记为后台失败", async () => {
+it("提炼启动前又有新发言，已到期批次照常执行，新问答留在下一批", async () => {
   await configure({ autoExtract: true });
   await send("稍后处理");
   host.memory.checkRoot = vi.fn(async () => root).mockImplementationOnce(async () => {
-    await send("模拟等待");
+    await send("后续问答");
     return root;
   });
   await extractNow();
-  expect(cli).not.toHaveBeenCalled();
+  expect(cli.mock.calls.map(([t]) => t.turns)).toMatchObject([[{ user: "稍后处理" }]]);
   expect(state().data.q.refs).toHaveLength(1);
   expect(state().data.q.retry).toBeUndefined();
-  expect(state().data.lastRunAt).toBeUndefined();
+  await extractNow();
+  expect(cli.mock.calls[1]![0]).toMatchObject({ history: [{ user: "稍后处理" }], turns: [{ user: "后续问答" }] });
+});
+
+it("模型占用期间到期的新增问答可多于六轮，带入全部有效记忆，跳过归档", async () => {
+  const store = new MemoryStore({ dir, topicId, root });
+  await store.apply({ version: (await store.read()).version, actor: "user",
+    changes: Array.from({ length: 205 }, (_, i) => ({ op: "add", text: "参考" + i, starred: i === 0 })) });
+  await configure({ autoExtract: true });
+  await edit({ op: "archive", id: "M002" });
+  let release!: (changes: any[]) => void;
+  cli.mockImplementationOnce(() => new Promise(done => { release = done; }));
+  try {
+    await send("上一批");
+    state().data.q.idleAt = 0;
+    host.memory.wake();
+    await vi.waitFor(() => expect(cli).toHaveBeenCalledTimes(1));
+    for (let i = 1; i <= 8; i++) await send("问" + i);
+    expect(cli).toHaveBeenCalledTimes(1);
+    state().data.q.idleAt = 0;
+  } finally {
+    release?.([]);
+    await drain();
+  }
+  await drain();
+  expect(cli).toHaveBeenCalledTimes(2);
+  const task = cli.mock.calls[1]![0];
+  expect(task.items).toHaveLength(204);
+  expect(task.items[0].id).toBe("M001");
+  expect(task.items[1].id).toBe("M003");
+  expect(task.history).toEqual([{ user: "上一批", assistant: "已确认" }]);
+  expect(task.turns).toHaveLength(8);
+  expect(state().data.q.refs).toHaveLength(0);
+});
+
+it("超过输入预算按整轮拆批，余下问答立即接续，每一轮只作为新材料一次", async () => {
+  await configure({ autoExtract: true });
+  const questions = Array.from({ length: 6 }, (_, i) => i + "中文".repeat(20_000));
+  for (const text of questions) await send(text);
+  for (let i = 0; i < 6 && state().data.q.refs.length; i++) await drain();
+  const tasks = cli.mock.calls.map(([task]) => task);
+  expect(tasks.length).toBeGreaterThan(1);
+  expect(tasks.flatMap(t => t.turns.map((p: any) => p.user))).toEqual(questions);
+  expect(tasks[1].history.map((p: any) => p.user)).toEqual(questions.slice(1, 4));
+  for (const task of tasks) expect(Buffer.byteLength(memoryInput(task))).toBeLessThanOrEqual(inputLimit);
+  expect(state().data.q.refs).toHaveLength(0);
+});
+
+it("按实际序列化大小处理超长回复和转义，保留用户原话并在裁剪前筛查敏感信息", async () => {
+  await configure({ autoExtract: true });
+  await send("以后以米为单位");
+  const q = state().data.q;
+  const row = host.j.db.prepare("SELECT data FROM messages WHERE id=?").get(q.refs[0].answer);
+  const update = (text: string) => host.j.db.prepare("UPDATE messages SET data=? WHERE id=?")
+    .run(JSON.stringify({ ...JSON.parse(row.data), text }), q.refs[0].answer);
+  const part = '文🧭"\\\n'.repeat(30_000);
+  update(part + "密码：绝不外发" + part);
+  expect(extraction(host.j.db, topicId, q.refs).turns).toEqual([]);
+  update("开始" + part + part + "结束");
+  const addition = '"'.repeat(8000);
+  const batch = extraction(host.j.db, topicId, q.refs, [], [], addition);
+  expect(batch.turns[0].user).toBe("以后以米为单位");
+  expect(batch.turns[0].assistant).toMatch(/^开始.*中间省略.*结束$/s);
+  expect(batch.turns[0].assistant.isWellFormed()).toBe(true);
+  expect(Buffer.byteLength(memoryInput({ kind: "extract", ...batch, addition }))).toBeLessThanOrEqual(inputLimit);
+  update("已确认");
+  const items = Array.from({ length: 450 }, (_, i) => ({ id: "M" + i, text: "字".repeat(500), scope: "topic", starred: !i }));
+  const packed = extraction(host.j.db, topicId, q.refs, [], items, addition);
+  expect(packed.items.length).toBeLessThan(items.length);
+  expect(packed.items[0]).toBe(items[0]);
+  expect(packed.items.at(-1)).toBe(items.at(-1));
+  expect(Buffer.byteLength(memoryInput({ kind: "extract", ...packed, addition }))).toBeLessThanOrEqual(inputLimit);
 });
 
 it("收藏不占额度，严格超过 160/200 才调度，补最近一次凌晨且无循环", () => {
@@ -404,6 +560,24 @@ it("真实 IPC 子进程限定登记目录，保存提示词后重启仍可读�
   }
 });
 
+it("六轮不能绕过失败退避，重试只处理原批次，随后提炼积压的新问答", async () => {
+  await configure({ autoExtract: true });
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  await send("需要重试");
+  cli.mockRejectedValueOnce(Error("mock"));
+  await extractNow();
+  for (let i = 1; i <= 6; i++) await send("重试期间" + i);
+  vi.advanceTimersByTime(299_999);
+  await drain();
+  expect(cli).toHaveBeenCalledTimes(1);
+  vi.advanceTimersByTime(1);
+  await drain();
+  await drain();
+  expect(cli.mock.calls.map(([task]) => task.turns.length)).toEqual([1, 1, 6]);
+  expect(cli.mock.calls[1]![0].history).toEqual([]);
+  expect(cli.mock.calls[2]![0].history).toEqual([{ user: "需要重试", assistant: "已确认" }]);
+});
+
 it("同一份失败任务只重试一次，自动提炼队列在重启后仍按原始轮次去重", async () => {
   await configure({ autoExtract: true });
   await send("请一直使用公顷");
@@ -507,12 +681,25 @@ it("继承全局设置，提炼和整理各自覆盖与恢复，课题设置不�
   expect((await read()).settings).toMatchObject(inherit);
 });
 
+it("连接主聊天期间切换提炼模型，旧问题不能交给新模型或用作背景", async () => {
+  await configure({ autoExtract: true });
+  await send("已经处理");
+  await extractNow();
+  const adapter = host.live.get(home).adapter;
+  vi.spyOn(adapter, "prepare").mockImplementationOnce(async () => { await configure({ model: "new" }); });
+  await send("发送时仍属旧设置");
+  await send("新设置下发送");
+  await extractNow();
+  expect(cli.mock.calls[1]![0]).toMatchObject({ history: [], turns: [{ user: "新设置下发送" }] });
+});
+
 it("切换默认模型原子撤销提炼任务与旧候选，失败回滚，清空默认期间不积压问答", async () => {
   await setBackground(globalAgent);
   await configure({ ...inherit, autoExtract: true });
   await send("不能跨模型转交");
   const s = { role: "home", topicId, cwd: root, turnId: "old" };
-  const candidate = host.memory.candidate(s, "old");
+  const candidate = { user: "old", revision: host.memory.candidateRevision(s, "旧问答") };
+  expect(candidate.revision).toBeDefined();
   const replacement = { ...globalAgent, model: "route/b" };
   host.j.db.exec("CREATE TRIGGER stop_save BEFORE INSERT ON topic_memory BEGIN SELECT RAISE(ABORT, 'test'); END");
   await expect(setBackground(replacement)).rejects.toThrow("test");
@@ -520,7 +707,7 @@ it("切换默认模型原子撤销提炼任务与旧候选，失败回滚，清�
   expect((await host.call("readBackgroundAgent")).target).toEqual(globalAgent);
   host.j.db.exec("DROP TRIGGER stop_save");
   await setBackground(replacement);
-  host.memory.completed(s, candidate, { turnId: s.turnId, id: "old" });
+  host.memory.completed(s, candidate, { turnId: s.turnId, id: "old", text: "旧回答" });
   expect(state().data.q.refs).toEqual([]);
   await host.close();
   start();

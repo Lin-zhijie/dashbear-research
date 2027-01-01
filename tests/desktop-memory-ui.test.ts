@@ -68,6 +68,8 @@ describe("课题记忆前台", () => {
     expect(prompts).toContain("清空整理记忆补充");
     const controls = renderToStaticMarkup(React.createElement(MemoryControls, props));
     expect(controls.match(/type="checkbox"/g)).toHaveLength(4);
+    expect(controls).toContain("累计 6 轮问答或你最后发言满 90 秒");
+    expect(controls).toContain("最多回看前 3 轮");
     expect(controls).not.toContain("test-model");
     expect(controls).toContain("原模型不在当前目录");
     expect(controls).toContain("Claude Code");

@@ -4,11 +4,23 @@ const { MemoryStore } = require("./memory-store.cjs");
 const { supportedMemoryProviders, targetFor, validateTarget } = require("./memory-targets.cjs");
 const { prompts } = require("./memory-prompts.cjs");
 const { snapshots, empty } = require("./memory-delivery.cjs");
-const { defaults, settings, schedule, extraction, batches, lastNight } = require("./memory-maintenance.cjs");
+const { defaults, settings, schedule, eligibleText, extraction, batches, lastNight } = require("./memory-maintenance.cjs");
 
 const notCurrent = () => Error("记忆或设置已变更，请刷新后再试");
 const readError = "暂时无法读取记忆，请检查课题目录和记忆日文件。下一次发送将重试。";
 const idleMs = 90000;
+const extractThreshold = 6;
+
+// ready 是已到期的队首长度。新发言只重置尚未到期的部分，重试和拆批也保留边界。
+function readyCount(q, now) {
+  const ready = q.ready ?? 0;
+  return q.refs.length - ready >= extractThreshold || now >= (q.idleAt ?? 0) ? q.refs.length : ready;
+}
+
+function resetExtraction(q) {
+  // 设置变更先写队列副本，提交后再合回原对象，所有旧字段必须显式覆盖。
+  Object.assign(q, { refs: [], history: [], ready: 0, idleAt: undefined, retry: undefined });
+}
 
 class TopicMemory {
   constructor(host, checkRoot) {
@@ -102,7 +114,7 @@ class TopicMemory {
     const q = { ...data.q };
     const next = { ...data, config, q, revision: randomUUID(), error: undefined };
     if (!config.enabled || !config.autoExtract || routeChanged) {
-      q.refs = [];
+      resetExtraction(q);
       next.extractRevision = randomUUID();
     } else next.extractRevision ??= data.revision;
     if (extractChanged) q.retry = undefined;
@@ -249,26 +261,40 @@ class TopicMemory {
     s.deliveredMemory = receipt.stamp;
   }
 
-  candidate(s, user) {
+  extracting(s) {
     const t = this.topics.get(s.topicId);
     const config = t?.data.config;
     if (s.role === "home" && !s.topicCreator && config?.enabled && config.autoExtract && t.root === s.cwd &&
-        targetFor(config, "extract", this.background.target).provider)
-      return { user, revision: t.data.extractRevision ?? t.data.revision };
+        targetFor(config, "extract", this.background.target).provider) return t;
+  }
+
+  spoken(s) {
+    const t = this.extracting(s);
+    if (!t || this.closed) return;
+    const { q } = t.data;
+    const now = Date.now();
+    q.ready = readyCount(q, now);
+    q.idleAt = now + idleMs;
+    this.save(t);
+    if (q.refs.length) this.wake();
+  }
+
+  candidateRevision(s, text) {
+    const t = this.extracting(s);
+    if (t && eligibleText(text)) return t.data.extractRevision ?? t.data.revision;
   }
 
   completed(s, candidate, answer) {
-    if (this.closed || s.role !== "home" || s.topicCreator) return;
-    const t = this.topics.get(s.topicId);
-    if (!t || t.root !== s.cwd) return;
+    const t = this.extracting(s);
+    if (this.closed || !t || !candidate || !answer || candidate.revision !== (t.data.extractRevision ?? t.data.revision) ||
+        answer.turnId !== s.turnId || answer.synthetic || (answer.phase && answer.phase !== "final_answer") ||
+        !eligibleText(answer.text)) return;
     const q = t.data.q;
-    if (candidate && answer && candidate.revision === (t.data.extractRevision ?? t.data.revision) && answer.turnId === s.turnId)
-      q.refs.push({ session: s.sessionId, user: candidate.user, answer: answer.id });
-    // 停止、失败和非候选轮也会打断主聊天的空闲时间，但不提供提炼材料。
-    if (!q.refs.length) return;
-    q.idleAt = Date.now() + idleMs;
+    q.refs.push({ session: s.sessionId, user: candidate.user, answer: answer.id });
     this.save(t);
-    this.wake();
+    // 长回复期间闲置缓存可能已经释放。异步复核后 publish 会唤醒队列。
+    if (!t.cache) void this.refresh(t, true).catch(() => {});
+    else this.wake();
   }
 
   boundary(s) {
@@ -276,7 +302,7 @@ class TopicMemory {
     if (!t || s.role !== "home" || t.root !== s.cwd) return;
     this.abort(t);
     const q = t.data.q;
-    q.refs = q.refs.filter(r => r.session !== s.sessionId);
+    resetExtraction(q);
     q.floors.push({ session: s.sessionId, row: this.host.j.contextFloor(s.sessionId) });
     delete t.cache;
     this.save(t);
@@ -306,9 +332,8 @@ class TopicMemory {
       if (!change || typeof change.op !== "string") throw Error("缺少记忆操作");
       if (change.op === "cancel") {
         this.abort(t);
-        q.refs = [];
+        resetExtraction(q);
         delete q.tidy;
-        delete q.retry;
         delete q.tidyRetry;
         q.handled = t.view.version;
         data.result = "已取消后台任务";
@@ -345,17 +370,16 @@ class TopicMemory {
     t.controller?.abort();
   }
 
-  extractAt(t) {
+  extractAt(t, now) {
     const { config, q } = t.data;
     if (!config.autoExtract || !q.refs.length || !targetFor(config, "extract", this.background.target).provider)
       return Infinity;
-    // 只有本课题的主聊天能入队。会话状态在插话换连接时也保持忙碌。
-    const home = this.host.j.cache.get(q.refs[0].session);
-    if (home && home.status !== "idle") return Infinity;
-    return Math.max(q.idleAt, q.retry?.at ?? 0);
+    // 队列只有已完成的问答，下一轮仍在生成时也能提炼。
+    const due = readyCount(q, now) ? 0 : q.idleAt;
+    return Math.max(due, q.retry?.at ?? 0);
   }
 
-  // 宿主只运行一个后台 CLI。整理优先，提炼按各课题主聊天的空闲时间调度。
+  // 宿主只运行一个后台 CLI。整理优先，各课题分别判断提炼条件。
   wake() {
     if (this.closed || this.task || this.soon) return;
     this.soon = setImmediate(() => {
@@ -369,7 +393,7 @@ class TopicMemory {
         q.tidy && !(q.tidyRetry?.at > now) && targetFor(config, "tidy", this.background.target).provider);
       let nextAt = Infinity;
       const t = tidy ?? ready.find(topic => {
-        const at = this.extractAt(topic);
+        const at = this.extractAt(topic, now);
         if (at <= now) return true;
         nextAt = Math.min(nextAt, at);
         return false;
@@ -395,7 +419,9 @@ class TopicMemory {
     const reason = kind === "tidy" ? q.tidy : undefined;
     const retryKey = reason ? "tidyRetry" : "retry";
     const target = targetFor(config, kind, this.background.target);
-    const refs = reason ? [] : q.refs.slice(0, 6);
+    if (!reason) q.ready = readyCount(q, Date.now());
+    const refs = reason ? [] : q.refs.slice(0, q.retry?.count ?? q.ready);
+    let consumed = refs.length;
     const controller = new AbortController();
     const { signal } = controller;
     t.controller = controller;
@@ -404,17 +430,12 @@ class TopicMemory {
     let changed = 0;
     let calls = 0;
     let view = t.view;
-    const request = async (items, turns = []) => {
+    const request = async (items, turns = [], history = []) => {
       await this.verify(t, signal);
-      // 异步复核期间主聊天可能又开始或结束了一轮。保留待办，等下次空闲。
-      if (!reason && this.extractAt(t) > Date.now()) {
-        controller.abort();
-        return [];
-      }
       calls++;
       const changes = await this.runCli({
         ...target, kind, signal,
-        dir: this.host.dir, addition: config[kind + "Addition"], items, turns,
+        dir: this.host.dir, addition: config[kind + "Addition"], items, turns, history,
       });
       await this.verify(t, signal);
       if (t.view.version !== view.version) throw notCurrent();
@@ -445,13 +466,18 @@ class TopicMemory {
           await apply(await request(group));
         }
       } else {
-        const { turns, sources } = extraction(this.db, t.topic, refs);
+        const batch = extraction(this.db, t.topic, refs, q.history, view.items, config.extractAddition);
+        const { turns, sources } = batch;
+        consumed = batch.consumed;
         if (turns.length) {
-          const existing = view.items.filter(item => !item.archived).slice(-120);
-          const changes = await request(existing, turns);
+          const changes = await request(batch.items, turns, batch.history);
           await apply(changes.map(({ text, ref }) => ({ op: "add", text, ...sources.get(ref) })));
         }
-        if (!signal.aborted) q.refs.splice(0, refs.length);
+        if (!signal.aborted) {
+          q.history = [...(q.history ?? []), ...batch.accepted].slice(-3);
+          q.refs.splice(0, consumed);
+          q.ready -= consumed;
+        }
       }
       if (signal.aborted) return;
       this.onRecovered?.({ topicId: t.topic, kind });
@@ -471,12 +497,14 @@ class TopicMemory {
           (retry ? "将在 5 分钟后重试一次。" : "已停止重试。");
         this.onFailure?.({ topicId: t.topic, kind });
         if (retry) {
-          q[retryKey] = { kind, at: Date.now() + 300000 };
+          q[retryKey] = { kind, at: Date.now() + 300000, ...(!reason && { count: consumed }) };
           if (reason) q.tidy = reason;
         } else {
           delete q[retryKey];
-          if (!reason) q.refs.splice(0, refs.length);
-          else if (q.tidy === reason) {
+          if (!reason) {
+            q.refs.splice(0, consumed);
+            q.ready -= consumed;
+          } else if (q.tidy === reason) {
             q.handled = view.version;
             delete q.tidy;
           }

@@ -680,7 +680,6 @@ class Live {
         Boolean(s.parentSessionId && s.reportToParent && !s.userOwned);
       if (!silent) {
         s.status = "idle";
-        this.host.memory?.completed(s);
         const fromError = Boolean(opts?.fromError);
         const managedWorker = Boolean(s.parentSessionId && s.reportToParent && !s.userOwned);
         if (managedWorker) {

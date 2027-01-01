@@ -113,7 +113,7 @@ export function MemoryControls({ view, settings: s, update }: Props) {
   return <>
     {([
       ["enabled", "启用课题记忆", "向新上下文提供有效记忆，之后只补充变化。停用后保留记录。"],
-      ["autoExtract", "自动提炼", "主聊天空闲约 90 秒后，合批提炼新完成的纯文字问答。提炼的记忆默认保存在本机。"],
+      ["autoExtract", "自动提炼", "主聊天累计 6 轮问答或你最后发言满 90 秒后，提炼已完成的纯文字问答。最多回看前 3 轮，容量允许时带入全部未归档记忆。新记忆默认保存在本机。"],
       ["autoTidy", "自动整理", "合并重复的普通记忆，保留例外与来源。收藏不占额度，整理不会改动收藏和人工修订的内容。"],
     ] as const).map(([key, title, hint]) => (
       <label className="tm-switch" key={key}>

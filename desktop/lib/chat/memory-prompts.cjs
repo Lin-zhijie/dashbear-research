@@ -9,7 +9,8 @@ const common = [
 const prompts = Object.freeze({
   extract: [
     common,
-    "从已完成的对话中挑出以后仍有用且有明确依据的课题决定、稳定偏好、约束和已核实结论。优先采用研究者明确确认的内容。",
+    "history 是新问答之前最多三轮的只读背景，只用来理解指代和确认。只从 turns 新问答中提炼，不得引用 history 作为来源或单独提炼旧内容。",
+    "从新问答中挑出以后仍有用且有明确依据的课题决定、稳定偏好、约束和已核实结论。优先采用研究者明确确认的内容。不要推断标为省略的文字。",
     "跳过寒暄、一次性要求、执行经过、助手猜测、未决分歧、缺少上下文的片段和已有记忆的同义重复。不要把建议写成决定。",
     '最多新增 12 条。格式为 {"changes":[{"op":"add","text":"短句","ref":"原始轮次 id"}]}。ref 必须对应 turns 中直接支持该句的轮次。不得修改旧记忆。',
   ].join("\n"),
@@ -22,16 +23,20 @@ const prompts = Object.freeze({
   ].join("\n"),
 });
 
-function memoryInput({ kind, addition = "", items, turns = [] }) {
+const inputLimit = 512 * 1024;
+const memoryItem = ({ id, text, starred, scope }) => ({ id, text, starred, scope });
+
+function memoryInput({ kind, addition = "", items, history = [], turns = [] }) {
   if (!Object.hasOwn(prompts, kind)) throw Error("未知记忆任务");
   // 只发送任务需要的字段，尤其不发送来源路径、原生线程和历史记录。
   const input = JSON.stringify({
     addition: addition.trim(),
-    items: items.map(({ id, text, starred, scope }) => ({ id, text, starred, scope })),
+    items: items.map(memoryItem),
+    history: kind === "extract" ? history.map(({ user, assistant }) => ({ user, assistant })) : undefined,
     turns: kind === "extract" ? turns.map(({ id, user, assistant }) => ({ id, user, assistant })) : [],
   });
-  if (Buffer.byteLength(input) > 512 * 1024) throw Error("记忆任务输入过大，请缩小批次");
+  if (Buffer.byteLength(input) > inputLimit) throw Error("记忆任务输入过大，请缩小批次");
   return input;
 }
 
-module.exports = { prompts, memoryInput };
+module.exports = { prompts, memoryInput, inputLimit, memoryItem };

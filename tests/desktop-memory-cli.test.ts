@@ -81,6 +81,15 @@ it("用独立目录和 CLI 原生登录态，只把补充和必要资料送到�
   expect(input).not.toContain("private");
 });
 
+it("三轮历史只带问答正文，禁止用背景编号提交新的记忆", async () => {
+  const history = [{ id: "prior", user: "讨论用米", assistant: "建议改用厘米", thread: "private-thread" }];
+  output = response([{ ...add, ref: "prior" }]);
+  await expect(runMemoryCli({ ...task, history })).rejects.toThrow("提案");
+  expect(JSON.parse(input).history).toEqual([{ user: "讨论用米", assistant: "建议改用厘米" }]);
+  expect(input).not.toContain("private");
+  expect(prompts.extract).toContain("只读背景");
+});
+
 it("工具诊断复用隔离客户端，不携带记忆、路径或真实编号，拒绝模型越权", async () => {
   const request = {
     target: { provider: "claude", model: "sonnet", effort: "medium" },
