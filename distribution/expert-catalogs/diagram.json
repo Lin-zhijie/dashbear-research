@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "pluginId": "diagram",
-  "pluginVersion": "0.1.3",
+  "pluginVersion": "0.1.5",
   "tools": [
     {
       "name": "diagram_get_guidance",
@@ -2486,9 +2486,9 @@
     }
   ],
   "files": {
-    "dashbear-plugin.json": "90edb1d137dfa60c75a8b91d130e2b4c8a4185ad1f049ffd68c4d231685ae4f6",
-    "dist/plugin.js": "cd4a7f2b8e6a11260005782386e31f23386c53532852d9fc9d9032ee04786673",
-    "package.json": "b9de07b04889fd87b878154a22bcac537008924f60001ee656deba24b3e40f13",
+    "dashbear-plugin.json": "ea6138b8a46e40fd54f52f674d4c3f586d2b7484b601544924b799bee77ac601",
+    "dist/plugin.js": "df068507d42d794801d87cc37133e3462d98507a45065bdd2e771b4717812f0c",
+    "package.json": "e876e40c177cf60280a77adacae90cb5f867363a24a138ae23631115d42ce737",
     "dist/cli/catalog.json": "52c01cbb259906149a847a065934e6d1568ec9d1d552d28c645cd084cc810a03",
     "dist/cli/main.js": "c49aa83f8aba30197f0029e8b942495af3376fabc9beaaf19ea51c2f847729a9"
   }

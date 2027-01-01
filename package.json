@@ -1,7 +1,7 @@
 {
   "name": "dashbear-research-kernel",
   "productName": "DashBear",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",

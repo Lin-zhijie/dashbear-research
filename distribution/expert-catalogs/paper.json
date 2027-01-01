@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
   "pluginId": "paper",
-  "pluginVersion": "0.9.9",
+  "pluginVersion": "0.1.1",
   "tools": [
     {
       "name": "paper_get_guidance",
       "title": "论文写作使用指导",
-      "description": "论文写作的目录、证据与修订约定。",
+      "description": "论文写作的目录、章节链接、证据与修订约定。",
       "inputSchema": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "type": "object",
@@ -21,7 +21,7 @@
   ],
   "commands": [],
   "files": {
-    "dashbear-plugin.json": "0f2f3955d0bf5f11480588ca49f372a9aadeda5ba2568f8c98b35c275fc6dcbf",
-    "src/plugin.mjs": "c45d1d7ccb1b72c8f475abe7de40216fd072c98ddcd5ce06594e79e6136b3582"
+    "dashbear-plugin.json": "5e0eaa4302079009e40eb26437ea0162a09009ba17b93c94dca4184a9f536f40",
+    "src/plugin.mjs": "64eb40b59be09bd726bd789a9a777fea8bbb57f7d64b7e09c236a41e1ba77c96"
   }
 }

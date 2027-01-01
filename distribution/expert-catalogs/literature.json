@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "pluginId": "literature",
-  "pluginVersion": "0.1.7",
+  "pluginVersion": "0.1.9",
   "tools": [
     {
       "name": "literature_get_guidance",
@@ -2132,9 +2132,9 @@
     }
   ],
   "files": {
-    "dashbear-plugin.json": "1789d0875ca1aa8542580ba3b44a8ee3e0003dd1ae5bcd9784284ea70ef791fa",
+    "dashbear-plugin.json": "42f7f5ef66e9086d88f4130b72c2f2f417e9aeee31f04606a7ef7c5d1a085de2",
     "dist/dashbear-entry.js": "642b88e2f277f429bf8bbcbfe181baa8a76c19f78b6b7a40e6672953d4ceed6e",
-    "package.json": "d7ec85baea59cf8545c33f87eab666f50934237c0de6b379a4ebb08092d13262",
+    "package.json": "dd550b771789084020db7bd71b1f0ffc19718422636866e45f513073e0a4fbc2",
     "dist/cli/catalog.json": "473cac46b540c1c3c6c33d4a25c09a81e2646fddc12953bd56f00979c2f9475d",
     "dist/cli/main.js": "d01ebf80ab08a0e4dc5200359de40c1cd49a04e39cce7e294936e57b5859ea17"
   }
