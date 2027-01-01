@@ -1,4 +1,5 @@
 import React, { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useGuestHost } from "../../windows/guestGuard.js";
 import { TextReader } from "@dashbear/document-kit";
 import { CopyIcon, RefreshIcon } from "../../icons.js";
 import { usePaneTarget } from "../sessions/PaneLocation.js";
@@ -48,7 +49,8 @@ function Preview({ html, topicId, source, manual, onReturn, file }: Props) {
   const key = source && previewKey(source);
   const error = useMemo(() => checkHtml(html, !!source), [html, !!source]);
   const showText = code || !!error;
-  const enabled = !showText && near;
+  const owner = useGuestHost(root);
+  const enabled = owner === "main" && !showText && near;
   useLayoutEffect(() => {
     if (!enabled || !host.current) return;
     update(initial);
@@ -85,14 +87,15 @@ function Preview({ html, topicId, source, manual, onReturn, file }: Props) {
       {showText && <button type="button" aria-label="复制 HTML 源码" title="复制 HTML 源码"
         onClick={() => void navigator.clipboard.writeText(html).then(() => notify("已复制"), () => notify("复制失败"))}><CopyIcon size={14} /></button>}
       {!error && !file && !moved && <button type="button" onClick={() => showCode(!code)}>{code ? "预览" : "源码"}</button>}
-      {inline && !error && !moved && <button type="button" onClick={enlarge} title="放大到右栏" aria-label="放大到右栏">
+      {inline && owner === "main" && !error && !moved && <button type="button" onClick={enlarge} title="放大到右栏" aria-label="放大到右栏">
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
           <path d="M6 2H2v4M10 2h4v4M2 10v4h4m8-4v4h-4" />
         </svg>
       </button>}
       {expanded && <button type="button" onClick={onReturn}>回到原消息</button>}
     </div>}
-    {showText ? <TextReader text={html} /> : <>
+    {showText ? <TextReader text={html} /> : owner === "detached" ?
+      <div className="db-html-status" role="status">请将此页及其上级窗口收回主窗后再使用交互预览。</div> : <>
       {moved && <div className="db-html-status">正在右栏中预览</div>}
       <div className="db-html-slot" hidden={moved || state.status === "failed"} ref={host}
         style={inline ? { height: state.height } : undefined} />

@@ -1,6 +1,7 @@
+import { postPluginMessage, usePluginSurface } from "./plugin-surface.js";
 import { getSideRailWidth, setSideRailWidth, subscribeSideRail } from "@dashbear/ui-tokens/side-rail";
 import { requestLink } from "../links.js";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { PluginDescriptor, TopicRecord } from "../types.js";
 import { pluginPosition, usePaneTarget } from "./sessions/PaneLocation.js";
 import { pluginContext, usePageEvents } from "./PageWorkspace.js";
@@ -117,7 +118,7 @@ export const PluginHostView: React.FC<Props> = ({
     publish?.(next);
   }, [publish]);
   useEffect(() => () => report(null), [report, alive, pluginsRevision]);
-  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+
   const instanceIdRef = useRef<string>("");
   if (instanceIdRef.current === "") {
     instanceIdRef.current = createInstanceId(pluginId);
@@ -170,12 +171,13 @@ export const PluginHostView: React.FC<Props> = ({
     });
   }, [hasIframeUi, ui, pluginId, instanceId, initialColors, pluginsRevision]);
 
+  const { native, frame: iframeRef, slot } = usePluginSurface(alive ? embedUrl : "", visible, label);
   const postToPlugin = useCallback(
     (message: Record<string, unknown>) => {
-      const target = iframeRef.current?.contentWindow;
+      const target = iframeRef.current;
       if (!target) return;
       // 自定义协议源无法可靠取 origin；入站消息一律用 event.source + instanceId 双重校验。
-      target.postMessage({ protocol: PLUGIN_BRIDGE_PROTOCOL, instanceId, ...message }, "*");
+      postPluginMessage(target, { protocol: PLUGIN_BRIDGE_PROTOCOL, instanceId, ...message });
     },
     [instanceId],
   );
@@ -399,7 +401,7 @@ export const PluginHostView: React.FC<Props> = ({
         return;
       }
       if (event === "document-selection") {
-        const frame = iframeRef.current;
+        const frame = slot.current ?? iframeRef.current;
         if (!visible || !frame) return;
         const rect = frame.getBoundingClientRect();
         const item = payload as { x: number; y: number; top?: number; right?: number } | null;
@@ -442,7 +444,7 @@ export const PluginHostView: React.FC<Props> = ({
     [onPluginNavigate, onPluginStateSnapshot, onHistoryTrigger, onShortcut, topic.id, visible, pluginId, report, page?.link?.seq, page?.onLocated],
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!alive) return;
     const onMessage = (event: MessageEvent) => {
       const message = event.data;
@@ -483,11 +485,12 @@ export const PluginHostView: React.FC<Props> = ({
         );
       }
     };
-    window.addEventListener("message", onMessage);
+    const parent = iframeRef.current?.ownerDocument.defaultView ?? window;
+    parent.addEventListener("message", onMessage);
     return () => {
-      window.removeEventListener("message", onMessage);
+      parent.removeEventListener("message", onMessage);
     };
-  }, [alive, instanceId, sendInit, handleBridgeRequest, handleBridgeEvent, postToPlugin]);
+  }, [alive, native, embedUrl, label, instanceId, sendInit, handleBridgeRequest, handleBridgeEvent, postToPlugin]);
 
   // Keep hidden frames out of the resize path. Refresh before reusing an existing page.
   useEffect(() => {
@@ -631,8 +634,9 @@ export const PluginHostView: React.FC<Props> = ({
       {showReturnBar ? (
         <div
           style={{
-            position: "absolute",
-            top: 10,
+            position: native ? "relative" : "absolute",
+            top: native ? 0 : 10,
+            alignSelf: "flex-end",
             right: 16,
             zIndex: 40,
             display: "inline-flex",
@@ -676,7 +680,10 @@ export const PluginHostView: React.FC<Props> = ({
           </button>
         </div>
       ) : null}
-      {alive ? (
+      {alive && native ? (
+        <div ref={slot} className="db-plugin-iframe" data-plugin-surface={pluginId}
+          data-testid={"plugin-iframe-" + pluginId} data-instance-id={instanceId} />
+      ) : alive ? (
         <iframe
           ref={iframeRef}
           className="db-plugin-iframe"

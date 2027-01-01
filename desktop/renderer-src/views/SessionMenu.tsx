@@ -15,6 +15,9 @@ export function SessionMenu({
   alignStart?: boolean;
   variant?: "model" | "permission" | "effort" | "archive";
 }) {
+  const document = anchor.ownerDocument;
+  const window = document.defaultView!;
+  const { innerHeight, innerWidth } = window;
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const menu = ref.current!;

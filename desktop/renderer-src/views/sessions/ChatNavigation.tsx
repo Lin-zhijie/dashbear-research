@@ -1,3 +1,5 @@
+import { windows, winItem, useWindows } from "../../windows/manager.js";
+import { WindowGrip, startWindowDrag } from "../../windows/controls.js";
 import { isImeKey } from "../../ime.js";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -72,7 +74,10 @@ function StatusPill({ state, dispatched }: { state: SessionDisplayState | undefi
   );
 }
 
+type Topic = { id: string; title: string };
+const NavigationTopic = React.createContext<Topic | undefined>(undefined);
 type Navigation = {
+  topic?: Topic;
   bot?: ChatBot;
   rows: ChatSession[];
   dispatchers?: Record<string, { name: string; icon?: string }> | undefined;
@@ -123,6 +128,10 @@ function Row({
   showOriginTag?: boolean;
   compact: boolean;
 } & Pick<Navigation, "open" | "archive" | "restore" | "fail">) {
+  const topic = React.useContext(NavigationTopic);
+  const item = windows.available && topic && !s.archived && !s.residentPage && s.role !== "worker"
+    ? winItem(topic, "session", s) : undefined;
+  useWindows();
   const [editing, edit] = useState(false);
   const [menu, show] = useState<HTMLButtonElement>();
   const close = useCallback(() => show(undefined), []);
@@ -154,7 +163,8 @@ function Row({
     time && (personal && s.lastUserMessageAt ? "最近发言 " : "") + dateTime.format(time),
   ].filter(Boolean).join(" · ");
   return (
-    <div className="bc-entry" data-personal={personal || undefined} data-compact={compact || undefined}>
+    <div className="bc-entry" data-window-drop="session" data-drop-topic={s.topicId} data-drop-session={s.sessionId}
+      data-detached={!!item && !!windows.get(item.key) || undefined} data-personal={personal || undefined} data-compact={compact || undefined}>
       {editing ? (
         <input
           autoFocus
@@ -186,6 +196,7 @@ function Row({
             aria-current={chosen}
             data-activity={forwarded ? undefined : activityAttr(state)}
             data-session={s.sessionId}
+            onPointerDown={e => item && startWindowDrag(e, item)}
             title={label}
             aria-label={label}
             onClick={() => open(s)}
@@ -222,6 +233,7 @@ function Row({
             {personal && showStatus && <StatusPill state={state} />}
             {!s.archived && !showStatus && !forwarded && !!time && <time>{age(time)}</time>}
           </button>
+          {item && <WindowGrip compact item={item} />}
           {s.archived && restore && (
             <button type="button" className="bc-restore" aria-label={"恢复会话 · " + s.title}
               onClick={() => restore(s)}>恢复</button>
@@ -523,7 +535,7 @@ function Results({
   );
 }
 
-export function ChatNavigation({ bot, rows, dispatchers, current, legacy, annotations, hidden, home, create, archiveSlot, onLeaveArchive, ...actions }: Navigation) {
+export function ChatNavigation({ topic, bot, rows, dispatchers, current, legacy, annotations, hidden, home, create, archiveSlot, onLeaveArchive, ...actions }: Navigation) {
   const [collapsed, collapse] = useState(false);
   const [directory, setDirectory] = useState<Directory>("main");
   const archived = directory === "archived";
@@ -533,6 +545,8 @@ export function ChatNavigation({ bot, rows, dispatchers, current, legacy, annota
   const input = useRef<HTMLInputElement>(null);
   const nav = useRef<HTMLDivElement>(null);
   const main = rows.find((s) => s.topicId === bot?.topicId && s.sessionId === bot?.homeChatId);
+  useWindows();
+  const homeItem = windows.available && topic && main && winItem(topic, "session", main);
   const chosen = !!main && current === main.sessionId;
   const children = useMemo(() => rows.filter((s) =>
     (s.role === "subchat" || s.role === "parallel") && s.topicId === bot?.topicId,
@@ -666,7 +680,9 @@ export function ChatNavigation({ bot, rows, dispatchers, current, legacy, annota
             {value ? <button type="button" onClick={clear} aria-label="清除搜索"><CloseIcon size={14} /></button> : <kbd>/</kbd>}
           </div>
         )}
-        {mainView && <button
+        {mainView && <div className="db-home-entry" data-window-drop="session" data-drop-topic={topic?.id}
+          data-drop-session={main?.sessionId} data-detached={!!homeItem && !!windows.get(homeItem.key) || undefined}>
+          <button onPointerDown={e => homeItem && startWindowDrag(e, homeItem)}
           className={"db-nav-item bc-home" + (chosen ? " is-active" : "")}
           data-nav-module="sessions"
           data-activity={activityAttr(mainState)}
@@ -683,15 +699,19 @@ export function ChatNavigation({ bot, rows, dispatchers, current, legacy, annota
           {hasStatusPill(mainState) ? <StatusPill state={mainState} /> : (
             annotations > 0 && <span className="db-nav-badge">{annotations} 条批注</span>
           )}
-        </button>}
+        </button>
+        {homeItem && <WindowGrip compact item={homeItem} />}
+        </div>}
         {mainView && bot && <ReviewLinks targets={reviews.get(bot.homeChatId)} open={openSession} />}
       </div>
       {bot && hasChildren && !collapsed && (
+        <NavigationTopic.Provider value={topic}>
         <Results key={bot.topicId + directory} directory={directory} showAll={() => switchDirectory("done")}
           reviews={reviews} bot={bot} rows={children} allRows={rows} dispatchers={dispatchers}
           current={current} query={query} clear={clear} {...actions}
           open={openSession}
         />
+        </NavigationTopic.Provider>
       )}
       {bot && archiveSlot && createPortal(
         <button type="button" className="db-sidebar-settings-btn" data-testid="session-archive-open"

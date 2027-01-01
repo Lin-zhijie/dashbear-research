@@ -48,6 +48,18 @@ describe("工作台链接", () => {
       expect(pane).toHaveBeenCalledExactlyOnceWith({ topicId: "source", kind: "terminal" });
       expect(toast).toHaveBeenCalledWith(expect.stringContaining("当前课题"), true);
       expect(navigate).toHaveBeenCalledTimes(6);
+      const { windows } = await import("../desktop/renderer-src/windows/manager.js");
+      const detached = vi.spyOn(windows, "items").mockReturnValue([{
+        key: "window1", topicId: "source", sessionId: "current", title: "主聊天", topicTitle: "源", kind: "session",
+      }]);
+      try {
+        await click("reports");
+        expect(navigate).toHaveBeenLastCalledWith({ kind: "topic", topicId: "source", module: "reports" }, "push", "current");
+        await click("terminal");
+        expect(pane).toHaveBeenLastCalledWith({ topicId: "source", kind: "terminal", sourceSessionId: "current" });
+      } finally {
+        detached.mockRestore();
+      }
     } finally {
       unsubscribe();
       vi.doUnmock("react");

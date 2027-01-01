@@ -35,18 +35,31 @@ export function usePaneWidth(open: boolean) {
   const [available, setAvailable] = useState(0);
   const [fraction, setFraction] = useState<number>();
   useLayoutEffect(() => {
-    const host = separator.current?.parentElement;
-    if (!open || !host) return;
+    if (!open) return;
     try {
       const saved = savedFraction(localStorage);
       setFraction(saved);
       if (localStorage.getItem(KEY) === null) localStorage.setItem(KEY, String(saved ?? "auto"));
     } catch { /* Keep the in-memory choice when storage is unavailable. */ }
-    const measure = () => { if (host.clientWidth) setAvailable(host.clientWidth); };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(host);
-    return () => observer.disconnect();
+    let observer: ResizeObserver | undefined;
+    const attach = () => {
+      observer?.disconnect();
+      const host = separator.current?.closest<HTMLElement>(".bc");
+      if (!host) return;
+      const measure = () => { if (host.clientWidth) setAvailable(host.clientWidth); };
+      measure();
+      const view = host.ownerDocument.defaultView ?? window;
+      observer = new view.ResizeObserver(measure);
+      observer.observe(host);
+    };
+    // 外层 portal 在子级布局 effect 之后才接入文档。
+    const ready = requestAnimationFrame(attach);
+    window.addEventListener("db-workspace-moved", attach);
+    return () => {
+      cancelAnimationFrame(ready);
+      window.removeEventListener("db-workspace-moved", attach);
+      observer?.disconnect();
+    };
   }, [open]);
 
   const size = fitPane(available, fraction);

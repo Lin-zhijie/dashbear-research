@@ -1,3 +1,4 @@
+import { useWindows, windows, winKey } from "../../windows/manager.js";
 import { isImeKey } from "../../ime.js";
 import { RoleActions } from "./RoleActions.js";
 import { RoleIcon } from "../RoleUI.js";
@@ -715,6 +716,9 @@ export function Timeline({
     .filter(item => item.proposalId && item.topicId === s.session.topicId && item.parentSessionId === s.session.sessionId)
     .map(item => [item.proposalId, item])), [taskView.sessions, s.session.topicId, s.session.sessionId]);
   const scope = React.useMemo(() => scopeOf(s.session), [s.session.sessionId]);
+  useWindows();
+  const owner = windows.get(winKey("session", scope.topicId, scope.sessionId))
+    ?? windows.get(winKey("topic", scope.topicId)) ?? window;
   const history = useHistory(s, scope, anchor, listener, fail);
   const {
     page,
@@ -810,6 +814,8 @@ export function Timeline({
   }
   useEffect(() => {
     if (!waiting) return;
+    const window = owner;
+    const document = owner.document;
     const shortcut = (e: KeyboardEvent) => {
       if (
         e.defaultPrevented ||
@@ -821,7 +827,7 @@ export function Timeline({
         e.shiftKey ||
         e.code !== "KeyJ" ||
         document.querySelector("dialog:modal") ||
-        pane.current?.closest("[inert]")
+        !pane.current?.offsetHeight || pane.current?.closest("[inert]")
       )
         return;
       e.preventDefault();
@@ -829,7 +835,7 @@ export function Timeline({
     };
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
-  }, [waiting, request, load]);
+  }, [waiting, request, load, owner]);
   const groups = React.useMemo(() => turns(messages), [messages]);
   const boundary = messages
     .map((m) => !!m.boundary || (m.type === "notice" && m.text === "已清空模型上下文，以上记录仅供查阅"))
@@ -838,6 +844,8 @@ export function Timeline({
   // 已选中不能证明已看见。只有渲染完成、贴底、前台可见才确认本次水位。
   useEffect(() => {
     if (!s.session.unread || away || history.dispatchView.key) return;
+    const window = owner;
+    const document = owner.document;
     const seen = () => {
       if (
         document.visibilityState === "visible" &&
@@ -855,7 +863,7 @@ export function Timeline({
       document.removeEventListener("visibilitychange", seen);
       window.removeEventListener("focus", seen);
     };
-  }, [s.session.seq, away, history.dispatchView.key]);
+  }, [s.session.seq, away, history.dispatchView.key, owner]);
   function decorate(m: ChatMessage, i: number, content: React.ReactNode) {
     const body = m.type === "user" || m.type === "media" || m.agent
       ? <SessionMessage m={m} scope={scope} insert={insert} locate={locateNote}>{content}</SessionMessage>

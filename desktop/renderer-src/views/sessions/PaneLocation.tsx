@@ -1,3 +1,4 @@
+import { windows } from "../../windows/manager.js";
 import React, { useLayoutEffect, useRef } from "react";
 import type { ChatScope } from "../../chat-types.js";
 import type { PageContext } from "../../page-chat-types.js";
@@ -69,7 +70,8 @@ export function describePosition(tab: Tab, target: Target = {}) {
 }
 
 const scopeKey = ({ topicId, sessionId }: ChatScope) => JSON.stringify([topicId, sessionId]);
-const targetKey = (topicId: string, tab: Tab) => JSON.stringify([topicId, tab]);
+export const PaneSession = React.createContext<string | undefined>(undefined);
+const targetKey = (topicId: string, tab: Tab, sessionId?: string) => JSON.stringify([topicId, tab, sessionId]);
 type Owner<T> = { token: object; value: T };
 export class PaneLocations {
   private surfaces = new Map<string, Owner<Surface>>();
@@ -85,8 +87,8 @@ export class PaneLocations {
   show(scope: ChatScope, surface: Surface) {
     return this.put(this.surfaces, scopeKey(scope), surface);
   }
-  publish(topicId: string, tab: Tab, value: string) {
-    return this.put(this.targets, targetKey(topicId, tab), value);
+  publish(topicId: string, tab: Tab, value: string, sessionId?: string) {
+    return this.put(this.targets, targetKey(topicId, tab, sessionId), value);
   }
   focus(scope: ChatScope, tab: Tab) {
     const surface = this.surfaces.get(scopeKey(scope))?.value;
@@ -97,7 +99,8 @@ export class PaneLocations {
     const s = this.surfaces.get(scopeKey(scope))?.value;
     if (!s) return undefined;
     if (!s.top) return "已收起";
-    const label = (tab: Tab) => this.targets.get(targetKey(scope.topicId, tab))?.value || describePosition(tab);
+    const label = (tab: Tab) => this.targets.get(targetKey(scope.topicId, tab, scope.sessionId))?.value
+      || this.targets.get(targetKey(scope.topicId, tab))?.value || describePosition(tab);
     if (!s.bottom) return label(s.top);
     const lower = s.focused === s.bottom;
     return (lower ? "上 " : "上（当前）") + label(s.top) + (lower ? " ｜ 下（当前）" : " ｜ 下 ") + label(s.bottom);
@@ -106,9 +109,12 @@ export class PaneLocations {
 const locations = new PaneLocations();
 export const currentPaneLocation = (scope: ChatScope) => locations.read(scope);
 export function usePaneSurface({ topicId, sessionId }: ChatScope, active: boolean, top: Tab | null, bottom: Tab | null) {
+  const owner = windows.paneOwner(topicId, sessionId)?.child;
   const previous = useRef<Surface | undefined>(undefined);
   useLayoutEffect(() => {
     if (!active) return;
+    const window = owner ?? globalThis.window;
+    const document = window.document;
     const scope = { topicId, sessionId };
     const last = previous.current;
     const surface: Surface = { top, bottom, focused: top && last?.top === top && last.bottom === bottom
@@ -119,7 +125,7 @@ export function usePaneSurface({ topicId, sessionId }: ChatScope, active: boolea
     // Docked views are React portals. Follow the physical panel, including
     // webviews and focus transfers to the plugin's cross-origin iframe.
     const locate = (node: EventTarget | null) => {
-      const panel = node instanceof Element ? node.closest<HTMLElement>('[id^="srp-panel-"]') : null;
+      const panel = (node as Element | null)?.closest?.<HTMLElement>('[id^="srp-panel-"]');
       const host = panel?.closest<HTMLElement>("[data-pane-session]");
       if (!panel || host?.dataset.paneTopic !== topicId || host.dataset.paneSession !== sessionId) return;
       const tab = panel.id.slice("srp-panel-".length);
@@ -140,7 +146,7 @@ export function usePaneSurface({ topicId, sessionId }: ChatScope, active: boolea
       cancelAnimationFrame(frame);
       hide();
     };
-  }, [topicId, sessionId, active, top, bottom]);
+  }, [topicId, sessionId, active, top, bottom, owner]);
 }
 // The reading position follows the document actually in the viewport. Only
 // the heading is exposed. Callers disable this for drafts and non-document views.
@@ -181,8 +187,9 @@ export function useReadingHeading(root: React.RefObject<HTMLElement | null>, key
 }
 
 export function usePaneTarget(topicId: string, tab: Tab, visible: boolean, target: Target) {
+  const sessionId = React.useContext(PaneSession);
   const value = visible ? describePosition(tab, target) : "";
   useLayoutEffect(() => {
-    if (value) return locations.publish(topicId, tab, value);
-  }, [topicId, tab, value]);
+    if (value) return locations.publish(topicId, tab, value, sessionId);
+  }, [topicId, tab, value, sessionId]);
 }

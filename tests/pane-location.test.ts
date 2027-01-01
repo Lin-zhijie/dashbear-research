@@ -6,6 +6,22 @@ const { paneBlock } = createRequire(import.meta.url)("../desktop/lib/chat/pane-l
 
 describe("右栏位置", () => {
   const a = { topicId: "a", sessionId: "one" };
+  it("同一课题的两个窗口可同时查看不同文件，收回时旧回调不能清空新位置", () => {
+    const p = new PaneLocations();
+    const b = { ...a, sessionId: "two" };
+    p.show(a, { top: "files", bottom: "reports" });
+    p.show(b, { top: "files", bottom: "reports" });
+    const leave = p.publish("a", "files", "初稿", a.sessionId);
+    p.publish("a", "files", "对照表", b.sessionId);
+    p.publish("a", "reports", "仅供甲查看的结论", a.sessionId);
+    p.focus(a, "reports");
+    const first = p.read(a);
+    p.publish("a", "files", "修改稿", a.sessionId);
+    leave();
+    expect(first).toBe("上 初稿 ｜ 下（当前）仅供甲查看的结论");
+    expect(p.read(a)).toBe("上 修改稿 ｜ 下（当前）仅供甲查看的结论");
+    expect(p.read(b)).toBe("上（当前）对照表 ｜ 下 报告");
+  });
   it("内置入口都有可读定位，浏览、终端和查找不投递私密材料", () => {
     for (const tab of builtInTabs) expect(describePosition(tab)).toBeTruthy();
     for (const tab of ["web:123", "terminal", "new"] as const) {

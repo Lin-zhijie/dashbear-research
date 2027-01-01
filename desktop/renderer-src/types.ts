@@ -294,6 +294,18 @@ export type AppUpdateAction =
   | "auto-on"
   | "auto-off";
 export interface DashBearBridge {
+  windows?: {
+    reserve(key: string, x?: number, y?: number): string;
+    release(key: string): void;
+    focus(key: string): void;
+    onClose(fn: (key: string) => void): () => void;
+    onVisibility(fn: (key: string, visible: boolean) => void): () => void;
+  };
+  workspaceFrames?: {
+    reserve(): string;
+    place(id: string, key: string, bounds: { x: number; y: number; width: number; height: number } | null): void;
+    release(id: string): void;
+  };
   browser: import("./browser-api.js").BrowserApi;
   developmentRoot?: string;
   chat: import("./chat-types.js").ChatBridge;

@@ -1,3 +1,4 @@
+import { windows } from "./windows/manager.js";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PluginDescriptor, TopicModuleId, TopicRecord } from "./types.js";
 import type { MaterialLocation, NavLocation } from "./navigation-history.js";
@@ -67,7 +68,7 @@ type Options = {
   activePage?: TopicModuleId;
   topics: TopicRecord[];
   plugins: PluginDescriptor[];
-  navigate:(loc:Location, mode:"push"|"replace")=>void;
+  navigate:(loc:Location, mode:"push"|"replace", sourceSessionId?: string)=>void;
   remember:(loc:Location)=>void;
   toast:(message:string,error?:boolean)=>void;
 };
@@ -104,6 +105,7 @@ export function useResourceNavigation(options:Options) {
 
   useLayoutEffect(()=>{
     const v = pending.current;
+    if (v && windows.items().some(item => item.topicId === v.topicId)) return;
     if (!v || v.topicId !== options.topicId || v.module !== (options.activePage ?? options.module)) dismiss();
   },[options.topicId,options.module,options.activePage,dismiss]);
 
@@ -138,15 +140,20 @@ export function useResourceNavigation(options:Options) {
   },[visit,located]);
 
   const follow = useCallback(async (request:LinkRequest)=>{
-    const {topicId,module,topics,plugins,navigate,remember,toast} = latest.current;
-    if (!topicId || request?.topicId !== topicId) return;
+    const {topicId: active,module,topics,plugins,navigate,remember,toast} = latest.current;
+    const topicId = request?.topicId;
+    if (!topicId || (active !== topicId && !windows.items().some(i => i.topicId === topicId))) return;
+    // 异步解析期间焦点可能移到另一个窗口，投递仍跟随发起会话。
+    const split = windows.items().some(item => item.topicId === topicId && item.sessionId);
+    const sourceSessionId = split ? request.sessionId ?? windows.focusedSession(topicId) : undefined;
+    const route = sourceSessionId ? { sourceSessionId } : {};
     let ticket = sequence.current;
     try {
       const address = parseLink(request,plugins);
       if (address.type === "web") {
         if (module === "sessions" && window.dashbear.browser) {
           let accepted = false;
-          dispatchSessionPane({ topicId, kind: "web", url: address.url, accepted: () => { accepted = true; } });
+          dispatchSessionPane({ ...route, topicId, kind: "web", url: address.url, accepted: () => { accepted = true; } });
           if (accepted) return;
         }
         await window.dashbear.openExternalUrl(address.url);
@@ -166,7 +173,7 @@ export function useResourceNavigation(options:Options) {
         case "view":
           if (target.view === "terminal") {
             if (!inSessionsSameTopic) throw Error("终端面板只能在当前课题会话中打开");
-            dispatchSessionPane({ topicId: dest, kind: "terminal" });
+            dispatchSessionPane({ ...route, topicId: dest, kind: "terminal" });
             return;
           }
           loc = { kind: "topic", topicId: dest, module: target.view };
@@ -186,7 +193,7 @@ export function useResourceNavigation(options:Options) {
           if (!run || run.topicId !== dest || run.id !== target.runId) throw Error("找不到该课题下的任务");
           if (inSessionsSameTopic) {
             if (sequence.current !== ticket) return;
-            dispatchSessionPane({ topicId: dest, kind: "run", runId: run.id, path: target.path || "README.md", anchor: target.anchor });
+            dispatchSessionPane({ ...route, topicId: dest, kind: "run", runId: run.id, path: target.path || "README.md", anchor: target.anchor });
             return;
           }
           loc=linkedLocation(dest,"tasks",{key:run.id,path:target.path || "README.md",anchor:target.anchor});
@@ -203,7 +210,7 @@ export function useResourceNavigation(options:Options) {
               if (sequence.current !== ticket) return;
               if (preview) {
                 const pluginMeta = plugins.find(p => p.manifest.id === target.pluginId);
-                dispatchSessionPane({
+                dispatchSessionPane({ ...route,
                   topicId: dest,
                   kind: "artifact",
                   item: {
@@ -230,7 +237,7 @@ export function useResourceNavigation(options:Options) {
           if (sequence.current !== ticket) return;
           toast("插件或链接类型不可用，已打开原文件");
           if (inSessionsSameTopic) {
-            dispatchSessionPane({ topicId: dest, kind: "file", path: target.path, anchor: target.anchor });
+            dispatchSessionPane({ ...route, topicId: dest, kind: "file", path: target.path, anchor: target.anchor });
             return;
           }
           loc=linkedLocation(dest,"files",{path:target.path,anchor:target.anchor});
@@ -239,7 +246,7 @@ export function useResourceNavigation(options:Options) {
           await window.dashbear.validateLinkFile(dest,target.path);
           if (inSessionsSameTopic) {
             if (sequence.current !== ticket) return;
-            dispatchSessionPane({ topicId: dest, kind: "file", path: target.path, anchor: target.anchor });
+            dispatchSessionPane({ ...route, topicId: dest, kind: "file", path: target.path, anchor: target.anchor });
             return;
           }
           loc=linkedLocation(dest,"files",{path:target.path,anchor:target.anchor});
@@ -248,7 +255,8 @@ export function useResourceNavigation(options:Options) {
       if (sequence.current !== ticket) return;
       if (source && module==="sessions") remember({kind:"topic",topicId,module,chat:source});
       start(loc, dest===topicId ? source : undefined);
-      navigate(loc,"push");
+      if (sourceSessionId && dest === topicId && target.type !== "session") navigate(loc, "push", sourceSessionId);
+      else navigate(loc, "push");
     } catch(error) {
       if (sequence.current === ticket) toast(error instanceof Error ? error.message : String(error),true);
     }

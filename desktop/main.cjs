@@ -22,6 +22,7 @@ const {
   updatePluginPaths,
 } = require("./lib/config.cjs");
 const { createAgentConnections } = require("./lib/agent-connections.cjs");
+const { bindWorkspaceWindows, titleBarOptions } = require("./lib/workspace-windows.cjs");
 const { discoverAgents } = require("./lib/agent-discovery.cjs");
 const { installSelectedPlugins } = require("./lib/plugin-install.cjs");
 const { KernelProcess } = require("./lib/kernel-process.cjs");
@@ -300,6 +301,7 @@ if (process.platform === "win32") {
 }
 
 let mainWindow;
+let workspaceWindows;
 let tray;
 let kernelProcess;
 let configSummary;
@@ -468,37 +470,35 @@ function publishState() {
   }
 }
 
-// 标题栏（Window Controls Overlay）：与顶栏同高；默认取浅色主题配色，渲染层首帧会按实际主题覆盖。
-const SUPPORTS_TITLE_BAR_OVERLAY = process.platform === "win32";
-const TITLE_BAR_OVERLAY_HEIGHT = 44;
-const DEFAULT_TITLE_BAR_OVERLAY = { color: "#ffffff", symbolColor: "#18181b" };
-
-function normalizeOverlayColor(value) {
-  return typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value.trim())
-    ? value.trim().toLowerCase()
-    : null;
-}
-
-/** 把渲染层解析好的主题配色应用到窗口标题栏；不支持或参数非法时如实返回未应用。 */
-function applyTitleBarTheme(request) {
-  if (!SUPPORTS_TITLE_BAR_OVERLAY || !mainWindow || mainWindow.isDestroyed()) {
-    return { applied: false, reason: "unsupported" };
-  }
-  if (typeof mainWindow.setTitleBarOverlay !== "function") {
-    return { applied: false, reason: "unsupported" };
-  }
-  const color = normalizeOverlayColor(request?.color);
-  const symbolColor = normalizeOverlayColor(request?.symbolColor);
-  if (!color || !symbolColor) return { applied: false, reason: "invalid-color" };
-  mainWindow.setTitleBarOverlay({ color, symbolColor, height: TITLE_BAR_OVERLAY_HEIGHT });
-  return { applied: true };
-}
-
 function showWindow() {
   if (!mainWindow) return;
   if (mainWindow.isMinimized()) mainWindow.restore();
+  workspaceWindows?.restore();
   mainWindow.show();
   mainWindow.focus();
+}
+
+function bindEditMenu(win) {
+  // 原生编辑右键菜单：为所有输入框与选中文本补齐 剪切/复制/粘贴/全选（自定义右键菜单已 preventDefault 时不会触发）。
+  win.webContents.on("context-menu", (_event, params) => {
+    const hasSelection = Boolean(params.selectionText && params.selectionText.trim());
+    if (!params.isEditable && !hasSelection) return;
+    const template = params.isEditable
+      ? [
+          { label: "撤销", role: "undo", enabled: params.editFlags.canUndo },
+          { label: "重做", role: "redo", enabled: params.editFlags.canRedo },
+          { type: "separator" },
+          { label: "剪切", role: "cut", enabled: params.editFlags.canCut },
+          { label: "复制", role: "copy", enabled: params.editFlags.canCopy },
+          { label: "粘贴", role: "paste", enabled: params.editFlags.canPaste },
+          { type: "separator" },
+          { label: "全选", role: "selectAll", enabled: params.editFlags.canSelectAll },
+        ]
+      : [
+          { label: "复制", role: "copy", enabled: params.editFlags.canCopy },
+        ];
+    Menu.buildFromTemplate(template).popup({ window: win });
+  });
 }
 
 function createWindow() {
@@ -512,21 +512,15 @@ function createWindow() {
     backgroundColor: "#1a1a1e",
     icon: appIcon(256),
     autoHideMenuBar: true,
-    // Windows：隐藏系统原生标题栏（否则窗口顶部是一条不随应用主题变化的灰边），
-    // 只保留系统绘制的最小化 / 最大化 / 关闭按钮，颜色由渲染层按主题下发。
-    ...(SUPPORTS_TITLE_BAR_OVERLAY
-      ? {
-          titleBarStyle: "hidden",
-          titleBarOverlay: { ...DEFAULT_TITLE_BAR_OVERLAY, height: TITLE_BAR_OVERLAY_HEIGHT },
-        }
-      : {}),
+    ...titleBarOptions(),
     webPreferences: {
       backgroundThrottling: !(smokeScreenshot && process.env.DASHBEAR_DESKTOP_SMOKE_HIDDEN === "1"),
       preload: path.join(__dirname, "preload.cjs"),
       webviewTag: true,
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      // The owner and its about:blank documents must share a sandbox mode.
+      sandbox: true,
       plugins: true,
     },
   });
@@ -544,7 +538,10 @@ function createWindow() {
   }
   browserGuests.bind(mainWindow);
   mainWindow.loadFile(path.join(__dirname, "renderer-dist", "index.html"));
-  mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  workspaceWindows = bindWorkspaceWindows(mainWindow, {
+    icon: appIcon(256), showMain: showWindow, bindEditMenu,
+    hidden: Boolean(smokeScreenshot && process.env.DASHBEAR_DESKTOP_SMOKE_HIDDEN === "1"),
+  });
   mainWindow.webContents.on("will-navigate", event => event.preventDefault());
   // Windows/Linux 鼠标侧键（XBUTTON1/XBUTTON2）与多媒体前进后退键会触发 app-command，
   // 即使指针停留在 PDF iframe 上也能捕获，统一转发给渲染层历史栈处理。
@@ -598,26 +595,7 @@ function createWindow() {
       });
     }
   });
-  // 原生编辑右键菜单：为所有输入框与选中文本补齐 剪切/复制/粘贴/全选（自定义右键菜单已 preventDefault 时不会触发）。
-  mainWindow.webContents.on("context-menu", (_event, params) => {
-    const hasSelection = Boolean(params.selectionText && params.selectionText.trim());
-    if (!params.isEditable && !hasSelection) return;
-    const template = params.isEditable
-      ? [
-          { label: "撤销", role: "undo", enabled: params.editFlags.canUndo },
-          { label: "重做", role: "redo", enabled: params.editFlags.canRedo },
-          { type: "separator" },
-          { label: "剪切", role: "cut", enabled: params.editFlags.canCut },
-          { label: "复制", role: "copy", enabled: params.editFlags.canCopy },
-          { label: "粘贴", role: "paste", enabled: params.editFlags.canPaste },
-          { type: "separator" },
-          { label: "全选", role: "selectAll", enabled: params.editFlags.canSelectAll },
-        ]
-      : [
-          { label: "复制", role: "copy", enabled: params.editFlags.canCopy },
-        ];
-    Menu.buildFromTemplate(template).popup({ window: mainWindow });
-  });
+  bindEditMenu(mainWindow);
   mainWindow.once("ready-to-show", () => {
     if (smokeScreenshot && process.env.DASHBEAR_DESKTOP_SMOKE_HIDDEN === "1") {
       mainWindow.setContentSize(1920, 1030);
@@ -635,6 +613,7 @@ function createWindow() {
     });
     if (discard === 1) event.preventDefault();
     else {
+      mainWindow.removeListener("closed", finishWorkspaceQuit);
       isQuitting = false;
       if (relaunchOnQuit === "windows-install") updater.cancel();
       relaunchOnQuit = undefined;
@@ -644,6 +623,7 @@ function createWindow() {
   mainWindow.on("close", event => {
     if (isQuitting) return;
     event.preventDefault();
+    workspaceWindows.hide();
     mainWindow.hide();
     if (!closeHintShown && tray) {
       closeHintShown = true;
@@ -654,7 +634,10 @@ function createWindow() {
       });
     }
   });
-  mainWindow.on("closed", () => { mainWindow = undefined; });
+  mainWindow.on("closed", () => {
+    mainWindow = undefined;
+    workspaceWindows = undefined;
+  });
 }
 
 function createTray() {
@@ -746,11 +729,21 @@ async function restartKernel() {
   return result;
 }
 
+function finishWorkspaceQuit() {
+  setImmediate(() => app.quit());
+}
+
 async function quitApplication(relaunchAction) {
   if (isQuitting) return;
   isQuitting = true;
   // 只记录第一次退出请求。编辑器可取消退出，确认关闭前不触碰内核。
   relaunchOnQuit = relaunchAction;
+  // Ask the owner first. app.quit() would close detached editors before a cancelled unload.
+  if (workspaceWindows?.hasChildren()) {
+    mainWindow.once("closed", finishWorkspaceQuit);
+    mainWindow.close();
+    return;
+  }
   app.quit();
 }
 
@@ -912,7 +905,8 @@ function registerIpc() {
     void quitApplication(action);
     return state;
   });
-  ipcMain.handle("manager:set-titlebar-theme", async (_event, request) => applyTitleBarTheme(request));
+  ipcMain.handle("manager:set-titlebar-theme", async (_event, request) =>
+    workspaceWindows?.applyTitleBarTheme(request) ?? { applied: false, reason: "unsupported" });
   ipcMain.handle("manager:feedback", (event, data) => {
     if (!mainWindow || event.sender !== mainWindow.webContents ||
         event.senderFrame !== mainWindow.webContents.mainFrame) throw Error("请从工作台提交反馈。");

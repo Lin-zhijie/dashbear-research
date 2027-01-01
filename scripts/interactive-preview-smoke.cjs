@@ -4,16 +4,19 @@ const fs = require("node:fs");
 const assert = require("node:assert/strict");
 const root = path.resolve(__dirname, "..");
 
-if (!process.versions.electron) {
+async function runFixture() {
   const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "dashbear-html-test-"));
   try {
     const shell = fs.readFileSync(path.join(root, "desktop/renderer-src/index.html"), "utf8");
     fs.writeFileSync(path.join(dir, "index.html"), shell
       .replace(/<link rel="icon"[^>]+>/, '<link rel="stylesheet" href="./test.css">')
       .replace("/main.tsx", "./test.js"));
-    // Only Vite resolves ?worker&inline. No PDF worker runs in this HTML fixture.
+    // This fixture uses neither the PDF worker nor the speech worklet resolved by Vite.
     fs.writeFileSync(path.join(dir, "worker.js"), "export default class {}");
-    require("esbuild").buildSync({
+    await require("esbuild").build({
+      plugins: [{ name: "speech-worklet", setup(build) {
+        build.onResolve({ filter: /speech-worklet\.js\?worker&url$/ }, () => ({ path: path.join(dir, "worker.js") }));
+      } }],
       alias: { "pdfjs-dist/build/pdf.worker.min.mjs?worker&inline": path.join(dir, "worker.js") },
       entryPoints: [path.join(__dirname, "interactive-preview-fixture.jsx")],
       bundle: true, format: "esm", target: "es2022", outfile: path.join(dir, "test.js"),
@@ -29,6 +32,10 @@ if (!process.versions.electron) {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 250 });
   }
+}
+
+if (!process.versions.electron) {
+  void runFixture();
 } else {
   const electron = require("electron");
   const { app, BrowserWindow, ipcMain, webContents } = electron;

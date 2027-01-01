@@ -18,7 +18,7 @@ type Props = {
 function useReadingInteraction(root: React.RefObject<HTMLDivElement | null>, expanded: boolean, close: () => void) {
   useLayoutEffect(() => {
     const chat = root.current;
-    const pane = chat?.parentElement?.querySelector<HTMLElement>(":scope > .srp");
+    const pane = chat?.parentElement?.querySelector<HTMLElement>(".srp");
     if (!expanded || !chat || !pane) return;
     let timer: number | undefined;
     let frame = 0;

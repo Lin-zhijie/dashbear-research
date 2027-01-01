@@ -1,3 +1,5 @@
+import { windows, winItem, useWindows } from "../../windows/manager.js";
+import { WindowGrip } from "../../windows/controls.js";
 import { pluginLabel } from "../../plugin-labels.js";
 import { usePaneWidth } from "./pane-width.js";
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -67,6 +69,7 @@ export type { PaneTab };
 
 interface Props {
   active: boolean;
+  primarySession?: boolean;
   topic: TopicRecord;
   session: Pick<ChatSession, "sessionId" | "linkedRuns">;
   sessions?: ChatSession[];
@@ -185,6 +188,7 @@ type DrillNavigation = {
 };
 export function SessionRightPane({
   active,
+  primarySession = true,
   topic,
   session,
   sessions = [],
@@ -202,6 +206,14 @@ export function SessionRightPane({
   // Workbench keys the pane by session. Every writer, including late callbacks,
   // stays bound to the original editor group and layout.
   const sessionId = session.sessionId;
+  useWindows();
+  const item = winItem(topic, "pane", sessions.find(s => s.sessionId === sessionId) ?? session);
+  const detached = windows.get(item.key);
+  const owner = windows.paneOwner(topic.id, sessionId);
+  const accepts = (source?: string) => {
+    const focused = source ?? windows.focusedSession(topic.id);
+    return focused ? focused === sessionId : primarySession;
+  };
   const editors = sessionEditableFilesFor(topic.id, sessionId);
   useSyncExternalStore(editors.subscribe, editors.snapshot);
   const hasDirtyFiles = editors.tabs.some(dirty);
@@ -233,7 +245,7 @@ export function SessionRightPane({
   const primary = picking || !tab ? "new" : tab;
   const lower = !picking && isSplit ? activeBottomTab : null;
   const size = usePaneWidth(open && active);
-  usePaneSurface({ topicId: topic.id, sessionId }, active, open ? primary : null, open ? lower : null);
+  usePaneSurface({ topicId: topic.id, sessionId }, active && (owner?.visible ?? windows.mainVisible()), open ? primary : null, open ? lower : null);
   const focusBottom = useRef(false);
   const bottomPanel = useRef<HTMLDivElement>(null);
   React.useLayoutEffect(() => {
@@ -288,6 +300,8 @@ export function SessionRightPane({
   }, [pane, onToggleOpen]);
   useEffect(() => {
     if (!active) return;
+    const window = owner?.child ?? globalThis.window;
+    const document = window.document;
     const shortcut = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || e.altKey || e.shiftKey || !(e.ctrlKey || e.metaKey) ||
           e.key.toLowerCase() !== "t" || document.querySelector('[aria-modal="true"]')) return;
@@ -297,11 +311,11 @@ export function SessionRightPane({
     };
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
-  }, [active, showLauncher]);
+  }, [active, showLauncher, owner]);
 
   React.useLayoutEffect(() => {
     const request = pane.request;
-    if (!request?.take()) return;
+    if (!active || !request || !(request.preview ? request.preview.sessionId === sessionId : accepts(request.sessionId)) || !request.take()) return;
     const { page, path, anchor } = request;
     if (page === "sessions") {
       if (request.preview) {
@@ -319,6 +333,7 @@ export function SessionRightPane({
 
   React.useLayoutEffect(() => subscribeSessionPane(req => {
     if (!active || req.topicId !== topic.id) return;
+    if (req.kind !== "interactive" && req.kind !== "quote-preview" && !accepts(req.sourceSessionId)) return;
     switch (req.kind) {
       case "interactive":
         if (req.source.topicId !== topic.id || req.source.sessionId !== sessionId) return;
@@ -514,7 +529,7 @@ export function SessionRightPane({
         onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
         onPointerMove={(e) => {
           if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
-          const parent = e.currentTarget.parentElement;
+          const parent = e.currentTarget.closest(".bc");
           if (!parent) return;
           const rect = parent.getBoundingClientRect();
           if (rect.width > 0) size.resize(rect.right - e.clientX);
@@ -551,13 +566,15 @@ export function SessionRightPane({
               <SplitVerticalIcon size={14} />
             </button>
           )}
-          <button type="button" className="db-split-toggle-btn srp-maximize" data-testid="srp-maximize"
+          {windows.available && !detached && sessions.some(s => s.sessionId === sessionId && !s.archived) &&
+            <WindowGrip item={item} />}
+          {!detached && <button type="button" className="db-split-toggle-btn srp-maximize" data-testid="srp-maximize"
             aria-label={maximized ? "取消最大化" : "最大化侧栏"} title={maximized ? "取消最大化" : "最大化侧栏"}
             aria-pressed={maximized} onClick={() => onMaximize(!maximized)}>
             <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4">
               <path d={maximized ? "M2 6h4V2m4 0v4h4M2 10h4v4m4 0v-4h4" : "M2 6V2h4m4 0h4v4M2 10v4h4m4 0h4v-4"} />
             </svg>
-          </button>
+          </button>}
         </div>}
 
         {open && picking && (

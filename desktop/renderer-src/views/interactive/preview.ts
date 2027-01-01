@@ -52,7 +52,7 @@ class Preview {
     const active = slots.find(s => s.expanded) || slots[0];
     if (!active) return;
     if (this.holder.parentElement !== active.host && active.host.isConnected) {
-      if (this.holder.isConnected && active.host.moveBefore) active.host.moveBefore(this.holder, null);
+      if (this.holder.ownerDocument === active.host.ownerDocument && this.holder.isConnected && active.host.moveBefore) active.host.moveBefore(this.holder, null);
       else active.host.appendChild(this.holder);
     }
     this.publish({ expanded: active.expanded });

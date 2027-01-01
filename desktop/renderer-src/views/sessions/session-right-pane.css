@@ -1482,8 +1482,8 @@
   .bc-head.has-pane-pin { padding-right: 52px; }
 }
 @container session-workbench (width < 700px) {
-  .bc:has(> .srp) > :is(.bc-main:not([data-floating-chat]), .srp-resize), .srp-head .srp-maximize { display: none; }
-  .bc > .srp { width: 100% !important; max-width: none; min-width: 0; }
+  .bc:has(.srp) > .bc-main:not([data-floating-chat]), .bc .srp-resize, .srp-head .srp-maximize { display: none; }
+  .bc .srp { width: 100% !important; max-width: none; min-width: 0; }
 }
 
 /* 右侧任务看板置顶：待用户决策事项 */
@@ -1561,7 +1561,7 @@
 }
 
 /* Preserve both the reading position and the conversation while zoomed. */
-.bc:has(> .srp.is-maximized) > .srp-resize { display: none; }
+.bc:has(.srp.is-maximized) .srp-resize { display: none; }
 .srp.is-maximized { width: 100% !important; min-width: 0; max-width: none; }
 .srp-board > * { flex: none; }
 .srp-recent summary { cursor: pointer; color: var(--muted); font-size: 12px; }

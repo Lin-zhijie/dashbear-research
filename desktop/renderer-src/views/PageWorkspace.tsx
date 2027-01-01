@@ -1,3 +1,4 @@
+import { PaneSession } from "./sessions/PaneLocation.js";
 import React, { createContext, useContext, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import type { PageContext } from "../page-chat-types.js";
@@ -42,10 +43,10 @@ export function PageWorkspace({pageId, host, link, onLocated, children}: Props) 
   const events = useMemo<PageEvents>(() => ({ report, result: 0, link, onLocated }), [link, onLocated]);
 
   return createPortal(
-    <Page.Provider value={events}>
+    <PaneSession.Provider value={host?.dataset.outletSession}><Page.Provider value={events}>
       <div className="db-page-workspace" data-plugin-page={pageId}>
         <div className="db-topic-slot">{children}</div>
       </div>
-    </Page.Provider>, root,
+    </Page.Provider></PaneSession.Provider>, root,
   );
 }

@@ -1,6 +1,10 @@
 import { detectLocalAgents, useLocalAgents } from "../localAgents.js";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { windows, winKey, winItem, useWindows } from "../../windows/manager.js";
+import { Surface } from "../../windows/Surface.js";
+import { WindowGrip, startWindowDrag } from "../../windows/controls.js";
+import { PaneSession } from "./PaneLocation.js";
 import { CloseIcon, SidebarToggleIcon, TerminalIcon } from "../../icons.js";
 import type { ChatSession, ChatBot, ChatSelection } from "../../chat-types.js";
 import type { TopicRecord } from "../../types.js";
@@ -12,7 +16,7 @@ import { SessionMenu } from "../SessionMenu.js";
 import { ChatWorkspace } from "../page-chat/MessageContent.js";
 import { stillOpen, useSidebar } from "../page-chat/sidebar.js";
 import { SessionCaption } from "./SessionCaption.js";
-import { TopicPane } from "./TopicPane.js";
+import { ActiveOutlet, TopicPane } from "./TopicPane.js";
 import { SessionSurface } from "./SessionSurface.js";
 import { SessionRightPane } from "./SessionRightPane.js";
 import type { ArtifactTabItem } from "./session-pane-bus.js";
@@ -110,22 +114,37 @@ export default function Workbench({
   const [creating, begin] = useState<NewChat>();
   const [workspace, manageFiles] = useState("");
   const [returned, deliver] = useState<{ sessionId: string; text: string }>();
-  const [contextTrigger, setContextTrigger] = useState(0);
+  const [contextTrigger, setContextTrigger] = useState<Record<string, number>>({});
   const [menu, show] = useState<HTMLButtonElement>();
   const reading = useReading();
-  const [maximized, setMaximized] = useState(false);
+  const [maximizedId, maximize] = useState("");
+  const maximized = !!id && maximizedId === id;
+  const setMaximized = useCallback((next: boolean) => maximize(next ? id : ""), [id]);
+  const detached = useWindows();
+  const [retained, retain] = useState<string[]>([]);
+  const [paneStates, setPaneStates] = useState<Record<string, boolean>>({});
+  const isOut = (sessionId: string) => windows.get(winKey("session", topicId, sessionId));
   const { cancelPending, expanded, setExpanded } = React.useContext(TopicPane);
   const visible = active && !legacy;
-  const paneOpen = visible && expanded;
-  const paneButton = useRef<HTMLButtonElement>(null);
-  const togglePane = useCallback((next: boolean) => {
-    if (!next) {
-      cancelPending();
-      setMaximized(false);
-      paneButton.current?.focus({ preventScroll: true });
+  // 仍有独立内容时，保留会话自己的输入、编辑器和分栏。关闭窗口只切换展示位置。
+  useLayoutEffect(() => windows.onChange(({ opening, returning, focus }) => {
+    const moves = [...returning, ...(opening ? [opening] : [])].filter(item => item.topicId === topicId);
+    if (!moves.length) return;
+    retain(prev => [...new Set([...prev, id, ...moves.map(item => item.sessionId || "")].filter(Boolean))]);
+    setPaneStates(prev => {
+      const next = { ...prev };
+      if (id) next[id] ??= expanded;
+      for (const move of moves) if (move.kind === "pane" && move.sessionId) next[move.sessionId] = true;
+      return next;
+    });
+    const back = focus?.topicId === topicId ? focus : returning.length === 1 ? moves[0] : undefined;
+    // 当前正在写另一条会话时，在后台归还。仅当原位空着时补上选中项。
+    if (back?.sessionId && (!id || isOut(id)) && !isOut(back.sessionId)) {
+      pick(back.sessionId);
+      preview(undefined);
     }
-    setExpanded(next);
-  }, [setMaximized, cancelPending, setExpanded]);
+    show(undefined);
+  }), [topicId, id, expanded]);
   const dismiss = useCallback(() => show(undefined), []);
   const version = useRef(0);
   const lastChat = useRef(id);
@@ -259,10 +278,16 @@ export default function Workbench({
   useLayoutEffect(() => {
     if (visible && previewId && !archivedPreview) preview(undefined);
   }, [visible, previewId, archivedPreview]);
-  const title = archivedPreview?.title ?? selected?.title;
+
   const homeSession = rows.find((s) => s.sessionId === bot?.homeChatId);
 
   async function select(sessionId: string, at?: string, pending?: Target, fromLink = false) {
+    const detachedKey = winKey("session", topicId, sessionId);
+    if (windows.get(detachedKey)) {
+      windows.focus(detachedKey);
+      if (at || pending) { locate(at); jump(pending ?? { sessionId }); }
+      return;
+    }
     setMaximized(false);
     const known = items.find((x) => x.sessionId === sessionId);
     const archived = known?.archived;
@@ -331,11 +356,11 @@ export default function Workbench({
     }
   }, [bot?.homeChatId]);
 
-  function start(input: NewChat) {
+  function start(input: NewChat, source = selected) {
     if (!visible && !slot) activate();
     if (input.task !== undefined) {
-      const selection = selected && { provider: selected.provider, model: selected.model, effort: selected.effort };
-      begin({ selection, ...input, parentSessionId: id });
+      const selection = source && { provider: source.provider, model: source.model, effort: source.effort };
+      begin({ selection, ...input, parentSessionId: source?.sessionId ?? id });
     }
     else {
       const names = new Set(items.map((s) => s.title));
@@ -353,6 +378,10 @@ export default function Workbench({
   }
 
   async function archive(s: ChatSession) {
+    if (detached.some(item => item.topicId === topicId && item.sessionId === s.sessionId)) {
+      notify("请先收回该会话及右栏，再归档。");
+      return;
+    }
     const ticket = version.current;
     try {
       await chat.archiveSession(scopeOf(s));
@@ -394,12 +423,16 @@ export default function Workbench({
     if (!visible) activate();
   }
   const destination = visible && stage?.dataset.sessionTopic === topicId ? stage : slot?.host;
+  const moving = detached.filter(item => item.topicId === topicId && item.sessionId);
+  const current = id;
+  const views = new Set([...(destination ? [id] : []), ...moving.map(item => item.sessionId!), ...retained]);
   const navigate = slot ? async (next: string, at?: string) => {
     if (stillOpen(slot)) slot.open(next, at);
   } : select;
   return (
     <>
       <ChatNavigation
+        topic={topic}
         bot={bot}
         rows={rows}
         dispatchers={dispatchers}
@@ -420,10 +453,41 @@ export default function Workbench({
         archiveMany={archiveMany}
         fail={fail}
       />
-      {destination &&
-        createPortal(
-          <section className="bc" data-sidebar={slot ? true : undefined} aria-label={slot ? "会话" : "课题 Bot 工作台"}>
-            {creating && bot && homeSession && (
+      {destination && isOut(current) && createPortal(
+        <div className="db-window-placeholder" data-window-drop="session" data-drop-topic={topicId}>
+          <strong>{selected?.title} 已在独立窗口中打开</strong>
+          <div>
+            <button className="db-btn" onClick={() => windows.focus(winKey("session", topicId, current))}>显示窗口</button>
+            <button className="db-btn" onClick={() => windows.dock(winKey("session", topicId, current))}>收回会话</button>
+          </div>
+        </div>, destination)}
+      {Array.from(views, id => {
+        const own = id === current;
+        const sessionKey = winKey("session", topicId, id);
+        const paneKey = winKey("pane", topicId, id);
+        const sessionWindow = windows.entry(sessionKey);
+        const paneWindow = windows.entry(paneKey);
+        const target = sessionWindow?.stage ?? (own ? destination : null);
+        const selected = rows.find(row => row.sessionId === id && row.topicId === topicId && !row.archived && row.role !== "worker");
+        if (!target && !selected) return null;
+        const detachedSession = !!sessionWindow;
+        const archived = own && !detachedSession ? archivedPreview : undefined;
+        const title = archived?.title ?? selected?.title;
+        const paneOpen = !!paneWindow || (paneStates[id] ?? expanded);
+        const maximized = maximizedId === id && !!id && !paneWindow;
+        const togglePane = (next: boolean) => {
+          if (paneWindow) { windows.focus(paneKey); return; }
+          if (!next) { cancelPending(); maximize(""); }
+          setPaneStates(prev => ({ ...prev, [id]: next }));
+          if (own && !detachedSession) setExpanded(next);
+        };
+        const item = selected && winItem(topic, "session", selected);
+        const scope = own && !detachedSession ? slot : undefined;
+        const showMenu = menu?.dataset.sessionId === id ? menu : undefined;
+        return <Surface key={sessionKey} name={sessionKey} target={target}>
+          <section className="bc" data-window-session={id} data-sidebar={scope ? true : undefined}
+            aria-label={scope ? "会话" : "课题 Bot 工作台"}>
+            {own && creating && bot && homeSession && (
               <CreateChild
                 key={topicId}
                 home={homeSession}
@@ -446,11 +510,11 @@ export default function Workbench({
                 saved={(next) => setItems((old) => upsert(old, next))}
               />
             )}
-            <SessionSurface floating={paneOpen && maximized && !!selected && !archivedPreview} title={title || topic.title}
+            <SessionSurface floating={paneOpen && maximized && !!selected && !archived} title={title || topic.title}
               focusRequest={reading.composerFocusSeq} status={selected?.status}>
-              {slot ? selected && <SessionCaption slot={slot} session={selected}
-                previous={rows.find(s => s.sessionId === slot.pinned)} />
-              : archivedPreview ? <div className={`bc-head ${!paneOpen ? "has-pane-pin" : ""}`}>
+              {scope ? selected && <SessionCaption slot={scope} session={selected}
+                previous={rows.find(s => s.sessionId === scope.pinned)} />
+              : archived ? <div className={`bc-head ${!paneOpen || paneWindow ? "has-pane-pin" : ""}`}>
                   <strong title={title}>{title}</strong>
                   <span className="bc-archive-label">已归档 · 只读</span>
                   <span className="bc-spacer" />
@@ -458,9 +522,10 @@ export default function Workbench({
                     <CloseIcon />
                   </button>
                 </div>
-              : <div className={`bc-head ${!paneOpen ? "has-pane-pin" : ""}`}>
+              : <div className={`bc-head ${!paneOpen || paneWindow ? "has-pane-pin" : ""}`}>
                 {selected && <RoleIcon icon={selected.roleIcon} name={selected.roleName} size={26} />}
-                <strong title={title}>{title || topic.title}</strong>
+                <strong title={title} onPointerDown={e => item && startWindowDrag(e, item)}>{title || topic.title}</strong>
+                {windows.available && item && !detachedSession && <WindowGrip item={item} compact />}
                 {selected && selected.status !== "idle" && (
                   <span className="bc-state">
                     <span className="bc-dot" data-state={selected.status} />
@@ -487,22 +552,22 @@ export default function Workbench({
                   className="bc-more"
                   aria-label="更多会话操作"
                   title="更多会话操作"
-                  aria-expanded={!!menu}
-                  onClick={(e) => show(menu ? undefined : e.currentTarget)}
+                  data-session-id={id} aria-expanded={!!showMenu}
+                  onClick={(e) => show(showMenu ? undefined : e.currentTarget)}
                 >
                   ···
                 </button>
-                {menu && (
-                  <SessionMenu anchor={menu} close={dismiss}>
+                {showMenu && (
+                  <SessionMenu anchor={showMenu} close={dismiss}>
                     <button onClick={() => start({ roleId: "core" })}>新建副课题 Bot…</button>
                     {(selected?.role === "home" || selected?.role === "parallel") && (
-                      <button onClick={() => start({ task: "" })}>委派专家…</button>
+                      <button onClick={() => start({ task: "" }, selected)}>委派专家…</button>
                     )}
                     {selected && (
                       <button onClick={() => openTask({ sessionId: id })}>客户端子代理记录</button>
                     )}
                     {selected && (
-                      <button onClick={() => setContextTrigger((n) => n + 1)}>上下文与服务状态</button>
+                      <button onClick={() => setContextTrigger(prev => ({ ...prev, [id]: (prev[id] ?? 0) + 1 }))}>上下文与服务状态</button>
                     )}
                     <button className="bc-legacy" title="独立终端，不接续本次对话" onClick={terminal}>
                       <TerminalIcon /> 传统终端
@@ -535,15 +600,15 @@ export default function Workbench({
                   )}
                 </div>
               )}
-              {!archivedPreview && !selected && !error && (slot && bot ? <div className="bc-center" role="alert">
+              {!archived && !selected && !error && (scope && bot ? <div className="bc-center" role="alert">
                 {rows.find(s => s.sessionId === id)?.archived ? "会话已归档" : "会话不存在或已无权访问"}
-                {slot.pinned === id && <button onClick={() => slot.pin(undefined, true)}>取消固定</button>}
+                {scope.pinned === id && <button onClick={() => scope.pin(undefined, true)}>取消固定</button>}
               </div> : <div className="bc-center">{bot && (!id || rows.some(s => s.sessionId === id && s.archived))
                 ? "会话不可用，请从列表选择其他会话。" : "正在打开会话…"}</div>)}
-              {archivedPreview ? (
+              {archived ? (
                 <ChatWorkspace.Provider value={topic.workspaceRoot}>
                   <React.Suspense fallback={<div className="bc-center">正在读取归档…</div>}>
-                    <ArchivedConversation key={archivedPreview.sessionId} session={archivedPreview} />
+                    <ArchivedConversation key={archived.sessionId} session={archived} />
                   </React.Suspense>
                 </ChatWorkspace.Provider>
               ) : selected && bot && (
@@ -556,7 +621,7 @@ export default function Workbench({
                         if (!item?.archived || window.confirm("派工会话已归档，恢复后查看？"))
                           void navigate(sessionId);
                       },
-                      create: start,
+                      create: input => start(input, selected),
                       bringBack: (text) => {
                         deliver({ sessionId: bot.homeChatId, text: "来自「" + (selected.roleName || selected.title) + "」的回复\n" + text });
                         void navigate(bot.homeChatId);
@@ -569,10 +634,10 @@ export default function Workbench({
                           key={JSON.stringify([topicId, id])}
                           returned={returned?.sessionId === id ? returned.text : undefined}
                           consumed={() => deliver(undefined)}
-                          openContextSeq={contextTrigger}
-                          material={slot?.material}
-                          anchor={slot ? slot.messageId : anchor}
-                          pendingJump={slot ? undefined : pendingJump}
+                          openContextSeq={contextTrigger[id] ?? 0}
+                          material={scope?.material}
+                          anchor={scope ? scope.messageId : (pendingJump?.sessionId ?? current) === id ? anchor : undefined}
+                          pendingJump={!scope && pendingJump?.sessionId === id ? pendingJump : undefined}
                           selected={selected}
                           topic={topic}
                           bot={bot}
@@ -586,15 +651,19 @@ export default function Workbench({
                 </TaskContext.Provider>
               )}
             </SessionSurface>
-            {!slot && (selected || error || bot) && (
+            {!scope && (selected || error || bot) && (
               <>
+                <Surface inline name={paneKey} target={paneWindow?.stage}>
+                <PaneSession.Provider value={id}>
+                <ActiveOutlet.Provider value={!!target || !!paneWindow}>
                 <SessionRightPane
                   key={id}
-                  active={visible}
+                  active={!!target || !!paneWindow}
+                  primarySession={own && !detachedSession}
                   topic={topic}
                   session={selected ?? { sessionId: id || bot?.homeChatId || "topic" }}
                   maximized={maximized}
-                  onMaximize={setMaximized}
+                  onMaximize={next => maximize(next ? id : "")}
                   sessions={rows}
                   open={paneOpen}
                   onToggleOpen={togglePane}
@@ -604,26 +673,29 @@ export default function Workbench({
                   onOpenPluginPage={(item) => openPlugin?.(item, selected?.sessionId)}
                   onNotify={notify}
                 />
-                <div className="bc-pane-pin">
+                </ActiveOutlet.Provider>
+                </PaneSession.Provider>
+                </Surface>
+                {paneWindow && <div className="db-pane-return" data-window-drop="pane" data-drop-topic={topicId} data-drop-session={id} />}
+                <div className="bc-pane-pin" data-window-drop="pane" data-drop-topic={topicId} data-drop-session={id}>
                   <button
                     type="button"
-                    className={`bc-pane-pin-btn ${paneOpen ? "is-open" : ""}`}
-                    ref={paneButton}
+                    className={`bc-pane-pin-btn ${paneOpen && !paneWindow ? "is-open" : ""}`}
                     data-testid="session-pane-toggle"
-                    aria-label={paneOpen ? "收起右侧栏" : "展开右侧栏"}
+                    aria-label={paneWindow ? "显示右栏窗口" : paneOpen ? "收起右侧栏" : "展开右侧栏"}
                     aria-expanded={paneOpen}
-                    title={paneOpen ? "收起右侧栏" : "展开右侧栏"}
+                    title={paneWindow ? "显示右栏窗口" : paneOpen ? "收起右侧栏" : "展开右侧栏"}
                     onClick={() => { if (!paneOpen) cancelPending(); togglePane(!paneOpen); }}
                   >
                     <SidebarToggleIcon />
-                    {!paneOpen && <span>打开右栏</span>}
+                    {paneWindow ? <span>显示右栏窗口</span> : !paneOpen && <span>打开右栏</span>}
                   </button>
                 </div>
               </>
             )}
-          </section>,
-          destination,
-        )}
+          </section>
+        </Surface>;
+      })}
     </>
   );
 }

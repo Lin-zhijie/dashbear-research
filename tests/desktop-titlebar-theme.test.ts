@@ -92,6 +92,11 @@ describe("resolveTitleBarHeight", () => {
 });
 
 describe("readTitleBarColors", () => {
+  it("系统按钮区域采用顶栏底色，避免在右上角留下色块", () => {
+    const variables: Record<string, string> = { "--sidebar-bg": "#16161a", "--bg": "#1a1a1e", "--fg": "#ededf1" };
+    expect(readTitleBarColors(name => variables[name] ?? "")).toEqual({ color: "#16161a", symbolColor: "#ededf1" });
+  });
+
   it("从变量读取器取 --bg 与 --fg", () => {
     const variables: Record<string, string> = { "--bg": "#1a1a1e", "--fg": "#ededf1" };
     expect(readTitleBarColors(name => variables[name] ?? "")).toEqual({

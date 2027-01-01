@@ -1,0 +1,7 @@
+/* Native child views paint over HTML. A modal or drag target must take
+   precedence. Collapsing the placeholder notifies the resize observer. */
+body:has(.db-modal-backdrop, .db-settings-backdrop, .ai-tc-backdrop,
+         .db-window-menu, .db-split-drop-overlay, .ld-picker, .ld-editor,
+         .ld-img-lightbox, [aria-modal="true"]:not([hidden])) [data-plugin-surface] {
+  display: none;
+}

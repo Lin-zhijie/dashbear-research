@@ -7,7 +7,7 @@
  */
 
 export interface TitleBarOverlayColors {
-  /** 标题栏区域背景色，与应用顶栏表面（--bg）保持一致 */
+  /** 标题栏区域背景色，与应用顶栏表面（--sidebar-bg）保持一致 */
   color: string;
   /** 最小化 / 最大化 / 关闭按钮的符号色，取正文前景色（--fg） */
   symbolColor: string;
@@ -95,7 +95,7 @@ export function resolveTitleBarHeight(
 /** 用给定的变量读取器（通常是 getComputedStyle(...).getPropertyValue）解析当前主题的标题栏配色。 */
 export function readTitleBarColors(readVariable: (name: string) => string): TitleBarOverlayColors {
   return resolveTitleBarColors({
-    background: readVariable("--bg"),
+    background: readVariable("--sidebar-bg").trim() || readVariable("--bg"),
     foreground: readVariable("--fg"),
   });
 }

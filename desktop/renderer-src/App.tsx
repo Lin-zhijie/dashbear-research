@@ -1,3 +1,6 @@
+import { windows, winKey, winItem, useWindows } from "./windows/manager.js";
+import { WindowGrip, WindowMenu } from "./windows/controls.js";
+import { Surface, WindowLayer } from "./windows/Surface.js";
 import { isImeKey } from "./ime.js";
 import { withPluginLabels } from "./plugin-labels.js";
 import { watchSidebarHover } from "./sidebar-hover.js";
@@ -21,12 +24,8 @@ import {
   SidebarToggleIcon,
   SunIcon,
 } from "./icons.js";
-import {
-  readTitleBarColors,
-  resolveTitleBarHeight,
-  resolveTitleBarReserve,
-  type WindowControlsOverlayLike,
-} from "./titlebar-theme.js";
+import { readTitleBarColors } from "./titlebar-theme.js";
+import { watchTitleBarArea } from "./titlebar-area.js";
 import {
   canGoBack,
   canGoForward,
@@ -157,6 +156,33 @@ function defaultSession(topicId: string): TopicWorkspaceSession {
     refreshToken: 1,
     lastActiveAt: Date.now(),
   };
+}
+
+// 每个课题持有自己的导航、会话挂载点及页面出口。换窗不改变它们的 React 身份。
+function TopicOwner({ id, mount, children }: {
+  id: string;
+  mount: (topicId: string, page: keyof PaneHosts, node: HTMLDivElement | null) => void;
+  children: (state: {
+    sessionStage: HTMLDivElement | null;
+    setSessionStage: React.RefCallback<HTMLDivElement>;
+    openHomeRef: React.RefObject<(() => void) | null>;
+    mountPage: React.ContextType<typeof TopicPane>["mount"];
+  }) => React.ReactNode;
+}) {
+  const [sessionStage, setSessionStage] = useState<HTMLDivElement | null>(null);
+  const openHomeRef = useRef<(() => void) | null>(null);
+  const outlets = useRef(new Map<keyof PaneHosts, HTMLDivElement[]>());
+  const mountPage = useCallback<React.ContextType<typeof TopicPane>["mount"]>((page, node, last) => {
+    const old = outlets.current.get(page) ?? [];
+    const next = old.filter(el => el !== node && el !== last);
+    if (node) {
+      if (old.includes(node)) next.unshift(node);
+      else next.push(node);
+    }
+    outlets.current.set(page, next);
+    if (old[0] !== next[0]) mount(id, page, next[0] ?? null);
+  }, [id, mount]);
+  return children({ sessionStage, setSessionStage, openHomeRef, mountPage });
 }
 
 interface TopicSlotProps {
@@ -518,7 +544,7 @@ export const App: React.FC = () => {
   const navApplySeqRef = useRef(0);
   // A material jump may precede the chat mount. Consume it once, even across remounts.
   const pendingPaneSeq = useRef<number | null>(null);
-  const [navApply, setNavApply] = useState<{ seq: number; location: NavLocation } | null>(null);
+  const [navApply, setNavApply] = useState<{ seq: number; location: NavLocation; sessionId?: string | undefined } | null>(null);
   const lastSubRef = useRef<
     Map<
       string,
@@ -577,19 +603,56 @@ export const App: React.FC = () => {
   }, [sessions]);
   const [guidanceSidebar, setGuidanceSidebar] = useState<HTMLDivElement | null>(null);
   const [archiveSlot, setArchiveSlot] = useState<HTMLDivElement | null>(null);
-  const [mountedPane, setMountedPane] = useState<{ topicId: string | null; hosts: PaneHosts }>({ topicId: null, hosts: {} });
-  const hosts = mountedPane.topicId === activeTopicId ? mountedPane.hosts : {};
-  const mountPage = useCallback((page: keyof PaneHosts, node: HTMLDivElement | null) => {
-    if (node && activeTopicId && page.includes(":")) {
-      touchPluginFrame(activeTopicId, page.split(":")[1]);
-    }
-    setMountedPane(previous => {
-      const current = previous.topicId === activeTopicId ? previous.hosts : {};
-      if (!node && !current[page]) return previous;
-      return { topicId: activeTopicId, hosts: { ...current, [page]: node } };
+  const [navHost, setNavHost] = useState<HTMLDivElement | null>(null);
+  const [mountedPanes, setMountedPanes] = useState<Record<string, PaneHosts>>({});
+  const hosts = activeTopicId ? mountedPanes[activeTopicId] ?? {} : {};
+  const mount = useCallback((tid: string, page: keyof PaneHosts, node: HTMLDivElement | null) => {
+    if (node && page.includes(":")) touchPluginFrame(tid, page.split(":")[1]);
+    setMountedPanes(previous => {
+      const current = previous[tid] ?? {};
+      if ((current[page] ?? null) === node) return previous;
+      return { ...previous, [tid]: { ...current, [page]: node } };
     });
-  }, [activeTopicId, touchPluginFrame]);
-  const [sessionStage, setSessionStage] = useState<HTMLDivElement | null>(null);
+  }, [touchPluginFrame]);
+  const detached = useWindows();
+  const [preservedPlugins, preservePlugins] = useState<string[]>([]);
+  const [kept, setKept] = useState<string[]>([]);
+  useLayoutEffect(() => windows.onChange(({ opening, returning, before, focus }) => {
+    const current = activeTopicIdRef.current;
+    // 超过普通的 LRU 限额时，正在转移的编辑器也不能被驱逐。
+    const transferring = [current, opening?.topicId, ...returning.map(item => item.topicId)];
+    preservePlugins(previous => [...new Set([...previous, ...transferring.flatMap(tid => tid
+      ? Object.entries(mountedPanes[tid] ?? {}).filter(([page, host]) => host && page.startsWith("plugin:"))
+        .map(([page]) => tid + "::" + page.slice("plugin:".length))
+      : [])])]);
+    // 收回时保留其他窗口中正在编辑的课题，直到明确关闭其页签。
+    setKept(prev => [...new Set([...prev, ...[current, opening?.topicId].filter((x): x is string => !!x)])]);
+    if (opening?.kind === "topic") {
+      const tid = opening.topicId;
+      setSessions(prev => prev[tid] ? prev : { ...prev, [tid]: defaultSession(tid) });
+      if (tid === current) {
+        const next = openTabIdsRef.current.find(id => !windows.get(winKey("topic", id)));
+        setActiveTopicId(next ?? null);
+        if (next) setSessions(prev => prev[next] ? prev : { ...prev, [next]: defaultSession(next) });
+      }
+    }
+    const topic = returning.find(i => i.kind === "topic");
+    if (topic && before !== undefined && before !== topic.topicId) {
+      setOpenTabIds(prev => {
+        const rest = prev.filter(id => id !== topic.topicId);
+        const index = rest.indexOf(before);
+        rest.splice(index < 0 ? rest.length : index, 0, topic.topicId);
+        return rest;
+      });
+    }
+    const back = focus ?? (returning.length === 1 ? returning[0] : !current ? topic : undefined);
+    if (back && !current && !globalViewRef.current && !windows.get(winKey("topic", back.topicId)) &&
+        !windows.get(winKey("session", back.topicId, back.sessionId))) {
+      setGlobalView(null);
+      setActiveTopicId(back.topicId);
+      setAliveTopicIds(prev => [back.topicId, ...prev.filter(id => id !== back.topicId)].slice(0, MAX_ALIVE_TOPICS));
+    }
+  }), [mountedPanes]);
   const [isResizingSide, setIsResizingSide] = useState(false);
   const sideDragging = useRef(false);
 
@@ -637,25 +700,7 @@ export const App: React.FC = () => {
     return () => mq.removeEventListener("change", apply);
   }, [theme, accent]);
 
-  // 为系统窗口按钮（最小化 / 最大化 / 关闭）让出顶栏右侧空间，避免顶栏控件被遮住
-  useEffect(() => {
-    const overlay = (navigator as Navigator & { windowControlsOverlay?: WindowControlsOverlayLike })
-      .windowControlsOverlay;
-    const apply = () => {
-      const rect = overlay?.getTitlebarAreaRect?.();
-      const reserve = resolveTitleBarReserve(rect, window.innerWidth);
-      const height = resolveTitleBarHeight(rect);
-      document.documentElement.style.setProperty("--db-titlebar-reserve", `${reserve}px`);
-      document.documentElement.style.setProperty("--db-titlebar-height", `${height}px`);
-    };
-    apply();
-    overlay?.addEventListener?.("geometrychange", apply);
-    window.addEventListener("resize", apply);
-    return () => {
-      overlay?.removeEventListener?.("geometrychange", apply);
-      window.removeEventListener("resize", apply);
-    };
-  }, []);
+  useLayoutEffect(() => watchTitleBarArea(window), []);
 
   // Smooth sidebar drag resize
   useEffect(() => {
@@ -825,9 +870,8 @@ export const App: React.FC = () => {
     return true;
   }, []);
 
-  const openHomeRef = useRef<(() => void) | null>(null);
   const [chatJump, routeChat] = useState<{topicId:string;sessionId:string;messageId?:string}>();
-  const applyLocation = useCallback((loc: NavLocation) => {
+  const applyLocation = useCallback((loc: NavLocation, sourceSessionId?: string) => {
     const chatTarget = loc.kind === "topic" && loc.module === "sessions" && loc.chat
       ? { topicId: loc.topicId, ...loc.chat } : undefined;
     routeChat(chatTarget);
@@ -835,7 +879,8 @@ export const App: React.FC = () => {
     const seq = ++navApplySeqRef.current;
     // 定位到具体会话或消息只切换聊天。回退到纯聊天页面仍可收起右栏。
     pendingPaneSeq.current = loc.kind === "topic" && isChatSurface(loc.module) && !chatTarget ? seq : null;
-    setNavApply({ seq, location: loc });
+    const sessionId = loc.kind === "topic" ? sourceSessionId ?? windows.focusedSession(loc.topicId) : undefined;
+    setNavApply({ seq, location: loc, sessionId });
 
     if (loc.kind === "global") {
       if (loc.view === "guidance" && loc.guidance) {
@@ -854,8 +899,14 @@ export const App: React.FC = () => {
       ...(loc.pluginState ? { pluginState: loc.pluginState } : {}),
     });
 
-    setGlobalView(null);
-    setActiveTopicId(loc.topicId);
+    const key = winKey("topic", loc.topicId);
+    const detached = sessionId && (windows.get(winKey("session", loc.topicId, sessionId))
+      || windows.get(winKey("pane", loc.topicId, sessionId)));
+    if (!detached && windows.get(key)) windows.focus(key);
+    else if (!detached) {
+      setGlobalView(null);
+      setActiveTopicId(loc.topicId);
+    }
     setSessions(prev => {
       const existing = prev[loc.topicId] ?? defaultSession(loc.topicId);
       return {
@@ -883,7 +934,7 @@ export const App: React.FC = () => {
     topicId:globalView ? null : activeTopicId, module:"sessions", activePage,
     topics,plugins:managerState?.pluginGeneration ? plugins : [],toast:showToast,
     remember:loc=>commitHistory(loc,"replace"),
-    navigate:(loc,mode)=>{commitHistory(loc,mode);applyLocation(loc);},
+    navigate:(loc,mode,source)=>{commitHistory(loc,mode);applyLocation(loc,source);},
   });
   const navigateHistory = useCallback(
     (direction: HistoryDirection, source: HistoryTriggerSource) => {
@@ -1004,6 +1055,8 @@ export const App: React.FC = () => {
   }, [openGlobalView]);
 
   const selectTopic = useCallback((topicId: string, moduleOverride?: TopicModuleId) => {
+    const key = winKey("topic", topicId);
+    if (windows.get(key)) { windows.focus(key); return; }
     dismissOrigin();
     pendingPaneSeq.current = null;
     const existing = sessionsRef.current[topicId];
@@ -1243,15 +1296,14 @@ export const App: React.FC = () => {
     }));
   }, []);
 
-  // 会话工作区随顶部课题切换而重新挂载。开合跟随页签，不写入启动时的持久化快照。
-  const setPaneExpanded = useCallback((expanded: boolean) => {
+  const setPaneExpanded = useCallback((activeTopicId: string, expanded: boolean) => {
     if (!activeTopicId) return;
     setSessions(prev => {
       const session = prev[activeTopicId];
       if (!session || !!session.paneExpanded === expanded) return prev;
       return { ...prev, [activeTopicId]: { ...session, paneExpanded: expanded } };
     });
-  }, [activeTopicId]);
+  }, []);
 
   const readingSource = globalView ? globalViewTitles[globalView]
     : plugins.find(p => activeSession?.activeModule === "plugin:" + p.manifest.id)?.manifest.displayName
@@ -1347,20 +1399,6 @@ export const App: React.FC = () => {
     const loc = buildTopicLocation(topicId, module, sub);
     commitHistory(loc, "push");
     applyLocation(loc);
-  };
-  const paneLocation = navApply?.location.kind === "topic" && navApply.location.topicId === activeTopicId
-    && navApply.location.module === activeSession?.activeModule ? navApply.location : undefined;
-
-  const handleSelectModule = (moduleId: TopicModuleId) => {
-    if (!activeTopicId) return;
-    dismissOrigin();
-    setGlobalView(null);
-    if (moduleId.startsWith("plugin:")) {
-      touchPluginFrame(activeTopicId, moduleId.slice("plugin:".length));
-    }
-    if (isTopicPage(moduleId)) return openPage(activeTopicId, moduleId);
-    updateTopicSession(activeTopicId, { activeModule: moduleId });
-    commitHistory(buildTopicLocation(activeTopicId, moduleId), "push");
   };
 
   /**
@@ -1488,7 +1526,15 @@ export const App: React.FC = () => {
     (topicId: string) => {
       const current: TopicTabsState = { open: openTabIdsRef.current, active: activeTopicIdRef.current };
       if (!current.open.includes(topicId)) return;
+      if (windows.items().some(item => item.topicId === topicId)) {
+        const key = winKey("topic", topicId);
+        if (windows.get(key)) windows.dock(key);
+        else windows.gather(topicId);
+        return;
+      }
       if (!canCloseEditors(topicId)) return;
+      setKept(prev => prev.filter(id => id !== topicId));
+      preservePlugins(prev => prev.filter(key => !key.startsWith(topicId + "::")));
       forgetEditors(topicId);
       const next = closeTab(current, topicId);
       const wasActive = current.active === topicId;
@@ -1517,7 +1563,9 @@ export const App: React.FC = () => {
         setActiveTopicId(null);
         return;
       }
-      const neighbor = next.active;
+      const neighbor = windows.get(winKey("topic", next.active))
+        ? next.open.find(id => !windows.get(winKey("topic", id))) : next.active;
+      if (!neighbor) { setActiveTopicId(null); return; }
       setActiveTopicId(neighbor);
       const activeModule = entryModule(sessionsRef.current[neighbor]?.activeModule);
       setSessions(prev => ({ ...prev, [neighbor]: { ...(prev[neighbor] ?? defaultSession(neighbor)), activeModule } }));
@@ -1684,6 +1732,7 @@ export const App: React.FC = () => {
   const [showFeedback, setShowFeedback] = useState(false);
   return (
     <div className="db-shell">
+      <WindowLayer />
       <header className="db-topbar" data-testid="top-topic-bar">
         <div className="db-brand-left">
           <BrandMark size={27} />
@@ -1748,7 +1797,7 @@ export const App: React.FC = () => {
             <span className="db-tab-label">全部课题</span>
             <span className="db-tab-count">{topics.length}</span>
           </button>
-          <div className="db-tabstrip" data-testid="topic-tabs-strip"
+          <div className="db-tabstrip" data-window-drop="topic" data-testid="topic-tabs-strip"
             onWheel={event => {
               if (!event.ctrlKey && !event.metaKey && !event.shiftKey && !event.deltaX) {
                 event.currentTarget.scrollLeft += event.deltaY;
@@ -1778,6 +1827,7 @@ export const App: React.FC = () => {
                   className={`db-tab ${isActiveTab ? "is-active" : ""} ${dragOverIndex === index ? "is-drag-over" : ""}`}
                   ref={isActiveTab ? revealActiveTab : undefined}
                   data-topic-tab={t.id}
+                  data-detached={!!windows.get(winKey("topic", t.id)) || undefined}
                   data-compact-activity={compactBadges || undefined}
                   data-working={working > 0 ? "true" : undefined}
                   data-completed={completed > 0 ? "true" : undefined}
@@ -1903,6 +1953,7 @@ export const App: React.FC = () => {
                       {pending}<span> 待答</span>
                     </button>
                   )}
+                  {windows.available && <WindowGrip compact item={winItem(t, "topic")} />}
                   <button
                     type="button"
                     className="db-tab-close"
@@ -1930,6 +1981,7 @@ export const App: React.FC = () => {
         </div>
 
         <div className="db-topbar-right">
+          <WindowMenu owner={window} />
           {interruptedSessions.length > 0 && (
             <button
               type="button"
@@ -2052,98 +2104,7 @@ export const App: React.FC = () => {
             {activeTopic && (
               <div className="db-sidebar-scroll" hidden={inGuidance}>
                 <div data-testid="sidebar-workspace-nav">
-                  <nav className="db-topic-nav" aria-label="课题导航">
-                    <React.Suspense fallback={pendingBot}>
-                      <TopicPane.Provider value={{
-                        mount: mountPage,
-                        plugins: enabledPlugins,
-                        expanded: !!activeSession?.paneExpanded,
-                        setExpanded: setPaneExpanded,
-                        module: globalView ? undefined : activeSession?.activeModule,
-                        cancelPending: dismissOrigin,
-                        request: paneLocation && navApply && (isTopicPage(paneLocation.module) || paneLocation.module === "sessions")
-                          ? {
-                              page: paneLocation.module, seq: navApply.seq, path: paneLocation.filePath,
-                              anchor: paneLocation.object?.anchor, preview: paneLocation.preview,
-                              take: () => {
-                                if (pendingPaneSeq.current !== navApply.seq) return false;
-                                pendingPaneSeq.current = null;
-                                return true;
-                              },
-                            } : undefined,
-                        select: (module, filePath) => {
-                          dismissOrigin();
-                          const sub = filePath === undefined ? undefined : { filePath };
-                          updateTopicSession(activeTopic.id, { activeModule: module, ...sub });
-                          commitHistory(buildTopicLocation(activeTopic.id, module, sub), "push");
-                        },
-                        navigateFile: (filePath, mode) => {
-                          updateTopicSession(activeTopic.id, { filePath, activeModule: "files" });
-                          recordTopicLocation(activeTopic.id, "files", { filePath }, mode);
-                        },
-                      }}>
-                      <Sessions
-                        openHomeRef={openHomeRef}
-                        key={activeTopic.id}
-                        topic={activeTopic}
-                        active={!globalView && isChatSurface(activeSession?.activeModule)}
-                        stage={sessionStage}
-                        sidebarCollapsed={sidebarHidden}
-                        archiveSlot={archiveSlot}
-                        chatJump={chatJump?.topicId === activeTopic.id ? chatJump : undefined}
-                        syncPending={activitySync.update}
-                        source={readingSource}
-                        openRun={(runId, docPath) => {
-                          dismissOrigin();
-                          if (runId) {
-                            updateTopicSession(activeTopic.id, { activeModule: "tasks", focusRunId: runId });
-                            openPage(activeTopic.id, "tasks", { tasks: { runId, docPath: docPath || "README.md", detailTab: "files" } });
-                          } else {
-                            openPage(activeTopic.id, "tasks", { tasks: { runId: null } });
-                          }
-                        }}
-                        openFile={(filePath) => {
-                          dismissOrigin();
-                          setGlobalView(null);
-                          openPage(activeTopic.id, "files", { filePath });
-                        }}
-                        openPlugin={(item, sessionId) => {
-                          setGlobalView(null);
-                          const mod = ("plugin:" + item.pluginId) as TopicModuleId;
-                          const loc = linkedLocation(activeTopic.id, mod, {
-                            key: item.key,
-                            kind: item.objectKind,
-                            path: item.path,
-                            page: item.page,
-                            anchor: item.anchor,
-                          });
-                          if (sessionId) {
-                            commitHistory({ kind: "topic", topicId: activeTopic.id, module: "sessions", preview: { sessionId, id: item.id } }, "replace");
-                            restoreVisit(loc, { sessionId });
-                          } else {
-                            restoreVisit(loc);
-                          }
-                          commitHistory(loc, "push");
-                          applyLocation(loc);
-                        }}
-                        jump={note => {
-                          if (!note.path) return;
-                          const filePath = note.path;
-                          dismissOrigin();
-                          setGlobalView(null);
-                          openPage(activeTopic.id, "files", { filePath });
-                          cancelReveal.current?.();
-                          cancelReveal.current = revealReference(activeTopic.id, note,
-                            () => showToast("已尝试打开来源，未找到完全匹配的原文。", true));
-                        }}
-                        refreshToken={activeSession?.refreshToken ?? 0}
-                        activate={() => handleSelectModule("sessions")}
-                        configure={agent => { setAgentTarget(agent); openGlobalView("agents"); }}
-                        notify={showToast}
-                      />
-                      </TopicPane.Provider>
-                    </React.Suspense>
-                  </nav>
+                  <div ref={setNavHost} data-window-drop="session" data-drop-topic={activeTopic.id} />
                 </div>
               </div>
             )}
@@ -2222,40 +2183,149 @@ export const App: React.FC = () => {
         <div className="db-stage">
           <RenderErrorBoundary>
             {/* Keep-Alive LRU Topic Workspace Pool */}
-            {aliveTopicIds.map(tid => {
+            {[...new Set([...aliveTopicIds, ...kept.filter(id => openTabIds.includes(id)),
+              ...detached.map(item => item.topicId), ...(activeTopicId ? [activeTopicId] : [])])].map(tid => {
               const topic = topics.find(t => t.id === tid);
               if (!topic) return null;
               const session = sessions[tid] ?? defaultSession(tid);
-              const isVisible = !globalView && activeTopicId === tid;
+              const key = winKey("topic", tid);
+              const outer = windows.entry(key);
+              const isVisible = !globalView && activeTopicId === tid && !outer;
+              const shown = isVisible || !!outer;
+              const live = shown || detached.some(item => item.topicId === tid);
+              const paneLocation = navApply?.location.kind === "topic" && navApply.location.topicId === tid
+                && navApply.location.module === session.activeModule ? navApply.location : undefined;
               return (
-                <TopicWorkspaceSlot
-                  key={tid}
-                  hosts={hosts}
-                  onOpenLocation={(module, sub) => openPage(tid, module, sub)}
-                  sessionStageRef={setSessionStage}
-                  visit={visit?.topicId===tid ? visit : undefined}
-                  located={located}
-                  openHome={() => openHomeRef.current?.()}
-                  topic={topic}
-                  session={session}
-                  visible={isVisible}
-                  plugins={plugins}
-                  navApply={navApply}
-                  onUpdateSession={patch => updateTopicSession(tid, patch)}
-                  onNavigateTopicLocation={(module, sub, mode) => recordTopicLocation(tid, module, sub, mode)}
-                  onTopicDeleted={handleTopicDeleted}
-                  onToast={showToast}
-                  alivePluginKeys={alivePluginKeys}
-                  pluginGeneration={managerState?.pluginGeneration ?? 0}
-                  pluginsRevision={pluginsRevision}
-                  resolvedTheme={resolvedTheme}
-                  resolvedAccent={resolvedAccent}
-                  getPluginState={getPluginState}
-                  onPluginNavigate={handlePluginNavigate}
-                  onPluginStateSnapshot={handlePluginStateSnapshot}
-                  onHistoryTrigger={handlePluginHistoryTrigger}
-                  onShortcut={handlePluginShortcut}
-                />
+                <TopicOwner key={tid} id={tid} mount={mount}>
+                  {({ sessionStage, setSessionStage, openHomeRef, mountPage }) => <>
+                    {(live || kept.includes(tid) || activeTopicId === tid) && (
+                      <Surface name={"nav:" + tid} target={outer?.nav ?? (activeTopicId === tid ? navHost : null)}>
+                        <nav className="db-topic-nav" aria-label="课题导航">
+                          <React.Suspense fallback={pendingBot}>
+                            <TopicPane.Provider value={{
+                              mount: mountPage,
+                              hosts: mountedPanes[tid],
+                              plugins: enabledPlugins,
+                              expanded: !!session.paneExpanded,
+                              setExpanded: next => setPaneExpanded(tid, next),
+                              module: !shown ? undefined : session.activeModule,
+                              cancelPending: dismissOrigin,
+                              request: paneLocation && navApply && (isTopicPage(paneLocation.module) || paneLocation.module === "sessions")
+                                ? {
+                                    page: paneLocation.module, seq: navApply.seq, sessionId: navApply.sessionId, path: paneLocation.filePath,
+                                    anchor: paneLocation.object?.anchor, preview: paneLocation.preview,
+                                    take: () => {
+                                      if (pendingPaneSeq.current !== navApply.seq) return false;
+                                      pendingPaneSeq.current = null;
+                                      return true;
+                                    },
+                                  } : undefined,
+                              select: (module, filePath) => {
+                                dismissOrigin();
+                                const sub = filePath === undefined ? undefined : { filePath };
+                                updateTopicSession(tid, { activeModule: module, ...sub });
+                                commitHistory(buildTopicLocation(tid, module, sub), "push");
+                              },
+                              navigateFile: (filePath, mode) => {
+                                updateTopicSession(tid, { filePath, activeModule: "files" });
+                                recordTopicLocation(tid, "files", { filePath }, mode);
+                              },
+                            }}>
+                            <Sessions
+                              openHomeRef={openHomeRef}
+                              key={tid}
+                              topic={topic}
+                              active={shown && isChatSurface(session.activeModule)}
+                              stage={sessionStage}
+                              sidebarCollapsed={!outer && sidebarHidden}
+                              archiveSlot={isVisible ? archiveSlot : null}
+                              chatJump={chatJump?.topicId === tid ? chatJump : undefined}
+                              syncPending={activitySync.update}
+                              source={readingSource}
+                              openRun={(runId, docPath) => {
+                                dismissOrigin();
+                                if (runId) {
+                                  updateTopicSession(tid, { activeModule: "tasks", focusRunId: runId });
+                                  openPage(tid, "tasks", { tasks: { runId, docPath: docPath || "README.md", detailTab: "files" } });
+                                } else {
+                                  openPage(tid, "tasks", { tasks: { runId: null } });
+                                }
+                              }}
+                              openFile={(filePath) => {
+                                dismissOrigin();
+                                if (!outer) setGlobalView(null);
+                                openPage(tid, "files", { filePath });
+                              }}
+                              openPlugin={(item, sessionId) => {
+                                if (!outer) setGlobalView(null);
+                                const mod = ("plugin:" + item.pluginId) as TopicModuleId;
+                                const loc = linkedLocation(tid, mod, {
+                                  key: item.key,
+                                  kind: item.objectKind,
+                                  path: item.path,
+                                  page: item.page,
+                                  anchor: item.anchor,
+                                });
+                                if (sessionId) {
+                                  commitHistory({ kind: "topic", topicId: tid, module: "sessions", preview: { sessionId, id: item.id } }, "replace");
+                                  restoreVisit(loc, { sessionId });
+                                } else {
+                                  restoreVisit(loc);
+                                }
+                                commitHistory(loc, "push");
+                                applyLocation(loc, sessionId);
+                              }}
+                              jump={note => {
+                                if (!note.path) return;
+                                const filePath = note.path;
+                                dismissOrigin();
+                                if (!outer) setGlobalView(null);
+                                openPage(tid, "files", { filePath });
+                                cancelReveal.current?.();
+                                cancelReveal.current = revealReference(tid, note,
+                                  () => showToast("已尝试打开来源，未找到完全匹配的原文。", true));
+                              }}
+                              refreshToken={session.refreshToken ?? 0}
+                              activate={() => updateTopicSession(tid, { activeModule: "sessions" })}
+                              configure={agent => { setAgentTarget(agent); openGlobalView("agents"); }}
+                              notify={showToast}
+                            />
+                            </TopicPane.Provider>
+                          </React.Suspense>
+                        </nav>
+                      </Surface>
+                  )}
+                    <Surface inline={!live || shown} name={key} target={outer?.stage}>
+                      <TopicWorkspaceSlot
+                        hosts={mountedPanes[tid] ?? {}}
+                        onOpenLocation={(module, sub) => openPage(tid, module, sub)}
+                        sessionStageRef={setSessionStage}
+                        visit={visit?.topicId===tid ? visit : undefined}
+                        located={located}
+                        openHome={() => openHomeRef.current?.()}
+                        topic={topic}
+                        session={session}
+                        visible={live}
+                        plugins={plugins}
+                        navApply={navApply}
+                        onUpdateSession={patch => updateTopicSession(tid, patch)}
+                        onNavigateTopicLocation={(module, sub, mode) => recordTopicLocation(tid, module, sub, mode)}
+                        onTopicDeleted={handleTopicDeleted}
+                        onToast={showToast}
+                        alivePluginKeys={preservedPlugins.length ? [...alivePluginKeys, ...preservedPlugins] : alivePluginKeys}
+                        pluginGeneration={managerState?.pluginGeneration ?? 0}
+                        pluginsRevision={pluginsRevision}
+                        resolvedTheme={resolvedTheme}
+                        resolvedAccent={resolvedAccent}
+                        getPluginState={getPluginState}
+                        onPluginNavigate={handlePluginNavigate}
+                        onPluginStateSnapshot={handlePluginStateSnapshot}
+                        onHistoryTrigger={handlePluginHistoryTrigger}
+                        onShortcut={handlePluginShortcut}
+                      />
+                    </Surface>
+                  </>}
+                </TopicOwner>
               );
             })}
 

@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useGuestHost } from "../../windows/guestGuard.js";
 import type { WebviewTag } from "electron";
 import { useReading } from "../../annotations/Annotations.js";
 import type { BrowserEvent } from "../../browser-api.js";
@@ -58,6 +59,7 @@ function BrowserPage(props: PageProps) {
   useLayoutEffect(() => { current.current = props; ask.current = reading.askWeb; });
   const api = window.dashbear.browser;
   const host = useRef<HTMLDivElement>(null);
+  const owner = useGuestHost(host);
   const guest = useRef<WebviewTag | null>(null);
   const [lease, setLease] = useState("");
   const [request, setRequest] = useState(() => ({ initial: page.restore ? "" : page.url }));
@@ -102,7 +104,7 @@ function BrowserPage(props: PageProps) {
 
   useEffect(() => {
     const { initial } = request;
-    if (!initial) return;
+    if (!initial || owner !== "main") return;
     let ended = false;
     let reservation = "";
     let unsubscribe: (() => void) | undefined;
@@ -195,7 +197,7 @@ function BrowserPage(props: PageProps) {
       node?.remove();
       if (reservation) void api.release(reservation).catch(() => {});
     };
-  }, [api, topicId, page.id, request]);
+  }, [api, topicId, page.id, request, owner]);
 
   function navigate(input: string) {
     const next = webAddress(input) || searchAddress(input);
@@ -248,7 +250,7 @@ function BrowserPage(props: PageProps) {
     <BrowserTools topicId={topicId} onNewTab={onNewTab} notify={notify}
       page={{ lease, url, title, loading, addressFocus, bookmarkRequest, ...history,
         onCommand: command, onNavigate: navigate, section: page.section }} />
-    {loading && <div className="db-web-progress" aria-label="正在加载网页" />}
+    {loading && owner === "main" && <div className="db-web-progress" aria-label="正在加载网页" />}
     {finding && <div className="db-web-find">
       <SearchIcon /><input ref={findInput} placeholder="在页面中查找" aria-label="在页面中查找"
         onChange={e => find(e.target.value)} onKeyDown={e => {
@@ -259,8 +261,12 @@ function BrowserPage(props: PageProps) {
       <small>{hits}</small>
       <button type="button" aria-label="关闭查找" onClick={() => { setFinding(false); find(""); }}><CloseIcon /></button>
     </div>}
-    <div ref={host} className="db-web-viewport" hidden={!live || !!error} />
-    {(!live || error) && <div className="db-web-empty">
+    <div ref={host} className="db-web-viewport" data-guest={live && owner === "main" ? "" : undefined}
+      hidden={owner !== "main" || !live || !!error} />
+    {owner === "detached" && <div className="db-web-empty" role="status">
+      <WebIcon size={27} />请将此页及其上级窗口收回主窗后再浏览网页。
+    </div>}
+    {owner === "main" && (!live || error) && <div className="db-web-empty">
       <WebIcon size={27} />
       <strong>{error || title}</strong>
       {url ? <>

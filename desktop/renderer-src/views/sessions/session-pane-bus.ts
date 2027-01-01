@@ -47,10 +47,11 @@ export type SessionPaneRequest =
   | { topicId: string; kind: "terminal" }
   | { topicId: string; kind: "board" };
 
-type Listener = (request: SessionPaneRequest) => void;
+export type RoutedRequest = SessionPaneRequest & { sourceSessionId?: string | undefined };
+type Listener = (request: RoutedRequest) => void;
 const listeners = new Set<Listener>();
 
-export function dispatchSessionPane(request: SessionPaneRequest) {
+export function dispatchSessionPane(request: RoutedRequest) {
   listeners.forEach((fn) => fn(request));
 }
 

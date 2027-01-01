@@ -95,13 +95,25 @@ ipcRenderer.on("manager:topic-directory", (_event, id, failed) => {
   } else subscription.onChange();
 });
 
-function speechListener(channel, handler) {
-  const listener = (_event, value) => handler(value);
+function subscribeRenderer(channel, handler) {
+  const listener = (_event, ...args) => handler(...args);
   ipcRenderer.on(channel, listener);
   return () => ipcRenderer.removeListener(channel, listener);
 }
 
 contextBridge.exposeInMainWorld("dashbear", {
+  workspaceFrames: {
+    reserve: () => ipcRenderer.sendSync("workspace-frame:reserve"),
+    place: (id, key, bounds) => ipcRenderer.send("workspace-frame:place", id, key, bounds),
+    release: id => ipcRenderer.send("workspace-frame:release", id),
+  },
+  windows: {
+    reserve: (key, x, y) => ipcRenderer.sendSync("workspace:reserve", key, x, y),
+    release: key => ipcRenderer.send("workspace:release", key),
+    focus: key => ipcRenderer.send("workspace:focus", key),
+    onClose: callback => subscribeRenderer("workspace:close", callback),
+    onVisibility: callback => subscribeRenderer("workspace:visibility", callback),
+  },
   speech: {
     state: () => ipcRenderer.invoke("speech:state"),
     install: () => ipcRenderer.invoke("speech:install"),
@@ -113,8 +125,8 @@ contextBridge.exposeInMainWorld("dashbear", {
     disarm: () => ipcRenderer.invoke("speech:disarm"),
     transcribe: input => ipcRenderer.invoke("speech:transcribe", input),
     cancel: id => ipcRenderer.invoke("speech:cancel", id),
-    subscribe: listener => speechListener("speech:changed", listener),
-    onSuspend: listener => speechListener("speech:suspend", listener),
+    subscribe: listener => subscribeRenderer("speech:changed", listener),
+    onSuspend: listener => subscribeRenderer("speech:suspend", listener),
   },
   browser: {
     acquire: (topicId, mode) => ipcRenderer.invoke("browser:acquire", topicId, mode),
