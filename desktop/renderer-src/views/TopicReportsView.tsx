@@ -15,6 +15,7 @@ import {
   SearchIcon,
 } from "../icons.js";
 import { requestLink } from "../links.js";
+import { canSelectReport, isReportEditing, trackReportEditing } from "../report-editing.js";
 import { copyObjectLink, revealAnchor } from "../document-link.js";
 import { useTopicImages } from "./TopicMarkdown.js";
 import type {
@@ -33,7 +34,7 @@ interface Props {
   topic: TopicRecord;
   visible: boolean;
   refreshToken: number;
-  navRequest?: { seq: number; reportKey?: string } | null;
+  navRequest?: { seq: number; reportKey?: string; index?: TopicReportsPayload | undefined } | null;
   onNavChange?: (reportKey: string | undefined, mode?: "push" | "replace") => void;
   onOpenFile: (path: string) => void;
   onOpenRun?: (runId: string) => void;
@@ -150,17 +151,21 @@ export const TopicReportsView: React.FC<Props> = ({
   const paperRef = useRef<HTMLDivElement>(null);
   const reportLoadImage = useTopicImages(topic.id, refreshToken + localRefresh);
   const docDirty = Boolean(docHash && docDraft !== docText);
+  useLayoutEffect(() => {
+    if (docDirty || docSaving) return trackReportEditing(topic.id);
+  }, [topic.id, docDirty, docSaving]);
 
   const loadSeqRef = useRef(0);
   const docSeqRef = useRef(0);
 
-  const loadReports = useCallback(async () => {
+  const usedIndex = useRef<number | undefined>(undefined);
+  const loadReports = useCallback(async (index?: TopicReportsPayload) => {
     const seq = ++loadSeqRef.current;
     setLoading(true);
     setError("");
     try {
-      const payload = await window.dashbear.listTopicReports(topic.id);
-      if (seq !== loadSeqRef.current) return;
+      const payload = await (index ?? window.dashbear.listTopicReports(topic.id));
+      if (seq !== loadSeqRef.current || isReportEditing(topic.id)) return;
       setData(payload || EMPTY_PAYLOAD);
       setLoaded(true);
     } catch (err) {
@@ -174,7 +179,10 @@ export const TopicReportsView: React.FC<Props> = ({
 
   useEffect(() => {
     if (!visible) return;
-    void loadReports();
+    // 链接解析刚核对过同一份目录。手动刷新和再次显示仍从磁盘读取。
+    const initial = navRequest && usedIndex.current !== navRequest.seq ? navRequest.index : undefined;
+    usedIndex.current = navRequest?.seq;
+    void loadReports(initial);
   }, [visible, refreshToken, localRefresh, loadReports, navRequest?.seq]);
 
   // Reset reader when switching topic
@@ -191,11 +199,23 @@ export const TopicReportsView: React.FC<Props> = ({
     setActiveHeadingId("");
   }, [topic.id]);
 
-  // Apply navigation history requests
+  // Links, history and the reader's own Back button share the discard decision.
+  const selectReport = (key: string | null, fromHistory = false) => {
+    if (!canSelectReport(selectedKey, key, docDirty, docSaving)) {
+      if (fromHistory) onNavChange?.(selectedKey ?? undefined, "replace");
+      return;
+    }
+    if (key !== selectedKey) {
+      setDocHash("");
+      setDocDraft("");
+      setSelectedKey(key);
+    }
+    if (!fromHistory) onNavChange?.(key ?? undefined, "push");
+  };
+
   useEffect(() => {
     if (!navRequest) return;
-    const next = navRequest.reportKey || null;
-    setSelectedKey(next);
+    selectReport(navRequest.reportKey ?? null, true);
   }, [navRequest?.seq, navRequest?.reportKey]);
 
   const selectedItem = useMemo(
@@ -242,7 +262,7 @@ export const TopicReportsView: React.FC<Props> = ({
 
   // A stale text response must never be executed as the next report.
   useEffect(() => {
-    if (!visible || !selectedItem) return;
+    if (!visible || !selectedItem || isReportEditing(topic.id)) return;
     setReadProgress(0);
     setActiveHeadingId(selectedItem.outline[0]?.id || "");
     setDocMode("preview");
@@ -353,17 +373,6 @@ export const TopicReportsView: React.FC<Props> = ({
     }
     setActiveHeadingId(currentId);
   }, [readerOutline]);
-
-  const selectReport = useCallback(
-    (key: string | null) => {
-      if (key !== selectedKey && docDirty && !window.confirm("当前报告有未保存修改，确定离开并丢弃草稿吗？")) {
-        return;
-      }
-      setSelectedKey(key);
-      onNavChange?.(key ?? undefined, "push");
-    },
-    [selectedKey, docDirty, onNavChange],
-  );
 
   const handleSaveReport = useCallback(async () => {
     if (!selectedItem?.primaryPath || !docHash || docSaving || !docDirty) return;

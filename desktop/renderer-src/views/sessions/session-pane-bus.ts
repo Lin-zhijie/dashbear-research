@@ -42,12 +42,11 @@ export type SessionPaneRequest =
   | { kind: "quote-preview"; topicId: string; sessionId: string; text: string; accepted: () => void }
   | { topicId: string; kind: "web"; url: string; accepted?: () => void }
   | { topicId: string; kind: "file"; path: string; anchor?: string }
-  | { topicId: string; kind: "run"; runId: string; path?: string; anchor?: string }
   | { topicId: string; kind: "artifact"; item: ArtifactTabItem }
   | { topicId: string; kind: "terminal" }
   | { topicId: string; kind: "board" };
 
-export type RoutedRequest = SessionPaneRequest & { sourceSessionId?: string | undefined };
+export type RoutedRequest = SessionPaneRequest & { sourceSessionId?: string | undefined; onReveal?: () => void };
 type Listener = (request: RoutedRequest) => void;
 const listeners = new Set<Listener>();
 
@@ -76,9 +75,6 @@ export interface SessionPaneSnapshot {
   splitRatio: number;
   filePath: string;
   fileTreeOpen: boolean;
-  selectedRunId: string | null;
-  runTab: "overview" | "doc" | "patches" | "files";
-  runDocPath: string;
   artifacts: ArtifactTabItem[];
   pages: WebTab[];
   shellId: string | null;
@@ -131,9 +127,6 @@ function defaultSnapshot(): SessionPaneSnapshot {
     splitRatio: 0.5,
     filePath: "",
     fileTreeOpen: true,
-    selectedRunId: null,
-    runTab: "overview",
-    runDocPath: "README.md",
     artifacts: [],
     pages: [],
     shellId: null,
@@ -183,8 +176,8 @@ function sanitizeSnapshot(raw: unknown, legacy = false): SessionPaneSnapshot {
     if (typeof id === "string" && id.startsWith("web:") && !pages.has(id)) continue;
     if (isPaneTab(id) && (!id.startsWith("artifact:") || previews.has(id))) opened.add(id);
   }
-  const selectedRunId = typeof s.selectedRunId === "string" ? s.selectedRunId : null;
-  if (legacy && opened.size === 1 && !selectedRunId) opened.delete("board");
+  // 旧版概览选过任务时保留标签。过时的任务详情不再随概览恢复。
+  if (legacy && opened.size === 1 && !("selectedRunId" in s && s.selectedRunId)) opened.delete("board");
 
   // An old detail may be on top, below or the only remaining tab.
   // Recover its owner when active. Only genuine workspace tabs can split.
@@ -216,9 +209,6 @@ function sanitizeSnapshot(raw: unknown, legacy = false): SessionPaneSnapshot {
     splitRatio,
     filePath: typeof s.filePath === "string" ? s.filePath : "",
     fileTreeOpen: typeof s.fileTreeOpen === "boolean" ? s.fileTreeOpen : true,
-    selectedRunId,
-    runTab: s.runTab === "doc" || s.runTab === "patches" || s.runTab === "files" ? s.runTab : "overview",
-    runDocPath: typeof s.runDocPath === "string" && s.runDocPath ? s.runDocPath : "README.md",
     artifacts,
     pages: [...pages.values()].filter(page => opened.has(page.id)),
     // PTY 进程不跨重启存活，冷启动时不恢复旧 shellId，避免指向已退出终端。

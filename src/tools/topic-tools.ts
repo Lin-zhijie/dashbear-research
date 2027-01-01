@@ -54,8 +54,8 @@ const linkInput = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("catalog") }),
   z.strictObject({ type: z.literal("view"), view: key.describe("取 linkCatalog.views 中的 view。terminal 仅显示当前课题会话的终端面板") }),
   z.strictObject({ type: z.literal("report"), path: key.describe("课题根 reports/ 下的重大报告文件或套件目录，打开右栏报告阅读页") }),
-  z.strictObject({ type: z.literal("file"), path: key, anchor: key.optional() }),
-  z.strictObject({ type: z.literal("run"), runId: key, path: key.optional(), anchor: key.optional() }),
+  z.strictObject({ type: z.literal("file"), path: key.describe("普通文件相对课题根目录的路径"), anchor: key.optional() }),
+  z.strictObject({ type: z.literal("run"), runId: key, path: key.optional().describe("在任务页打开。具体材料传相对该 Run 目录的路径，省略时打开任务 README.md"), anchor: key.optional() }),
   z.strictObject({ type: z.literal("session"), sessionId: key, messageId: key.optional() }),
   z.strictObject({ type: z.literal("web"), url: key }),
   z.strictObject({

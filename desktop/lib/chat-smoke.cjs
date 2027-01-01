@@ -33,6 +33,15 @@ function fixture(s, dir, emit, ask) {
     },
     async send(text) {
       await fs.appendFile(callsFile(), s.role + "\n");
+      if (text === "从右栏打开报告列表 · 导航回执") {
+        const tools = await require("./chat/role-tools.cjs").roleTools(s);
+        try {
+          const result = await tools.request({ name: "dashbear_open_pane", arguments: { href: "dashbear://view/reports" } });
+          if (result.isError) throw Error(result.content[0].text);
+          emit({ type: "text", final: result.content[0].text });
+        } finally { tools.close(); }
+        return;
+      }
       if (text.includes(intro)) {
         if (s.role !== "home" || !text.includes("来源：README.md") || !text.includes("> Smoke workspace") ||
             !text.includes("我的批注：核对标题") || !text.endsWith("请核对这一段资料。"))

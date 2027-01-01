@@ -18,6 +18,7 @@ const platformIcons = new Map([
   ["dashbear_answer_worker_question", FileTextIcon],
   ["dashbear_review_worker_approval", ShieldFileIcon], ["dashbear_steer_worker", HistoryIcon],
   ["dashbear_collaborate", SearchIcon],
+  ["dashbear_open_pane", ExternalLinkIcon],
 ]);
 const notes = {
   平台内置: "展开可查阅共同引导原文或宿主的工具定义。会话协作工具按任务条件开放。",

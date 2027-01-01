@@ -515,7 +515,11 @@ export interface CapabilityCatalog {
   notices: string[];
 }
 
+export type PaneRequest = ChatScope & { messageId: string; href: string };
+export type PaneReceipt = "accepted" | "hidden" | "busy" | "editing" | "invalid" | "missing" | "stale";
+
 export interface ChatBridge extends TopicMemoryBridge {
+  onOpenPane(receive: (request: PaneRequest, claim: () => Promise<boolean>) => Promise<PaneReceipt>): () => void;
   capabilityCatalog(input: { roleId: string }): Promise<CapabilityCatalog>;
   pageChat(input: import("./page-chat-types.js").PageAction): Promise<import("./page-chat-types.js").PageState>;
   listRoles(input: { topicId?: string }): Promise<ChatRole[]>;

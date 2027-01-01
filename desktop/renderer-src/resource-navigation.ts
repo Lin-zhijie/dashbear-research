@@ -1,9 +1,10 @@
 import { windows } from "./windows/manager.js";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { PluginDescriptor, TopicModuleId, TopicRecord } from "./types.js";
+import type { PluginDescriptor, TopicModuleId, TopicRecord, TopicReportsPayload } from "./types.js";
 import type { MaterialLocation, NavLocation } from "./navigation-history.js";
 import { parseLink, resolveReportTarget, type LinkRequest } from "./links.js";
-import { dispatchSessionPane, type ArtifactPreview } from "./views/sessions/session-pane-bus.js";
+import { dispatchSessionPane, type ArtifactPreview, type SessionPaneRequest } from "./views/sessions/session-pane-bus.js";
+import type { PaneRequest, PaneReceipt } from "./chat-types.js";
 
 function fallbackPreviewFromPath(path: string, title: string, page?: number, anchor?: string): ArtifactPreview | null {
   const lower = path.toLowerCase();
@@ -59,6 +60,7 @@ export type PageVisit = {
   module: TopicModuleId;
   link?: MaterialLocation & {seq:number};
   source?: Source;
+  fromAgent?: boolean;
   confirmedKey?: string;
   docPath?: string;
 };
@@ -68,7 +70,8 @@ type Options = {
   activePage?: TopicModuleId;
   topics: TopicRecord[];
   plugins: PluginDescriptor[];
-  navigate:(loc:Location, mode:"push"|"replace", sourceSessionId?: string)=>void;
+  paneGuard?: (source: PaneRequest, page?: TopicModuleId) => PaneReceipt | undefined;
+  navigate:(loc:Location, mode:"push"|"replace", sourceSessionId?: string, reportIndex?: TopicReportsPayload)=>void;
   remember:(loc:Location)=>void;
   toast:(message:string,error?:boolean)=>void;
 };
@@ -95,11 +98,11 @@ export function useResourceNavigation(options:Options) {
     ++sequence.current;
     publish();
   },[publish]);
-  const start = useCallback((location:NavLocation,source?:Source)=>{
+  const start = useCallback((location:NavLocation,source?:Source,fromAgent = false)=>{
     const seq = ++sequence.current;
     publish(location.kind === "topic" && location.object ? {
       seq,topicId:location.topicId,module:location.module,source,link:{...location.object,seq},
-      docPath:location.tasks?.docPath,
+      docPath:location.tasks?.docPath, ...(fromAgent ? { fromAgent } : {}),
     } : undefined);
   },[publish]);
 
@@ -121,7 +124,7 @@ export function useResourceNavigation(options:Options) {
     const reason = error || "无法定位到目标对象";
     dismiss();
     // An explicit refusal may protect an editor or a newer manual selection.
-    if (!timedOut || !path || !v.module.startsWith("plugin:")) return toast(reason,true);
+    if (v.fromAgent || !timedOut || !path || !v.module.startsWith("plugin:")) return toast(reason,true);
     const check = sequence.current;
     void window.dashbear.validateLinkFile(v.topicId,path).then(()=>{
       if (sequence.current !== check) return;
@@ -139,17 +142,43 @@ export function useResourceNavigation(options:Options) {
     return ()=>window.clearTimeout(timer);
   },[visit,located]);
 
-  const follow = useCallback(async (request:LinkRequest)=>{
+  const follow = useCallback(async (request: LinkRequest, claim?: () => Promise<boolean>): Promise<PaneReceipt | void> => {
     const {topicId: active,module,topics,plugins,navigate,remember,toast} = latest.current;
     const topicId = request?.topicId;
-    if (!topicId || (active !== topicId && !windows.items().some(i => i.topicId === topicId))) return;
+    if (!topicId || (active !== topicId && !windows.items().some(i => i.topicId === topicId))) return "hidden";
+    const guard = (page?: TopicModuleId) => {
+      if (!claim) return;
+      if (!request.sessionId || !request.messageId || !latest.current.paneGuard) return "hidden";
+      return latest.current.paneGuard({ topicId, sessionId: request.sessionId, messageId: request.messageId, href: request.href }, page);
+    };
+    const unavailable = guard();
+    if (unavailable) return unavailable;
     // 异步解析期间焦点可能移到另一个窗口，投递仍跟随发起会话。
     const split = windows.items().some(item => item.topicId === topicId && item.sessionId);
-    const sourceSessionId = split ? request.sessionId ?? windows.focusedSession(topicId) : undefined;
+    const sourceSessionId = claim ? request.sessionId : split ? request.sessionId ?? windows.focusedSession(topicId) : undefined;
     const route = sourceSessionId ? { sourceSessionId } : {};
     let ticket = sequence.current;
+    // 解析期间用户可能已切换会话或主动导航。只在投递前领取一次原轮次请求。
+    const commit = async (apply: () => boolean, page?: TopicModuleId): Promise<PaneReceipt> => {
+      if (sequence.current !== ticket) return "stale";
+      if (claim) {
+        if (!await claim() || sequence.current !== ticket) return "stale";
+        const blocked = guard(page);
+        if (blocked) return blocked;
+        ticket = ++sequence.current;
+        if (pending.current?.link) publish();
+      }
+      return apply() ? "accepted" : "hidden";
+    };
+    const reveal = (item: SessionPaneRequest) => commit(() => {
+      let accepted = !claim;
+      dispatchSessionPane({ ...route, ...item, ...(claim && { onReveal: () => { accepted = true; } }) });
+      return accepted;
+    });
     try {
+      if (claim && !request.href.startsWith("dashbear://")) return "invalid";
       const address = parseLink(request,plugins);
+      if (claim && (address.type === "session" || address.type === "web" || address.topicId !== topicId)) return "invalid";
       if (address.type === "web") {
         if (module === "sessions" && window.dashbear.browser) {
           let accepted = false;
@@ -160,9 +189,15 @@ export function useResourceNavigation(options:Options) {
         return;
       }
       if (!topics.some(t=>t.id === address.topicId)) throw Error("链接指向的课题不可用");
-      ticket = ++sequence.current;
-      if (pending.current?.link) publish();
-      const target = await resolveReportTarget(address, request, id => window.dashbear.listTopicReports(id));
+      if (!claim) {
+        ticket = ++sequence.current;
+        if (pending.current?.link) publish();
+      }
+      let index: TopicReportsPayload | undefined;
+      const target = await resolveReportTarget(address, request, async id => {
+        index = await window.dashbear.listTopicReports(id);
+        return index;
+      });
       if (sequence.current !== ticket) return;
       const dest = target.topicId;
       const source = request.sessionId && request.messageId ?
@@ -173,8 +208,7 @@ export function useResourceNavigation(options:Options) {
         case "view":
           if (target.view === "terminal") {
             if (!inSessionsSameTopic) throw Error("终端面板只能在当前课题会话中打开");
-            dispatchSessionPane({ ...route, topicId: dest, kind: "terminal" });
-            return;
+            return reveal({ topicId: dest, kind: "terminal" });
           }
           loc = { kind: "topic", topicId: dest, module: target.view };
           break;
@@ -191,11 +225,6 @@ export function useResourceNavigation(options:Options) {
         case "run": {
           const {run} = await window.dashbear.getRun(target.runId);
           if (!run || run.topicId !== dest || run.id !== target.runId) throw Error("找不到该课题下的任务");
-          if (inSessionsSameTopic) {
-            if (sequence.current !== ticket) return;
-            dispatchSessionPane({ ...route, topicId: dest, kind: "run", runId: run.id, path: target.path || "README.md", anchor: target.anchor });
-            return;
-          }
           loc=linkedLocation(dest,"tasks",{key:run.id,path:target.path || "README.md",anchor:target.anchor});
           break;
         }
@@ -210,7 +239,7 @@ export function useResourceNavigation(options:Options) {
               if (sequence.current !== ticket) return;
               if (preview) {
                 const pluginMeta = plugins.find(p => p.manifest.id === target.pluginId);
-                dispatchSessionPane({ ...route,
+                return reveal({
                   topicId: dest,
                   kind: "artifact",
                   item: {
@@ -225,7 +254,6 @@ export function useResourceNavigation(options:Options) {
                     preview,
                   },
                 });
-                return;
               }
             }
             const {path,key,kind,page,anchor} = target;
@@ -235,29 +263,29 @@ export function useResourceNavigation(options:Options) {
           if (!target.path) throw Error("此对象所需的插件或链接类型不可用");
           await window.dashbear.validateLinkFile(dest,target.path);
           if (sequence.current !== ticket) return;
-          toast("插件或链接类型不可用，已打开原文件");
-          if (inSessionsSameTopic) {
-            dispatchSessionPane({ ...route, topicId: dest, kind: "file", path: target.path, anchor: target.anchor });
-            return;
-          }
+          if (!claim) toast("插件或链接类型不可用，已打开原文件");
+          if (inSessionsSameTopic) return reveal({ topicId: dest, kind: "file", path: target.path, anchor: target.anchor });
           loc=linkedLocation(dest,"files",{path:target.path,anchor:target.anchor});
           break;
         case "file":
           await window.dashbear.validateLinkFile(dest,target.path);
           if (inSessionsSameTopic) {
             if (sequence.current !== ticket) return;
-            dispatchSessionPane({ ...route, topicId: dest, kind: "file", path: target.path, anchor: target.anchor });
-            return;
+            return reveal({ topicId: dest, kind: "file", path: target.path, anchor: target.anchor });
           }
           loc=linkedLocation(dest,"files",{path:target.path,anchor:target.anchor});
           break;
       }
-      if (sequence.current !== ticket) return;
-      if (source && module==="sessions") remember({kind:"topic",topicId,module,chat:source});
-      start(loc, dest===topicId ? source : undefined);
-      if (sourceSessionId && dest === topicId && target.type !== "session") navigate(loc, "push", sourceSessionId);
-      else navigate(loc, "push");
+      return commit(() => {
+        if (source && module==="sessions") remember({kind:"topic",topicId,module,chat:source});
+        start(loc, dest===topicId ? source : undefined, !!claim);
+        if (target.type === "report" && index) navigate(loc, "push", dest === topicId ? sourceSessionId : undefined, index);
+        else if (sourceSessionId && dest === topicId && target.type !== "session") navigate(loc, "push", sourceSessionId);
+        else navigate(loc, "push");
+        return true;
+      }, loc.module);
     } catch(error) {
+      if (claim) return "missing";
       if (sequence.current === ticket) toast(error instanceof Error ? error.message : String(error),true);
     }
   },[start,publish]);
@@ -266,5 +294,8 @@ export function useResourceNavigation(options:Options) {
     window.addEventListener("dashbear:open-link",receive);
     return ()=>window.removeEventListener("dashbear:open-link",receive);
   },[follow]);
+  // 工具调用只从受信任的桌面桥进入。Markdown 和页面事件仍须研究者点击。
+  useEffect(() => window.dashbear?.chat?.onOpenPane?.(async (request, claim) =>
+    (await follow(request, claim)) ?? "stale"), [follow]);
   return {visit, pending, start, dismiss, located};
 }

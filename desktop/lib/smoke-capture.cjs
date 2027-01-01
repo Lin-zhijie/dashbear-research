@@ -288,13 +288,16 @@ async function captureWorkspaceTabs(win, basePng, firstId, secondId, runId) {
   await click("[data-file-save]:enabled");
   await wait('[data-editor-path="README.md"][data-dirty=false]');
   await follow("dashbear://run/" + runId);
-  await wait("[data-testid=session-run-detail]");
-  await click(".srp-cockpit-tab:nth-child(3)");
-  await click("[data-testid=srp-tab-files]");
-  await click("[data-testid=srp-tab-board]");
-  await wait(".srp-cockpit-tab:nth-child(3).is-active");
+  const taskBelow = "[data-testid=srp-pane-bottom] [data-pane-page=tasks] ";
+  await wait(taskBelow + "[data-testid=run-file-reader]");
+  await click(taskBelow + "[data-task-detail-tab=patches]");
+  await wait(taskBelow + "[data-testid=run-patches-pane]");
+  await follow("dashbear://view/overview");
+  await wait("[data-testid=overview-topic-title]");
+  await wait(taskBelow + "[data-testid=run-patches-pane]");
   await follow("dashbear://run/" + runId);
-  await wait(".srp-cockpit-tab:nth-child(2).is-active");
+  await wait(taskBelow + "[data-testid=run-file-reader]");
+  await wait("[data-testid=overview-topic-title]");
   await follow("dashbear://report/reports/pane.md");
   await wait("[data-testid=view-reports-reader]");
   // Delay the acknowledgement until after the user has explicitly dismissed the pane.

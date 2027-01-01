@@ -455,6 +455,7 @@ async function steer(host, s, d, quote, bot) {
     });
     if (human) {
       // 有的客户端在插话后复用消息键。保留已落盘的内部往返，下一段从新消息开始。
+      live.paneOrigin = row.id;
       live.lastAnswer = null;
       for (const key of live.items?.keys() ?? []) if (key.startsWith("text:")) live.items.delete(key);
       const revision = host.memory?.candidateRevision(s, item.text);

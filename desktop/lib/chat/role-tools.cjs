@@ -11,6 +11,34 @@ const { getConfigSummary } = require("../config.cjs");
 const { receiver } = require("./residents.cjs");
 const { CREATE_TOPIC_TOOL, validateCreateTopicArgs } = require("./topic-creator.cjs");
 const { assertInside, discoverPlugins, loadDiscoveredPlugin } = require("../../../shared/plugin-discovery.cjs");
+const openPane = {
+  name: "dashbear_open_pane",
+  title: "在右栏打开",
+  description: "仅在研究者要求打开或定位时，在当前会话右栏打开工作台链接。普通引用只给链接。回执仅表示请求已受理，不能据此判断页面已加载或内容已读。",
+  inputSchema: {
+    type: "object",
+    properties: {
+      href: {
+        type: "string", minLength: 1, maxLength: 8192,
+        description: "例如 dashbear://view/reports。具体材料原样传入 research_get_topic 返回的 link.href，仅支持 view、report、file、run、plugin。",
+      },
+    },
+    required: ["href"],
+    additionalProperties: false,
+  },
+};
+
+// Keep the address intact. The renderer resolves the topic, plugin catalog and object.
+function paneAddress(href) {
+  if (typeof href !== "string" || href.length > openPane.inputSchema.properties.href.maxLength ||
+      !/^dashbear:\/\/(?:view|report|file|run|plugin)\/[^/?#]/.test(href) || /\s|\\/.test(href)) return false;
+  try {
+    return !/[\u0000-\u001f\u007f-\u009f]/.test(decodeURIComponent(href));
+  } catch {
+    return false;
+  }
+}
+
 const proposal = {
   name: "dashbear_propose_expert",
   description:
@@ -223,6 +251,7 @@ async function definitions(s, binding, signal) {
     return s.onCreateTopic ? [CREATE_TOPIC_TOOL] : [];
   }
   const tools = await internal.catalog(binding, signal);
+  if (typeof s.onOpenPane === "function") tools.push(openPane);
   tools.push(...collaborationTools(s));
   if (binding.expert) tools.push(...binding.expert.list());
   return tools;
@@ -282,6 +311,17 @@ async function dispatch(s, binding, params, signal) {
       };
     } catch (err) {
       return fail(err?.message || "创建课题失败，请核对目标目录与权限后重试。");
+    }
+  }
+  if (params.name === openPane.name) {
+    if (typeof s.onOpenPane !== "function") return fail("当前会话无法打开右栏。");
+    if (Object.keys(args).length !== 1 || !Object.hasOwn(args, "href") || !paneAddress(args.href))
+      return fail("仅接受 href，请传入右栏工作台链接，例如 dashbear://view/reports。");
+    try {
+      const text = await s.onOpenPane(args.href, signal);
+      return { content: [{ type: "text", text }] };
+    } catch (error) {
+      return fail(error?.message || "右栏未确认打开请求，请提供可点击的链接。");
     }
   }
   if (params.name === collaboration.name && receiver(s) && s.onPageCollaboration) return collaborate(s, args);
@@ -845,4 +885,4 @@ async function roleTools(s, { localCommand = false } = {}) {
     throw error;
   }
 }
-module.exports = { roleTools, collaborationTools, collaboration, proposal, clearLoadedPlugins };
+module.exports = { roleTools, openPane, collaborationTools, collaboration, proposal, clearLoadedPlugins };

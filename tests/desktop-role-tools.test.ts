@@ -1,5 +1,5 @@
 // 用真实宿主、SQLite、HTTP 内核和 本地分派器，替换最后一步付费模型。
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -84,6 +84,7 @@ beforeEach(async () => {
     return adapter;
   });
   const sources = await expertSources(undefined, { pluginPaths: [pluginRoot] });
+  host.openPane = vi.fn(async () => "右栏请求已受理。");
   await host.syncRoles({ revision: 1, sources });
 });
 afterEach(async () => {
@@ -97,6 +98,38 @@ afterEach(async () => {
 const call = (op: string, args = {}) => host.call(op, { topicId, ...args }, root);
 const send = (sessionId: string) => call("sendMessage", { sessionId, text: "请核对", clientOperationId: randomUUID() });
 
+it("右栏工具通过原生目录和会话命令接收同一条原始链接", async () => {
+  kernel = await startTestKernel();
+  await configure();
+  const onOpenPane = vi.fn(async () => "右栏请求已受理。");
+  const session = { role: "subchat", guidance: { id: "general" }, status: "running", turnId: "one" };
+  const api = await roleTools({ ...session, onOpenPane }, { localCommand: true });
+  const env = { ...process.env };
+  api.configure(env);
+  const name = "dashbear_open_pane";
+  const href = "dashbear://file/report%2F%E7%94%B2%20A.md?topic=abc#L42";
+  const cli = (args: string[], input = "") => new Promise<any>((resolve, reject) => {
+    const child = execFile(process.execPath, [env.DASHBEAR_ROLE_CLI!, ...args], { env, windowsHide: true },
+      (error, stdout) => error ? reject(error) : resolve(JSON.parse(stdout)));
+    child.stdin!.end(input);
+  });
+  try {
+    expect((await cli(["list"])).tools).toContainEqual(expect.objectContaining({ name }));
+    expect(await cli([name, "-"], JSON.stringify({ href }))).toEqual({ content: [{ type: "text", text: "右栏请求已受理。" }] });
+    expect(await api.native()).toContainEqual(expect.objectContaining({ name, type: "function" }));
+    expect(await api.call({ tool: name, arguments: { href } })).toEqual({
+      success: true, contentItems: [{ type: "inputText", text: "右栏请求已受理。" }],
+    });
+    expect(onOpenPane).toHaveBeenCalledTimes(2);
+    for (const args of onOpenPane.mock.calls) expect(args).toEqual([href, expect.any(AbortSignal)]);
+    onOpenPane.mockRejectedValueOnce(Error("当前轮次已结束"));
+    expect(await api.request({ name, arguments: { href: "dashbear://view/reports" } }))
+      .toMatchObject({ isError: true, content: [{ text: "当前轮次已结束" }] });
+  } finally {
+    api.close();
+  }
+}, 20_000);
+
 it("同课题两个专家共享常驻目录和主干，私有目录各自独立，停用使原连接失效", async () => {
   kernel = await startTestKernel({ pluginPaths: [pluginRoot] });
   await configure();
@@ -109,7 +142,7 @@ it("同课题两个专家共享常驻目录和主干，私有目录各自独立�
   expect(one!.cwd).not.toBe(two!.cwd);
   for (const entry of [one!, two!]) {
     expect(entry.roots).toEqual([entry.cwd, root, resident]);
-    expect(entry.names.sort()).toEqual([...mcpNames, "fourth_get_guidance"].sort());
+    expect(entry.names.sort()).toEqual([...mcpNames, "dashbear_open_pane", "fourth_get_guidance"].sort());
     expect(entry.instructions).toContain("专家正文");
     expect(entry.instructions).toContain(topicId);
     for (const name of ["fourth_external", "dashbear_propose_expert"]) {
@@ -151,7 +184,7 @@ it.each(["general", "fourth"])("%s 可直接完成 Run、进展、工作树和 P
   const scope = { sessionId, topicId };
   await host.call("sendMessage", { ...scope, text: "核验结果", clientOperationId: randomUUID() }, cwd);
   const { names, client } = sessions.get(sessionId)!;
-  expect(names.sort()).toEqual([...mcpNames, ...(roleId === "general" ? [] : ["fourth_get_guidance"])].sort());
+  expect(names.sort()).toEqual([...mcpNames, "dashbear_open_pane", ...(roleId === "general" ? [] : ["fourth_get_guidance"])].sort());
   const invoke = async (name: string, args: object) =>
     structuredContent<any>(await client.request({ name, arguments: { ...args } }));
   if (roleId === "fourth") {
@@ -201,6 +234,7 @@ it("Bot 可用主干与委派建议，外部连接仍可使用原插件，建议
   const external = (await kernel.client.listTools()).tools.map((t: { name: string }) => t.name);
   expect(external).toContain("fourth_external");
   expect(external).not.toContain("dashbear_propose_expert");
+  expect(external).not.toContain("dashbear_open_pane");
   const { bot } = await host.call("listBotSessions", topicId, root);
   await send(bot.homeChatId);
   const { client, names, instructions } = sessions.get(bot.homeChatId)!;
@@ -216,6 +250,7 @@ it("Bot 可用主干与委派建议，外部连接仍可使用原插件，建议
   expect(preview.additions.find((a: any) => a.id === "experts")?.text).toContain("第四专家");
   expect(names).toEqual([
     ...external.filter((n) => n.startsWith("research_")),
+    "dashbear_open_pane",
     "dashbear_propose_expert",
     "dashbear_ask_user",
     "dashbear_review_worker_approval",

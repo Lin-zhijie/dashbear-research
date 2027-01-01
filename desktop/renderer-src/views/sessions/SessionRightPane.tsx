@@ -2,34 +2,26 @@ import { windows, winItem, useWindows } from "../../windows/manager.js";
 import { WindowGrip } from "../../windows/controls.js";
 import { pluginLabel } from "../../plugin-labels.js";
 import { usePaneWidth } from "./pane-width.js";
-import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { ImageReader, MarkdownReader, PdfReader, TextReader, prepareMarkdown } from "@dashbear/document-kit";
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { ImageReader, PdfReader } from "@dashbear/document-kit";
 import { clickedMarkdownHref } from "@dashbear/document-kit/markdown";
 import { usePaneSurface, usePaneTarget, useReadingHeading } from "./PaneLocation.js";
 import type { ChatSession } from "../../chat-types.js";
-import type { RunFileItem, TopicRecord } from "../../types.js";
+import type { TopicRecord } from "../../types.js";
 import {
   ActivityIcon,
-  ArrowLeftIcon,
   ArrowRightIcon,
-  ChevronRightIcon,
   ExternalLinkIcon,
   FileIcon,
   FileTextIcon,
-  FolderIcon,
-  GitBranchIcon,
-  ListChecksIcon,
-  OverviewIcon,
   RefreshIcon,
-  SparklesIcon,
   TerminalIcon,
-  UsersIcon,
 } from "../../icons.js";
 import { requestLink } from "../../links.js";
 import { revealAnchor } from "../../document-link.js";
 import { dirty, sessionEditableFilesFor } from "../file-editors.js";
 import { RoleIcon } from "../RoleUI.js";
-import { topicImageUrl, TopicMarkdown, useTopicImages } from "../TopicMarkdown.js";
+import { topicImageUrl, TopicMarkdown } from "../TopicMarkdown.js";
 import { compareWorkersStable, providers, sessionDisplayState } from "./logic.js";
 import {
   isPluginTab,
@@ -56,12 +48,10 @@ import {
 import SessionConsole from "../SessionConsole.js";
 import { isTopicPage, TopicPane, TopicPaneOutlet } from "./TopicPane.js";
 import "./session-right-pane.css";
-import { runTime } from "../../task-requests.js";
-import { ExpandedPreview, HtmlReader } from "../interactive/InlinePreview.js";
-import { htmlFile, previewKey } from "../interactive/preview.js";
+import { ExpandedPreview } from "../interactive/InlinePreview.js";
+import { previewKey } from "../interactive/preview.js";
 
 const TopicFilesView = lazy(() => import("../TopicFilesView.js").then((m) => ({ default: m.TopicFilesView })));
-const TopicDocxViewer = lazy(() => import("../TopicDocxViewer.js"));
 const BrowserPanels = lazy(() => import("../browser/BrowserPanels.js"));
 const BrowserTools = lazy(() => import("../browser/BrowserTools.js"));
 
@@ -71,7 +61,7 @@ interface Props {
   active: boolean;
   primarySession?: boolean;
   topic: TopicRecord;
-  session: Pick<ChatSession, "sessionId" | "linkedRuns">;
+  session: Pick<ChatSession, "sessionId">;
   sessions?: ChatSession[];
   open: boolean;
   onToggleOpen: (next: boolean) => void;
@@ -98,94 +88,10 @@ function relativeTime(iso?: string | number): string {
   return `${days}天前`;
 }
 
-function runTypeLabel(type?: string): { text: string; cls: string } {
-  if (type === "change") return { text: "变更", cls: "is-change" };
-  if (type === "explore") return { text: "探索", cls: "is-explore" };
-  return { text: "日常", cls: "" };
-}
-
-export interface BoardRunItem {
-  id: string;
-  title: string;
-  goal: string;
-  runType: string;
-  progressSummary: string;
-  updatedAt?: string;
-  createdAt?: string;
-  totalPatches: number;
-  appliedPatches: number;
-  workspaceState?: string;
-
-}
-
-export function normalizeBoardRunItem(item: any): BoardRunItem | null {
-  const run = item?.run ?? item;
-  if (!run?.id) return null;
-  const progressSummary =
-    item?.progress?.summary ||
-    item?.summary?.progress?.summary ||
-    run.progressSummary ||
-    "";
-  const patchesObj = item?.patches ?? item?.summary?.patches;
-  const totalPatches = Number(run.patchCount ?? patchesObj?.total ?? 0);
-  const appliedPatches = Number(patchesObj?.applied ?? 0);
-  const workspaceState =
-    item?.workspace?.state ||
-    item?.summary?.workspace?.state ||
-    run.candidateStatus ||
-    undefined;
-  return {
-    id: String(run.id),
-    title: String(run.title || run.slug || run.id),
-    goal: String(run.goal || ""),
-    runType: String(run.runType || "daily"),
-    progressSummary,
-    updatedAt: run.lastActivityAt,
-    createdAt: run.createdAt,
-    totalPatches,
-    appliedPatches,
-    workspaceState,
-
-  };
-}
-
-/** 提取并按活跃度排序当前课题内关联到指定 Run 的全部未归档会话（子会话/执行会话优先于主聊天）。 */
-export function sessionsForRun(sessions: ChatSession[], runId: string): ChatSession[] {
-  if (!runId || !Array.isArray(sessions) || sessions.length === 0) return [];
-  const matched = sessions.filter((s) => {
-    if (s.archived) return false;
-    return (
-      s.currentRunId === runId ||
-      s.runId === runId ||
-      s.linkedRunId === runId ||
-      (Array.isArray(s.runIds) && s.runIds.includes(runId)) ||
-      (Array.isArray(s.linkedRuns) && s.linkedRuns.some((r) => r.id === runId))
-    );
-  });
-  const rank = (s: ChatSession) => {
-    const statusScore = s.status === "replying" ? 0 : s.status === "needs_you" ? 1 : 2;
-    const roleScore = s.role === "subchat" ? 0 : s.role === "worker" ? 1 : 2;
-    return statusScore * 10 + roleScore;
-  };
-  return matched.sort((a, b) => rank(a) - rank(b) || compareWorkersStable(a, b));
-}
-
 function sessionPrimaryRunId(s: ChatSession): string | undefined {
   return s.currentRunId || s.runId || s.linkedRunId || s.runIds?.[0] || s.linkedRuns?.[0]?.id;
 }
 
-function sessionStateMeta(s: ChatSession): { text: string; cls: string } {
-  const st = sessionDisplayState(s);
-  return { text: st.label, cls: st.cls };
-}
-
-
-type CockpitTab = SessionPaneSnapshot["runTab"];
-type DrillNavigation = {
-  tab: CockpitTab;
-  setTab: (next: CockpitTab) => void;
-  anchor?: { value: string };
-};
 export function SessionRightPane({
   active,
   primarySession = true,
@@ -221,13 +127,12 @@ export function SessionRightPane({
   const update = useCallback((patch: Partial<SessionPaneSnapshot>) => {
     setView(patchSessionPaneSnapshot(topic.id, sessionId, patch));
   }, [topic.id, sessionId]);
-  const { tab, openTabs, bottomTab, splitRatio, fileTreeOpen, selectedRunId, runDocPath, artifacts, shellId, pages } = view;
+  const { tab, openTabs, bottomTab, splitRatio, fileTreeOpen, artifacts, shellId, pages } = view;
   const filePath = editors.tabs.some(t => t.path === view.filePath) ? view.filePath : editors.tabs[0]?.path ?? "";
   const [newTab, setNewTab] = useState(false);
   const picking = !tab || newTab;
   const [fileAnchor, setFileAnchor] = useState<{ seq: number; value: string }>();
   const [fileRevealSeq, setFileRevealSeq] = useState(0);
-  const [runAnchor, setRunAnchor] = useState<{ value: string }>();
   const [boardSeq, setBoardSeq] = useState(0);
   const setShellId = useCallback((next: string | null) => update({ shellId: next }), [update]);
   const split = useRightSplitDock<PaneTab>({
@@ -325,7 +230,7 @@ export function SessionRightPane({
     } else if (page === "files" && path) {
       openFile(path, anchor, false);
     } else if (page === "overview") {
-      reveal("board", { selectedRunId: null });
+      reveal("board");
     } else {
       reveal(page);
     }
@@ -351,10 +256,6 @@ export function SessionRightPane({
       case "file":
         openFile(req.path, req.anchor);
         break;
-      case "run":
-        setRunAnchor(req.anchor ? { value: req.anchor } : undefined);
-        reveal("board", { selectedRunId: req.runId, runDocPath: req.path || "README.md", runTab: req.path ? "doc" : "overview" });
-        break;
       case "artifact": {
         const previous = getSessionPaneSnapshot(topic.id, sessionId).artifacts;
         reveal(`artifact:${req.item.id}`, {
@@ -366,6 +267,7 @@ export function SessionRightPane({
       case "terminal":
         reveal(req.kind);
     }
+    req.onReveal?.();
   }), [topic.id, sessionId, openFile, reveal, active, newPage, update, pane]);
 
   if (!open && !pages.length) return null;
@@ -429,25 +331,13 @@ export function SessionRightPane({
     }
     if (panelTab === "board") {
       return (
-        <RunBoardTab
+        <TopicSummary
           topic={topic}
-          currentSessionId={session.sessionId}
           sessions={sessions}
-          linkedRuns={(session.linkedRuns ?? []).map((r) => r.id)}
-          selectedRunId={selectedRunId}
-          docPath={runDocPath}
-          drill={{ tab: view.runTab, setTab: runTab => { setRunAnchor(undefined); update({ runTab }); }, anchor: runAnchor }}
           refreshToken={refreshToken + boardSeq}
-          onSelectRun={(id, initialTab = "overview") => {
-            setRunAnchor(undefined);
-            update({ selectedRunId: id, runDocPath: "README.md", runTab: initialTab });
-          }}
-          onSelectDoc={path => { setRunAnchor(undefined); update({ runDocPath: path }); }}
           onSelectSession={onSelectSession}
           onRefresh={() => setBoardSeq((n) => n + 1)}
           onOpenRunPage={onOpenRunPage}
-          onOpenFile={openFile}
-          onNotify={onNotify}
         />
       );
     }
@@ -647,87 +537,28 @@ export function SessionRightPane({
   );
 }
 
-/* ── 子视图 1：智能任务调度看板 + 实时子会话动工实况 ── */
-function RunBoardTab({
-  topic,
-  currentSessionId,
-  sessions,
-  linkedRuns,
-  selectedRunId,
-  docPath,
-  drill,
-  refreshToken,
-  onSelectRun,
-  onSelectDoc,
-  onSelectSession,
-  onRefresh,
-  onOpenRunPage,
-  onOpenFile,
-  onNotify,
+function TopicSummary({
+  topic, sessions, refreshToken, onSelectSession, onRefresh, onOpenRunPage,
 }: {
   topic: TopicRecord;
-  currentSessionId: string;
   sessions: ChatSession[];
-  linkedRuns: string[];
-  selectedRunId: string | null;
-  docPath: string;
-  drill: DrillNavigation;
   refreshToken: number;
-  onSelectRun: (runId: string | null, initialTab?: CockpitTab) => void;
-  onSelectDoc: (path: string) => void;
-  onSelectSession?: (sessionId: string, anchor?: string) => void;
+  onSelectSession: Props["onSelectSession"];
   onRefresh: () => void;
-  onOpenRunPage: (runId: string, docPath?: string) => void;
-  onOpenFile: (path: string, anchor?: string) => void;
-  onNotify: (message: string, error?: boolean) => void;
+  onOpenRunPage: Props["onOpenRunPage"];
 }) {
-  const [runs, setRuns] = useState<BoardRunItem[]>([]);
-  const [loading, setLoading] = useState(true);
   const [totals, setTotals] = useState<{ total?: number; recent?: number }>({});
-  const [expandedWorkers, setExpandedWorkers] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     let alive = true;
-    setLoading(true);
-    void window.dashbear.listRuns({topicId:topic.id, limit:40}).then(res => {
-      if (!alive) return;
-      setRuns(res.items.map(normalizeBoardRunItem).filter(Boolean));
-      setTotals(res.stats);
+    // 概览只用全课题统计。任务列表和文档由任务页按需读取。
+    void window.dashbear.listRuns({ topicId: topic.id, limit: 1 }).then(res => {
+      if (alive) setTotals(res.stats);
     }).catch(() => {
       if (alive) setTotals({});
-    }).finally(() => {
-      if (!alive) return;
-      setLoading(false);
     });
-    return () => {
-      alive = false;
-    };
+    return () => { alive = false; };
   }, [topic.id, refreshToken]);
-
-  if (selectedRunId) {
-    return (
-      <RunDrillDown
-        key={selectedRunId}
-        topic={topic}
-        runId={selectedRunId}
-        currentSessionId={currentSessionId}
-        sessions={sessions}
-        docPath={docPath}
-        drill={drill}
-        refreshToken={refreshToken}
-        onBack={() => onSelectRun(null)}
-        onSelectDoc={onSelectDoc}
-        onSelectSession={onSelectSession}
-        onRefreshBoard={onRefresh}
-        onOpenRunPage={(doc) => onOpenRunPage(selectedRunId, doc ?? docPath)}
-        onOpenFile={onOpenFile}
-        onNotify={onNotify}
-      />
-    );
-  }
-
-  const linkedSet = new Set(linkedRuns);
-  const runById = new Map(runs.map((r) => [r.id, r]));
 
   const activeSessions = sessions.filter((s) => !s.archived && s.role !== "worker");
   const liveWorkingSessions = activeSessions
@@ -742,125 +573,8 @@ function RunBoardTab({
   }).length;
   const waitingCount = liveWorkingSessions.filter((s) => sessionDisplayState(s).needsUserAttention).length;
 
-  const renderCard = (run: BoardRunItem) => {
-    const typeInfo = runTypeLabel(run.runType);
-    const isLinked = linkedSet.has(run.id);
-    const summaryText = run.progressSummary || run.goal || "";
-    const workers = sessionsForRun(sessions, run.id);
-    const hasReplying = workers.some((w) => {
-      const k = sessionDisplayState(w).kind;
-      return k === "running" || k === "asking_bot";
-    });
-    const hasNeedsYou = workers.some((w) => sessionDisplayState(w).needsUserAttention);
-
-    return (
-      <div
-        key={run.id}
-        role="button"
-        tabIndex={0}
-        className={[
-          "srp-run-card",
-          hasNeedsYou ? "is-warn" : "",
-          hasReplying ? "is-live" : "",
-          isLinked ? "is-linked" : "",
-        ].filter(Boolean).join(" ")}
-        onClick={() => onSelectRun(run.id, "overview")}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            onSelectRun(run.id, "overview");
-          }
-        }}
-      >
-        <div className="srp-run-top">
-          {hasReplying && <span className="srp-pulse" title="有子会话正在此任务动工" />}
-          {!hasReplying && (hasNeedsYou) && <span className="srp-dot-warn" />}
-          <span className="srp-run-name" title={run.title}>{run.title}</span>
-          <span className="srp-run-time">{relativeTime(run.updatedAt || run.createdAt)}</span>
-          <ChevronRightIcon size={13} className="srp-run-arrow" />
-        </div>
-
-        {summaryText && <div className="srp-run-summary">{summaryText}</div>}
-
-        <div className="srp-run-tags">
-          <span className={`srp-chip ${typeInfo.cls}`}>{typeInfo.text}</span>
-          {run.totalPatches > 0 && <span className="srp-chip">Patch {run.totalPatches}</span>}
-          {run.workspaceState === "prepared" && <span className="srp-chip is-worktree">worktree</span>}
-          {isLinked && <span className="srp-chip is-linked">当前会话</span>}
-        </div>
-
-        {workers.length > 0 && (() => {
-          const ordered = [...workers].sort((a, b) => {
-            const rank = (w: ChatSession) =>
-              w.status === "needs_you" ? 0 : w.status === "replying" ? 1 : w.sessionId === currentSessionId ? 2 : 3;
-            return rank(a) - rank(b) || compareWorkersStable(a, b);
-          });
-          const liveOrSelf = ordered.filter(
-            (w) => w.status === "needs_you" || w.status === "replying" || w.sessionId === currentSessionId,
-          );
-          const cap = Math.max(3, liveOrSelf.length + 2);
-          const expanded = !!expandedWorkers[run.id];
-          const shown = expanded ? ordered : ordered.slice(0, cap);
-          const hiddenCount = ordered.length - shown.length;
-          return (
-            <div className="srp-card-workers" onClick={(e) => e.stopPropagation()}>
-              {shown.map((w) => {
-                const st = sessionStateMeta(w);
-                const isSelf = w.sessionId === currentSessionId;
-                return (
-                  <button
-                    key={w.sessionId}
-                    type="button"
-                    className={`srp-worker-pill ${st.cls} ${isSelf ? "is-self" : ""}`}
-                    title={`${w.title} · ${st.text}${w.assignment ? `\n任务：${w.assignment}` : ""}`}
-                    onClick={() => onSelectSession?.(w.sessionId)}
-                  >
-                    <RoleIcon icon={w.roleIcon} name={w.roleName} size={14} />
-                    <span className="srp-worker-name">{w.title}</span>
-                    <span className={`srp-worker-state ${st.cls}`}>
-                      <i />
-                      {sessionDisplayState(w).kind === "idle" ? (isSelf ? "当前" : st.text) : st.text}
-                    </span>
-                  </button>
-                );
-              })}
-              {hiddenCount > 0 && (
-                <button
-                  type="button"
-                  className="srp-worker-more"
-                  onClick={() => setExpandedWorkers((prev) => ({ ...prev, [run.id]: true }))}
-                >
-                  +{hiddenCount} 更多
-                </button>
-              )}
-              {expanded && ordered.length > cap && (
-                <button
-                  type="button"
-                  className="srp-worker-more"
-                  onClick={() => setExpandedWorkers((prev) => ({ ...prev, [run.id]: false }))}
-                >
-                  收起
-                </button>
-              )}
-            </div>
-          );
-        })()}
-      </div>
-    );
-  };
-
-  const renderSectionHead = (label: string, count: number, dotCls: string) => (
-    <div className="srp-section-head">
-      <span className={`srp-section-dot ${dotCls}`} />
-      <span className="srp-section-label">{label}</span>
-      <span className="srp-section-count">{count}</span>
-      <span className="srp-section-line" />
-    </div>
-  );
-
   return (
     <div className="srp-board" data-testid="session-run-board">
-      {/* 顶部任务调度头卡 + 可交互筛选统计 */}
       <div className="srp-board-hero">
         <div className="srp-board-hero-top">
           <div className="srp-board-title">
@@ -883,8 +597,8 @@ function RunBoardTab({
             <button
               type="button"
               className="srp-icon-btn"
-              title="刷新任务看板"
-              aria-label="刷新任务看板"
+              title="刷新课题概览"
+              aria-label="刷新课题概览"
               onClick={onRefresh}
             >
               <RefreshIcon size={13} />
@@ -898,7 +612,6 @@ function RunBoardTab({
         <div className="srp-run-stats">任务 {totals.total ?? "—"} · 近 7 天有活动 {totals.recent ?? "—"}</div>
       </div>
 
-      {/* 待用户决策事项：直接置顶在右侧任务栏，点击直跳对应决策卡片 */}
       {(() => {
         const pendingDecisions = sessions.filter((s) => !s.archived && Boolean(s.pendingDecision));
         if (!pendingDecisions.length) return null;
@@ -933,7 +646,6 @@ function RunBoardTab({
         );
       })()}
 
-      {/* 实时动工雷达：展示当前所有正在执行或等你确认的会话与所属 Run */}
       {liveWorkingSessions.length > 0 && (
         <section className="srp-radar" aria-label="实时动工会话">
           <div className="srp-radar-head">
@@ -943,9 +655,9 @@ function RunBoardTab({
           </div>
           <div className="srp-radar-list">
             {liveWorkingSessions.map((s) => {
-              const st = sessionStateMeta(s);
+              const st = sessionDisplayState(s);
               const targetRunId = sessionPrimaryRunId(s);
-              const boundRun = targetRunId ? runById.get(targetRunId) : undefined;
+              const runTitle = s.linkedRuns?.find(run => run.id === targetRunId)?.title;
               return (
                 <div key={s.sessionId} className="srp-radar-row">
                   <button
@@ -957,20 +669,20 @@ function RunBoardTab({
                     <div className="srp-radar-info">
                       <span className="srp-radar-name">{s.title}</span>
                       <span className="srp-radar-meta">
-                        {boundRun ? `在「${boundRun.title}」` : s.assignment || providers[s.provider]}
+                        {runTitle ? `在「${runTitle}」` : s.assignment || providers[s.provider]}
                       </span>
                     </div>
                     <span className={`srp-worker-state ${st.cls}`}>
                       <i />
-                      {st.text}
+                      {st.label}
                     </span>
                   </button>
-                  {boundRun && (
+                  {targetRunId && (
                     <button
                       type="button"
                       className="srp-radar-run-btn"
-                      title={`打开任务：${boundRun.title}`}
-                      onClick={() => onSelectRun(boundRun.id, "overview")}
+                      title={`在任务页打开「${runTitle || s.title}」`}
+                      onClick={() => onOpenRunPage(targetRunId)}
                     >
                       <ArrowRightIcon size={12} />
                     </button>
@@ -982,674 +694,11 @@ function RunBoardTab({
         </section>
       )}
 
-      <details className="srp-recent">
-        <summary>最近任务{loading ? " · 正在同步…" : ""}</summary>
-        <section className="srp-section">
-          {runs.map(renderCard)}
-          {!loading && !runs.length && <div className="srp-empty-card">{totals.total === 0 ? "暂无任务" : "暂时无法读取任务"}</div>}
-        </section>
-      </details>
       <TopicPaneOutlet page="overview" />
     </div>
   );
 }
 
-/* ── 子视图 1B：Run 智能驾驶舱（总览 / 报告 / Patch / 文件） ── */
-function RunDrillDown({
-  topic,
-  runId,
-  currentSessionId,
-  sessions,
-  docPath,
-  drill,
-  refreshToken,
-  onBack,
-  onSelectDoc,
-  onSelectSession,
-  onRefreshBoard,
-  onOpenRunPage,
-  onOpenFile,
-  onNotify,
-}: {
-  topic: TopicRecord;
-  runId: string;
-  currentSessionId: string;
-  sessions: ChatSession[];
-  docPath: string;
-  drill: DrillNavigation;
-  refreshToken: number;
-  onBack: () => void;
-  onSelectDoc: (path: string) => void;
-  onSelectSession?: (sessionId: string) => void;
-  onRefreshBoard: () => void;
-  onOpenRunPage: (doc?: string) => void;
-  onOpenFile: (path: string, anchor?: string) => void;
-  onNotify: (message: string, error?: boolean) => void;
-}) {
-  const { tab, setTab, anchor } = drill;
-  const documentRoot = useRef<HTMLDivElement>(null);
-  const [detail, setDetail] = useState<any>(null);
-  const [progressDoc, setProgressDoc] = useState<any>(null);
-  const [files, setFiles] = useState<RunFileItem[]>([]);
-  const [readError, setReadError] = useState("");
-  const [docObj, setDocObj] = useState<any>(null);
-  const [loading, setLoading] = useState(true);
-  const [localSeq, setLocalSeq] = useState(0);
-  const [expandedPatchId, setExpandedPatchId] = useState<string | null>(null);
-  const [patchDiffs, setPatchDiffs] = useState<Record<string, string>>({});
-  const [patchBusy, setPatchBusy] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (tab === "doc" && anchor && docObj?.relativePath === docPath) {
-      revealAnchor(documentRoot.current, anchor.value, onNotify);
-    }
-  }, [anchor, docPath, docObj, tab, onNotify]);
-
-  useEffect(() => {
-    let alive = true;
-    setLoading(true);
-    setReadError("");
-    void window.dashbear.getRun(runId).then(res => {
-      if (!alive) return;
-      if (res?.run?.topicId !== topic.id || res?.run?.id !== runId) throw Error("任务不属于当前课题");
-      setDetail(res);
-    }).catch(error => {
-      if (alive) { setDetail(null); setReadError(error instanceof Error ? error.message : String(error)); }
-    }).finally(() => { if (alive) setLoading(false); });
-    return () => { alive = false; };
-  }, [runId, topic.id, refreshToken, localSeq]);
-
-  useEffect(() => {
-    const directoryPath = detail?.run?.directoryPath;
-    if (!directoryPath || (tab !== "overview" && tab !== "files")) return;
-    let alive = true;
-    // 只在文件页读取整棵目录。概览中的证据和进展分别到达，不阻塞正文。
-    const scope = {runId, directoryPath};
-    void window.dashbear.listRunFiles({...scope, recursive:true, folder: tab === "overview" ? "evidence" : ""})
-      .then(items => {
-        if (alive) setFiles(items.filter(item => !item.directory));
-      }).catch(() => { if (alive) setFiles([]); });
-    if (tab === "overview") {
-      void window.dashbear.readRunDocument({...scope, relativePath:"progress.json"}).then(doc => {
-        if (alive) setProgressDoc(typeof doc?.content === "string" ? JSON.parse(doc.content) : null);
-      }).catch(() => { if (alive) setProgressDoc(null); });
-    }
-    return () => { alive = false; };
-  }, [runId, detail, tab]);
-
-  useEffect(() => {
-    if (!detail?.run || tab !== "doc") return;
-    let alive = true;
-    void window.dashbear
-      .readRunDocument({ runId, relativePath: docPath, directoryPath: detail.run.directoryPath })
-      .then((doc) => {
-        if (alive) setDocObj(doc);
-      })
-      .catch(() => {
-        if (alive) setDocObj(null);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [runId, docPath, detail?.run?.directoryPath, refreshToken, localSeq, tab]);
-
-  const run = detail?.run;
-  const summary = detail?.summary;
-  const runFolder = String(run?.relativeDirectory ?? "").replaceAll("\\", "/").replace(/\/+$/, "");
-  const markdownPath = [runFolder, docObj?.relativePath ?? docPath].filter(Boolean).join("/");
-  const heading = useReadingHeading(documentRoot,
-    tab === "doc" && docObj?.kind === "markdown" ? markdownPath : undefined, docObj);
-  const [pageMark, markPage] = useState<{ path: string; page: number }>();
-  usePaneTarget(topic.id, "board", true, {
-    title: run?.title, key: runId, path: tab === "doc" && run?.id === runId ? markdownPath : undefined,
-    anchor: tab === "patches" ? "补丁 " + (expandedPatchId || "列表") : tab === "files" ? "文件列表"
-      : tab === "overview" ? "任务总览" : docObj?.kind === "pdf" && pageMark?.path === markdownPath
-        ? "第 " + pageMark.page + " 页" : heading || docPath,
-  });
-  const markdownText = docObj?.kind === "markdown" ? (docObj.content ?? "") : "";
-  const prepared = useMemo(
-    () => prepareMarkdown(markdownText, markdownPath, topic.workspaceRoot),
-    [markdownText, markdownPath, topic.workspaceRoot],
-  );
-  const loadImage = useTopicImages(topic.id, refreshToken);
-  const patches: any[] = Array.isArray(detail?.patches) ? detail.patches : [];
-  const workers = useMemo(() => sessionsForRun(sessions, runId), [sessions, runId]);
-  const typeInfo = runTypeLabel(run?.runType);
-
-  const visibleFiles = useMemo(() => {
-    const filtered = files.filter((f) => !["run.json", "contract.json", "progress.json"].includes(f.relativePath));
-    const rank = (p: string) =>
-      p === "README.md" ? 0 : p.startsWith("evidence/") ? 1 : p.startsWith("patches/") ? 3 : 2;
-    return filtered.sort((a, b) => rank(a.relativePath) - rank(b.relativePath) || a.relativePath.localeCompare(b.relativePath));
-  }, [files]);
-
-  const evidenceFiles = useMemo(
-    () => visibleFiles.filter((f) => f.relativePath.startsWith("evidence/")),
-    [visibleFiles],
-  );
-
-  const handleClick: React.MouseEventHandler = (e) => {
-    const href = clickedMarkdownHref(e);
-    if (!href) return;
-    if (/^(?:https?|dashbear):/i.test(href)) {
-      requestLink({ topicId: topic.id, href, workspaceRoot: topic.workspaceRoot, docPath: markdownPath });
-      return;
-    }
-    const [rawPath, anchor] = href.split("#");
-    if (!rawPath) return;
-    const base = markdownPath.includes("/") ? markdownPath.slice(0, markdownPath.lastIndexOf("/")) : "";
-    const parts = (base ? `${base}/${rawPath}` : rawPath).replaceAll("\\", "/").split("/");
-    const resolved: string[] = [];
-    for (const p of parts) {
-      if (!p || p === ".") continue;
-      if (p === "..") resolved.pop();
-      else resolved.push(p);
-    }
-    const rel = resolved.join("/");
-    if (runFolder && rel.startsWith(runFolder + "/")) {
-      onSelectDoc(rel.slice(runFolder.length + 1));
-    } else if (rel) {
-      onOpenFile(rel, anchor);
-    }
-  };
-
-  async function togglePatchDiff(patch: any) {
-    if (expandedPatchId === patch.id) {
-      setExpandedPatchId(null);
-      return;
-    }
-    setExpandedPatchId(patch.id);
-    if (patchDiffs[patch.id] !== undefined || !run) return;
-    const normRunDir = String(run.directoryPath || "").replaceAll("\\", "/").replace(/\/+$/, "");
-    const normPatchPath = String(patch.patchPath || "").replaceAll("\\", "/");
-    let rel = normPatchPath;
-    if (normRunDir && normPatchPath.toLowerCase().startsWith(`${normRunDir.toLowerCase()}/`)) {
-      rel = normPatchPath.slice(normRunDir.length + 1);
-    } else {
-      const idx = normPatchPath.lastIndexOf("/patches/");
-      rel = idx !== -1 ? normPatchPath.slice(idx + 1) : `patches/${normPatchPath.split("/").pop() ?? ""}`;
-    }
-    try {
-      const doc = await window.dashbear.readRunDocument({ runId, relativePath: rel, directoryPath: run.directoryPath });
-      setPatchDiffs((prev) => ({ ...prev, [patch.id]: typeof doc?.content === "string" ? doc.content : "" }));
-    } catch {
-      setPatchDiffs((prev) => ({ ...prev, [patch.id]: "" }));
-    }
-  }
-
-  async function runPatchOp(patchId: string, op: "validate" | "apply" | "reverse") {
-    if (patchBusy) return;
-    setPatchBusy(`${patchId}:${op}`);
-    try {
-      if (op === "validate") {
-        const res = await window.dashbear.validatePatch({ runId, patchId });
-        const ok = res?.validation?.valid !== false;
-        onNotify(ok ? "Patch 校验通过" : "Patch 校验发现冲突或漂移", !ok);
-      } else if (op === "apply") {
-        await window.dashbear.applyPatch({ runId, patchId });
-        onNotify("已应用 Patch 到正式工作区");
-      } else {
-        await window.dashbear.reversePatch({ runId, patchId, reason: "从任务驾驶舱撤销回退 Patch" });
-        onNotify("已回退该 Patch");
-      }
-      setLocalSeq((n) => n + 1);
-      onRefreshBoard();
-    } catch (e) {
-      onNotify(e instanceof Error ? e.message : String(e), true);
-    } finally {
-      setPatchBusy(null);
-    }
-  }
-
-  const completedItems: string[] = Array.isArray(progressDoc?.completed) ? progressDoc.completed : [];
-  const inProgressItems: string[] = Array.isArray(progressDoc?.inProgress) ? progressDoc.inProgress : [];
-  const nextStepItems: string[] = Array.isArray(progressDoc?.nextSteps) ? progressDoc.nextSteps : [];
-  const claims: any[] = Array.isArray(progressDoc?.claims) ? progressDoc.claims : [];
-  const hasSteps = completedItems.length + inProgressItems.length + nextStepItems.length > 0;
-  const latestSummary = progressDoc?.summary || summary?.progress?.summary || "";
-
-  return (
-    <div className="srp-detail" data-testid="session-run-detail">
-      {/* 顶栏：返回 + 标题 + 任务页直达 */}
-      <div className="srp-detail-bar">
-        <button type="button" className="srp-ghost-btn" onClick={onBack}>
-          <ArrowLeftIcon size={13} />看板
-        </button>
-        <span className="srp-detail-title" title={run?.title}>{run?.title || (readError ? "任务不可用" : "正在读取任务…")}</span>
-        {run && <span className={`srp-chip ${typeInfo.cls}`}>{typeInfo.text}</span>}
-        <button type="button" className="srp-icon-btn" title="在完整任务页打开" aria-label="在完整任务页打开" onClick={() => onOpenRunPage()}>
-          <ExternalLinkIcon size={13} />
-        </button>
-      </div>
-
-      {readError && <div className="srp-empty-card" role="alert">{readError}</div>}
-      {/* 4 页签分段驾驶舱导航 */}
-      <div className="srp-cockpit-nav" role="tablist" aria-label="任务驾驶舱视图">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "overview"}
-          className={`srp-cockpit-tab ${tab === "overview" ? "is-active" : ""}`}
-          onClick={() => setTab("overview")}
-        >
-          <OverviewIcon size={13} />
-          <span>总览</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "doc"}
-          className={`srp-cockpit-tab ${tab === "doc" ? "is-active" : ""}`}
-          onClick={() => setTab("doc")}
-        >
-          <FileTextIcon size={13} />
-          <span>报告</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "patches"}
-          className={`srp-cockpit-tab ${tab === "patches" ? "is-active" : ""}`}
-          onClick={() => setTab("patches")}
-        >
-          <GitBranchIcon size={13} />
-          <span>Patch</span>
-          {patches.length > 0 && (
-            <span className="srp-cockpit-badge">{patches.length}</span>
-          )}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "files"}
-          className={`srp-cockpit-tab ${tab === "files" ? "is-active" : ""}`}
-          onClick={() => setTab("files")}
-        >
-          <FolderIcon size={13} />
-          <span>文件</span>
-          {tab === "files" && visibleFiles.length > 0 && <span className="srp-cockpit-badge">{visibleFiles.length}</span>}
-        </button>
-      </div>
-
-      {/* ── Tab 1: 智能总览驾驶舱 ── */}
-      {tab === "overview" && (
-        <div className="srp-cockpit-scroll">
-          {loading && !detail ? (
-            <div className="srp-empty-card">正在加载任务驾驶舱…</div>
-          ) : (
-            <>
-              {run && <div className="srp-run-stats">
-                最近活动 {runTime(run.lastActivityAt, true)} · 创建于 {runTime(run.createdAt, true)}
-              </div>}
-
-              {/* ② 正在此任务动工的会话（子会话可见化 + 一键直达） */}
-              <div className="srp-panel">
-                <div className="srp-panel-head">
-                  <UsersIcon size={13} />
-                  <span>动工会话</span>
-                  <span className="srp-section-count">{workers.length}</span>
-                </div>
-                {workers.length === 0 && claims.length === 0 ? (
-                  <div className="srp-panel-muted">当前暂无绑定到此任务的桌面会话</div>
-                ) : (
-                  <div className="srp-worker-cards">
-                    {workers.map((w) => {
-                      const st = sessionStateMeta(w);
-                      const isSelf = w.sessionId === currentSessionId;
-                      return (
-                        <button
-                          key={w.sessionId}
-                          type="button"
-                          className={`srp-worker-card ${st.cls} ${isSelf ? "is-self" : ""}`}
-                          onClick={() => onSelectSession?.(w.sessionId)}
-                        >
-                          <div className="srp-worker-card-top">
-                            <RoleIcon icon={w.roleIcon} name={w.roleName} size={20} />
-                            <div className="srp-worker-card-info">
-                              <span className="srp-worker-card-name">{w.title}</span>
-                              <span className="srp-worker-card-sub">
-                                {providers[w.provider]}{w.model ? ` · ${w.model}` : ""}
-                              </span>
-                            </div>
-                            <span className={`srp-worker-state ${st.cls}`}>
-                              <i />
-                              {w.status === "idle" ? (isSelf ? "当前会话" : "待命") : st.text}
-                            </span>
-                          </div>
-                          {w.assignment && <div className="srp-worker-card-task">{w.assignment}</div>}
-                        </button>
-                      );
-                    })}
-                    {claims.map((c: any, idx: number) => (
-                      <div key={idx} className="srp-claim-row">
-                        <span className="srp-pulse" />
-                        <span>{c.owner || c.agent || "外部 Agent"}</span>
-                        <span className="srp-claim-scope">{c.scope || c.summary || "协作中"}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* ③ 目标与最新进展 */}
-              {(run?.goal || latestSummary) && (
-                <div className="srp-panel">
-                  <div className="srp-panel-head">
-                    <ListChecksIcon size={13} />
-                    <span>目标与进展</span>
-                    {summary?.progress?.updatedAt && (
-                      <span className="srp-panel-time">{relativeTime(summary.progress.updatedAt)}</span>
-                    )}
-                  </div>
-                  {run?.goal && (
-                    <div className="srp-brief-block">
-                      <span className="srp-brief-label">目标</span>
-                      <p className="srp-brief-text">{run.goal}</p>
-                    </div>
-                  )}
-                  {latestSummary && (
-                    <div className="srp-brief-block">
-                      <span className="srp-brief-label">最新进展</span>
-                      <p className="srp-brief-text is-strong">{latestSummary}</p>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* ④ 结构化进度节点（若有） */}
-              {hasSteps && (
-                <div className="srp-panel">
-                  <div className="srp-panel-head">
-                    <ActivityIcon size={13} />
-                    <span>执行清单</span>
-                  </div>
-                  <div className="srp-steps-list">
-                    {inProgressItems.map((item, i) => (
-                      <div key={`ip-${i}`} className="srp-step-item is-active">
-                        <span className="srp-pulse" />
-                        <span>{typeof item === "string" ? item : JSON.stringify(item)}</span>
-                      </div>
-                    ))}
-                    {nextStepItems.map((item, i) => (
-                      <div key={`ns-${i}`} className="srp-step-item is-next">
-                        <span className="srp-step-ring" />
-                        <span>{typeof item === "string" ? item : JSON.stringify(item)}</span>
-                      </div>
-                    ))}
-                    {completedItems.map((item, i) => (
-                      <div key={`dn-${i}`} className="srp-step-item is-done">
-                        <span className="srp-step-check">✓</span>
-                        <span>{typeof item === "string" ? item : JSON.stringify(item)}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-
-              {/* ⑥ 关键产物快捷入口 */}
-              <div className="srp-panel">
-                <div className="srp-panel-head">
-                  <FolderIcon size={13} />
-                  <span>产物与证据</span>
-                </div>
-                <div className="srp-quick-deck">
-                  <button
-                    type="button"
-                    className="srp-deck-item"
-                    onClick={() => {
-                      onSelectDoc("README.md");
-                      setTab("doc");
-                    }}
-                  >
-                    <FileTextIcon size={14} />
-                    <span className="srp-deck-name">README.md</span>
-                    <span className="srp-deck-meta">任务报告</span>
-                  </button>
-                  {evidenceFiles.slice(0, 4).map((f) => (
-                    <button
-                      key={f.relativePath}
-                      type="button"
-                      className="srp-deck-item"
-                      onClick={() => {
-                        onSelectDoc(f.relativePath);
-                        setTab("doc");
-                      }}
-                    >
-                      <FileIcon size={14} />
-                      <span className="srp-deck-name">{f.relativePath.replace(/^evidence\//, "")}</span>
-                      <span className="srp-deck-meta">证据</span>
-                    </button>
-                  ))}
-                  {patches.length > 0 && (
-                    <button type="button" className="srp-deck-item" onClick={() => setTab("patches")}>
-                      <GitBranchIcon size={14} />
-                      <span className="srp-deck-name">{patches.length} 个 Patch</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* ⑦ 底部快捷闭环操作 */}
-                      <button type="button" className="srp-ghost-btn" onClick={() => setTab("doc")}>
-                        <FileTextIcon size={12} />阅读完整报告
-                      </button>
-            </>
-          )}
-        </div>
-      )}
-
-      {/* ── Tab 2: 报告与文档阅读（已修复 UTF-8 BOM 首行标题） ── */}
-      {tab === "doc" && (
-        <>
-          <div className="srp-detail-subbar">
-            {visibleFiles.length > 1 ? (
-              <select
-                className="srp-select"
-                aria-label="切换任务文档"
-                value={docPath}
-                onChange={(e) => onSelectDoc(e.target.value)}
-              >
-                <option value="README.md">README.md</option>
-                {visibleFiles
-                  .filter((f) => f.relativePath !== "README.md")
-                  .map((f) => (
-                    <option key={f.relativePath} value={f.relativePath}>
-                      {f.relativePath}
-                    </option>
-                  ))}
-              </select>
-            ) : (
-              <span className="srp-doc-pill">{docPath}</span>
-            )}
-            {runFolder && (
-              <button
-                type="button"
-                className="srp-ghost-btn"
-                title="在右侧文件栏打开编辑"
-                onClick={() => onOpenFile(`${runFolder}/${docPath}`)}
-              >
-                编辑
-              </button>
-            )}
-          </div>
-          <div className="srp-detail-scroll" ref={documentRoot}>
-            {docObj?.kind === "pdf" ? (
-              <PdfReader
-                path={markdownPath}
-                onPageChange={page => markPage(old => old?.page === page && old.path === markdownPath ? old : { path: markdownPath, page })}
-                active
-                className="db-run-pdf"
-                title={docPath}
-                src={"dashbear-run-pdf://document/?" + new URLSearchParams({ run: runId, path: docObj.relativePath })}
-              />
-            ) : docObj?.kind === "docx" ? (
-              <Suspense fallback={<div className="srp-empty-card">正在载入 Word 文档…</div>}>
-                <TopicDocxViewer runId={runId} path={docObj.relativePath} title={docPath} />
-              </Suspense>
-            ) : docObj?.kind === "markdown" && markdownText ? (
-              <MarkdownReader
-                workspaceRoot={topic.workspaceRoot}
-                path={markdownPath}
-                prepared={prepared}
-                loadImage={loadImage}
-                visible
-                onClick={handleClick}
-              />
-            ) : docObj?.kind === "code" && htmlFile(markdownPath) && !docObj.truncated &&
-                docObj.relativePath === docPath && run?.id === runId ? (
-              <HtmlReader key={markdownPath} topicId={topic.id} html={docObj.content ?? ""} />
-            ) : docObj?.kind === "code" ? (
-              <TextReader text={docObj.content ?? ""} />
-            ) : docObj?.kind === "image" ? (
-              <ImageReader src={docObj.dataUrl || topicImageUrl(topic.id, markdownPath)} alt={docPath} />
-            ) : (
-              <div className="srp-empty-card">
-                {docObj === null ? "该文档暂无内容或暂不可预览" : "正在加载文档…"}
-              </div>
-            )}
-          </div>
-        </>
-      )}
-
-      {/* ── Tab 3: Patch 校验 / Diff / 应用中心 ── */}
-      {tab === "patches" && (
-        <div className="srp-cockpit-scroll">
-          {patches.length === 0 ? (
-            <div className="srp-empty-card">当前任务暂无 Patch 记录</div>
-          ) : (
-            <div className="srp-patch-list">
-              {patches.map((p: any) => {
-                const expanded = expandedPatchId === p.id;
-                const diffText = patchDiffs[p.id];
-                const isApplied = p.status === "applied";
-                const isReversed = p.status === "reversed";
-                const statusText =
-                  isApplied ? "已应用" : p.status === "validated" ? "已校验" : isReversed ? "已回退" : "待应用";
-                const statusCls = isApplied ? "is-ok" : isReversed ? "" : "is-warn";
-                return (
-                  <div key={p.id} className="srp-patch-card">
-                    <div className="srp-run-top">
-                      <span className="srp-run-name" title={p.title}>{p.title || p.slug || p.id}</span>
-                      <span className={`srp-chip ${statusCls}`}>{statusText}</span>
-                    </div>
-                    <div className="srp-run-tags">
-                      <span className="srp-chip">
-                        {Array.isArray(p.affectedPaths) ? `${p.affectedPaths.length} 个文件` : p.source}
-                      </span>
-                      <span className="srp-chip">{p.source === "candidate" ? "独立 Worktree" : "工作区补丁"}</span>
-                      {p.updatedAt && <span className="srp-run-time">{relativeTime(p.updatedAt)}</span>}
-                    </div>
-                    <div className="srp-patch-ops">
-                      <button type="button" className="srp-mini-btn" onClick={() => void togglePatchDiff(p)}>
-                        {expanded ? "收起 Diff" : "查看 Diff"}
-                      </button>
-                      {!isApplied && !isReversed && (
-                        <>
-                          <button
-                            type="button"
-                            className="srp-mini-btn"
-                            disabled={!!patchBusy}
-                            onClick={() => void runPatchOp(p.id, "validate")}
-                          >
-                            {patchBusy === `${p.id}:validate` ? "校验中…" : "校验"}
-                          </button>
-                          <button
-                            type="button"
-                            className="srp-mini-btn is-primary"
-                            disabled={!!patchBusy}
-                            onClick={() => void runPatchOp(p.id, "apply")}
-                          >
-                            {patchBusy === `${p.id}:apply` ? "应用中…" : "应用落地"}
-                          </button>
-                        </>
-                      )}
-                      {isApplied && (
-                        <button
-                          type="button"
-                          className="srp-mini-btn"
-                          disabled={!!patchBusy}
-                          onClick={() => void runPatchOp(p.id, "reverse")}
-                        >
-                          {patchBusy === `${p.id}:reverse` ? "回退中…" : "回退"}
-                        </button>
-                      )}
-                    </div>
-                    {expanded && (
-                      <div className="srp-diff-box">
-                        {diffText === undefined ? (
-                          <span className="srp-panel-muted">正在读取 Diff…</span>
-                        ) : !diffText ? (
-                          <span className="srp-panel-muted">无可显示的 Diff 内容</span>
-                        ) : (
-                          <pre className="srp-diff-pre">
-                            {diffText.split("\n").slice(0, 260).map((line, i) => {
-                              const cls = line.startsWith("+") && !line.startsWith("+++")
-                                ? "is-add"
-                                : line.startsWith("-") && !line.startsWith("---")
-                                  ? "is-del"
-                                  : line.startsWith("@@")
-                                    ? "is-hunk"
-                                    : "";
-                              return (
-                                <span key={i} className={`srp-diff-line ${cls}`}>
-                                  {line}
-                                  {"\n"}
-                                </span>
-                              );
-                            })}
-                          </pre>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* ── Tab 4: 任务文件浏览 ── */}
-      {tab === "files" && (
-        <div className="srp-cockpit-scroll">
-          {visibleFiles.length === 0 ? (
-            <div className="srp-empty-card">该任务目录下暂无文件</div>
-          ) : (
-            <div className="srp-file-list">
-              {visibleFiles.map((f) => (
-                <div key={f.relativePath} className="srp-file-row">
-                  <button
-                    type="button"
-                    className="srp-file-main"
-                    onClick={() => {
-                      onSelectDoc(f.relativePath);
-                      setTab("doc");
-                    }}
-                  >
-                    {/\.(md|markdown)$/i.test(f.relativePath) ? <FileTextIcon size={14} /> : <FileIcon size={14} />}
-                    <span className="srp-file-path" title={f.relativePath}>{f.relativePath}</span>
-                  </button>
-                  {runFolder && (
-                    <button
-                      type="button"
-                      className="srp-mini-btn"
-                      onClick={() => onOpenFile(`${runFolder}/${f.relativePath}`)}
-                    >
-                      编辑
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-/* ── 子视图 3：嵌入课题终端 Tab ── */
 function EmbeddedTerminalTab({
   topic,
   shellId,
@@ -1722,7 +771,7 @@ function EmbeddedTerminalTab({
   );
 }
 
-/* ── 子视图 4：插件产物轻预览 + 档案 README + 工作区文件 Tab ── */
+/* 插件产物轻预览、档案 README 和工作区文件 */
 function ArtifactPreviewTab({
   topic,
   item,

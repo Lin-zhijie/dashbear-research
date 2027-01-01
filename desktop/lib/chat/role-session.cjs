@@ -221,6 +221,16 @@ async function connection(host, s, live) {
   const generation = s.generation + 1;
   const valid = () => !host.closed && s.generation === generation &&
     host.live.get(s.sessionId)?.connection === output && !host.live.get(s.sessionId)?.closed;
+  if (host.openPane && !s.residentPage && (topicBot(s) || s.role === "subchat")) {
+    output.onOpenPane = (href, signal) => {
+      const live = host.live.get(s.sessionId);
+      const messageId = live?.paneOrigin, turn = s.turnId;
+      const current = () => valid() && !s.archived && !live.redirecting && s.status !== "idle" &&
+        turn && turn === s.turnId && messageId && live.paneOrigin === messageId && !host.isConsultation(s);
+      if (!current()) throw Error("只有当前用户发起的对话轮次能打开右栏。");
+      return host.openPane({ topicId: s.topicId, sessionId: s.sessionId, messageId, href }, signal, current);
+    };
+  }
   if (!receiver(s)) return output;
   const checkTurn = () => {
     // 热连接在插件/角色目录同步后会被复用以保住 KV 缓存，因此不再比对连接创建时的静态 roles.signature；

@@ -65,6 +65,8 @@ const host = new Host(
   lookupArtifact,
   topicId => lookupRun(topicId, undefined, true),
 );
+const panes = require("./pane-requests.cjs").paneRequests(post);
+host.openPane = panes.open;
 host.memory.onSuggestion = suggestion => post({ suggestion });
 host.memory.onFailure = memoryFailure => post({ memoryFailure });
 host.memory.onRecovered = event => post({ memoryFailure: { ...event, recovered: true } });
@@ -79,6 +81,7 @@ process.on("message", async ({ id, op, input, cwd, topicTitle, registry, lookupI
   if (createTopicId) return topicCreations.get(createTopicId)?.(topicResult, topicError);
   if (op === "shutdown") return finish();
   try {
+    if (op === "paneReceipt") return post({ id, value: panes.receipt(input) });
     if (op === "updateIdle") {
       if ([...host.live.values()].some(live => live.active())) throw Error("请等聊天回复结束或停止当前轮次后再更新。");
       return post({ id, value: true });

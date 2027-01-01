@@ -54,6 +54,7 @@ import type {
   ThemeMode,
   TopicModuleId,
   TopicRecord,
+  TopicReportsPayload,
   TopicWorkspaceSession,
 } from "./types.js";
 import {
@@ -96,6 +97,8 @@ import { TasksView } from "./views/TasksView.js";
 import { GitHistoryView } from "./views/GitHistoryView.js";
 import { PluginHostView } from "./views/PluginHostView.js";
 import { useResourceNavigation, linkedLocation, type PageVisit } from "./resource-navigation.js";
+import { currentPaneLocation } from "./views/sessions/PaneLocation.js";
+import { isReportEditing } from "./report-editing.js";
 import { PageWorkspace } from "./views/PageWorkspace.js";
 import { GuidanceView } from "./views/GuidanceView.js";
 import { SettingsModal, type SettingsSectionId } from "./views/SettingsModal.js";
@@ -185,6 +188,14 @@ function TopicOwner({ id, mount, children }: {
   return children({ sessionStage, setSessionStage, openHomeRef, mountPage });
 }
 
+// 本次定位取得的报告索引只随导航传给阅读器，不写入历史栈。
+type NavApply = {
+  seq: number;
+  location: NavLocation;
+  sessionId?: string | undefined;
+  reportIndex?: TopicReportsPayload | undefined;
+};
+
 interface TopicSlotProps {
   hosts: PaneHosts;
   onOpenLocation: TopicSlotProps["onNavigateTopicLocation"];
@@ -196,7 +207,7 @@ interface TopicSlotProps {
   session: TopicWorkspaceSession;
   visible: boolean;
   plugins: PluginDescriptor[];
-  navApply: { seq: number; location: NavLocation } | null;
+  navApply: NavApply | null;
   onUpdateSession: (patch: Partial<TopicWorkspaceSession>) => void;
   onNavigateTopicLocation: (
     module: TopicModuleId,
@@ -321,7 +332,7 @@ const TopicWorkspaceSlot: React.FC<TopicSlotProps> = ({
       : null;
   const reportsNavRequest =
     topicLoc && topicLoc.location.module === "reports"
-      ? { seq: topicLoc.seq, reportKey: topicLoc.location.reportKey }
+      ? { seq: topicLoc.seq, reportKey: topicLoc.location.reportKey, index: navApply?.reportIndex }
       : null;
   const gitNavRequest =
     topicLoc && topicLoc.location.module === "git"
@@ -544,7 +555,7 @@ export const App: React.FC = () => {
   const navApplySeqRef = useRef(0);
   // A material jump may precede the chat mount. Consume it once, even across remounts.
   const pendingPaneSeq = useRef<number | null>(null);
-  const [navApply, setNavApply] = useState<{ seq: number; location: NavLocation; sessionId?: string | undefined } | null>(null);
+  const [navApply, setNavApply] = useState<NavApply | null>(null);
   const lastSubRef = useRef<
     Map<
       string,
@@ -871,7 +882,7 @@ export const App: React.FC = () => {
   }, []);
 
   const [chatJump, routeChat] = useState<{topicId:string;sessionId:string;messageId?:string}>();
-  const applyLocation = useCallback((loc: NavLocation, sourceSessionId?: string) => {
+  const applyLocation = useCallback((loc: NavLocation, sourceSessionId?: string, reportIndex?: TopicReportsPayload) => {
     const chatTarget = loc.kind === "topic" && loc.module === "sessions" && loc.chat
       ? { topicId: loc.topicId, ...loc.chat } : undefined;
     routeChat(chatTarget);
@@ -880,7 +891,7 @@ export const App: React.FC = () => {
     // 定位到具体会话或消息只切换聊天。回退到纯聊天页面仍可收起右栏。
     pendingPaneSeq.current = loc.kind === "topic" && isChatSurface(loc.module) && !chatTarget ? seq : null;
     const sessionId = loc.kind === "topic" ? sourceSessionId ?? windows.focusedSession(loc.topicId) : undefined;
-    setNavApply({ seq, location: loc, sessionId });
+    setNavApply({ seq, location: loc, sessionId, reportIndex });
 
     if (loc.kind === "global") {
       if (loc.view === "guidance" && loc.guidance) {
@@ -933,8 +944,16 @@ export const App: React.FC = () => {
   const {visit, pending:currentVisit, start:restoreVisit, dismiss:dismissOrigin, located} = useResourceNavigation({
     topicId:globalView ? null : activeTopicId, module:"sessions", activePage,
     topics,plugins:managerState?.pluginGeneration ? plugins : [],toast:showToast,
+    paneGuard(source, page) {
+      if (currentPaneLocation(source) === undefined) return "hidden";
+      if (page === "reports" && isReportEditing(source.topicId)) return "editing";
+      if (page && page !== "files" && page !== "sessions") {
+        const owner = mountedPanes[source.topicId]?.[page]?.dataset.outletSession;
+        if (owner && owner !== source.sessionId) return "busy";
+      }
+    },
     remember:loc=>commitHistory(loc,"replace"),
-    navigate:(loc,mode,source)=>{commitHistory(loc,mode);applyLocation(loc,source);},
+    navigate:(loc,mode,source,index)=>{commitHistory(loc,mode);applyLocation(loc,source,index);},
   });
   const navigateHistory = useCallback(
     (direction: HistoryDirection, source: HistoryTriggerSource) => {

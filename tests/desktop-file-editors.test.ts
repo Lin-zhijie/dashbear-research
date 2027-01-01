@@ -121,9 +121,6 @@ it("侧栏快照与编辑器标签/展开目录/阅读模式可跨重启完整�
     splitRatio: 0.6,
     filePath: "reports/2026-12-24-demo.md",
     fileTreeOpen: false,
-    selectedRunId: "run_1",
-    runTab: "doc",
-    runDocPath: "notes.md",
     shellId: "pty_old",
   });
   const eds = sessionEditableFilesFor("t1", "s1");
@@ -154,9 +151,6 @@ it("侧栏快照与编辑器标签/展开目录/阅读模式可跨重启完整�
     splitRatio: 0.6,
     filePath: "reports/2026-12-24-demo.md",
     fileTreeOpen: false,
-    selectedRunId: "run_1",
-    runTab: "doc",
-    runDocPath: "notes.md",
     shellId: null,
   });
 

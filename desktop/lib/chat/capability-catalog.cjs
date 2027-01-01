@@ -1,7 +1,7 @@
 const path = require("node:path");
 const { readCatalogJson, catalogCommands, catalogFileHashes } = require("../cli-catalog.cjs");
 const { catalogTools } = require("./internal-tools.cjs");
-const { collaborationTools } = require("./role-tools.cjs");
+const { collaborationTools, openPane } = require("./role-tools.cjs");
 const { linkGuidance, interactiveGuidance } = require("./bot-context.cjs");
 
 const labels = {
@@ -25,6 +25,7 @@ function platform() {
       description: "给出可直达材料的链接，接收提问时的阅读位置。",
       text: linkGuidance, origin: "共同引导 · 工作台链接",
     },
+    ...tools([structuredClone(openPane)]),
   ];
 }
 

@@ -13,7 +13,7 @@ function loadNativeImage() {
   }
 }
 const operations = new Set(
-    "listRoles capabilityCatalog saveRole readSouls saveSoul previewRole readBackgroundAgent configureBackgroundAgent readTopicMemory editTopicMemory readSuggestions dismissSuggestions configureExperience openOutput prepareRun setSessionRuns refreshSessionRuns listProviders listModelCatalog getModelPolicy saveModelPolicy openTopicCreator updateTopicCreatorContext discardTopicCreator listTopicActivity listBotSessions pageChat searchSessions configureBot createSession selectSession renameSession archiveSession restoreSession resumeInterruptedWorkers getSnapshot readHistory listTurnOutline listChildTasks readChildHistory findMessages getBranchOffer branchSession markRead getReceipt dismissDelivery saveDraft queueMessage steerMessage sendMessage stopTurn respond getOptions stopAgent serviceStatus setOption getContextUsage uploadAttachment readAttachment removeAttachment".split(
+    "listRoles capabilityCatalog saveRole readSouls saveSoul previewRole readBackgroundAgent configureBackgroundAgent readTopicMemory editTopicMemory readSuggestions dismissSuggestions configureExperience paneReceipt openOutput prepareRun setSessionRuns refreshSessionRuns listProviders listModelCatalog getModelPolicy saveModelPolicy openTopicCreator updateTopicCreatorContext discardTopicCreator listTopicActivity listBotSessions pageChat searchSessions configureBot createSession selectSession renameSession archiveSession restoreSession resumeInterruptedWorkers getSnapshot readHistory listTurnOutline listChildTasks readChildHistory findMessages getBranchOffer branchSession markRead getReceipt dismissDelivery saveDraft queueMessage steerMessage sendMessage stopTurn respond getOptions stopAgent serviceStatus setOption getContextUsage uploadAttachment readAttachment removeAttachment".split(
     " ",
   ),
 );
@@ -91,8 +91,14 @@ function registerChat({ app, ipcMain, shell }, window, lookup, {
     }
     worker.once("exit", gone);
     worker.once("error", gone);
-    worker.on("message", async ({ id, value, error, backgroundReported, frame, lookupRun, memoryTopic, suggestion, memoryFailure, lookupArtifact: artifactReq, createTopic: createReq }) => {
+    worker.on("message", async ({ id, value, error, backgroundReported, frame, lookupRun, memoryTopic, suggestion, openPane, memoryFailure, lookupArtifact: artifactReq, createTopic: createReq }) => {
       if (worker !== child) return;
+      if (openPane) {
+        const wc = window()?.webContents;
+        if (!closing && wc && !wc.isDestroyed()) wc.send("chat:open-pane", openPane);
+        else if (worker.connected) worker.send({ op: "paneReceipt", input: { id: openPane.id, status: "hidden" } }, () => {});
+        return;
+      }
       if (suggestion) {
         const wc = window()?.webContents;
         if (wc && !wc.isDestroyed()) wc.send("chat:suggestion", suggestion);
@@ -192,6 +198,7 @@ function registerChat({ app, ipcMain, shell }, window, lookup, {
       !event.sender.isDestroyed() &&
       event.senderFrame === event.sender.mainFrame;
     if (!valid() || !operations.has(op)) throw Error("无效聊天入口");
+    if (op === "paneReceipt") return child ? request(op, input) : false;
     const roleConfig = ["readSouls", "saveSoul", "previewRole"].includes(op);
     const needsTopic = roleConfig ? input?.topicId !== undefined : [
       "readTopicMemory", "editTopicMemory", "readSuggestions", "dismissSuggestions",

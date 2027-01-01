@@ -2240,6 +2240,9 @@ class Host {
     try {
       if (!command) this.memory.attach(s, live.adapter);
       else { delete live.adapter.memoryDelivery; delete live.adapter.pendingMemory; }
+      // 自动回报和恢复任务没有新的浏览意图。会话重连时也不重放导航。
+      live.paneOrigin = !command && !isResume && !receipt && !d.internalDispatch && !fromReportQueue
+        ? result.messageId : undefined;
       live.memoryCandidate = memoryRevision ? { user: result.messageId, revision: memoryRevision } : undefined;
       live.adapter.labels = s.topicCreator
         ? { 角色: "AI 建课题助手" }

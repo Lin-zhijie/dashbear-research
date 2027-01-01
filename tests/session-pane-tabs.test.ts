@@ -57,6 +57,16 @@ it("关闭上栏提升下栏，关闭下栏保留上栏，单栏依次选右邻�
   expect(closePaneTab(left, "files")).toEqual(empty);
 });
 
+it("旧概览快照保留分栏和原有文件位置，丢弃嵌套的任务阅读器", () => {
+  store.set(v2, JSON.stringify({
+    ["t\0detail"]: { openTabs: ["board", "files"], tab: "files", bottomTab: "board", filePath: "notes.md",
+      selectedRunId: "run_old", runTab: "doc", runDocPath: "artifacts/book.md" },
+  }));
+  const restored = read("t", "detail");
+  expect(restored).toMatchObject({ openTabs: ["board", "files"], tab: "files", bottomTab: "board", filePath: "notes.md" });
+  for (const field of ["selectedRunId", "runTab", "runDocPath"]) expect(restored).not.toHaveProperty(field);
+});
+
 it("v1 只迁移有内容的布局，保存空列表后不再从旧键复活", () => {
   const old = JSON.stringify({
     ["t\0default"]: { tab: "board", filePath: "old.md" },
@@ -66,14 +76,14 @@ it("v1 只迁移有内容的布局，保存空列表后不再从旧键复活", (
   });
   store.set(v1, old);
   expect(read("t", "default")).toMatchObject({ ...empty, filePath: "old.md" });
-  expect(read("t", "run")).toMatchObject({ openTabs: ["board"], tab: "board", selectedRunId: "r", runDocPath: "doc.md" });
+  expect(read("t", "run")).toMatchObject({ openTabs: ["board"], tab: "board" });
   expect(read("t", "split")).toMatchObject({ openTabs: ["files", "terminal", "artifact:a"], tab: "files", bottomTab: "terminal", shellId: null });
   expect(read("t", "gone")).toMatchObject({ openTabs: ["tasks"], tab: "tasks", bottomTab: null });
   patch("t", "split", empty);
   expect(store.get(v1)).toBe(old);
   restart();
   expect(read("t", "split")).toMatchObject({ ...empty, artifacts: [] });
-  expect(read("t", "run").selectedRunId).toBe("r");
+  expect(read("t", "run")).not.toHaveProperty("selectedRunId");
 });
 
 it("v2 剔除未知标签、重复项和失效预览，空列表不会回退到概览", () => {

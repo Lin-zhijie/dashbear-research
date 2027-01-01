@@ -49,6 +49,8 @@
 
 生成时将 `link` 换成下表中的对象，路径与 ID 都传原文。返回 `link.label` 和 `link.href`。在 Markdown 中可用 `[阅读原文](<返回的 href>)`，自行替换显示文字。不要把链接重复编码。
 
+在 DashBear 桌面端的聊天中，研究者明确要求打开或定位时，助手可将本课题的 `link.href` 原样传给席位工具 `dashbear_open_pane`。报告列表可直接传 `{"href":"dashbear://view/reports"}`。可用类型为 `view`、`report`、`file`、`run`、`plugin`。生成链接本身不会打开页面。外部 MCP 客户端继续使用链接。
+
 | 类型 | link 示例 | 定位规则 |
 | --- | --- | --- |
 | 工具页 | `{"type":"view","view":"tasks"}` | 打开任务页。选择 `terminal` 只显示当前课题会话的终端面板，不接受命令 |
@@ -56,7 +58,7 @@
 | 网页 | `{"type":"web","url":"https://example.com/paper"}` | HTTP 或 HTTPS，保留原地址。会话内优先在内置浏览器打开 |
 | 文件 | `{"type":"file","path":"资料/样本.csv","anchor":"L12"}` | 相对课题根，可选行号或标题 |
 | 重大报告 | `{"type":"report","path":"reports/阶段总结"}` | 报告文件或套件目录，在右栏报告阅读页打开。编辑和附件用文件链接 |
-| 任务 | `{"type":"run","runId":"run_…","path":"README.md","anchor":"结论"}` | 使用真实任务 ID，可选任务内相对路径与段落 |
+| 任务 | `{"type":"run","runId":"run_…","path":"README.md","anchor":"结论"}` | 在「任务」中打开。省略路径时打开任务 README.md。定位章节或交付物时传入任务内相对路径和可选锚点 |
 | 会话 | `{"type":"session","sessionId":"…","messageId":"…"}` | 切换到指定会话，可选具体消息。与右栏材料导航分开 |
 | 插件对象 | `{"type":"plugin","pluginId":"atlas","kind":"map","key":"A/B","path":"maps/图.svg"}` | 示例插件需在目录中，使用真实对象键。可选原文件路径、正整数 `page` 或 `anchor` |
 

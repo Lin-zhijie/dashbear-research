@@ -4,6 +4,21 @@ const { contextBridge, ipcRenderer } = require("electron");
 const chat = Object.fromEntries("listRoles capabilityCatalog saveRole readSouls saveSoul previewRole readBackgroundAgent configureBackgroundAgent readTopicMemory editTopicMemory readSuggestions dismissSuggestions configureExperience openOutput setSessionRuns refreshSessionRuns prepareRun listProviders listModelCatalog getModelPolicy saveModelPolicy openTopicCreator updateTopicCreatorContext discardTopicCreator listTopicActivity listBotSessions pageChat searchSessions configureBot createSession selectSession renameSession archiveSession restoreSession resumeInterruptedWorkers getSnapshot readHistory listTurnOutline listChildTasks readChildHistory findMessages getBranchOffer branchSession markRead getReceipt dismissDelivery saveDraft queueMessage steerMessage sendMessage stopTurn respond getOptions stopAgent serviceStatus setOption getContextUsage uploadAttachment readAttachment removeAttachment"
   .split(" ").map(op => [op, input => ipcRenderer.invoke("chat:request", op, input)]));
 chat.readBackgroundHistory = () => ipcRenderer.invoke("manager:background-history");
+// 只有主窗口的受信任渲染器能确认本次定位。向聊天进程只回传状态码。
+chat.onOpenPane = receive => {
+  let closed = false;
+  const listener = async (_, { id, topicId, sessionId, messageId, href }) => {
+    const reply = status => ipcRenderer.invoke("chat:request", "paneReceipt", { id, status });
+    let status = "missing";
+    try {
+      status = await receive({ topicId, sessionId, messageId, href }, async () =>
+        !closed && await reply("claim") && !closed);
+    } catch {}
+    await reply(status).catch(() => {});
+  };
+  ipcRenderer.on("chat:open-pane", listener);
+  return () => { closed = true; ipcRenderer.removeListener("chat:open-pane", listener); };
+};
 // 建议不进聊天日志。切回会话时仅可取回本次宿主进程仍有效的候选。
 chat.onSuggestion = receive => {
   const listener = (_, { sessionId, turnId, suggestions }) => receive({
