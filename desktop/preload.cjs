@@ -1,9 +1,22 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 // 先接收帧再读水位。快照覆盖的旧帧去重，切页时调用返回的清理函数。
-const chat = Object.fromEntries("listRoles capabilityCatalog saveRole readSouls saveSoul previewRole readBackgroundAgent configureBackgroundAgent readTopicMemory editTopicMemory configureTopicMemory openOutput setSessionRuns refreshSessionRuns prepareRun listProviders listModelCatalog getModelPolicy saveModelPolicy openTopicCreator updateTopicCreatorContext discardTopicCreator listTopicActivity listBotSessions pageChat searchSessions configureBot createSession selectSession renameSession archiveSession restoreSession resumeInterruptedWorkers getSnapshot readHistory listTurnOutline listChildTasks readChildHistory findMessages getBranchOffer branchSession markRead getReceipt dismissDelivery saveDraft queueMessage steerMessage sendMessage stopTurn respond getOptions stopAgent serviceStatus setOption getContextUsage uploadAttachment readAttachment removeAttachment"
+const chat = Object.fromEntries("listRoles capabilityCatalog saveRole readSouls saveSoul previewRole readBackgroundAgent configureBackgroundAgent readTopicMemory editTopicMemory readSuggestions dismissSuggestions configureExperience openOutput setSessionRuns refreshSessionRuns prepareRun listProviders listModelCatalog getModelPolicy saveModelPolicy openTopicCreator updateTopicCreatorContext discardTopicCreator listTopicActivity listBotSessions pageChat searchSessions configureBot createSession selectSession renameSession archiveSession restoreSession resumeInterruptedWorkers getSnapshot readHistory listTurnOutline listChildTasks readChildHistory findMessages getBranchOffer branchSession markRead getReceipt dismissDelivery saveDraft queueMessage steerMessage sendMessage stopTurn respond getOptions stopAgent serviceStatus setOption getContextUsage uploadAttachment readAttachment removeAttachment"
   .split(" ").map(op => [op, input => ipcRenderer.invoke("chat:request", op, input)]));
 chat.readBackgroundHistory = () => ipcRenderer.invoke("manager:background-history");
+// 建议不进聊天日志。切回会话时仅可取回本次宿主进程仍有效的候选。
+chat.onSuggestion = receive => {
+  const listener = (_, { sessionId, turnId, suggestions }) => receive({
+    sessionId, turnId, suggestions: suggestions.slice(0, 3).map(({ kind, text }) => ({ kind, text })),
+  });
+  const offline = () => receive({ sessionId: "", turnId: "", suggestions: [] });
+  ipcRenderer.on("chat:suggestion", listener);
+  ipcRenderer.on("chat:offline", offline);
+  return () => {
+    ipcRenderer.removeListener("chat:suggestion", listener);
+    ipcRenderer.removeListener("chat:offline", offline);
+  };
+};
 chat.subscribe = (scope, receive, onError) => {
   let active = true, queue = [], seq = -1, currentTopicId = scope.topicId;
   const offline = () => { if (active) onError?.("聊天宿主已退出，请重新加载会话"); };

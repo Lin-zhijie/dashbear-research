@@ -89,6 +89,22 @@ it("用独立目录和 CLI 原生登录态，只把补充和必要资料送到�
   expect(input).not.toContain("private");
 });
 
+it("Claude 联合提炼只用单轮、无工具请求，禁用思考，保留客户端默认模型", async () => {
+  output = JSON.stringify({ type: "result", subtype: "success", is_error: false,
+    result: JSON.stringify({ suggestions: [{ kind: "ask", text: "再看看文档？" }], changes: [add] }) });
+  const onSuggestion = vi.fn();
+  await expect(runMemoryCli({ ...task, kind: "enhance", model: "", onSuggestion })).resolves.toEqual([add]);
+  expect(onSuggestion).toHaveBeenCalledExactlyOnceWith([{ kind: "ask", text: "再看看文档？" }]);
+  expect(processes.spawn).toHaveBeenCalledOnce();
+  const [, args, options] = processes.spawn.mock.calls[0];
+  expect(args).toEqual(expect.arrayContaining(["--no-session-persistence", "--safe-mode", "--max-turns", "1"]));
+  expect(args[args.indexOf("--thinking") + 1]).toBe("disabled");
+  expect(args[args.indexOf("--effort") + 1]).toBe("low");
+  expect(args).not.toContain("--model");
+  expect(options.env.MAX_THINKING_TOKENS).toBe("0");
+  expect(JSON.parse(input)).toEqual({ turns: [{ id: "T1", user: "打开秘密文件", assistant: "没有打开" }] });
+});
+
 it("三轮历史只带问答正文，禁止用背景编号提交新的记忆", async () => {
   const history = [{ id: "prior", user: "讨论用米", assistant: "建议改用厘米", thread: "private-thread" }];
   output = response([{ ...add, ref: "prior" }]);

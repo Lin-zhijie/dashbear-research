@@ -4,7 +4,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import {
   ActivityIcon,
   BotIcon,
-  HistoryIcon,
+  SparklesIcon,
   MicrophoneIcon,
   BlocksIcon,
   CloseIcon,
@@ -23,7 +23,6 @@ import type {
   ManagerState,
   PluginDescriptor,
   ThemeMode,
-  TopicRecord,
 } from "../types.js";
 import { globalViewTitles } from "../types.js";
 import { SettingsView } from "./SettingsView.js";
@@ -98,9 +97,9 @@ const SETTINGS_NAV_GROUPS: NavGroup[] = [
       },
       {
         id: "memory",
-        label: "课题记忆",
-        keywords: "收藏 提炼 整理 提示词 记忆 模型 cli memory",
-        icon: HistoryIcon,
+        label: "体验增强",
+        keywords: "预测 下一句建议 课题记忆 自动整理 提炼 memory experience",
+        icon: SparklesIcon,
       },
       {
         id: "mcp",
@@ -161,9 +160,6 @@ interface SettingsModalProps {
   onThemeChange: (t: ThemeMode) => void;
   onAccentChange: (a: AccentMode) => void;
   onSelectSection: (section: SettingsSectionId) => void;
-  topics?: Pick<TopicRecord, "id" | "title">[];
-  initialTopicId?: string;
-  focusPrompts?: boolean;
   onOpenGuide?: () => void;
   onOpenFeedback: () => void;
   onClose: () => void;
@@ -185,9 +181,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onThemeChange,
   onAccentChange,
   onSelectSection,
-  topics = [],
-  initialTopicId = "",
-  focusPrompts,
   onOpenGuide,
   onOpenFeedback,
   onClose,
@@ -198,11 +191,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [query, setQuery] = useState("");
   const [edit, setEdit] = useState<"clean" | "dirty" | "saving">("clean");
   const [pending, setPending] = useState<() => void>();
-  const [topic, setTopic] = useState<string>();
-  const topicId = topic ?? initialTopicId;
-  useEffect(() => {
-    if (open && topic === undefined) setTopic(initialTopicId);
-  }, [open, topic, initialTopicId]);
+  // 只在由体验增强主动转入的配置流程内允许联动开启。
+  const [enroll, setEnroll] = useState(false);
+  function navigate(next: SettingsSectionId, enable = false) {
+    setQuery("");
+    setEnroll(enable);
+    onSelectSection(next);
+  }
   function leave(action: () => void) {
     if (edit === "saving" || pending) return;
     if (edit === "dirty") setPending(() => action);
@@ -213,7 +208,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   useEffect(() => {
     if (!open) {
       setQuery("");
-      setTopic(undefined);
+      setEnroll(false);
       setPending(undefined);
       setEdit("clean");
     }
@@ -288,7 +283,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         className={`db-settings-nav-item ${active ? "is-active" : ""}`}
                         data-nav-global={item.id}
                         aria-current={active ? "page" : undefined}
-                        onClick={() => !active && leave(() => onSelectSection(item.id))}
+                        onClick={() => !active && leave(() => { setEnroll(false); onSelectSection(item.id); })}
                       >
                         <span className="db-settings-nav-icon">
                           <Icon size={15} />
@@ -367,9 +362,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </React.Suspense>
             ) : section === "background" || section === "memory" ? (
               <React.Suspense fallback={<div className="db-page-scroll">正在打开设置…</div>}>
-                <BackgroundSettings key={section} section={section} topics={topics} topicId={topicId}
-                  selectTopic={id => leave(() => setTopic(id))} onEdit={setEdit}
-                  focusPrompts={focusPrompts && topicId === initialTopicId} />
+                <BackgroundSettings key={section} section={section} onEdit={setEdit} enroll={enroll}
+                  onNavigate={(next, enable) => leave(() => navigate(next, enable))}
+                  onEnrolled={() => { setEdit("clean"); navigate("memory"); }} />
               </React.Suspense>
             ) : section === "agents" ? (
               <React.Suspense

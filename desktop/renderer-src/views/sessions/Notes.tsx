@@ -89,7 +89,7 @@ export function revealSelection(el: HTMLElement, raw: string, note: ChatNote) {
       range.setEnd(n, begin + note.text.length - pos);
       window.getSelection()?.removeAllRanges();
       window.getSelection()?.addRange(range);
-      const pane = el.closest(".bc-scroller");
+      const pane = el.closest(".bc-scroller, .ct-dispatch-scroll");
       if (pane)
         pane.scrollTop +=
           range.getBoundingClientRect().top - pane.getBoundingClientRect().top - pane.clientHeight / 3;

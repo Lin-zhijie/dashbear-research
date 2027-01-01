@@ -1,10 +1,8 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { CloseIcon, RefreshIcon, SettingsIcon } from "../icons.js";
-import type { ChatProvider } from "../chat-types.js";
-import { providers } from "./sessions/logic.js";
 import type { TopicRecord } from "../types.js";
 import type { MemoryChange, MemoryFilter, MemoryItem, MemoryView } from "../topic-memory.js";
-import { memoryDays, memorySummary, memoryUsage, memoryTarget } from "../topic-memory.js";
+import { memoryDays, memorySummary, memoryUsage } from "../topic-memory.js";
 import "./topic-memory.css";
 
 const tabs = { list: "记忆", history: "变更历史", preview: "带入预览" };
@@ -15,11 +13,12 @@ interface Props {
   topicId: string;
   topics: Pick<TopicRecord, "id" | "title">[];
   selectTopic: (topicId: string) => void;
-  openSettings: (topicId: string) => void;
+  suspended?: boolean;
+  openSettings: () => void;
   close: () => void;
 }
 
-export default function TopicMemory({ topicId, topics, selectTopic, openSettings, close }: Props) {
+export default function TopicMemory({ topicId, topics, selectTopic, suspended, openSettings, close }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [tab, setTab] = useState<Tab>("list");
   const [view, setView] = useState<MemoryView>();
@@ -32,19 +31,25 @@ export default function TopicMemory({ topicId, topics, selectTopic, openSettings
   const [day, setDay] = useState("");
   const [filter, setFilter] = useState<MemoryFilter>("active");
   const selected = topics.some(topic => topic.id === topicId);
-  const settings = view?.settings;
-  const tidy = settings && memoryTarget(settings.tidyTarget ?? settings, view?.defaultTarget);
+  const [migration, setMigration] = useState(false);
   const dirty = !!editor;
   const stats = view && memorySummary(view);
   const usage = React.useMemo(() => memoryUsage(view?.preview ?? ""), [view?.preview]);
 
   useLayoutEffect(() => {
+    if (suspended) return;
     const el = dialog.current!;
     el.showModal();
     return () => el.close();
-  }, []);
+  }, [suspended]);
   useEffect(() => {
-    if (!selected) return;
+    if (suspended || !selected) {
+      setMigration(false);
+      setView(undefined);
+      return;
+    }
+    setError("");
+    setNotice("");
     let stale = false;
     setBusy(true);
     window.dashbear.chat.readTopicMemory({ topicId })
@@ -52,10 +57,10 @@ export default function TopicMemory({ topicId, topics, selectTopic, openSettings
       .catch(err => { if (!stale) setError(String(err)); })
       .finally(() => { if (!stale) setBusy(false); });
     return () => { stale = true; };
-  }, [topicId, selected]);
+  }, [topicId, selected, suspended]);
 
   useEffect(() => {
-    if (!selected || busy || dirty || confirm || error || !(view?.status.running || view?.status.pending)) return;
+    if (suspended || !selected || busy || dirty || confirm || error || !(view?.status.running || view?.status.pending)) return;
     let stale = false;
     const timer = setTimeout(() => {
       window.dashbear.chat.readTopicMemory({ topicId }).then(next => {
@@ -65,7 +70,20 @@ export default function TopicMemory({ topicId, topics, selectTopic, openSettings
       }).catch(err => { if (!stale) setError(String(err)); });
     }, view.status.running ? 3000 : 8000);
     return () => { stale = true; clearTimeout(timer); };
-  }, [view, selected, busy, dirty, confirm, topicId, error]);
+  }, [view, suspended, selected, busy, dirty, confirm, topicId, error]);
+
+  useEffect(() => {
+    if (suspended || !selected || !view || view.enabled) return;
+    const key = "dashbear.experience.migrationSeen";
+    try { if (localStorage.getItem(key)) return; } catch { return; }
+    let stale = false;
+    void window.dashbear.chat.readBackgroundAgent().then(({ experience }) => {
+      if (stale || !experience.migrated || experience.enabled) return;
+      setMigration(true);
+      localStorage.setItem(key, "1");
+    }).catch(() => {});
+    return () => { stale = true; };
+  }, [selected, suspended, view?.enabled]);
 
   async function submit(request: () => Promise<MemoryView>, message: string) {
     setBusy(true);
@@ -162,9 +180,9 @@ export default function TopicMemory({ topicId, topics, selectTopic, openSettings
         {!selected && <option value="">请选择课题</option>}
         {topics.map(topic => <option key={topic.id} value={topic.id}>{topic.title}</option>)}
       </select>
-      <button type="button" className="db-btn db-btn-ghost" title="打开当前课题的记忆设置"
-        disabled={!selected || busy || !!confirm} onClick={() => guard(() => openSettings(topicId))}>
-        <SettingsIcon size={15} />去设置
+      <button type="button" className="db-btn db-btn-ghost" title="打开全局体验增强设置"
+        disabled={busy || !!confirm} onClick={() => guard(openSettings)}>
+        <SettingsIcon size={15} />体验增强
       </button>
       <button className="db-icon-btn" title="刷新" aria-label="刷新" disabled={!selected || busy || !!confirm}
         onClick={() => guard(() => void submit(() => window.dashbear.chat.readTopicMemory({ topicId }), "已刷新"))}>
@@ -177,13 +195,14 @@ export default function TopicMemory({ topicId, topics, selectTopic, openSettings
       <button className="db-btn" autoFocus onClick={() => setConfirm(undefined)}>取消</button>
       <button className="db-btn db-btn-danger" onClick={() => { setConfirm(undefined); confirm.run(); }}>{confirm.label}</button>
     </div>}
+    {migration && !view?.enabled && <div className="tm-callout">已有记忆已保留。开启体验增强后，所有课题将使用统一的后台 Agent。</div>}
     {error && <div className="tm-callout" role="alert">{error}</div>}
     {!selected && <p>{topics.length ? "选择课题，查看记忆。" : "请先建立课题。"}</p>}
     {busy && !view && <p role="status">正在读取记忆…</p>}
-    {view && settings && stats && selected && <fieldset disabled={busy || !!confirm}>
+    {view && stats && selected && <fieldset disabled={busy || !!confirm}>
       <div className="tm-line tm-stats">
         <span>有效 {stats.total} 条</span><span>普通 {stats.ordinary} 条</span>
-        <span>收藏 {stats.stars} 条 · 不占额度</span><strong>{stats.action}</strong>
+        <span>收藏 {stats.stars} 条</span>
       </div>
       <nav className="tm-line" aria-label="记忆管理">
         {(Object.keys(tabs) as Tab[]).map(id => <button key={id} aria-pressed={id === tab} onClick={() => {
@@ -209,9 +228,9 @@ export default function TopicMemory({ topicId, topics, selectTopic, openSettings
         </>}
         {tab === "preview" && <>
           <p>主聊天新上下文预计带入的内容。已有上下文只补充变化。这里不显示历史请求或模型实际接收的内容。</p>
-          {settings.enabled && <p>主聊天预计带入约 {usage.tokens.toLocaleString()} Token，占 256K 窗口的 {usage.percent}%。
+          {view.enabled && <p>主聊天预计带入约 {usage.tokens.toLocaleString()} Token，占 256K 窗口的 {usage.percent}%。
             按非 ASCII 字符约 1 个、ASCII 每 4 字符约 1 个粗估，含全部收藏。实际用量取决于模型。</p>}
-          <pre>{settings.enabled ? view.preview || "暂无有效记忆。" : "课题记忆已停用。"}</pre>
+          <pre>{view.enabled ? view.preview || "暂无有效记忆。" : "体验增强已关闭，当前不会带入记忆。"}</pre>
         </>}
         {tab === "history" && <>
           {!view.history.length && <p>暂无变更。</p>}
@@ -227,16 +246,9 @@ export default function TopicMemory({ topicId, topics, selectTopic, openSettings
         </>}
       </div>
       <footer className="tm-line">
-        <small role="status">{busy ? "处理中…" : notice || view.status.error || view.status.result || (view.status.lastRunAt ? "上次运行 " + new Date(view.status.lastRunAt).toLocaleString() : "整理只处理普通记忆")}</small>
-        {view.status.running || view.status.pending ?
-          <button className="db-btn" disabled={dirty} onClick={() => change({ op: "cancel" })}>取消后台任务</button> :
-          <button className="db-btn" disabled={dirty || !settings.enabled || !stats.ordinary || !tidy?.provider}
-            title={!tidy?.provider ? "请在设置中的后台 Agent 或课题记忆选择整理模型" : undefined}
-            onClick={() => tidy && setConfirm({
-              message: "使用 " + [providers[tidy.provider as ChatProvider] ?? tidy.provider, tidy.model || "默认模型", tidy.effort]
-                .filter(Boolean).join(" · ") + " 整理普通记忆？可能向模型服务商发送记忆并消耗额度。",
-              label: "开始整理", run: () => change({ op: "tidy" }, "已提交整理，刷新可查看进度"),
-            })}>立即整理</button>}
+        <small role="status">{busy ? "处理中…" : notice || view.status.error || (view.status.running ? "后台处理中…" : "")}</small>
+        {(view.status.running || view.status.pending) &&
+          <button className="db-btn" disabled={dirty} onClick={() => change({ op: "cancel" })}>取消后台任务</button>}
       </footer>
     </fieldset>}
   </dialog>;

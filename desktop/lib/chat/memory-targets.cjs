@@ -1,12 +1,14 @@
-// 只列出有后台协议适配器的客户端。保留旧版顶层配置，未覆盖的整理任务与提炼共用。
+// 只列出有后台协议适配器的客户端。
 const supportedMemoryProviders = Object.freeze(["codex", "claude", "agy", "mcode", "dsh", "opencode"]);
-// agy 的沙箱和 mcode 的 --no-ptc 都不能关闭内置工具。
-const supportedDictationProviders = Object.freeze(["codex", "claude", "dsh", "opencode"]);
+// 主动听写与自动体验增强的工具策略不同，后者仍要求客户端能够关闭工具。
+const supportedEnhancementProviders = Object.freeze(["codex", "claude", "dsh", "opencode"]);
 
-function targetFor(config, kind, fallback) {
-  const choice = kind === "tidy" && config.tidyTarget ? config.tidyTarget : config;
-  const { provider, model, effort } = choice.provider || !fallback ? choice : fallback;
-  return { provider, model, effort };
+// 只提交客户端给出的原始值。没有可识别的可选档位时，保留临时会话的原生默认值。
+function minimumEffort(choices = []) {
+  for (const level of ["none", "off", "disabled", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]) {
+    const selected = choices.find(value => typeof value === "string" && value.toLowerCase() === level);
+    if (selected) return selected;
+  }
 }
 
 function validateTarget(target, required = true) {
@@ -44,4 +46,4 @@ function hint(message) {
   return Object.assign(Error(message), { memoryHint: message });
 }
 
-module.exports = { supportedMemoryProviders, supportedDictationProviders, targetFor, validateTarget, hint };
+module.exports = { supportedMemoryProviders, supportedEnhancementProviders, minimumEffort, validateTarget, hint };

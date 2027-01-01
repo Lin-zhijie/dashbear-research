@@ -1,14 +1,14 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { BackgroundAgent, MemorySettings, MemoryTarget, MemoryView } from "../topic-memory.js";
-import type { TopicRecord } from "../types.js";
-import { ClientNotice, MemoryControls, MemoryPrompts, useTargetPicker, validMemorySettings } from "./MemorySettings.js";
+import React, { useEffect, useLayoutEffect, useState } from "react";
+import type { BackgroundAgent, MemoryTarget } from "../topic-memory.js";
+import { ClientNotice, TargetPicker } from "./MemorySettings.js";
+import { LinkSwitch } from "./AgentConnections.js";
+import { detectLocalAgents, useLocalAgents } from "./localAgents.js";
 
 interface Props {
   section: "background" | "memory";
-  topics: Pick<TopicRecord, "id" | "title">[];
-  topicId: string;
-  selectTopic: (id: string) => void;
-  focusPrompts?: boolean;
+  enroll: boolean;
+  onNavigate: (section: "background" | "memory" | "agents", enable?: boolean) => void;
+  onEnrolled: () => void;
   onEdit: (state: "clean" | "dirty" | "saving") => void;
 }
 
@@ -17,12 +17,14 @@ interface EditorProps<View, Value> {
   saved: (view: View) => Value;
   save: (view: View, value: Value) => Promise<View>;
   valid?: (value: Value, view: View) => boolean;
-  children: (view: View, value: Value, update: (value: Value) => void) => React.ReactNode;
+  immediate?: boolean;
+  action?: { label: string; cancel: () => void };
+  children: (view: View, value: Value, update: (value: Value) => void, saving: boolean) => React.ReactNode;
   onEdit: Props["onEdit"];
 }
 
-// 每个课题独立挂载。离开时取消订阅读取结果，保存时始终使用草稿对应的版本。
-export function Editor<View, Value>({ read, saved, save, valid, onEdit, children }: EditorProps<View, Value>) {
+// 离开时取消订阅读取结果，保存时始终使用草稿对应的版本。
+export function Editor<View, Value>({ read, saved, save, valid, onEdit, children, immediate, action }: EditorProps<View, Value>) {
   const [view, setView] = useState<View>();
   const [draft, setDraft] = useState<Value>();
   const [error, setError] = useState("");
@@ -50,87 +52,126 @@ export function Editor<View, Value>({ read, saved, save, valid, onEdit, children
     setError("");
   }
   const value = draft ?? saved(view);
-  const submit = async () => {
+  const submit = async (next: Value) => {
     setSaving(true);
     setError("");
     try {
-      setView(await save(view, value));
+      setView(await save(view, next));
       setDraft(undefined);
-      setNotice("更改已保存");
+      if (!immediate) setNotice("更改已保存");
     } catch (err) {
+      // 其他窗口可能已切换后台 Agent。即时开关没有待保存草稿，失败后回读真实状态。
+      if (immediate) {
+        try { setView(await read()); } catch { setView(undefined); }
+      }
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
     }
   };
   return <fieldset disabled={saving}>
-    {children(view, value, update)}
-    <footer>
+    {children(view, value, immediate ? submit : update, saving)}
+    {immediate ? (error && <p role="alert">{error}</p>) : <footer>
       {error && <small role="alert">{error}</small>}
       <div className="tm-line">
         <small role="status">{saving ? "正在保存…" : dirty ? "有未保存的更改" : notice}</small>
-        <button className="db-btn" disabled={!dirty} onClick={() => update()}>还原修改</button>
-        <button className="db-btn db-btn-primary" disabled={!dirty || (valid && !valid(value, view))}
-          onClick={submit}>保存更改</button>
+        {action ? <button className="db-btn" onClick={action.cancel}>取消</button>
+          : <button className="db-btn" disabled={!dirty} onClick={() => update()}>还原修改</button>}
+        <button className="db-btn db-btn-primary" disabled={(!dirty && !action) || (valid && !valid(value, view))}
+          onClick={() => void submit(value)}>{action?.label ?? "保存更改"}</button>
       </div>
-    </footer>
+    </footer>}
   </fieldset>;
 }
 
-export function BackgroundControls({ view, target, update }: {
+export function experienceBlock(view: BackgroundAgent, ids: string[], failed: boolean) {
+  const { provider } = view.target;
+  if (!provider) return "尚未设置后台 Agent。";
+  if (!view.enhancementProviders.includes(provider)) return "当前后台 Agent 无法安全禁用内置工具，请选择支持体验增强的客户端。";
+  if (failed) return "未能检测本机客户端。";
+  if (!ids.includes(provider)) return "所选后台 Agent 当前不可用。";
+}
+
+export function ExperienceControls({ view, saving, toggle, onNavigate }: Pick<Props, "onNavigate"> & {
+  view: BackgroundAgent;
+  saving: boolean;
+  toggle: (enabled: boolean) => void;
+}) {
+  const { ids, pending, failed } = useLocalAgents();
+  const enabled = view.experience.enabled;
+  const reason = experienceBlock(view, ids, failed);
+  const checking = pending && !!view.target.provider;
+  return <section className="db-section-card">
+    <div className="tm-line">
+      <strong className="tm-experience-title">下一句建议与课题记忆</strong>
+      <LinkSwitch label="体验增强" enabled={enabled} busy={saving || (!enabled && checking)}
+        change={next => next && reason ? onNavigate("background", true) : toggle(next)} />
+    </div>
+    <p>为所有课题提供下一句建议，自动记住已确认的约定，并定期整理记忆。建议不会自动发送。</p>
+    <p>开启后，近期文字问答和需要整理的记忆会交给已设置的后台 Agent，可能额外消耗额度。新记忆默认保存在本机。</p>
+    {enabled && <p>关闭后不再带入记忆，已保存的内容仍可查看和管理。已发送给服务商的内容无法收回。</p>}
+    {checking && <small role="status">正在检测本机客户端…</small>}
+    {!checking && reason && view.target.provider && <p role="status">{reason}{enabled && "新请求已暂停。"}
+      <button className="db-btn db-btn-ghost" onClick={() => onNavigate("background", !enabled)}>设置后台 Agent</button>
+    </p>}
+  </section>;
+}
+
+export function BackgroundControls({ view, target, update, enroll, onNavigate }: Pick<Props, "enroll" | "onNavigate"> & {
   view: BackgroundAgent;
   target: MemoryTarget;
   update: (next: MemoryTarget) => void;
 }) {
-  const picker = useTargetPicker(view.providers, target);
+  const { ids, pending } = useLocalAgents();
+  const available = enroll ? view.enhancementProviders : view.providers;
+  const unsupported = target.provider && !view.enhancementProviders.includes(target.provider);
   return <section className="db-section-card">
-    {picker("通用后台 Agent", target, update)}
-    <p>用于提炼和整理课题记忆，启用 AI 听写整理时也会用它校对听写稿。保存后，工作台会将新发现的工具异常交给后台 Agent 分析，合并重复报告，并允许工具自动修复插件元数据。</p>
-    <p>后台任务会额外消耗额度，建议选择轻量、低成本的模型。问答、记忆或异常摘要可能发送给模型服务商。</p>
-    <p>未设置时不自动处理工具异常。已单独指定模型的课题仍可使用记忆功能。</p>
-    <ClientNotice targets={[target]} />
-  </section>;
-}
-
-function Prompts({ focus, ...props }: React.ComponentProps<typeof MemoryPrompts> & { focus?: boolean }) {
-  const anchor = useRef<HTMLElement>(null);
-  useEffect(() => {
-    if (focus) anchor.current?.scrollIntoView({ block: "start" });
-  }, [focus]);
-  return <section className="db-section-card" ref={anchor}>
-    <h3>记忆提示词</h3>
-    <MemoryPrompts {...props} />
+    {enroll && <p><strong>设置后台 Agent 后，将为所有课题开启体验增强。</strong>
+      {unsupported ? "原客户端无法安全禁用内置工具，请重新选择。" : "这里只列出可安全禁用内置工具的客户端。"}</p>}
+    <TargetPicker available={available} target={target} change={update} enroll={enroll} />
+    {!pending && (!ids.some(id => available.includes(id)) || (target.provider && !ids.some(id => id === target.provider))) &&
+      <div className="tm-line">
+        <button className="db-btn" onClick={() => onNavigate("agents")}>前往 Agent 管理</button>
+        <button className="db-btn db-btn-ghost" onClick={() => void detectLocalAgents(true)}>重新检测</button>
+      </div>}
+    {view.experience.enabled && <p>{unsupported || !target.provider
+      ? "保存此选择会同时关闭体验增强。"
+      : "此设置也用于已开启的体验增强。更换后，未发送的问答不会转交给新模型。"}</p>}
+    <p>设置后，工作台会将新发现的工具异常交给后台 Agent 分析，合并重复报告，并允许工具自动修复插件元数据。</p>
+    <p>后台任务会额外消耗额度，建议选择轻量、低成本的模型。异常摘要和开启体验增强后的文字问答、记忆可能发送给模型服务商。</p>
+    {!enroll && <ClientNotice target={target} />}
   </section>;
 }
 
 const readBackground = () => window.dashbear.chat.readBackgroundAgent();
 
-export default function BackgroundSettings({ section, topics, topicId, selectTopic, focusPrompts, onEdit }: Props) {
-  const readTopic = React.useCallback(() => window.dashbear.chat.readTopicMemory({ topicId }), [topicId]);
-  const selected = topics.some(topic => topic.id === topicId);
+export default function BackgroundSettings({ section, enroll, onNavigate, onEnrolled, onEdit }: Props) {
   const global = section === "background";
+  const { ids, pending, failed } = useLocalAgents();
   return <div className="db-page-scroll tm-settings" data-testid={"settings-" + section}>
     <div className="db-page-header">
       <div>
-        <h1>{global ? "后台 Agent" : "课题记忆"}</h1>
-        <p className="db-page-subtitle">{global ? "设置本机后台任务的默认模型与推理强度，不改变主聊天。" : "设置和提示词仅对本机所选课题生效。"}</p>
+        <h1>{global ? "后台 Agent" : "体验增强"}</h1>
+        <p className="db-page-subtitle">{global ? "设置本机后台任务的模型与推理强度，不改变主聊天。" : "适用于本机已有和新建的全部课题。"}</p>
       </div>
-      {!global && <select aria-label="选择课题" value={selected ? topicId : ""} onChange={e => selectTopic(e.target.value)}>
-        {!selected && <option value="">请选择课题</option>}
-        {topics.map(topic => <option key={topic.id} value={topic.id}>{topic.title}</option>)}
-      </select>}
     </div>
     {global ? <Editor<BackgroundAgent, MemoryTarget> onEdit={onEdit}
       read={readBackground} saved={view => view.target}
-      save={(view, target) => window.dashbear.chat.configureBackgroundAgent({ target, version: view.version })}>
-      {(view, target, update) => <BackgroundControls view={view} target={target} update={update} />}
-    </Editor> : selected ? <Editor<MemoryView, MemorySettings> key={topicId} onEdit={onEdit}
-      read={readTopic} saved={view => view.settings} valid={(value, view) => validMemorySettings(value, view.defaultTarget)}
-      save={(view, settings) => window.dashbear.chat.configureTopicMemory({ topicId, settingsVersion: view.settingsVersion, settings })}>
-      {(view, settings, update) => <>
-        <section className="db-section-card"><MemoryControls view={view} settings={settings} update={update} /></section>
-        <Prompts view={view} settings={settings} update={update} focus={focusPrompts} />
-      </>}
-    </Editor> : <p>{topics.length ? "选择课题后可调整记忆设置。" : "请先建立课题。"}</p>}
+      action={enroll ? { label: "保存并开启体验增强", cancel: () => onNavigate("memory") } : undefined}
+      valid={(target, view) => !enroll || (!pending && !experienceBlock({ ...view, target }, ids, failed))}
+      save={async (view, target) => {
+        const next = await window.dashbear.chat.configureBackgroundAgent({ target, version: view.version,
+          ...(enroll && { enableExperience: view.experience.version }) });
+        if (enroll) onEnrolled();
+        return next;
+      }}>
+      {(view, target, update) => <BackgroundControls {...{ view, target, update, enroll, onNavigate }} />}
+    </Editor> : <Editor<BackgroundAgent, boolean> onEdit={onEdit} immediate
+      read={readBackground} saved={view => view.experience.enabled}
+      save={(view, enabled) => window.dashbear.chat.configureExperience({
+        enabled, version: view.experience.version, backgroundVersion: view.version,
+      })}>
+      {(view, _, toggle, saving) => <ExperienceControls {...{ view, saving, onNavigate, toggle }} />}
+    </Editor>}
   </div>;
 }

@@ -4,6 +4,7 @@ const { tempDir } = require("../../../packages/user-data/index.cjs");
 const childProcess = require("node:child_process");
 const transport = require("./transport.cjs");
 const { prompts, memoryInput } = require("./memory-prompts.cjs");
+const { runEnhancement, resetEnhancementSessions } = require("./memory-enhancement.cjs");
 
 const { supportedMemoryProviders, validateTarget, hint } = require("./memory-targets.cjs");
 
@@ -44,7 +45,7 @@ function claudeArgs({ model, effort, kind }, prompt) {
     "--settings", '{"disableAllHooks":true,"autoMemoryEnabled":false}',
     "--no-session-persistence", "--system-prompt-snapshot", "off", "--system-prompt", prompt,
     ...(model ? ["--model", model] : []),
-    ...(kind === "dictation" ? ["--max-turns", "1", "--thinking", "disabled", "--effort", "low"]
+    ...(kind === "dictation" || kind === "enhance" ? ["--max-turns", "1", "--thinking", "disabled", "--effort", "low"]
       : effort ? ["--effort", effort] : []),
   ];
 }
@@ -97,7 +98,7 @@ function exact(value, keys) {
 }
 
 function validateChanges(proposal, { kind, items, turns = [] }) {
-  const extract = kind === "extract";
+  const extract = kind === "extract" || kind === "enhance";
   if (!exact(proposal, ["changes"]) || !Array.isArray(proposal.changes) ||
       proposal.changes.length > (extract ? 12 : 200)) invalid();
   const ids = new Set(turns.map(turn => turn.id));
@@ -115,37 +116,52 @@ function validateChanges(proposal, { kind, items, turns = [] }) {
     }
     if (typeof change.text !== "string" || /[\p{Cc}\u2028\u2029]/u.test(change.text)) invalid();
     const text = change.text.trim();
-    if (!text || !text.isWellFormed() || text.length > 500 || known.has(text)) invalid();
+    if (!text || !text.isWellFormed() || text.length > 500) invalid();
+    // 联合请求不发送记忆库，命中已有条目时在本地消重，不为此重试整轮。
+    if (kind === "enhance") {
+      if (!require("./memory-maintenance.cjs").eligibleText(text)) invalid();
+      if (known.has(text)) return null;
+    } else if (known.has(text)) invalid();
     known.add(text);
     return { ...change, text };
-  });
+  }).filter(Boolean);
 }
 
-function claudeProposal(output) {
+// 部分客户端给 JSON 加上 Markdown 围栏。听写仅接受完整的单个对象，仍由校对入口核对字段。
+function parseProposal(output, kind) {
+  if (kind === "dictation") {
+    const fenced = /^```(?:json)?[ \t]*\r?\n([\s\S]+)\r?\n```$/iu.exec(output.trim());
+    if (fenced) output = fenced[1];
+  }
+  return JSON.parse(output);
+}
+
+function claudeProposal(output, kind) {
   try {
     const result = JSON.parse(output);
     if (result.type === "result" && result.subtype === "success" && result.is_error === false &&
         !result.permission_denials?.length && typeof result.result === "string") {
-      return JSON.parse(result.result);
+      return parseProposal(result.result, kind);
     }
   } catch {}
   invalid();
 }
 
-// 后台任务统一使用临时目录、只读协议和无工具会话。不同任务各自限定输入输出。
-async function isolatedProposal(task, prompt, input) {
+// 后台任务统一使用临时目录和受限会话。不同任务各自限定输入输出。
+async function prepare(task, prompt) {
   const { provider, signal } = task;
   validateTarget({ provider, model: task.model ?? "", effort: task.effort ?? "" });
   signal?.throwIfAborted();
   const launch = await transport.invocation(provider, task.dir);
-  if (!launch.file) throw hint("未找到所选后台 Agent，请检查本机安装路径。");
+  if (!launch.file) throw Object.assign(hint("未找到所选后台 Agent，请检查本机安装路径。"), { unavailable: true });
   signal?.throwIfAborted();
   const cwd = await fs.mkdtemp(path.join(tempDir(), "dashbear-memory-"));
   try {
     const options = provider === "claude" ? { args: claudeArgs(task, prompt) }
       : provider === "codex" ? { args: ["-c", "features.apps=false", "-c", "features.plugins=false", "-c", "features.skill_mcp_dependency_install=false", "app-server", "--listen", "stdio://"] }
         : await require("./memory-acp.cjs").acpSpec({ task, cwd });
-    if (task.kind === "dictation" && provider === "codex") {
+    const lightweight = task.kind === "dictation" || task.kind === "enhance";
+    if (lightweight && provider === "codex") {
       const features = ["hooks", "shell_tool", "unified_exec", "multi_agent", "multi_agent_v2",
         "image_generation", "computer_use", "code_mode", "memories", "goals"];
       options.args.unshift(...features.flatMap(feature => ["-c", `features.${feature}=false`]));
@@ -154,26 +170,57 @@ async function isolatedProposal(task, prompt, input) {
       file: launch.file, args: [...(launch.prefix ?? []), ...options.args],
       env: { ...environment(cwd, provider, launch), ...options.env },
     };
-    if (task.kind === "dictation" && provider === "claude") spec.env.MAX_THINKING_TOKENS = "0";
+    if (lightweight && provider === "claude") spec.env.MAX_THINKING_TOKENS = "0";
+    return { spec, cwd };
+  } catch (error) {
+    await cleanup(cwd);
+    throw error;
+  }
+}
+
+const cleanup = cwd => fs.rm(cwd, { recursive: true, force: true, maxRetries: 3 });
+
+async function openEnhancement(task, onFailure) {
+  const prompt = prompts.enhance;
+  const { spec, cwd } = await prepare(task, prompt);
+  try {
+    task.signal?.throwIfAborted();
+    const client = require("./memory-rpc.cjs").openMemoryRpc({
+      spec, cwd, prompt, onFailure, adapter: require("./memory-codex.cjs").codexMemory,
+    });
+    return { run: client.run, close: () => client.close().finally(() => cleanup(cwd)) };
+  } catch (error) {
+    await cleanup(cwd);
+    throw error;
+  }
+}
+
+async function isolatedProposal(task, prompt, input) {
+  const { provider, signal } = task;
+  const { spec, cwd } = await prepare(task, prompt);
+  try {
+    signal?.throwIfAborted();
     let proposal;
     if (provider === "claude") {
-      proposal = claudeProposal(await execute(spec, cwd, input, signal));
+      proposal = claudeProposal(await execute(spec, cwd, input, signal), task.kind);
     } else {
       const adapter = provider === "codex" ? require("./memory-codex.cjs").codexMemory
         : require("./memory-acp.cjs").acpMemory;
       const output = await require("./memory-rpc.cjs").runMemoryRpc({
         spec, cwd, task, prompt, input, adapter,
       });
-      try { proposal = JSON.parse(output); } catch { invalid(); }
+      try { proposal = parseProposal(output, task.kind); } catch { invalid(); }
     }
     signal?.throwIfAborted();
     return proposal;
   } finally {
-    await fs.rm(cwd, { recursive: true, force: true, maxRetries: 3 });
+    await cleanup(cwd);
   }
 }
 
 async function runMemoryCli(task) {
+  if (task.kind === "enhance")
+    return runEnhancement(task, { openEnhancement, isolatedProposal, validateChanges });
   return validateChanges(await isolatedProposal(task, prompts[task.kind], memoryInput(task)), task);
 }
 
@@ -183,4 +230,4 @@ async function reviewIssues({ target, issues, dir, signal }) {
   return review.decision(issues, result);
 }
 
-module.exports = { runMemoryCli, supportedMemoryProviders, reviewIssues, isolatedProposal };
+module.exports = { runMemoryCli, supportedMemoryProviders, reviewIssues, isolatedProposal, resetEnhancementSessions };

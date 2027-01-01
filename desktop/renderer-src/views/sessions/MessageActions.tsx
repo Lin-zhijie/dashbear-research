@@ -1,4 +1,4 @@
-// 对照 Orca native-chat/messages/actions 的可见性与键盘行为。剪贴板只接收用户点选的公开内容。
+// 行内按钮始终操作整条消息，只有右键菜单使用选区。
 import { selectionStart, type NoteEdit } from "./Notes.js";
 import React, { useRef, useState, useEffect } from "react";
 import type { ChatMessage, Quote, ChatScope, BranchOffer, BranchMode } from "../../chat-types.js";
@@ -19,7 +19,6 @@ export type Insert = { note?: NoteEdit; quote?: Quote; append?: string; service?
 export function MessageActions({
   scope,
   m,
-  latest,
   controls,
   text,
   first,
@@ -30,7 +29,6 @@ export function MessageActions({
 }: {
   scope: ChatScope;
   m: ChatMessage;
-  latest: boolean;
   controls: boolean;
   text: string;
   first: string;
@@ -80,36 +78,37 @@ export function MessageActions({
   function reply(value: string) {
     insert({ quote: { messageId: m.id, text: value.length > 8000 ? value.slice(0, 7999) + "…" : value } });
   }
-  function button(label: keyof typeof paths, click: () => void, disabled = "") {
-    return (
-      <button key={label} aria-label={label} disabled={!!disabled} title={disabled || label} onClick={click}>
-        {menu ? (
-          label
-        ) : (
-          <svg
-            width="16"
-            height="16"
-            viewBox="0 0 24 24"
-            strokeWidth="1.7"
-            fill="none"
-            stroke="currentColor"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d={paths[label]} />
-          </svg>
-        )}
-      </button>
-    );
-  }
-  function actions() {
+  function actions(context?: typeof menu) {
+    function button(label: keyof typeof paths, click: () => void, disabled = "") {
+      return (
+        <button key={label} aria-label={label} disabled={!!disabled} title={disabled || label} onClick={click}>
+          {context ? (
+            label
+          ) : (
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              strokeWidth="1.7"
+              fill="none"
+              stroke="currentColor"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d={paths[label]} />
+            </svg>
+          )}
+        </button>
+      );
+    }
+    const value = context?.selection || text;
     return (
       <>
         {text.trim() && button("复制消息", () => void copy(text))}
-        {text.trim() && button("回复", () => reply(menu?.selection || text))}
+        {text.trim() && button("回复", () => reply(value))}
         {actionsForRole && !user && text.trim() && (actionsForRole.home
-          ? button("委派专家", () => actionsForRole.create({ task: menu?.selection || text }))
-          : button("带回主聊天草稿", () => actionsForRole.bringBack(menu?.selection || text)))}
+          ? button("委派专家", () => actionsForRole.create({ task: value }))
+          : button("带回主聊天草稿", () => actionsForRole.bringBack(value)))}
         {controls && button(user ? "回退到此处" : "从此处分支", () => branch(m.id), reason)}
         {!user &&
           button("回到本条顶部", () => {
@@ -126,7 +125,6 @@ export function MessageActions({
       data-history={m.id}
       id={"msg-" + m.id}
       data-user={user}
-      data-visible={latest || !!feedback || !!menu}
       onContextMenu={(e) => {
         e.preventDefault();
         const target = e.target as HTMLElement,
@@ -155,7 +153,7 @@ export function MessageActions({
       {children}
       {controls && (
         <div className="bc-actions">
-          {!menu && actions()}
+          {actions()}
           {feedback && (
             <span role="status" className="bc-feedback">
               {feedback}
@@ -191,7 +189,7 @@ export function MessageActions({
           onKeyDown={(e) => {
             if (e.key === "Escape") {
               show(undefined);
-              root.current?.querySelector("button")?.focus();
+              root.current?.querySelector<HTMLButtonElement>(".bc-actions button")?.focus({ preventScroll: true });
             }
           }}
         >
@@ -221,7 +219,7 @@ export function MessageActions({
           <button onClick={() => void copy(formatLink({ type: "session", ...scope, messageId: m.id }))}>
             复制这条消息的链接
           </button>
-          {actions()}
+          {actions(menu)}
         </div>
       )}
     </article>

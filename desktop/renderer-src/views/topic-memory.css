@@ -57,6 +57,7 @@
 }
 .tm-dialog header select { max-width: 55%; margin-right: auto; }
 :is(.tm-dialog, .tm-settings) textarea { width: 100%; resize: vertical; }
+.tm-settings .tm-experience-title { margin-right: auto; }
 .tm-settings input[type=checkbox] { accent-color: var(--accent); margin: 4px 0 0; }
 .tm-dialog .tm-scroll { min-height: 0; flex: 1; overflow: auto; padding: 14px 22px 22px; overscroll-behavior: contain; }
 .tm-settings .tm-switch { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 12px; cursor: pointer; }

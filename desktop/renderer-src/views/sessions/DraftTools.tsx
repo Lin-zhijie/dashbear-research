@@ -188,7 +188,7 @@ function issueText(failure: NonNullable<QueuedInput["failure"]>) {
 }
 
 // 只有宿主队列拥有续发授权。历史 localStorage 文本始终只能手动取出。
-/** 只读展示正在排队的子会话自动回报与审批代审请求，独立于用户待发队列。 */
+/** 有来源的回报、代审和代答已在派工条内展示。 */
 export function ReportQueue({
   items,
   needsYou,
@@ -196,9 +196,13 @@ export function ReportQueue({
   items?: QueuedReport[];
   needsYou: boolean;
 }) {
-  const [expand, show] = useState(true);
-  if (!items?.length) return null;
-  const visible = expand ? items : items.slice(0, 1);
+  const legacy = items?.filter((item) => !item.dispatchId);
+  if (!legacy?.length) return null;
+  return <LegacyReportQueue items={legacy} needsYou={needsYou} />;
+}
+
+function LegacyReportQueue({ items, needsYou }: { items: QueuedReport[]; needsYou: boolean }) {
+  const [expand, show] = useState(false);
   return (
     <section className="bc-queue bc-report-queue" aria-label="回报队列">
       <div className="bc-queue-status">
@@ -209,7 +213,7 @@ export function ReportQueue({
           {needsYou ? "等待审批或回答后自动交接" : "本轮结束后自动交接 · 只读"}
         </span>
       </div>
-      {visible.map((item) => (
+      {expand && items.map((item) => (
         <div
           key={item.id}
           className="bc-report-item"
@@ -221,9 +225,6 @@ export function ReportQueue({
           <span className="bc-report-item-title">{item.title}</span>
         </div>
       ))}
-      {!expand && items.length > 1 && (
-        <div className="bc-report-more">另有 {items.length - 1} 条回报排队中</div>
-      )}
     </section>
   );
 }

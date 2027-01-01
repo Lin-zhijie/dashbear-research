@@ -30,6 +30,9 @@ import { currentPaneLocation } from "./PaneLocation.js";
 import { subscribeSessionPane } from "./session-pane-bus.js";
 import { materialReference } from "../page-chat/sidebar.js";
 import { useDictation } from "./useDictation.js";
+import { RevealHistoryContext } from "./SessionSurface.js";
+import { suggestionKey, useSuggestion } from "./useSuggestion.js";
+import { suggestionHint, SuggestionStrip } from "./SuggestionStrip.js";
 
 const chat = window.dashbear.chat;
 type Menu = "mention" | "model" | "effort" | "slash" | "context" | "";
@@ -110,9 +113,13 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
   const attempted = useRef<{ id: string; position: string | undefined } | null>(null);
   const [error, warn] = useState("");
   const [runningSendMode, setRunningSendMode] = useState<RunningSendMode>("queue");
+  const revealHistory = React.useContext(RevealHistoryContext);
   const voice = useDictation({
     scope, input, text,
-    onStart: () => display(""),
+    onStart: () => {
+      display("");
+      revealHistory?.();
+    },
     canSend: !offline && !locked && !failed && !(main && reading.pending),
     apply: value => {
       recall.current.index = 0;
@@ -955,6 +962,16 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
     !s.nativeId || !(options?.supportsCompact ?? ["codex", "claude"].includes(s.provider));
   const exactUsage = usage.label + (usage.high && !compactDisabled ? " · 建议使用 /compact" : "");
   const changeable = idle && !busy && !failed && !pending && !box;
+  const [composing, setComposing] = useState(false);
+  const suggestion = useSuggestion(snapshot, input, changeable && !composing && !menu && !editing && !aside &&
+    !drag && !text && !files.length && !quote && !notes?.length && !included.length && !(main && reading.pending));
+  function acceptSuggestion() {
+    const el = input.current;
+    if (!el || !suggestion.current || el.value || latest.current.text || el.readOnly) return;
+    recall.current.index = 0;
+    update(suggestion.current.text);
+    el.focus({ preventScroll: true });
+  }
   const permissionChangeable = !busy && !failed && !offline;
   useEffect(() => {
     if (picking && !changeable) display("");
@@ -1003,7 +1020,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
         </div>
       )}
       {main && <Batch state={reading} />}
-      <ReportQueue items={s.reportQueue} needsYou={s.status === "needs_you"} />
+      <ReportQueue key={s.sessionId} items={s.reportQueue} needsYou={s.status === "needs_you"} />
       <Queue
         scope={scope}
         text={text}
@@ -1206,6 +1223,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
             })()}
           </div>
         )}
+        <SuggestionStrip suggestion={suggestion} accept={acceptSuggestion} />
         <textarea
           ref={input}
           role="combobox"
@@ -1216,7 +1234,10 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
           maxLength={1000000}
           readOnly={busy}
           aria-label="发送消息"
-          placeholder={voice.active ? "" : "输入消息，@ 引用资料，/ 查看命令"}
+          placeholder={suggestion.current ? "" : "输入消息，@ 引用资料，/ 查看命令"}
+          aria-description={suggestionHint(suggestion)}
+          onCompositionStart={() => setComposing(true)}
+          onCompositionEnd={() => setComposing(false)}
           value={text}
           onChange={(e) => {
             const value = e.target.value;
@@ -1259,6 +1280,7 @@ export function Composer({ snapshot, path, workspaceRoot, fail, select, create, 
               return;
             }
             if (isImeKey(e) || e.shiftKey || failed || busy) return;
+            if (suggestion.current && suggestionKey(e, acceptSuggestion, suggestion.dismiss, suggestion.move)) return;
             const hasContent = !!(text.trim() || files.length || included.length);
             if (e.key === "Enter" && !idle && !menu) {
               e.preventDefault();

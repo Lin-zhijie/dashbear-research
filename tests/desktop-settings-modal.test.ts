@@ -47,7 +47,10 @@ describe("分门别类设置弹窗（SettingsModal）", () => {
     expect(openHtml).toContain('data-nav-global="background"');
     expect(openHtml).toContain("后台 Agent");
     expect(openHtml).toContain('data-nav-global="memory"');
-    expect(openHtml).toContain("课题记忆");
+    expect(openHtml).toContain("体验增强");
+    expect(openHtml).not.toContain("课题记忆");
+    expect(openHtml).toContain('data-nav-global="speech"');
+    expect(openHtml).toContain("语音输入");
     const diagnostics = renderToStaticMarkup(React.createElement(SettingsModal, { ...baseProps, open: true, section: "diagnostics" }));
     expect(diagnostics).toContain("后台异常");
     expect(openHtml).toContain('data-nav-global="agents"');

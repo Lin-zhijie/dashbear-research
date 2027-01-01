@@ -76,7 +76,7 @@ export function GettingStarted({ state, settingsOpen, openSettings, hasTopics, d
         </div>
       </Step>
       <Step index={3} title="设置后台 Agent" optional done={!!background && !readFailed}>
-        <p>为记忆整理和工具异常分析单独选择模型。后台任务可能向服务商发送材料并消耗额度。</p>
+        <p>选择分析工具异常的后台模型。开启体验增强后，下一句建议和记忆也将使用它。后台任务可能向服务商发送材料并消耗额度。</p>
         <div className="db-guide-actions">
           <button type="button" className="db-btn" onClick={() => openSettings("background")}>设置后台 Agent</button>
           <span>{readFailed ? "暂时无法读取后台设置" : background ?

@@ -4,6 +4,7 @@ import { isImeKey } from "../../ime.js";
 import "./floating-session.css";
 
 type Mode = "input" | "history" | "mini";
+export const RevealHistoryContext = React.createContext<(() => void) | null>(null);
 type Props = {
   floating: boolean;
   focusRequest: number;
@@ -32,7 +33,7 @@ function useReadingInteraction(root: React.RefObject<HTMLDivElement | null>, exp
         timer = undefined;
         const selection = document.getSelection();
         if (document.querySelector("dialog:modal") ||
-            chat.querySelector('.bc-popup, [aria-expanded="true"]:not(.bc-float-action), :focus-visible:not(textarea)') ||
+            chat.querySelector('.bc-voice, .bc-popup, [aria-expanded="true"]:not(.bc-float-action), :focus-visible:not(textarea)') ||
             (selection && !selection.isCollapsed && chat.contains(selection.anchorNode))) return;
         close();
       }, 380);
@@ -81,8 +82,14 @@ export function SessionSurface({ floating, focusRequest, title, status, children
 
   const history = floating && mode === "history";
   const minimized = floating && mode === "mini";
+  const reveal = React.useCallback(() => setMode("history"), []);
   const collapse = React.useCallback(() => setMode("input"), []);
   useReadingInteraction(root, history, collapse);
+
+  // Maximizing the reading pane during a recording should keep the conversation in view.
+  useLayoutEffect(() => {
+    if (floating && root.current?.querySelector(".bc-voice")) reveal();
+  }, [floating, reveal]);
 
   useLayoutEffect(() => {
     const focus = focusAfter.current;
@@ -107,10 +114,10 @@ export function SessionSurface({ floating, focusRequest, title, status, children
 
   const open = () => {
     focusAfter.current = "input";
-    setMode("history");
+    reveal();
   };
   const revealInput = (e: React.SyntheticEvent) => {
-    if (floating && !history && e.target instanceof Element && e.target.matches(".bc-box > textarea")) setMode("history");
+    if (floating && !history && e.target instanceof Element && e.target.matches(".bc-box > textarea")) reveal();
   };
   const toggleLabel = history ? "收起前文" : "展开前文";
   return <>
@@ -126,7 +133,9 @@ export function SessionSurface({ floating, focusRequest, title, status, children
         e.stopPropagation();
         collapse();
       }}>
-      {children}
+      <RevealHistoryContext.Provider value={floating && mode === "input" ? reveal : null}>
+        {children}
+      </RevealHistoryContext.Provider>
       {floating && !minimized && <div className="bc-float-controls">
         <button type="button" className="bc-float-action" ref={controls} data-testid="floating-history"
           aria-expanded={history} aria-label={toggleLabel} title={toggleLabel} onClick={history ? collapse : open}>

@@ -1,4 +1,4 @@
-import type { ChatMessage } from "../../chat-types.js";
+import type { ChatMessage, ChatSession, QueuedReport } from "../../chat-types.js";
 
 export type Entry = ChatMessage & { sessionId?: string; author?: string; activityTruncated?: boolean };
 type Tool = NonNullable<Entry["tool"]>;
@@ -67,6 +67,135 @@ function isActivityRow(m: Entry) {
   return m.type === "tool" || m.type === "thinking";
 }
 
+type Dispatch = NonNullable<Entry["dispatch"]>;
+export type DispatchBatch<M extends Entry> = {
+  key: string;
+  id: string;
+  state?: Dispatch["state"];
+  queued: QueuedReport[];
+  messages: M[];
+  indices: number[];
+  position: number;
+};
+
+export function isDispatchDetail(m: Entry) {
+  if (!m.dispatch?.id || m.steer || m.request || m.decision || m.recovery || m.switchDivider ||
+    m.type === "request" || m.type === "error" || m.agent?.status === "failed") return false;
+  switch (m.dispatch.kind) {
+    case "assignment": return m.type === "notice" && (!m.expertProposal || !!m.dispatchedSessionId);
+    case "report":
+    case "question":
+    case "approval": return m.type === "user" && m.internalDispatch === true;
+    case "work": return m.type !== "user" && !m.expertProposal;
+    default: return false;
+  }
+}
+
+// 保留原下标供消息操作使用。分批只认宿主来源，插话、续派和历史分页都不重开一批。
+export function dispatchKey(id: string, m?: Entry, sessionId?: string) {
+  return JSON.stringify(["dispatch", m?.sessionId ?? sessionId, !!m?.inherited, id]);
+}
+
+export function isActiveDispatch(state: Dispatch["state"]) {
+  return state === "running" || state === "waiting";
+}
+
+// 只有可输入的实时会话才补齐跨页派工。归档、继承记录和页面会话沿用原来的历史位置。
+export type DispatchDock<M extends Entry> = { anchors: M[] | undefined; tail: M[] };
+
+export function dispatchLayout<M extends Entry>(
+  messages: M[], session?: Pick<ChatSession, "sessionId" | "reportQueue">, later = false,
+  dock?: DispatchDock<M>,
+) {
+  const queue = session?.reportQueue;
+  const pinned: DispatchBatch<M>[] = [];
+  if (!queue?.length && !dock?.anchors?.length && !messages.some(m => m.dispatch?.id))
+    return { rows: messages, batches: [], indices: undefined, pinned };
+  const rows: M[] = [];
+  const indices: number[] = [];
+  const batches: DispatchBatch<M>[] = [];
+  const byId = new Map<string, DispatchBatch<M>>();
+  const anchors = new Map<string, NonNullable<Dispatch["state"]>>();
+  function getBatch(id: string, m?: M) {
+    const key = dispatchKey(id, m, session?.sessionId);
+    let batch = byId.get(key);
+    if (!batch) {
+      batch = { key, id, messages: [], indices: [], queued: [], position: rows.length };
+      byId.set(key, batch);
+    }
+    return batch;
+  }
+  for (const [index, m] of messages.entries()) {
+    if (m.dispatch?.id) {
+      const batch = getBatch(m.dispatch.id, m);
+      if (m.dispatch.state) {
+        if (m.dispatch.kind === "assignment" && m.id === batch.id) anchors.set(batch.key, m.dispatch.state);
+        batch.state = anchors.get(batch.key) ?? m.dispatch.state;
+      }
+      if (isDispatchDetail(m)) {
+        if (!batch.messages.length) {
+          batch.position = rows.length;
+          batches.push(batch);
+        }
+        batch.messages.push(m);
+        batch.indices.push(index);
+        continue;
+      }
+    }
+    rows.push(m);
+    indices.push(index);
+  }
+  for (const item of queue ?? []) {
+    if (!item.dispatchId) continue;
+    const batch = getBatch(item.dispatchId);
+    if (!batch.messages.length && !batch.queued.length) {
+      if (later && !dock) continue;
+      batch.position = rows.length;
+      batch.state ??= "running";
+      batches.push(batch);
+    }
+    batch.queued.push(item);
+  }
+  if (!dock) return { rows, indices, batches, pinned };
+  // 首条通知可能在阅读窗口和尾页之外。保留原页下标，额外记录不参与正文的回退/定位计算。
+  const live = new Map<string, DispatchBatch<M>>();
+  for (const m of dock.anchors ?? []) {
+    if (m.inherited || m.dispatch?.kind !== "assignment" || m.dispatch.id !== m.id || !isActiveDispatch(m.dispatch.state))
+      continue;
+    const batch = getBatch(m.id, m);
+    batch.state = m.dispatch.state;
+    if (batch.messages[0]?.id !== m.id) {
+      batch.messages.unshift(m);
+      batch.indices.unshift(-1);
+    }
+    live.set(batch.key, batch);
+  }
+  const history = batches.filter(batch => {
+    if (live.has(batch.key)) return false;
+    if (batch.messages[0]?.inherited || !isActiveDispatch(batch.state)) return true;
+    // 旧版宿主未提供会话级列表时仍能依据当前页显示。新快照的空列表优先于旧阅读页。
+    if (dock.anchors) {
+      batch.state = undefined;
+      return !later || !!batch.messages.length;
+    }
+    live.set(batch.key, batch);
+    return false;
+  });
+  if (later && live.size) {
+    const seen = new Set(messages.map(m => m.id));
+    for (const m of dock.tail) {
+      if (m.inherited || !isDispatchDetail(m) || seen.has(m.id) || m.id === m.dispatch!.id) continue;
+      const batch = live.get(dispatchKey(m.dispatch!.id, m, session?.sessionId));
+      if (batch) {
+        batch.messages.push(m);
+        batch.indices.push(-1);
+      }
+    }
+  }
+  pinned.push(...live.values());
+  return { rows, indices, batches: history, pinned };
+}
+
 // 只有确认后面还有答复时才折叠中间文字。中断、缺页和无终态的旧消息保留最后可见的答复。
 export function conversationTurns(messages: Entry[], earlier = false, later = false) {
   const last = new Map<string, number>();
@@ -75,7 +204,8 @@ export function conversationTurns(messages: Entry[], earlier = false, later = fa
     const m = messages[i]!;
     if (!m.turnId) continue;
     const key = identity(m);
-    if (m.type === "user" || m.type === "error" || m.request?.state === "pending") {
+    if (m.type === "user" || m.type === "error" || m.request?.state === "pending" ||
+      (m.dispatch && m.dispatch.kind !== "work") || (m.dispatch && (m.request || m.decision || m.expertProposal))) {
       last.delete(key);
       continue;
     }

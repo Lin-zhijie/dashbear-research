@@ -56,6 +56,9 @@ function enqueueReport(host, s, entry) {
     kind,
     title: String(entry.title || "子会话").slice(0, 120),
     ...(sourceSessionId ? { sourceSessionId } : {}),
+    ...(entry.dispatchId ? { dispatchId: entry.dispatchId, dispatchTicket: entry.dispatchTicket } : {}),
+    ...(entry.failed ? { failed: true } : {}),
+    ...(entry.followup ? { followup: true } : {}),
     ...(entry.sourceRequestId ? { sourceRequestId: entry.sourceRequestId } : {}),
     ...(entry.preview ? { preview: String(entry.preview).replace(/\s+/g, " ").trim().slice(0, 200) } : {}),
     text: entry.text,
@@ -66,14 +69,14 @@ function enqueueReport(host, s, entry) {
     if (list.some((item) => item.id === id)) return false;
     // 同一子会话的普通完成/报错回报只保留最新一条，避免重复刷屏唤醒父 Bot。
     if (kind === "report" && sourceSessionId) {
-      const existingIdx = list.findIndex((item) => item.kind === "report" && reportSourceId(item) === sourceSessionId);
+      const existingIdx = list.findIndex((item) => item.kind === "report" && item.dispatchId === entry.dispatchId && reportSourceId(item) === sourceSessionId);
       if (existingIdx >= 0) {
         list[existingIdx] = record;
         j.update(s);
         return true;
       }
     }
-    if (list.length >= 32) list.shift();
+    // 32 是每轮交接上限。不能挤掉尚未投递的回报，尤其是权限请求。
     list.push(record);
     j.update(s);
     return true;
@@ -123,7 +126,7 @@ function purgeReportsForSession(host, s, sourceSessionId) {
 function formatBatchedReports(items) {
   const header =
     `【子会话批量回报（共 ${items.length} 条）】以下 ${items.length} 条后台子会话回报在上一轮期间同时到达，` +
-    "已自动合并为单次交接，请一次性汇总核验后统一向研究者汇报（若含已被新派工替换或无需处理的旧中断，直接简略略过即可）：";
+    "已自动合并为单次交接，请核验这一批结果，仍有执行者工作时只记录过程，全部收齐后再统一汇报：";
   return [
     header,
     ...items.map(
@@ -138,8 +141,16 @@ async function advanceReport(host, s, bot) {
   if (typeof host.j?.session === "function") {
     purgeReportsForSession(host, s, "__archived__");
   }
-  const items = s.reportQueue?.slice();
-  if (!items?.length) return;
+  if (!s.reportQueue?.length) return;
+  // 分开不同来源，防止另一项任务的结论被错误归并。单次交接限制总量。
+  const items = [];
+  let size = 0;
+  for (const item of s.reportQueue) {
+    if (item.dispatchId !== s.reportQueue[0].dispatchId) continue;
+    if (items.length >= 32 || size + item.text.length > 900000) break;
+    items.push(item);
+    size += item.text.length;
+  }
   const isBatch = items.length > 1;
   await host.send(
     s,
@@ -153,6 +164,7 @@ async function advanceReport(host, s, bot) {
     bot,
     false,
     true,
+    items,
   );
 }
 function change(host, s, d, quote) {
@@ -419,6 +431,8 @@ async function steer(host, s, d, quote, bot) {
       take(s, d.id);
     }
     else clearMatching(s, { ...d, attachmentIds: ids, quote: citation });
+    const human = !d.internalDispatch && !item.internalDispatch;
+    if (s.dispatchTurn && human) s.dispatchTurn.human = true;
     s.steerOp = d.clientOperationId;
     const row = j.message(s, {
       type: "user",
@@ -428,7 +442,7 @@ async function steer(host, s, d, quote, bot) {
       attachments: ids.map((id) => j.file(s, id, "claim")),
       quote: citation,
       steer: true,
-      ...(d.internalDispatch || item.internalDispatch ? { internalDispatch: true } : {}),
+      internalDispatch: !!(d.internalDispatch || item.internalDispatch),
       clientOperationId: d.clientOperationId,
       delivery: "dispatching",
     });
@@ -439,6 +453,13 @@ async function steer(host, s, d, quote, bot) {
       delivery: "dispatching",
       steer: true,
     });
+    if (human) {
+      // 有的客户端在插话后复用消息键。保留已落盘的内部往返，下一段从新消息开始。
+      live.lastAnswer = null;
+      for (const key of live.items?.keys() ?? []) if (key.startsWith("text:")) live.items.delete(key);
+      const revision = host.memory?.candidateRevision(s, item.text);
+      live.memoryCandidate = revision ? { user: row.id, revision } : undefined;
+    }
     j.update(s);
   });
   if (!queued && !d.internalDispatch) host.memory?.spoken(s);

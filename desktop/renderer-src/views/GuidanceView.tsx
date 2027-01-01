@@ -48,14 +48,13 @@ interface Props {
   sidebar?: HTMLElement | null;
   topics?: { id: string; title: string }[];
   initialTopicId?: string;
-  openMemory?: (topicId: string) => void;
   initialRoute?: GuidanceSubRoute;
   navRequest?: { seq: number; sub?: GuidanceSubRoute } | null;
   onNavChange?: (sub: GuidanceSubRoute, mode: "push" | "replace") => void;
   onToast: (message: string, isError?: boolean) => void;
 }
 
-export const GuidanceView: React.FC<Props> = ({ sidebar, openMemory, topics = [], initialTopicId = "", initialRoute, navRequest, onNavChange, onToast }) => {
+export const GuidanceView: React.FC<Props> = ({ sidebar, topics = [], initialTopicId = "", initialRoute, navRequest, onNavChange, onToast }) => {
   const [route, setRoute] = useState(() => restoreGuidance(navRequest?.sub ?? initialRoute));
   const lastNavSeqRef = useRef(navRequest?.seq);
   useEffect(() => {
@@ -567,8 +566,6 @@ export const GuidanceView: React.FC<Props> = ({ sidebar, openMemory, topics = []
             </button>
           </div>
         </div>
-        {mode === "bots" && openMemory && <button type="button" className="db-btn db-btn-ghost"
-          onClick={() => openMemory(topicId)}>记忆提示词</button>}
         {standards && <div className="db-g-hero-actions">
           <button type="button" className="db-btn db-btn-ghost" data-testid="guidance-help-btn"
             title="使用指南" onClick={() => setHelpDrawerOpen(true)}>

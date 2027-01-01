@@ -423,7 +423,6 @@ export const App: React.FC = () => {
   const [activeTopicId, setActiveTopicId] = useState<string | null>(null);
   const [globalView, setGlobalView] = useState<GlobalViewId | null>(null);
   const [memoryTopic, setMemoryTopic] = useState<string | null>(null);
-  const [memorySettings, setMemorySettings] = useState<{ topicId: string; focusPrompts: boolean }>();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>("appearance");
   const [agentTarget, setAgentTarget] = useState("");
@@ -978,9 +977,7 @@ export const App: React.FC = () => {
     };
   }, [navigateHistory]);
 
-  function openMemorySettings(topicId: string, focusPrompts = false) {
-    setMemoryTopic(null);
-    setMemorySettings({ topicId, focusPrompts });
+  function openMemorySettings() {
     setSettingsSection("memory");
     setSettingsOpen(true);
   }
@@ -2289,7 +2286,6 @@ export const App: React.FC = () => {
 
             {globalView === "guidance" && (
               <GuidanceView
-                openMemory={topicId => openMemorySettings(topicId, true)}
                 sidebar={sidebarCollapsed ? null : guidanceSidebar}
                 topics={topics}
                 initialTopicId={activeTopic?.id ?? ""}
@@ -2310,13 +2306,10 @@ export const App: React.FC = () => {
       {memoryTopic !== null && (
         <React.Suspense fallback={null}>
           <TopicMemory key={memoryTopic} topics={topics} topicId={memoryTopic}
-            selectTopic={setMemoryTopic} openSettings={openMemorySettings} close={() => setMemoryTopic(null)} />
+            suspended={settingsOpen || showFeedback} selectTopic={setMemoryTopic} openSettings={openMemorySettings} close={() => setMemoryTopic(null)} />
         </React.Suspense>
       )}
       <SettingsModal
-        topics={topics}
-        initialTopicId={memorySettings?.topicId ?? activeTopic?.id ?? ""}
-        focusPrompts={memorySettings?.focusPrompts ?? false}
         open={settingsOpen}
         section={settingsSection}
         agentTarget={agentTarget}
@@ -2336,9 +2329,9 @@ export const App: React.FC = () => {
           if (next === "agents") setAgentTarget("");
           setSettingsSection(next);
         }}
-        onOpenGuide={() => { openAllTopicsPage(); setGuideOpen(true); }}
+        onOpenGuide={() => { setMemoryTopic(null); openAllTopicsPage(); setGuideOpen(true); }}
         onOpenFeedback={() => setShowFeedback(true)}
-        onClose={() => { setSettingsOpen(false); setMemorySettings(undefined); }}
+        onClose={() => setSettingsOpen(false)}
         onPluginsUpdated={next => {
           setPlugins(next);
           setPluginsRevision(value => value + 1);

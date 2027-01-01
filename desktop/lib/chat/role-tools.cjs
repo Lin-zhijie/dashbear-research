@@ -582,7 +582,7 @@ async function dispatch(s, binding, params, signal) {
               text:
                 `已创建独立执行子会话「${d.title}」（sessionId: ${d.sessionId}，角色: ${d.roleName}，线路: ${routeNote}${scopeBits ? `，${scopeBits}` : ""}），正在后台异步启动推进（如启动异常将自动回报）。` +
                 (d.fallbackReason ? `（注：${d.fallbackReason}）` : "") +
-                "请用一两句话向研究者报备后立刻结束本轮，等待子会话完成后宿主自动回报唤醒你核验。",
+                "首次派工简短交代分工，续派只记录进展。请立刻结束本轮，等待宿主交接结果，收齐后统一汇报。",
             },
           ],
         };

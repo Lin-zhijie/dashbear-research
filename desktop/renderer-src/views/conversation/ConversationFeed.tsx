@@ -1,10 +1,13 @@
 import React, { memo, useMemo, useState, type ReactNode } from "react";
-import type { ChatScope } from "../../chat-types.js";
-import { ActivityIcon, ChevronRightIcon, SearchIcon, ShieldFileIcon, TerminalIcon, WrenchIcon } from "../../icons.js";
+import type { ChatScope, ChatSession } from "../../chat-types.js";
+import { ActivityIcon, ChevronRightIcon, CloseIcon, SearchIcon, ShieldFileIcon, TerminalIcon, WrenchIcon } from "../../icons.js";
 import { Markdown, RequestCard } from "../page-chat/MessageContent.js";
 import { InlinePreview } from "../interactive/InlinePreview.js";
 import { interactiveBlocks } from "./interactiveBlocks.js";
-import { category, elapsed, turnTime, toolKind, conversationTurns, type Entry, type Group, type Turn } from "./work.js";
+import {
+  category, elapsed, turnTime, toolKind, conversationTurns, dispatchLayout,
+  type DispatchBatch, type DispatchDock, type Entry, type Group, type Turn,
+} from "./work.js";
 import "./conversation.css";
 
 type ParsedReceipt = {
@@ -408,6 +411,7 @@ const AssistantBody = memo(function AssistantBody({
 
 type Props<M extends Entry> = {
   messages: M[];
+  session?: Pick<ChatSession, "sessionId" | "reportQueue">;
   earlier?: boolean;
   later?: boolean;
   reveal?: { id: string } | undefined;
@@ -415,11 +419,177 @@ type Props<M extends Entry> = {
   active: (m: M) => boolean;
   canUpgradePermission?: boolean;
   topicLinksOnly?: boolean;
+  dispatchDock?: DispatchDock<M> & {
+    locate: (id: string) => void;
+    reveal: (() => void) | null;
+  };
+  dispatchView?: {
+    key: string | undefined;
+    select: (key?: string) => void;
+    scroll: React.RefObject<HTMLDivElement | null>;
+  };
+  sessionTitle?: (id: string) => string | undefined;
   decorate: (m: M, i: number, body: ReactNode) => ReactNode;
 };
 
 // 两种聊天共用消息顺序、正文、审批与工作过程。外层仅补充各自的身份和操作。
-export function ConversationFeed<M extends Entry>({
+export function ConversationFeed<M extends Entry>(props: Props<M>) {
+  const { feed, dock, drawer } = useConversationFeed(props);
+  return <>{feed}{dock}{drawer}</>;
+}
+
+// 详情和主记录是两个滚动区。由会话决定详情的定位范围，不触碰工作台分栏。
+export function useConversationFeed<M extends Entry>(props: Props<M>) {
+  const { messages, session, later, reveal, dispatchView, dispatchDock } = props;
+  const { rows, indices, batches, pinned } = useMemo(() => dispatchLayout(messages, session, later, dispatchDock),
+    [messages, session?.sessionId, session?.reportQueue, later, !!dispatchDock, dispatchDock?.anchors, dispatchDock?.tail]);
+  const all = pinned.length ? [...pinned, ...batches] : batches;
+  const [choice, setChoice] = useState<{ key: string | undefined; reveal: typeof reveal }>();
+  const activeKey = dispatchView ? dispatchView.key : choice?.reveal === reveal ? choice?.key :
+    reveal && all.find(b => b.messages.some(m => m.id === reveal.id))?.key;
+  const open = dispatchView?.select ?? ((key?: string) => setChoice({ key, reveal }));
+  const selected = activeKey ? all.find(b => b.key === activeKey) : undefined;
+  const trigger = React.useRef<HTMLButtonElement | null>(null);
+  const panelId = React.useId();
+  // 翻页或切换批次后，不让已移出窗口的详情阻止主聊天确认已读。
+  React.useEffect(() => {
+    if (!selected) {
+      trigger.current = null;
+      if (activeKey) open(undefined);
+    }
+  }, [activeKey, !!selected]);
+  const bar = (batch: DispatchBatch<M>) => (
+    <DispatchBar key={batch.key} batch={batch} sessionTitle={props.sessionTitle}
+      expanded={selected === batch} panelId={panelId}
+      choose={button => {
+        const closing = selected === batch && !dispatchDock?.reveal;
+        dispatchDock?.reveal?.();
+        trigger.current = closing ? null : button;
+        open(closing ? undefined : batch.key);
+      }} />
+  );
+  const close = () => {
+    open(undefined);
+    trigger.current?.focus({ preventScroll: true });
+    trigger.current = null;
+  };
+  const feed = <FeedTurns {...props} messages={rows} indices={indices} batches={batches} bar={bar} />;
+  const dock = pinned.length ? (
+    <section className="ct-dispatch-dock" aria-label="当前派工">
+      {pinned.map(bar)}
+    </section>
+  ) : null;
+  const drawer = selected && (
+    <DispatchDrawer key={selected.key} id={panelId} batch={selected} close={close}
+      scroll={dispatchView?.scroll} focus={trigger.current?.isConnected === true}>
+      {dispatchDock && selected.indices[0] === -1 && (
+        <button className="ct-dispatch-locate" type="button" onClick={() => dispatchDock.locate(selected.id)}>
+          定位派工起点
+        </button>
+      )}
+      <FeedTurns {...props} messages={selected.messages} indices={selected.indices}
+        earlier={!!props.earlier && selected.indices[0] === 0} />
+    </DispatchDrawer>
+  );
+  return { feed, dock, drawer };
+}
+
+const dispatchTitles = {
+  running: "正在派工中",
+  completed: "派工已完成",
+  interrupted: "派工中断",
+  waiting: "等待处理",
+};
+
+function DispatchBadge({ state }: Pick<DispatchBatch<Entry>, "state">) {
+  return <span className="ct-receipt-badge" data-state={state}>
+    <span className="ct-receipt-dot" aria-hidden="true" />
+    {state ? dispatchTitles[state] : "派工过程"}
+  </span>;
+}
+
+function DispatchBar({ batch, sessionTitle, expanded, panelId, choose }: {
+  batch: DispatchBatch<Entry>;
+  sessionTitle: Props<Entry>["sessionTitle"];
+  expanded: boolean;
+  panelId: string;
+  choose: (button: HTMLButtonElement) => void;
+}) {
+  const workers = new Set<string>();
+  let reports = 0;
+  for (const m of batch.messages) {
+    if (m.dispatchedSessionId) workers.add(m.dispatchedSessionId);
+    if (m.internalDispatch && m.type === "user") {
+      const count = /^【子会话批量回报（共\s*(\d+)\s*条）】/.exec(m.text);
+      reports += count ? Number(count[1]) : 1;
+    }
+  }
+  const names = [...workers].slice(0, 2).map(id => sessionTitle?.(id)).filter(Boolean);
+  const title = names.length ? names.join("、") + (workers.size > 2 ? " 等" : "") : batch.queued[0]?.title || "派工记录";
+  const counts = [
+    workers.size && workers.size + " 位执行者",
+    reports && reports + " 条回报",
+    batch.queued.length && batch.queued.length + " 条待交接",
+  ].filter(Boolean).join(" · ");
+  return (
+    <button className="ct-dispatch" type="button" aria-expanded={expanded}
+      data-state={batch.state}
+      aria-controls={expanded ? panelId : undefined} data-fold-anchor={batch.id}
+      onClick={e => choose(e.currentTarget)} title={[title, counts, "查看派工过程"].filter(Boolean).join(" · ")}>
+      <DispatchBadge state={batch.state} />
+      <span className="ct-receipt-title">{title}</span>
+      {counts && <span className="ct-dispatch-count">{counts}</span>}
+      <span className="ct-dispatch-go">查看过程</span>
+      <ChevronRightIcon className="ct-chevron" />
+    </button>
+  );
+}
+
+function DispatchDrawer({ id, batch, close, focus, scroll, children }: {
+  scroll: React.Ref<HTMLDivElement> | undefined;
+  id: string;
+  batch: DispatchBatch<Entry>;
+  close: () => void;
+  focus: boolean;
+  children: ReactNode;
+}) {
+  const exit = React.useRef<HTMLButtonElement>(null);
+  React.useLayoutEffect(() => {
+    if (focus) exit.current?.focus({ preventScroll: true });
+  }, [focus]);
+  return (
+    <aside className="ct-dispatch-panel" id={id} aria-label="派工过程"
+      onKeyDown={e => {
+        if (e.key !== "Escape" || e.defaultPrevented || e.nativeEvent.isComposing ||
+            (e.target as Element).closest(".bc-menu,dialog")) return;
+        e.preventDefault();
+        e.stopPropagation();
+        close();
+      }}>
+      <div className="ct-dispatch-head">
+        <strong>派工过程</strong>
+        <DispatchBadge state={batch.state} />
+        <button type="button" ref={exit} aria-label="关闭派工过程" title="关闭派工过程 (Esc)" onClick={close}>
+          <CloseIcon size={16} />
+        </button>
+      </div>
+      <div className="ct-dispatch-scroll" ref={scroll} tabIndex={0} aria-label="派工记录">
+        <div className="bc-feed ct-dispatch-body">
+          {children}
+          {batch.queued.map(item => (
+            <div key={item.id} className="ct-dispatch-queued" title={[item.title, item.preview].filter(Boolean).join("\n")}>
+              <span>待交接</span>
+              <strong>{item.title}</strong>
+              {item.preview && <span>{item.preview}</span>}
+            </div>
+          ))}
+        </div>
+      </div>
+    </aside>
+  );
+}
+
+function FeedTurns<M extends Entry>({
   messages,
   earlier,
   later,
@@ -429,7 +599,10 @@ export function ConversationFeed<M extends Entry>({
   canUpgradePermission,
   topicLinksOnly,
   decorate,
-}: Props<M>) {
+  indices,
+  batches = [],
+  bar,
+}: Props<M> & { indices: number[] | undefined; batches?: DispatchBatch<M>[]; bar?: (batch: DispatchBatch<M>) => ReactNode }) {
   const turns = useMemo(() => conversationTurns(messages, earlier, later), [messages, earlier, later]);
   function row(i: number) {
     const m = messages[i]!;
@@ -437,7 +610,7 @@ export function ConversationFeed<M extends Entry>({
     const stableRowId = m.type === "user" && m.clientOperationId ? "op:" + m.clientOperationId : m.id;
     const key = origin.sessionId + ":" + stableRowId;
     if (m.type === "tool" || m.type === "thinking") return <Activity key={key} m={m} />;
-    const receipt = m.type === "user" && !m.request ? parseSubsessionReceipt(m.text) : null;
+    const receipt = m.type === "user" && !m.request && m.internalDispatch !== false ? parseSubsessionReceipt(m.text) : null;
     const body = m.request ? (
       <RequestCard request={m.request} scope={origin} canUpgradePermission={canUpgradePermission} />
     ) : receipt ? (
@@ -457,7 +630,7 @@ export function ConversationFeed<M extends Entry>({
         {m.text}
       </div>
     ) : null;
-    return <React.Fragment key={key}>{decorate(m, i, body)}</React.Fragment>;
+    return <React.Fragment key={key}>{decorate(m, indices?.[i] ?? i, body)}</React.Fragment>;
   }
   function group({ start, end }: Group) {
     if (end === start + 1) return row(start);
@@ -478,13 +651,22 @@ export function ConversationFeed<M extends Entry>({
   }
 
   const hit = reveal ? messages.findIndex(item => item.id === reveal.id || item.request?.requestId === reveal.id) : -1;
-  return turns.map(turn => {
+  const output: ReactNode[] = [];
+  let next = 0;
+  for (const turn of turns) {
     const first = messages[turn.start]!;
+    // 首次派发常早于首答到达。两者同轮时让首答先显示，后续回报不移动折叠条。
+    while (next < batches.length && batches[next]!.position <= turn.start) {
+      const anchor = batches[next]!.messages[0];
+      if (anchor?.dispatch?.kind === "assignment" && anchor.turnId && anchor.turnId === first.turnId &&
+        anchor.sessionId === first.sessionId && anchor.inherited === first.inherited && !first.dispatch) break;
+      output.push(bar!(batches[next++]!));
+    }
     const activity = turn.activities[0];
     const m = activity ? messages[activity.start]! : first;
     const live = active(m);
     const target = hit >= 0 && turn.activities.some(part => hit >= part.start && hit < part.end) ? reveal : undefined;
-    return (
+    output.push(
       <TurnRows
         key={turn.key}
         turn={turn}
@@ -504,5 +686,7 @@ export function ConversationFeed<M extends Entry>({
         }
       />
     );
-  });
+  }
+  while (next < batches.length) output.push(bar!(batches[next++]!));
+  return output;
 }

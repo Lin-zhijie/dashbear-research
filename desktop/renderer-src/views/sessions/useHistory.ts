@@ -1,14 +1,16 @@
 // 阅读窗口与输入区的实时尾页分离。每次定位只读目标两侧，按消息标识恢复屏幕位置。
 import { revealSelection } from "./Notes.js";
+import { dispatchKey, isDispatchDetail } from "../conversation/work.js";
 import type { ChatNote } from "../../chat-types.js";
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
 import type { ChatFrame, ChatSnapshot, ChatScope, HistoryPage } from "../../chat-types.js";
 import { rememberHistory } from "./recentHistory.js";
+import { syncDispatchState } from "./logic.js";
 
 export const HistoryPreview = createContext<HistoryPage | undefined>(undefined);
 
 type Mark = {
-  fold?: "work" | "group" | undefined;
+  fold?: "work" | "group" | "dispatch" | undefined;
   note?: ChatNote;
   id: string;
   top?: number;
@@ -36,7 +38,21 @@ export function applyChange(page: HistoryPage, frame: Change, pinned: boolean): 
       }
     }
   }
+  if (frame.type === "replacement") syncDispatchState(messages, frame.message);
   return next;
+}
+
+// 只接收本会话阅读区里的普通点击。链接、按钮和选文保留自己的行为。
+export function shouldDismissDispatch(e: React.MouseEvent<HTMLDivElement>) {
+  const pane = e.currentTarget;
+  const target = e.target as Element;
+  if (e.defaultPrevented || e.button !== 0 || !pane.contains(target)) return false;
+  if (target.closest(
+    "a,button,input,textarea,select,label,summary,dialog,[contenteditable],[role=button],[role=link],.bc-menu",
+  )) return false;
+  const selection = pane.ownerDocument.getSelection();
+  return !selection || selection.isCollapsed ||
+    (!pane.contains(selection.anchorNode) && !pane.contains(selection.focusNode));
 }
 
 export function useHistory(
@@ -51,6 +67,8 @@ export function useHistory(
   const follow = useRef(true),
     pending = useRef<Mark | null>(null);
   const [away, show] = useState(false);
+  const [drawerKey, selectDrawer] = useState<string>();
+  const drawerScroll = useRef<HTMLDivElement>(null);
   const [reveal, mount] = useState<{ id: string }>();
   const preview = useContext(HistoryPreview);
   const [page, set] = useState<HistoryPage>(() => preview ?? {
@@ -75,7 +93,8 @@ export function useHistory(
       const box = el.getBoundingClientRect();
       if (box.height && box.bottom > y) return {
         id: el.dataset.history || el.dataset.foldAnchor!,
-        fold: el.dataset.foldAnchor ? (el.parentElement!.classList.contains("ct-work") ? "work" : "group") : undefined,
+        fold: el.classList.contains("ct-dispatch") ? "dispatch" :
+          el.dataset.foldAnchor ? (el.parentElement!.classList.contains("ct-work") ? "work" : "group") : undefined,
         top: box.top - y,
       };
     }
@@ -87,24 +106,29 @@ export function useHistory(
   }
   function restore(m: Mark) {
     const id = CSS.escape(m.id);
-    const target = (m.fold && body.current!.querySelector<HTMLElement>(
-      '.ct-' + m.fold + ' > [data-fold-anchor="' + id + '"]',
-    )) || body.current!.querySelector<HTMLElement>('[data-history="' + id + '"], [data-request="' + id + '"]');
+    // 回到阅读位置只找主区横条。显式查找批次内的消息才打开并滚动侧边详情。
+    const message = !m.fold && m.top === undefined && page.messages.find(item => item.id === m.id);
+    const key = message && isDispatchDetail(message) ? dispatchKey(message.dispatch!.id, message, scope.sessionId) : undefined;
+    if (m.top === undefined && drawerKey !== key) selectDrawer(key);
+    const node = key ? drawerScroll.current : pane.current!;
+    const root = key ? (drawerKey === key ? node : null) : body.current;
+    const target = (m.fold && root?.querySelector<HTMLElement>(
+      '.ct-' + m.fold + ' > [data-fold-anchor="' + id + '"], .ct-dispatch[data-fold-anchor="' + id + '"]',
+    )) || root?.querySelector<HTMLElement>('[data-history="' + id + '"], [data-request="' + id + '"]');
     const hidden = target?.closest(".ct-activities[hidden]");
-    if (!target || hidden) {
+    if (!node || !target || hidden) {
       // 重新定位同一条已被手动收起的工具，也要先展开本轮并挂载长组。
-      if (hidden || (reveal?.id !== m.id && page.messages.some(item => item.id === m.id))) {
+      if (hidden || ((drawerKey !== key || reveal?.id !== m.id) && page.messages.some(item => item.id === m.id))) {
         pending.current = m;
-        pin(false);
+        if (!key) pin(false);
         mount({ id: m.id });
         return true;
       }
       return false;
     }
-    const summary = m.fold && target.closest(m.fold === "work" ? ".ct-work" : ".ct-group")
+    const summary = m.fold && m.fold !== "dispatch" && target.closest(m.fold === "work" ? ".ct-work" : ".ct-group")
       ?.querySelector<HTMLElement>("[data-fold-anchor]");
     const el = summary || target;
-    const node = pane.current!;
     // 先同步打开所需层级，避免在收起内容的零高度占位上测量。
     for (let parent = el.parentElement; parent && parent !== node; parent = parent.parentElement) {
       if (parent instanceof HTMLDetailsElement && parent.firstElementChild !== el) parent.open = true;
@@ -132,7 +156,7 @@ export function useHistory(
       );
     }
     if (m.note) revealSelection(el, page.messages.find((x) => x.id === m.id)?.text || "", m.note);
-    return true;
+    return key ? "drawer" : true;
   }
   function cancel() {
     ticket.current++;
@@ -160,8 +184,9 @@ export function useHistory(
       bottom();
       return;
     }
-    if (target && restore(target)) {
-      if (pending.current) return;
+    const located = target && restore(target);
+    if (located) {
+      if (pending.current || located === "drawer") return;
       pin(
         !page.later && pane.current!.scrollHeight - pane.current!.scrollTop - pane.current!.clientHeight < 2,
       );
@@ -209,11 +234,13 @@ export function useHistory(
   }
   function bottom() {
     cancel();
+    selectDrawer(undefined);
     pin(true);
     set({ earlier: !!s.earlier, later: false, messages: s.messages, seq: s.session.seq });
     pane.current!.scrollTop = pane.current!.scrollHeight;
   }
   function dismissSearch() {
+    selectDrawer(undefined);
     search(null);
     found([]);
     if (beforeSearch.current) void load("around", beforeSearch.current);
@@ -325,6 +352,10 @@ export function useHistory(
   return {
     page,
     reveal,
+    dispatchView: { key: drawerKey, select: selectDrawer, scroll: drawerScroll },
+    dismissOnChatClick: drawerKey ? (e: React.MouseEvent<HTMLDivElement>) => {
+      if (shouldDismissDispatch(e)) selectDrawer(undefined);
+    } : undefined,
     pane,
     body,
     follow,

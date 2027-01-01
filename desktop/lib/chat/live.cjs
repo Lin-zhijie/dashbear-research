@@ -2,6 +2,7 @@
 const { acceptAgyThread, parseAgyTextError } = require("./agy-recovery.cjs");
 const { clearDeliveredContext } = require("./bot-context.cjs");
 const { randomUUID } = require("node:crypto");
+const dispatch = require("./dispatch.cjs");
 const { timeout } = require("./transport.cjs");
 const { clean, publicTool, statusOf } = require("./tool-activity.cjs");
 function validParent(value) {
@@ -102,6 +103,7 @@ class Live {
       s.status = "idle";
       delete s.lastTurnFailed;
       delete s.approvalEscalated;
+      const summary = dispatch.finish(this.host, s, this.lastAnswer);
       const managedWorker = Boolean(s.parentSessionId && s.reportToParent && !s.userOwned);
       if (managedWorker) {
         // 派工子会话完工向父 Bot 自动回报，不给子会话自身制造“未读”骚扰。
@@ -110,7 +112,7 @@ class Live {
         delete s.interruptedByRestart;
         delete s.pluginUpdateRequired;
         s.reportedAt = Date.now();
-      } else {
+      } else if (!summary?.quiet) {
         s.unread++;
       }
       // 仅成功结束的轮次带原生检查点。
@@ -170,8 +172,13 @@ class Live {
       const turnDurationMs = this.elapsedMs() ?? 0;
       this.carryover = null;
       if (this.lastAnswer)
-        this.j.message(s, { settled: true, checkpoint: s.checkpoint, turnDurationMs }, this.lastAnswer);
-      this.j.delivery(s, "dispatching", "completed", "deliveryOp", turnDurationMs);
+        this.lastAnswer = this.j.message(s, {
+          settled: true, checkpoint: s.checkpoint, turnDurationMs,
+          ...(summary?.dispatch ? { dispatch: summary.dispatch } : {}),
+        }, this.lastAnswer);
+      // 代答或代审未完成时，原回报卡也移到外层，方便用户定位。
+      this.j.delivery(s, "dispatching", "completed", "deliveryOp", turnDurationMs,
+        summary?.promoteRequest ? { dispatch: summary.dispatch } : undefined);
       this.host.memory?.completed(s, this.memoryCandidate, this.lastAnswer);
     });
     // 若此会话是主 Bot 派出的异步执行子会话，完成后自动向父会话发回执并唤醒核验。
@@ -598,6 +605,7 @@ class Live {
       if (this.lastAnswer && Number.isFinite(turnDurationMs))
         this.j.message(s, { turnDurationMs }, this.lastAnswer);
       // 主动发新消息打断上一轮，绝不标成 unknown（发送未确认），改标 superseded。
+      dispatch.interrupt(this.j, s);
       this.j.interrupt(s, "superseded", extraPatch, turnDurationMs);
       delete s.approvalEscalated;
     });
@@ -647,6 +655,7 @@ class Live {
       this.j.expire(s);
       if (!opts?.fromError && this.lastAnswer && Number.isFinite(turnDurationMs))
         this.j.message(s, { turnDurationMs }, this.lastAnswer);
+      dispatch.interrupt(this.j, s);
       const hadStored = this.j.interrupt(s, "unknown", undefined, turnDurationMs);
       if (!silent && !hadStored)
         this.j.message(s, {
@@ -703,6 +712,7 @@ class Live {
         }
         this.j.update(s);
       }
+      if (!silent && !opts?.fromError && !shouldNotifyPluginChanged) dispatch.abandon(this.j, s);
       if (shouldNotifyPluginChanged) {
         this.notifyPluginChangedError = opts?.reason || "专家已停用或版本已变化，已停止当前连接。";
       }

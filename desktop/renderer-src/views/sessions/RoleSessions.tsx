@@ -104,9 +104,12 @@ export function CreateChild({
   const [busy, lock] = useState(false);
   const [error, fail] = useState("");
   const parallel = !delegation && roleId === "core";
+  // 首轮列表仍在检测时，副课题 Bot 可先交给宿主单独核验当前选择。
+  const checkingSelection = parallel && pending && !ids.length && !!selection.provider;
+  const hasSelection = ids.length > 0 || checkingSelection;
   const [title, setTitle] = useState(input.title || "副课题 Bot");
   async function create() {
-    if (!role?.available || busy || !ids.length) return;
+    if (!role?.available || busy || !hasSelection) return;
     lock(true);
     fail("");
     try {
@@ -165,7 +168,9 @@ export function CreateChild({
           aria-haspopup="dialog"
           onClick={() => show((v) => !v)}
         >
-          {ids.length ? <>{providers[selection.provider]} · {selection.model || "默认模型"} {selection.effort} · 选择助手和模型</> : pending ? "正在检测本机 CLI…" : "未发现本机 CLI"}
+          {hasSelection ? (
+            <>{providers[selection.provider]} · {selection.model || "默认模型"} {selection.effort} · {checkingSelection ? "正在检测…" : "选择助手和模型"}</>
+          ) : pending ? "正在检测本机 CLI…" : "未发现本机 CLI"}
         </button>
         <ModelPickerPopover
           open={picker}
@@ -218,7 +223,7 @@ export function CreateChild({
           className="db-btn db-btn-primary"
           data-testid="create-child-session"
           disabled={
-            !ids.length || !role?.available ||
+            !hasSelection || !role?.available ||
             busy ||
             (parallel ? !title.trim() : selectionRuns.incomplete) ||
             (delegation && (!assignment.trim() || assignment.length > 64000))

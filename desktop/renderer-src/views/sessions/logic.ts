@@ -1,6 +1,7 @@
 // 交互参考 Orca native-chat / bots，MIT © 2026 Lovecast Inc.，详见 THIRD_PARTY_NOTICES.md。
 // 通用列表按活动排序，左栏的身份分组与本人发言顺序由 sessionInbox 投影。
 import type {
+  ChatMessage,
   ChatSession,
   ChatBot,
   ChatFrame,
@@ -9,6 +10,7 @@ import type {
   ChatUsage,
   ChatProvider,
 } from "../../chat-types.js";
+import { isActiveDispatch, isDispatchDetail } from "../conversation/work.js";
 export function deliveryError(error: string) {
   const detail = error.replace(/^(?:Error:\s*)?(?:Error invoking remote method 'chat:request':\s*)?(?:Error:\s*)?/, "");
   if (/^session [\da-f-]{36} is archived\b/i.test(detail))
@@ -266,6 +268,17 @@ export function status(s: ChatSession) {
         ? "待处理"
         : "空闲";
 }
+// 阅读页与实时尾页各自裁剪。首条派工通知已在窗外时，同步仍可见的批次片段。
+export function syncDispatchState(messages: ChatMessage[], message: ChatMessage) {
+  const d = message.dispatch;
+  if (message.inherited || d?.kind !== "assignment" || d.id !== message.id || !d.state) return;
+  const state = d.state;
+  for (const [i, m] of messages.entries()) {
+    if (!m.inherited && m.dispatch?.id === d.id && m.dispatch.state !== state)
+      messages[i] = { ...m, dispatch: { ...m.dispatch, state } };
+  }
+}
+
 // replacement 是整条消息，不能拼接；序号不连续时要求重新订阅。
 export function project(state: ChatSnapshot | undefined, frame: ChatFrame): ChatSnapshot | undefined {
   if (
@@ -287,16 +300,29 @@ export function project(state: ChatSnapshot | undefined, frame: ChatFrame): Chat
   if (!state || state.session.seq + 1 !== frame.seq) return undefined;
   if (frame.type === "updated")
     return { ...state, session: frame.session, draft: frame.draft, usage: frame.usage };
-  const index = state.messages.findIndex((m) => m.id === frame.message.id);
-  if (index < 0 && frame.type === "replacement") {
+  const session = { ...state.session, seq: frame.seq };
+  const { message } = frame;
+  if (session.activeDispatches && !message.inherited && message.dispatch?.kind === "assignment" &&
+      message.id === message.dispatch.id && message.dispatch.state) {
+    const items = session.activeDispatches.slice();
+    const i = items.findIndex(m => m.id === message.id);
+    if (isActiveDispatch(message.dispatch.state)) items[i < 0 ? items.length : i] = message;
+    else if (i >= 0) items.splice(i, 1);
+    session.activeDispatches = items;
+  }
+  const index = state.messages.findIndex((m) => m.id === message.id);
+  const outside = index < 0 && frame.type === "replacement";
+  if (outside) {
     // 旧页仍可能接到工具或请求终态。推进水位并通知阅读窗口，不能误判为断帧。
-    return state.earlier ? { ...state, session: { ...state.session, seq: frame.seq } } : undefined;
+    if (!state.earlier) return undefined;
+    if (message.dispatch?.kind !== "assignment") return { ...state, session };
   }
   const messages = state.messages.slice();
-  messages[index < 0 ? messages.length : index] = frame.message;
+  if (!outside) messages[index < 0 ? messages.length : index] = message;
+  if (frame.type === "replacement") syncDispatchState(messages, message);
   return {
     ...state,
-    session: { ...state.session, seq: frame.seq },
+    session,
     earlier: state.earlier || messages.length > 120,
     messages: messages.slice(-120),
   };
@@ -341,12 +367,17 @@ export function usageInfo(usage: ChatUsage | null) {
 }
 
 // 只有同一轮最后一段助手正文承载轮次操作。原文不包含时间、按钮或工具状态。
+// 同一轮的内部核验与公开答复分开复制、引用和定位。
+export function replyGroup(m: ChatMessage) {
+  return isDispatchDetail(m) ? JSON.stringify([m.dispatch!.id, m.turnId]) : m.turnId;
+}
 export function turns(messages: ChatSnapshot["messages"]) {
   const byTurn = new Map<string, { first: string; last: string; text: string }>();
   for (const m of messages) {
     if (m.type !== "assistant") continue;
-    const prev = byTurn.get(m.turnId);
-    byTurn.set(m.turnId, {
+    const key = replyGroup(m);
+    const prev = byTurn.get(key);
+    byTurn.set(key, {
       first: prev?.first || m.id,
       last: m.id,
       text: prev ? prev.text + "\n\n" + m.text : m.text,

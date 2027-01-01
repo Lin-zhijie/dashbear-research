@@ -65,6 +65,7 @@ const host = new Host(
   lookupArtifact,
   topicId => lookupRun(topicId, undefined, true),
 );
+host.memory.onSuggestion = suggestion => post({ suggestion });
 host.memory.onFailure = memoryFailure => post({ memoryFailure });
 host.memory.onRecovered = event => post({ memoryFailure: { ...event, recovered: true } });
 let ending;

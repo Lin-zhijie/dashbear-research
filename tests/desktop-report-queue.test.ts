@@ -1,9 +1,11 @@
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createRequire } from "node:module";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import { ReportQueue } from "../desktop/renderer-src/views/sessions/DraftTools.js";
-import type { QueuedReport } from "../desktop/renderer-src/chat-types.js";
+import { extractTurnAnchors, mergeTurnAnchors } from "../desktop/renderer-src/views/sessions/MessageTurnRail.js";
+import type { ChatMessage, QueuedReport } from "../desktop/renderer-src/chat-types.js";
 
 const require = createRequire(import.meta.url);
 const outbox = require("../desktop/lib/chat/outbox.cjs");
@@ -108,22 +110,55 @@ describe("系统回报队列与用户待发队列隔离", () => {
     expect(s.outbox.paused).toBe("已暂停");
   });
 
-  it("ReportQueue UI 只读展示且不含编辑、引导、删除、暂停或清空按钮", () => {
+  it("派工条接管有来源的回报、代审与代答，旧队列默认折叠且只读", () => {
     expect(renderToStaticMarkup(React.createElement(ReportQueue, { items: [], needsYou: false }))).toBe("");
     const items: QueuedReport[] = [
       { id: "r1", kind: "report", title: "从21篇顶会论文PDF中精选范例", preview: "已完成", createdAt: 1 },
       { id: "r2", kind: "approval", title: "联网调研最佳实践", preview: "待审命令", createdAt: 2 },
     ];
-    const html = renderToStaticMarkup(React.createElement(ReportQueue, { items, needsYou: false }));
+    const linked: QueuedReport[] = [
+      { ...items[0]!, id: "r3", dispatchId: "d" },
+      { ...items[1]!, id: "r4", dispatchId: "d" },
+      { ...items[1]!, id: "r5", dispatchId: "d", kind: "question" },
+    ];
+    expect(renderToStaticMarkup(React.createElement(ReportQueue, { items: linked, needsYou: true }))).toBe("");
+    const html = renderToStaticMarkup(React.createElement(ReportQueue, { items: [...linked, ...items], needsYou: false }));
     expect(html).toContain("bc-report-queue");
     expect(html).toContain("回报队列 · 2");
     expect(html).toContain("本轮结束后自动交接 · 只读");
-    expect(html).toContain("从21篇顶会论文PDF中精选范例");
-    expect(html).toContain("审批");
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).not.toMatch(/bc-report-item|另有|精选范例|待审命令/);
     expect(html).not.toMatch(/引导|编辑|暂停|清空|删除|draggable/);
 
     const waitingHtml = renderToStaticMarkup(React.createElement(ReportQueue, { items, needsYou: true }));
     expect(waitingHtml).toContain("等待审批或回答后自动交接");
+  });
+
+  it("跨页目录和本页发言轨都保留真人粘贴的回报，排除内部消息和旧回执", () => {
+    const messages: ChatMessage[] = [
+      { text: "人工输入" },
+      { text: "派工正文", internalDispatch: true },
+      { text: "【子会话提问】执行者「专家」需要你回答" },
+      { text: "【子会话批量回报（共 2 条）】摘要" },
+      { text: "【子会话审批请求】执行者「专家」" },
+      { text: "【子会话自动回报】执行者「专家」", internalDispatch: false },
+      { text: "【子会话提问格式】如何解析？" },
+    ].map((row, i) => ({ ...row, id: String(i), turnId: String(i), type: "user", createdAt: i }));
+    const db = new DatabaseSync(":memory:");
+    try {
+      db.exec("CREATE TABLE messages (id TEXT, session TEXT, data TEXT)");
+      const insert = db.prepare("INSERT INTO messages VALUES (?, 'home', ?)");
+      for (const message of messages) insert.run(message.id, JSON.stringify(message));
+      const outline = Journal.prototype.turnOutline.call({ db }, { sessionId: "home" });
+      const anchors = extractTurnAnchors(messages);
+      expect(anchors.map((a) => a.id)).toEqual(["0", "5", "6"]);
+      expect(mergeTurnAnchors(outline, [])).toEqual(anchors);
+      const optimistic = { ...messages[5]!, id: "opt-7" };
+      delete optimistic.internalDispatch;
+      expect(extractTurnAnchors([optimistic])).toHaveLength(1);
+    } finally {
+      db.close();
+    }
   });
 
   it("同子会话重复回报去重替换，多条排队回报合并为单次批量交接并自动剔除已归档子会话", async () => {

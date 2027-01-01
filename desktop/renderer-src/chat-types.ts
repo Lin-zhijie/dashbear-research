@@ -133,6 +133,7 @@ export interface ChatRole {
   pluginVersion?: string;
 }
 export interface QueuedReport {
+  dispatchId?: string;
   id: string;
   kind: "report" | "approval" | "question";
   title: string;
@@ -162,6 +163,8 @@ export interface ChatSession extends ChatScope, ChatSelection {
   canSteer?: boolean;
   queuedCount?: number;
   reportQueue?: QueuedReport[];
+  /** 活跃派工的批次锚点，独立于当前阅读页。 */
+  activeDispatches?: ChatMessage[];
   title: string;
   role: "home" | "parallel" | "subchat" | "worker";
   pendingCount?: number;
@@ -297,6 +300,13 @@ export type ChatDecisionAnswer = {
   customReply?: string;
 };
 export interface ChatMessage {
+  /** 仅宿主确定来源。缺字段的历史记录保留原来的显示方式。 */
+  internalDispatch?: boolean;
+  dispatch?: {
+    id: string;
+    kind: "assignment" | "report" | "question" | "approval" | "work" | "final" | "attention";
+    state?: "running" | "completed" | "interrupted" | "waiting";
+  };
   expertProposal?: { roleId: string; task: string; runId?: string; artifactRefs?: string[]; inputs?: string[] };
   decision?: ChatDecision;
   dispatchedSessionId?: string;
@@ -396,6 +406,9 @@ export type QueueInput = ChatScope & {
   attachmentIds?: string[];
   confirmedReading?: string;
 };
+export type ChatSuggestion = { kind: "ask" | "advance" | "verify"; text: string };
+export type SuggestionEvent = { sessionId: string; turnId: string; suggestions: ChatSuggestion[] };
+
 export interface ChatDraft {
   notes?: ChatNote[];
   outbox?: Outbox;
@@ -617,6 +630,9 @@ export interface ChatBridge extends TopicMemoryBridge {
     onFrame: (frame: ChatFrame) => void,
     onError?: (message: string) => void,
   ): () => void;
+  readSuggestions(input: ChatScope): Promise<SuggestionEvent | null>;
+  dismissSuggestions(input: ChatScope & { turnId: string }): Promise<void>;
+  onSuggestion(receive: (event: SuggestionEvent) => void): () => void;
   onSessionChanged(callback: (session: ChatSession) => void, onOffline?: () => void): () => void;
   onPageActivity(callback: (scope: ChatScope) => void): () => void;
   saveDraft(input: ChatScope & ChatDraft): Promise<void>;

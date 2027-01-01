@@ -1,25 +1,6 @@
-const { targetFor, validateTarget } = require("./memory-targets.cjs");
 const { memoryInput, memoryItem, inputLimit } = require("./memory-prompts.cjs");
 
-const defaults = Object.freeze({
-  enabled: false, autoExtract: false, autoTidy: false, warning: 160, immediate: 200,
-  provider: "", model: "", effort: "", extractAddition: "", tidyAddition: "",
-});
-
-function settings(input, fallback) {
-  if (!input || Object.keys(defaults).some(key => typeof input[key] !== typeof defaults[key]))
-    throw Error("请核对课题记忆设置");
-  const out = Object.fromEntries(Object.keys(defaults).map(key => [key, input[key]]));
-  if (!Number.isInteger(out.warning) || !Number.isInteger(out.immediate) ||
-      out.warning < 1 || out.immediate > 10000 || out.warning >= out.immediate)
-    throw Error("请将警戒线和立即线设为递增的正整数，最多 10000 条");
-  const separate = input.tidyTarget != null;
-  validateTarget(out, !fallback?.provider && out.enabled && (out.autoExtract || (!separate && out.autoTidy)));
-  if (separate) out.tidyTarget = validateTarget(input.tidyTarget, !fallback?.provider && out.enabled && out.autoTidy);
-  if ([out.tidyAddition, out.extractAddition].some(text => text.length > 8000 || text.includes("\0")))
-    throw Error("每份补充提示最多 8000 字");
-  return out;
-}
+const warning = 160, immediate = 200;
 
 // 只补最近一个错过的当地 03:00。白天才越过警戒线的课题不能提前整理。
 function lastNight(now) {
@@ -29,25 +10,22 @@ function lastNight(now) {
   return +at;
 }
 
-function schedule(q, config, count, version, now, ownTidy = false, fallback) {
-  const active = config.enabled && config.autoTidy && !!targetFor(config, "tidy", fallback).provider;
-  const above = active && count > config.warning;
+function schedule(q, count, version, now, ownTidy = false) {
+  const above = count > warning;
   if (above) q.aboveSince ??= now;
   else delete q.aboveSince;
   const night = lastNight(now);
   const daily = above && q.aboveSince <= night && !(q.lastNight >= night);
-  const high = active && count > config.immediate;
-  if (count <= config.immediate || !config.enabled || !config.autoTidy) delete q.handled;
+  const high = count > immediate;
+  if (!high) delete q.handled;
   if (ownTidy && high) q.handled = version;
   if (daily) q.lastNight = night;
-  if (q.tidy !== "manual") {
-    if (!above || (q.tidy === "high" && !high)) delete q.tidy;
-    if (daily && !ownTidy) q.tidy = "night";
-    if (high && q.handled !== version && !ownTidy) {
-      q.tidy = "high";
-      // 同时记住排队版本，冷启动后切换默认模型也能识别已取消的旧批次。
-      q.handled = version;
-    }
+  if (!above || (q.tidy === "high" && !high)) delete q.tidy;
+  if (daily && !ownTidy) q.tidy = "night";
+  if (high && q.handled !== version && !ownTidy) {
+    q.tidy = "high";
+    // 同时记住排队版本，冷启动后切换默认模型也能识别已取消的旧批次。
+    q.handled = version;
   }
 }
 
@@ -85,20 +63,36 @@ function openingBytes(history, first, budget) {
   return total;
 }
 
+// 和派工折叠使用同一份最终分类。流式片段不触发，交接正文不进入增强上下文。
+function visibleReply(a) {
+  return a?.type === "assistant" && a.settled && !a.synthetic && !a.inherited &&
+    (!a.dispatch || a.dispatch.kind === "final" || a.dispatch.kind === "attention") && eligibleText(a.text);
+}
+
 // 只回读已入队的指针。重新核对原消息，避免越过清空、停用或更换模型的边界。
 function extraction(db, topic, refs, prior = [], items = [], addition = "") {
   const message = db.prepare("SELECT rowid,data FROM messages WHERE session=? AND id=?");
   const owning = db.prepare("SELECT 1 FROM sessions WHERE topic=? AND id=?");
-  function read({ session, user, answer }) {
+  function read({ session, user, answer, turn }) {
     if (!owning.get(topic, session)) return;
     const row = message.get(session, user);
     const u = JSON.parse(row?.data ?? "null");
     const a = JSON.parse(message.get(session, answer)?.data ?? "null");
-    if (!u || !a || !u.turnId || u.turnId !== a.turnId || u.delivery !== "completed" ||
-        u.type !== "user" || u.synthetic || u.internalDispatch || u.steer || u.pageText || u.notes || u.attachments?.length || u.quote || u.reading ||
-        a.type !== "assistant" || !a.settled || a.synthetic || (a.phase && a.phase !== "final_answer") ||
-        !eligibleText(u.text) || !eligibleText(a.text)) return;
-    return { pair: { user: u.text, assistant: a.text },
+    if (!u || !visibleReply(a) || !u.turnId || u.turnId !== a.turnId || (turn && turn !== a.turnId) ||
+        u.type !== "user" || u.inherited || u.delivery !== "completed") return;
+    // 只选聊天里可见的两段文字。附件、引用、位置、批注和内部派工原文一律不拼入。
+    let text = u.text;
+    if (u.synthetic === "resume") {
+      text = "【继续先前的任务】";
+    } else if (u.internalDispatch) {
+      if (!u.dispatch?.id || u.dispatch.id !== a.dispatch?.id) return;
+      text = a.dispatch.kind === "final" ? "【派工最终汇总，无新增用户发言】" : "【派工请示，无新增用户发言】";
+    } else if (u.synthetic) return;
+    else if (!text?.trim() && (u.attachments?.length || u.notes || u.reading || u.quote)) {
+      text = "【用户提交了材料，内容已省略】";
+    }
+    if (!eligibleText(text)) return;
+    return { pair: { user: text, assistant: a.text },
       source: { sessionId: session, sourceRow: row.rowid, source: "主聊天 · " + u.turnId } };
   }
 
@@ -150,4 +144,4 @@ function* batches(items) {
     for (let i = 0; i < group.length; i += 220) yield group.slice(i, i + 220);
 }
 
-module.exports = { defaults, settings, lastNight, schedule, eligibleText, extraction, batches };
+module.exports = { openingBytes, excerpt, lastNight, schedule, eligibleText, visibleReply, extraction, batches };

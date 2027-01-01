@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { ChatFrame, ChatSession, HistoryPage } from "../../chat-types.js";
-import { ConversationFeed } from "../conversation/ConversationFeed.js";
+import { useConversationFeed } from "../conversation/ConversationFeed.js";
 import { scopeOf } from "./logic.js";
 import { previewSnapshot } from "./recentHistory.js";
 import { HistorySearch, SessionMessage, useHistoryEdges } from "./Timeline.js";
@@ -33,6 +33,25 @@ export function ArchiveReader({ session, tail }: { session: ChatSession; tail: H
   const history = useHistory(previewSnapshot(session, tail), scope, undefined, listener, e => warn(String(e)));
   const { pane, body, page, reveal, pin, loadError, busy } = history;
   const { topSentinelRef, bottomSentinelRef, reader } = useHistoryEdges(history, scope);
+  const { feed, drawer } = useConversationFeed({
+    reveal, messages: page.messages, earlier: page.earlier, later: page.later,
+    scope: () => scope, active: () => false, topicLinksOnly: true,
+    session: { sessionId: session.sessionId }, dispatchView: history.dispatchView,
+    decorate: (m, _, body) => {
+      if (m.synthetic === "resume") return null;
+      // 历史审批只呈现记录，不能挂载可提交的请求卡。
+      const request = m.request;
+      return (
+        <div className="bc-message" data-user={m.type === "user"} data-history={m.id}>
+          {request ? <div className="bc-notice">
+            <strong>{request.title}</strong>
+            {request.questions?.map(q => <p key={q.id}>{q.text}</p>)}
+            {request.decision && <p>{request.decision}</p>}
+          </div> : <SessionMessage m={m} scope={scope}>{body}</SessionMessage>}
+        </div>
+      );
+    },
+  });
   const edge = (direction: "before" | "after") => (
     <div className="bc-history-sentinel" ref={direction === "before" ? topSentinelRef : bottomSentinelRef}>
       {loadError === direction ? (
@@ -47,6 +66,7 @@ export function ArchiveReader({ session, tail }: { session: ChatSession; tail: H
       <HistorySearch history={history} />
       <div className="bc-stream">
         <div className="bc-scroller" ref={pane} tabIndex={0} aria-label="归档会话记录"
+          onClick={history.dismissOnChatClick}
           onScroll={e => {
             const el = e.currentTarget;
             const bottom = el.scrollHeight - el.scrollTop - el.clientHeight;
@@ -58,32 +78,11 @@ export function ArchiveReader({ session, tail }: { session: ChatSession; tail: H
           <div className="bc-feed" ref={body}>
             {page.earlier && edge("before")}
             {!page.messages.length && <div className="bc-center">没有可回看的消息。</div>}
-            <ConversationFeed
-              reveal={reveal}
-              messages={page.messages}
-              earlier={page.earlier}
-              later={page.later}
-              scope={() => scope}
-              active={() => false}
-              topicLinksOnly
-              decorate={(m, _, body) => {
-                if (m.synthetic === "resume") return null;
-                // 历史审批只呈现记录，不能挂载可提交的请求卡。
-                const request = m.request;
-                return (
-                  <div className="bc-message" data-user={m.type === "user"} data-history={m.id}>
-                    {request ? <div className="bc-notice">
-                      <strong>{request.title}</strong>
-                      {request.questions?.map(q => <p key={q.id}>{q.text}</p>)}
-                      {request.decision && <p>{request.decision}</p>}
-                    </div> : <SessionMessage m={m} scope={scope}>{body}</SessionMessage>}
-                  </div>
-                );
-              }}
-            />
+            {feed}
             {page.later && edge("after")}
           </div>
         </div>
+        {drawer}
       </div>
     </>
   );

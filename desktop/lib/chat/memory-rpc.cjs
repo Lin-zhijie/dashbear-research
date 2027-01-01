@@ -1,16 +1,14 @@
 const { hint } = require("./memory-targets.cjs");
 const transport = require("./transport.cjs");
 
-// 一次任务使用独立进程，绝不复用正在聊天的 RPC 连接、审批逻辑或宿主工具。
-async function runMemoryRpc({ spec, cwd, task, prompt, input, adapter }) {
-  const signal = task.signal;
-  signal?.throwIfAborted();
-  const failure = Promise.withResolvers();
-  let closed = false, failed;
+// 进程只属于当前后台任务或单一增强会话，不复用聊天连接、审批逻辑或宿主工具。
+function openMemoryRpc({ spec, cwd, adapter, prompt, onFailure }) {
+  let closed = false, failed, failure, signal;
   function fail(error) {
     if (closed || failed) return;
     failed = error;
-    failure.reject(error);
+    failure?.reject(error);
+    onFailure?.();
   }
   function onFrame({ method, id, params }) {
     if (closed || failed) return;
@@ -20,6 +18,8 @@ async function runMemoryRpc({ spec, cwd, task, prompt, input, adapter }) {
       return;
     }
     try {
+      if (!rpc.onNotification && (method === "model/rerouted" || method === "error"))
+        throw hint("后台模型切换或运行失败");
       rpc.onNotification?.(method, params);
     } catch (error) {
       fail(error);
@@ -47,21 +47,41 @@ async function runMemoryRpc({ spec, cwd, task, prompt, input, adapter }) {
       }
     },
   };
-  const abort = () => fail(hint("记忆任务已取消"));
-  const timer = setTimeout(() => fail(hint("记忆任务超时。")), 90000);
-  signal?.addEventListener("abort", abort, { once: true });
-  try {
-    const result = await Promise.race([adapter({ rpc, task, cwd, prompt, input }), failure.promise]);
+  async function run(task, input) {
+    if (failure) throw hint("后台会话正在使用");
+    signal = task.signal;
     check();
-    if (typeof result !== "string" || Buffer.byteLength(result) > 512 * 1024)
-      throw hint("记忆提案格式不符或超出大小限制。");
-    return result;
-  } finally {
+    failure = Promise.withResolvers();
+    const abort = () => fail(hint("记忆任务已取消"));
+    const timer = setTimeout(() => fail(hint("记忆任务超时。")), 90000);
+    signal?.addEventListener("abort", abort, { once: true });
+    try {
+      const result = await Promise.race([adapter({ rpc, task, cwd, prompt, input }), failure.promise]);
+      check();
+      if (typeof result !== "string" || Buffer.byteLength(result) > 512 * 1024)
+        throw hint("记忆提案格式不符或超出大小限制。");
+      return result;
+    } finally {
+      signal?.removeEventListener("abort", abort);
+      clearTimeout(timer);
+      failure = signal = rpc.onNotification = undefined;
+    }
+  }
+  return { run, close() {
     closed = true;
-    signal?.removeEventListener("abort", abort);
-    clearTimeout(timer);
-    await connection.close();
+    failure?.reject(hint("记忆任务已取消"));
+    return connection.close();
+  } };
+}
+
+async function runMemoryRpc(options) {
+  options.task.signal?.throwIfAborted();
+  const client = openMemoryRpc(options);
+  try {
+    return await client.run(options.task, options.input);
+  } finally {
+    await client.close();
   }
 }
 
-module.exports = { runMemoryRpc };
+module.exports = { runMemoryRpc, openMemoryRpc };

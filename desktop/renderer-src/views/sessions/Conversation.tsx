@@ -128,26 +128,27 @@ export default function Conversation({
             onOptimisticSettled={handleOptimisticSettled}
             title={topic.title}
             fail={fail}
-          />
+          >
+            <div className="bc-composer-area">
+              {snapshot && (
+                <Composer
+                  workspaceRoot={topic.workspaceRoot}
+                  material={material}
+                  offline={offline}
+                  insertion={insertion}
+                  branch={branch}
+                  snapshot={view}
+                  onOptimistic={setOptimistic}
+                  path={snapshot.session.role === "home" || snapshot.session.role === "parallel" ? topic.workspaceRoot : workspaceLabel(snapshot.session)}
+                  select={select}
+                  create={create}
+                  fail={fail}
+                />
+              )}
+            </div>
+          </Timeline>
         </div>
       </HistoryPreview.Provider>
-      <div className="bc-composer-area">
-        {snapshot && (
-          <Composer
-            workspaceRoot={topic.workspaceRoot}
-            material={material}
-            offline={offline}
-            insertion={insertion}
-            branch={branch}
-            snapshot={view}
-            onOptimistic={setOptimistic}
-            path={snapshot.session.role === "home" || snapshot.session.role === "parallel" ? topic.workspaceRoot : workspaceLabel(snapshot.session)}
-            select={select}
-            create={create}
-            fail={fail}
-          />
-        )}
-      </div>
     </>
   );
 }

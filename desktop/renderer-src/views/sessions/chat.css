@@ -284,6 +284,20 @@
     grid-template-columns: 1fr;
   }
 }
+/* 派工详情只在当前会话内部定位，不影响标题、搜索或旁边的工作台。 */
+.bc-conversation {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+/* 仅输入模式下，输入区仍要与浮窗控制按钮一起排序。 */
+[data-floating-chat="input"] .bc-conversation { display: contents; }
+[data-floating-chat="history"] .bc-conversation > .ct-dispatch-panel {
+  border-end-end-radius: 20px;
+  overflow: clip;
+}
 /* 先分配阅读空间，再由输入区消化队列、附件和多行草稿。 */
 .bc-stream {
   position: relative;
@@ -315,6 +329,7 @@
 }
 .bc-feed,
 .bc-compose,
+.ct-dispatch-dock,
 .bc-running {
   width: var(--width);
   margin: 0 auto;
@@ -686,6 +701,89 @@
   border: 0;
   font-size: 14px;
   line-height: 1.6;
+}
+.bc-suggestion {
+  position: relative;
+  height: 0;
+}
+.bc-box:has(.bc-permission[aria-expanded="true"]) .bc-suggestion {
+  visibility: hidden;
+}
+.bc-suggestion-line {
+  position: absolute;
+  inset: 0 2px auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  pointer-events: none;
+}
+.bc .bc-suggestion-fill {
+  pointer-events: auto;
+  padding: 1px 5px;
+  font-size: 14px;
+  line-height: 21px;
+  color: var(--muted);
+  gap: 7px;
+}
+.bc-suggestion-kind {
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-size: 11px;
+  line-height: 18px;
+  padding: 0 5px;
+  border-radius: 5px;
+}
+.bc-suggestion-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.bc-suggestion-nav {
+  display: flex;
+  align-items: center;
+  flex: none;
+  margin-left: auto;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  pointer-events: auto;
+}
+.bc .bc-suggestion-nav button {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  color: var(--muted);
+}
+.bc-suggestion-nav button:first-child svg {
+  transform: rotate(180deg);
+}
+.bc-box:is(:hover, :focus-within) .bc-suggestion-nav button {
+  color: var(--fg);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .bc-suggestion-text {
+    animation: bc-suggestion-in 120ms ease-out;
+  }
+  @keyframes bc-suggestion-in {
+    from { opacity: 0.4; transform: translateX(3px); }
+  }
+}
+@container conversation (width < 520px) {
+  .bc-suggestion kbd {
+    display: none;
+  }
+}
+.bc-suggestion kbd {
+  border: 1px solid var(--line);
+  padding: 0 4px;
+  border-radius: 4px;
+  font: inherit;
+  font-size: 11px;
+  line-height: 16px;
 }
 .bc-tools {
   margin-top: 10px;
@@ -1568,10 +1666,9 @@
 }
 .bc-actions {
   gap: 2px;
-  height: 28px;
+  flex-wrap: wrap;
+  min-height: 28px;
   margin-top: 4px;
-  opacity: 0;
-  transition: opacity 120ms;
   user-select: none;
 }
 .bc-actions button,
@@ -1588,9 +1685,6 @@
 }
 .bc-message[data-user="true"] .bc-actions {
   justify-content: flex-end;
-}
-.bc-message:is(:hover, :focus-within, [data-visible="true"]) .bc-actions {
-  opacity: 1;
 }
 .bc-feedback {
   color: var(--fg-2);
@@ -1719,6 +1813,7 @@
 @container conversation (width < 720px) {
   .bc-feed,
   .bc-compose,
+  .ct-dispatch-dock,
   .bc-running {
     width: calc(100% - 40px);
   }
@@ -1735,11 +1830,6 @@
   .bc * {
     animation: none !important;
     transition: none !important;
-  }
-}
-@media (hover: none) {
-  .bc-actions {
-    opacity: 1;
   }
 }
 
@@ -1816,6 +1906,9 @@
   width: min(calc(100% - 40px), 376px);
 }
 @container conversation (height < 560px) {
+  .bc-conversation:has(.ct-dispatch-dock) .bc-stream {
+    flex-basis: max(0px, min(184px, 41cqh) - 34px);
+  }
   .bc-compose {
     padding: 5px 0;
   }

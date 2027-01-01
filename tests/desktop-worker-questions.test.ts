@@ -128,10 +128,13 @@ it("父 Bot 忙时先排队，上一轮结束不会提前转给研究者", async
 });
 
 it("父 Bot 未答复时原问题仍可由用户作答", async () => {
-  const { host, dir, scope, input, inbox, received, snapshot, release } = await setup(question);
+  const { host, parent, dir, scope, input, inbox, received, snapshot, release } = await setup(question);
   await vi.waitFor(() => expect(inbox[0]).toContain("【子会话提问】"));
   release();
   await vi.waitFor(async () => expect((await snapshot()).session.workerState).toBe("needs_you"));
+  const messages = host.j.snapshot(parent).messages;
+  expect(messages.find((m: any) => m.internalDispatch)?.dispatch).toMatchObject({ kind: "attention", state: "waiting" });
+  expect(messages.at(-1).dispatch.kind).toBe("attention");
   const reply = { ...scope, requestId: input.requestId, answers: { format: ["JSON"] } };
   await host.call("respond", reply, dir);
   await vi.waitFor(() => expect(received).toHaveBeenCalledWith(expect.objectContaining({ answers: reply.answers })));

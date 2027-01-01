@@ -20,7 +20,13 @@ export type TurnAnchor = {
   createdAt?: number;
 };
 
-const SUBSESSION_RECEIPT_RE = /^【子会话(?:自动回报|批量回报|审批请求)/;
+// 与 Journal.turnOutline 保持一致。仅无来源标记的旧消息需要识别系统前缀。
+const SUBSESSION_RECEIPT_RE = /^【子会话(?:自动回报|批量回报(?:（共 \d+ 条）)?|审批请求|提问)】/;
+
+function isUserTurn(m: ChatMessage): boolean {
+  if (m.type !== "user" || m.synthetic || m.request || m.internalDispatch) return false;
+  return m.internalDispatch === false || m.id.startsWith("opt-") || !SUBSESSION_RECEIPT_RE.test(m.text?.trimStart() || "");
+}
 export const RAIL_MAX_TICKS = 18;
 
 function cleanPromptPreview(raw: string): string {
@@ -64,10 +70,8 @@ function formatEntryLabel(entry: {
 export function extractTurnAnchors(messages: ChatMessage[]): TurnAnchor[] {
   const anchors: TurnAnchor[] = [];
   for (const m of messages) {
-    if (m.type !== "user") continue;
-    if (m.synthetic === "resume" || m.request) continue;
+    if (!isUserTurn(m)) continue;
     const raw = (m.text || "").trim();
-    if (raw && SUBSESSION_RECEIPT_RE.test(raw)) continue;
     anchors.push({
       id: m.id,
       index: anchors.length + 1,
@@ -193,7 +197,7 @@ export const MessageTurnRail = memo(function MessageTurnRail({
   const loadedUserTailId = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i]!;
-      if (m.type === "user" && m.synthetic !== "resume" && !m.request && !m.id.startsWith("opt-")) {
+      if (isUserTurn(m) && !m.id.startsWith("opt-")) {
         return m.id;
       }
     }

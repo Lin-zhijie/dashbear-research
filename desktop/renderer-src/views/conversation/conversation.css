@@ -10,6 +10,172 @@
   color: var(--muted);
 }
 .ct-activities[hidden] { display: none; }
+/* 派工入口是独立的一行，消息操作留在对应正文下。 */
+:is(.bc-feed, .pc-log, .ct-dispatch-dock) button.ct-dispatch {
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+  container: dispatch / inline-size;
+  flex: none;
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--line-2);
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--fg) 3%, transparent);
+  margin-block: 4px;
+  justify-content: flex-start;
+  min-height: 40px;
+  padding: 8px 11px;
+  gap: 9px;
+  text-align: start;
+  color: var(--fg);
+  line-height: 1.45;
+  cursor: pointer;
+}
+:is(.bc-feed, .pc-log) button.ct-dispatch:hover { border-color: var(--line); }
+.ct-dispatch-count, .ct-dispatch-go, .ct-dispatch > .ct-chevron {
+  flex: none;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.ct-dispatch-count { font-variant-numeric: tabular-nums; }
+.ct-dispatch-go { margin-inline-start: auto; }
+.ct-dispatch :is(.ct-receipt-title, .ct-dispatch-count) { min-width: 0; }
+.ct-dispatch:hover .ct-dispatch-go { color: var(--fg); }
+.ct-dispatch .ct-receipt-title { flex: 0 1 auto; max-width: none; }
+.ct-receipt-badge[data-state="running"] { background: var(--accent-soft); color: var(--accent); }
+.ct-receipt-badge[data-state="waiting"] { background: var(--amber-soft); color: var(--amber); }
+.ct-receipt-badge[data-state="interrupted"] { background: var(--red-soft); color: var(--red); }
+.ct-dispatch .ct-receipt-badge:not([data-state]), .ct-dispatch-head .ct-receipt-badge:not([data-state]) {
+  background: var(--pill);
+  color: var(--muted);
+}
+@container dispatch (width < 410px) {
+  .ct-dispatch .ct-dispatch-go { display: none; }
+  .ct-dispatch > .ct-chevron { margin-inline-start: auto; }
+}
+@container dispatch (width < 330px) {
+  .ct-dispatch .ct-receipt-title { display: none; }
+  .ct-dispatch .ct-dispatch-count { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
+}
+@container dispatch (width < 200px) {
+  .ct-dispatch .ct-dispatch-count { display: none; }
+}
+
+/* 实时派工与输入框同宽，独立于正文滚动。多批次只占两行，短窗收为一行。 */
+.ct-dispatch-dock {
+  flex: none;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  max-height: 80px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-snap-type: y proximity;
+}
+.bc .ct-dispatch-dock button.ct-dispatch {
+  --signal: var(--accent);
+  scroll-snap-align: start;
+  min-height: 38px;
+  margin: 0;
+  padding-block: 5px;
+  border-color: color-mix(in srgb, var(--signal) 24%, var(--line-2));
+  background: color-mix(in srgb, var(--signal) 6%, var(--card));
+  box-shadow: none;
+}
+.ct-dispatch-dock button.ct-dispatch[data-state="waiting"] { --signal: var(--amber); }
+.ct-dispatch-dock .ct-dispatch .ct-dispatch-go { color: var(--signal); }
+.bc .ct-dispatch-dock button.ct-dispatch[aria-expanded="true"] { border-color: var(--signal); }
+.ct-dispatch-dock .ct-dispatch > .ct-chevron { margin-inline-start: 0; }
+.ct-dispatch-dock .ct-receipt-badge { white-space: nowrap; }
+@container dispatch (width < 410px) {
+  .ct-dispatch-dock .ct-dispatch .ct-dispatch-go { display: inline; }
+  .ct-dispatch-dock .ct-dispatch .ct-dispatch-count { display: none; }
+  .ct-dispatch-dock .ct-dispatch .ct-receipt-title { display: block; }
+}
+@container dispatch (width < 185px) {
+  .ct-dispatch-dock .ct-dispatch .ct-receipt-title,
+  .ct-dispatch-dock .ct-dispatch > .ct-chevron { display: none; }
+}
+@container conversation (height < 560px) {
+  .ct-dispatch-dock { max-height: 34px; }
+  .bc .ct-dispatch-dock button.ct-dispatch { min-height: 34px; padding-block: 3px; }
+}
+
+/* 仅面板自身接收事件。聊天正文和输入框未覆盖的部分仍可交互。 */
+.ct-dispatch-panel {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  z-index: 9;
+  width: min(460px, 92%);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--fg);
+  box-shadow: -5px 0 18px color-mix(in srgb, var(--fg) 7%, transparent);
+  border-inline-start: 1px solid var(--line);
+  container: dispatch-panel / inline-size;
+}
+.ct-dispatch-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  padding: 9px 12px 9px 16px;
+  border-bottom: 1px solid var(--line-2);
+  font-size: 14px;
+}
+.ct-dispatch-head > button { margin-left: auto; }
+.bc .ct-dispatch-body button.ct-dispatch-locate { align-self: flex-start; color: var(--accent); }
+.ct-dispatch-scroll {
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.ct-dispatch-scroll .bc-feed.ct-dispatch-body {
+  display: flex;
+  flex-direction: column;
+  width: auto;
+  min-height: 0;
+  min-width: 0;
+  gap: 9px;
+  padding: 14px 14px 20px;
+  font-size: 13px;
+  line-height: 1.68;
+}
+.ct-dispatch-body > * { flex-shrink: 0; }
+.ct-dispatch-body .bc-message[data-user="true"]:has(.ct-receipt) { margin-top: 0; }
+.ct-dispatch-body .bc-message .bc-actions { margin-top: 0; }
+.ct-dispatch-body .ct-receipt .ct-receipt-tag { display: none; }
+.ct-dispatch-body .ct-receipt > summary { justify-content: flex-start; gap: 8px; padding: 8px 11px; }
+.ct-dispatch-body .ct-receipt > summary > .ct-chevron { margin-left: auto; }
+.ct-dispatch-body .bc-proposal-meta .bc-proposal-route {
+  max-width: 50%;
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@container dispatch-panel (width < 360px) {
+  .ct-dispatch-body .bc-proposal-meta .bc-proposal-route { display: none; }
+  .ct-dispatch-body .ct-receipt .ct-receipt-preview { display: none; }
+  .ct-dispatch-body .ct-receipt .ct-receipt-title { max-width: none; flex: 1; }
+}
+.ct-dispatch-queued {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.ct-dispatch-queued > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ct-dispatch-queued > :first-child { flex: none; }
+.ct-dispatch-queued > strong { flex: none; max-width: 45%; font-weight: 500; color: var(--fg); }
 .pc-log :is(.ct-work, .ct-interim) { margin-bottom: 12px; }
 .pc-log .ct-interim article[data-kind=assistant] > .pc-meta { display: none; }
 .bc-feed .ct-interim { margin: 2px 0; }

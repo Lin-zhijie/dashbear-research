@@ -6,6 +6,7 @@ import { noteLabel } from "./Notes.js";
 import { parseAnnotations } from "../../annotations/model.js";
 import type { ChatNote } from "../../chat-types.js";
 import { useHistory } from "./useHistory.js";
+import { RevealHistoryContext } from "./SessionSurface.js";
 import React, { useState, useEffect, useLayoutEffect, useRef, memo } from "react";
 import {
   ArrowDownIcon,
@@ -14,9 +15,10 @@ import {
   ActivityIcon,
 } from "../../icons.js";
 import type { ChatMessage, ChatSnapshot, ChatScope, ChatAttachment, Quote } from "../../chat-types.js";
-import { ConversationFeed } from "../conversation/ConversationFeed.js";
+import { useConversationFeed } from "../conversation/ConversationFeed.js";
+import { isDispatchDetail } from "../conversation/work.js";
 import { MessageActions, type Insert } from "./MessageActions.js";
-import { providers, scopeOf, turns, branchName } from "./logic.js";
+import { providers, scopeOf, turns, replyGroup, branchName } from "./logic.js";
 import { cachedPdfThumbnail, renderPdfThumbnail } from "./pdfThumbnail.js";
 import { MessageTurnRail } from "./MessageTurnRail.js";
 import { DecisionCard } from "./DecisionCard.js";
@@ -681,6 +683,7 @@ export function useHistoryEdges(history: HistoryView, scope: ChatScope) {
 }
 
 export function Timeline({
+  children,
   snapshot: s,
   optimistic,
   onOptimisticSettled,
@@ -693,6 +696,7 @@ export function Timeline({
   title,
   fail,
 }: {
+  children?: React.ReactNode;
   snapshot: ChatSnapshot;
   optimistic?: OptimisticSend;
   onOptimisticSettled?: (clientOperationId: string) => void;
@@ -739,6 +743,7 @@ export function Timeline({
       id: "opt-" + optimistic.clientOperationId,
       turnId: "opt-" + optimistic.clientOperationId,
       type: "user",
+      internalDispatch: false,
       text: optimistic.text,
       attachments: optimistic.attachments.length ? optimistic.attachments : undefined,
       quote: optimistic.quote,
@@ -826,17 +831,13 @@ export function Timeline({
     return () => window.removeEventListener("keydown", shortcut);
   }, [waiting, request, load]);
   const groups = React.useMemo(() => turns(messages), [messages]);
-  const latest = s.messages
-    .slice()
-    .reverse()
-    .find((m) => m.type === "assistant" && m.settled !== false);
   const boundary = messages
     .map((m) => !!m.boundary || (m.type === "notice" && m.text === "已清空模型上下文，以上记录仅供查阅"))
     .lastIndexOf(true);
   const source = s.session.source;
   // 已选中不能证明已看见。只有渲染完成、贴底、前台可见才确认本次水位。
   useEffect(() => {
-    if (!s.session.unread || away) return;
+    if (!s.session.unread || away || history.dispatchView.key) return;
     const seen = () => {
       if (
         document.visibilityState === "visible" &&
@@ -854,14 +855,15 @@ export function Timeline({
       document.removeEventListener("visibilitychange", seen);
       window.removeEventListener("focus", seen);
     };
-  }, [s.session.seq, away]);
+  }, [s.session.seq, away, history.dispatchView.key]);
   function decorate(m: ChatMessage, i: number, content: React.ReactNode) {
     const body = m.type === "user" || m.type === "media" || m.agent
       ? <SessionMessage m={m} scope={scope} insert={insert} locate={locateNote}>{content}</SessionMessage>
       : content;
     const assigned =
       m.expertProposal &&
-      ((m.dispatchedSessionId && taskView.sessions.find((x) => x.sessionId === m.dispatchedSessionId)) ||
+      ((m.dispatchedSessionId && (taskView.sessions.find((x) => x.sessionId === m.dispatchedSessionId) ??
+        { sessionId: m.dispatchedSessionId, title: m.expertProposal.roleId, roleIcon: s.session.roleIcon })) ||
         proposals.get(m.id));
     const canCheckLimit =
       !!s.session.serviceLimit || s.session.provider === "codex";
@@ -1040,13 +1042,13 @@ export function Timeline({
         </div>
       );
     }
-    const group = groups.get(m.turnId),
+    const group = groups.get(replyGroup(m)),
       user = m.type === "user";
     const turnHasFollowup =
-      user &&
+      user && i >= 0 &&
       messages.slice(i + 1).some((next) => next.turnId === m.turnId && next.type !== "user");
     const controls =
-      user || (group?.last === m.id && !(turn === m.turnId && s.session.status !== "idle"));
+      i >= 0 && (user || (group?.last === m.id && !(turn === m.turnId && s.session.status !== "idle")));
     const reason =
       s.session.status !== "idle"
         ? "请先停止或等待当前轮结束"
@@ -1060,7 +1062,6 @@ export function Timeline({
         scope={scope}
         key={m.type === "user" && m.clientOperationId ? "op:" + m.clientOperationId : m.id}
         m={m}
-        latest={m.id === latest?.id}
         controls={controls}
         text={!user && controls && group ? group.text : m.text}
         first={user ? m.id : group?.first || m.id}
@@ -1106,32 +1107,47 @@ export function Timeline({
     );
   }
 
-  return (
-    <>
-      {taskView.target && (
-        <ChildTasks
-          current={s.session}
-          go={(id, anchor) => {
-            if (id === scope.sessionId) void load("around", { id: anchor });
-            else jump(id, anchor);
-          }}
-        />
-      )}
-      {source && (
-        <button
-          className="bc-source"
-          title="返回来源消息"
-          onClick={() => jump(s.session.parentSessionId!, source.anchor)}
-        >
-          ⑂ {source.aside ? "旁问 · " : source.rewind ? "回退 · " : ""}
-          {branchName[source.mode]} · {source.title} / 第 {source.turn} 轮 ↗
-        </button>
-      )}
-      <HistorySearch history={history} />
+  const revealHistory = React.useContext(RevealHistoryContext);
+  const { feed, dock, drawer } = useConversationFeed({
+    messages, session: s.session, reveal, earlier: page.earlier, later: page.later,
+    scope: () => scope,
+    active: m => !!m.turnId && m.turnId === s.session.activeTurnId,
+    canUpgradePermission: s.session.permission !== "fullAccess",
+    decorate, dispatchView: history.dispatchView,
+    dispatchDock: {
+      anchors: s.session.activeDispatches, tail: s.messages, reveal: revealHistory,
+      locate: id => void load("around", { id }),
+    },
+    sessionTitle: id => taskView.sessions.find(item => item.sessionId === id)?.title,
+  });
+  // 浮窗在按下时就会展开。只收起详情，不把焦点还给横条，让浏览器按点击位置放置光标。
+  const dismissFromComposer = drawer ? (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as Element;
+    if (e.defaultPrevented || e.button !== 0 || !e.currentTarget.contains(target)) return;
+    // 工具按钮自行处理点击和菜单焦点，收起派工时不要把焦点移到输入框。
+    if (target.closest(".bc-composer-area :is(.bc-tools, .bc-status-bar) button:enabled") && !target.closest(".bc-popup")) {
+      history.dispatchView.select(undefined);
+      return;
+    }
+    const box = target.closest(".bc-composer-area .bc-box");
+    if (!box) return;
+    const input = box.querySelector<HTMLTextAreaElement>(":scope > textarea");
+    if (!input) return;
+    if (target !== input) {
+      // 只有卡片留白需要手动聚焦。
+      if (e.type !== "click" || !(target === box || target.matches(".bc-tools, .bc-tools-spacer"))) return;
+      input.focus({ preventScroll: true });
+    }
+    history.dispatchView.select(undefined);
+  } : undefined;
+  // 搜索留在上方，详情与消息、输入区共用同一块会话空间。
+  const conversation = (
+    <div className="bc-conversation" onPointerDown={dismissFromComposer} onClick={dismissFromComposer}>
       <div className="bc-stream">
         <div
           className="bc-scroller"
           ref={pane}
+          onClick={history.dismissOnChatClick}
           onWheel={(e) => {
             if (e.deltaY < 0) userScrollUpUntil.current = Date.now() + 500;
           }}
@@ -1285,20 +1301,12 @@ export function Timeline({
                 ) : null}
               </div>
             )}
-            <ConversationFeed
-              messages={messages}
-              reveal={reveal}
-              earlier={page.earlier}
-              later={page.later}
-              scope={() => scope}
-              active={m => !!m.turnId && m.turnId === s.session.activeTurnId}
-              canUpgradePermission={s.session.permission !== "fullAccess"}
-              decorate={decorate}
-            />
+            {feed}
             {(showOptimistic ||
               (s.session.status === "replying" &&
                 !page.later &&
-                messages[messages.length - 1]?.type === "user")) && (
+                messages[messages.length - 1]?.type === "user" &&
+                !isDispatchDetail(messages[messages.length - 1]!))) && (
               <div className="bc-thinking-row" role="status" aria-live="polite">
                 正在思考
               </div>
@@ -1360,6 +1368,34 @@ export function Timeline({
           </button>
         </div>
       )}
+      {dock}
+      {children}
+      {drawer}
+    </div>
+  );
+  return (
+    <>
+      {taskView.target && (
+        <ChildTasks
+          current={s.session}
+          go={(id, anchor) => {
+            if (id === scope.sessionId) void load("around", { id: anchor });
+            else jump(id, anchor);
+          }}
+        />
+      )}
+      {source && (
+        <button
+          className="bc-source"
+          title="返回来源消息"
+          onClick={() => jump(s.session.parentSessionId!, source.anchor)}
+        >
+          ⑂ {source.aside ? "旁问 · " : source.rewind ? "回退 · " : ""}
+          {branchName[source.mode]} · {source.title} / 第 {source.turn} 轮 ↗
+        </button>
+      )}
+      <HistorySearch history={history} />
+      {conversation}
     </>
   );
 }

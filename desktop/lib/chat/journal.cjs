@@ -5,6 +5,7 @@ const fs = require("node:fs"),
   { randomUUID } = require("node:crypto");
 const { contentHash } = require("../../../shared/agent-attachments.cjs");
 const assignment = require("./assignment.cjs");
+const dispatch = require("./dispatch.cjs");
 const { defaultPermissionFor } = require("./codex-permissions.cjs");
 const { publicTool } = require("./tool-activity.cjs");
 const emptyDraft = () => ({ text: "", attachmentIds: [] });
@@ -92,6 +93,7 @@ class Journal {
             if (endAt >= span.firstAt) recoveredDurationMs = Math.max(0, endAt - span.firstAt);
           }
         }
+        dispatch.interrupt(this, s);
         const stored = this.interrupt(s, "unknown", undefined, recoveredDurationMs);
         s.status = "idle";
         s.pendingCount = 0;
@@ -127,7 +129,8 @@ class Journal {
       )
       .all()) {
       const s = this.cache.get(row.id) || JSON.parse(row.data);
-      if (s.archived || (s.workerState === "failed" && s.interruptedByRestart && !s.userOwned)) continue;
+      if (s.archived || s.workerState === "superseded" ||
+          (s.workerState === "failed" && s.interruptedByRestart && !s.userOwned)) continue;
       const tail = db
         .prepare("SELECT json_extract(data,'$.type') AS type, json_extract(data,'$.recovery') AS recovery, json_extract(data,'$.text') AS text FROM messages WHERE session=? ORDER BY rowid DESC LIMIT 2")
         .all(s.sessionId);
@@ -166,6 +169,10 @@ class Journal {
           this.update(s);
         });
       }
+    }
+    // 先完成各会话的恢复，再更新父级通知，避免旧会话快照覆盖已恢复的状态。
+    for (const child of [...this.cache.values()]) {
+      if (child.dispatchLink && child.workerState === "failed") dispatch.abandon(this, child);
     }
     // 兼容主干 Bot：若主干会话在重启/断连后停在中断提示且无待确认未投递消息，补齐 interruptedByRestart，纳入一键恢复。
     for (const row of db
@@ -242,7 +249,7 @@ class Journal {
       previousRoute, pendingHandoff, lastReportedTurnId, deliveredSoulKey, deliveredPolicyKey, nativePrefixVersion,
       deliveredLinksHash,
       deliveredMemory, deliveredSystemVersion, pendingPrefixRefresh, approvalEscalated, userOwned, promotedFromCreator, creatorContext,
-      previousCreatorTopicId,
+      previousCreatorTopicId, dispatchLink, dispatchOpen, dispatchTurn,
       ...session } = s;
     if (session.lastUserMessageAt == null) delete session.lastUserMessageAt;
     const roleId = s.role === "home" || s.role === "parallel" ? "core" : s.roleId || "general";
@@ -264,6 +271,17 @@ class Journal {
     // 活跃轮可能已有数百条工具记录，停止生成不能依赖本页仍有首条用户消息。
     if (s.status !== "idle") session.activeTurnId = turnId;
     if (pendingHandoff) session.pendingHandoff = true;
+    // 当前页可能已没有派工通知。只按仍有交接关系的批次主键取锚点，不扫描消息正文。
+    if (s.role === "home" || s.role === "parallel") {
+      const ids = new Set(Object.values(dispatchOpen || {}).map(link => link.id));
+      if (dispatchTurn) ids.add(dispatchTurn.id);
+      if (s.pendingDecision?.dispatchId) ids.add(s.pendingDecision.dispatchId);
+      for (const report of reportQueue ?? []) if (report.dispatchId) ids.add(report.dispatchId);
+      session.activeDispatches = ids.size ? this.db.prepare(
+        "SELECT data FROM messages WHERE session=? AND id IN (SELECT value FROM json_each(?)) ORDER BY rowid"
+      ).all(s.sessionId, JSON.stringify([...ids])).map(row => this.publicMessage(s, row.data))
+        .filter(m => m.dispatch?.kind === "assignment" && ["running", "waiting"].includes(m.dispatch.state)) : [];
+    }
     const dispatched =
       s.role === "subchat" && !s.residentPage && Boolean(s.reportToParent || s.assignment || s.proposalId);
     if (dispatched && !userOwned) {
@@ -289,8 +307,9 @@ class Journal {
       }
     }
     if (Array.isArray(reportQueue) && reportQueue.length) {
-      session.reportQueue = reportQueue.map(({ id, kind, title, createdAt, preview }) => ({
+      session.reportQueue = reportQueue.map(({ id, kind, title, createdAt, preview, dispatchId }) => ({
         id,
+        ...(dispatchId ? { dispatchId } : {}),
         kind: kind === "approval" || kind === "question" ? kind : "report",
         title,
         createdAt,
@@ -439,13 +458,13 @@ class Journal {
   }
   publicMessage(s, data) {
     const m = JSON.parse(data);
-    const { id, turnId, createdAt, type } = m;
-    if (type === "thinking") return { id, turnId, createdAt, type, text: "推理活动", inherited: m.inherited };
+    const { id, turnId, createdAt, type, dispatch } = m;
+    if (type === "thinking") return { id, turnId, createdAt, type, text: "推理活动", inherited: m.inherited, ...(dispatch ? { dispatch } : {}) };
     if (type !== "tool") return m;
     const tool = publicTool(m.tool || {});
     if (tool.status === "running" && (s.status === "idle" || s.turnId !== turnId))
       tool.status = "unknown";
-    return { id, turnId, createdAt, type, text: tool.name, tool, inherited: m.inherited };
+    return { id, turnId, createdAt, type, text: tool.name, tool, inherited: m.inherited, ...(dispatch ? { dispatch } : {}) };
   }
   // 外部游标只用消息 ID。rowid 只在同一次同步读取中使用，避免重开后依赖物理行号。
   history(s, { before, after, around } = {}) {
@@ -474,15 +493,12 @@ class Journal {
     const n = around ? 60 : 120;
     const left = after ? [] : read(cursor ? "<" : "", "DESC", n);
     const right = around || after ? read(around ? ">=" : ">", "ASC", n) : [];
+    const messages = left.slice(0, n).reverse().concat(right.slice(0, n)).map(r => this.publicMessage(s, r.data));
     return {
       seq: s.seq,
       earlier: !!after || left.length > n,
       later: !!before || right.length > n,
-      messages: left
-        .slice(0, n)
-        .reverse()
-        .concat(right.slice(0, n))
-        .map((r) => this.publicMessage(s, r.data)),
+      messages: dispatch.history(this, id, messages),
     };
   }
   find(s, query) {
@@ -505,6 +521,7 @@ class Journal {
       .prepare(
         `SELECT id,
           json_extract(data,'$.createdAt') AS createdAt,
+          json_extract(data,'$.internalDispatch') AS internalDispatch,
           substr(COALESCE(json_extract(data,'$.text'),''), 1, 220) AS text,
           json_extract(data,'$.attachments[0].name') AS firstAttachment,
           COALESCE(json_array_length(json_extract(data,'$.attachments')), 0) AS attachmentCount,
@@ -522,7 +539,8 @@ class Journal {
     const out = [];
     for (const r of rows) {
       const text = String(r.text || "").trim();
-      if (text && /^【子会话(?:自动回报|批量回报|审批请求)/.test(text)) continue;
+      if (r.internalDispatch) continue;
+      if (r.internalDispatch == null && /^【子会话(?:自动回报|批量回报(?:（共 \d+ 条）)?|审批请求|提问)】/.test(text)) continue;
       out.push({
         id: r.id,
         ...(typeof r.createdAt === "number" ? { createdAt: r.createdAt } : {}),
@@ -574,6 +592,9 @@ class Journal {
     const message = previous
       ? { ...previous, ...fields }
       : { id: randomUUID(), createdAt: Date.now(), turnId: s.turnId || "", ...fields };
+    if (!previous && !message.dispatch && s.dispatchTurn?.origin === "report" &&
+        !s.dispatchTurn.human && ["assistant", "thinking", "tool"].includes(message.type))
+      message.dispatch = { id: s.dispatchTurn.id, kind: "work" };
     this.transaction(() => {
       this.db
         .prepare("INSERT INTO messages VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data")
@@ -585,7 +606,8 @@ class Journal {
       // 正文事件与摘要在同一事务落盘。状态改变和请求各自保留时间顺序。
       if (message.agent || message.request?.agentMessageId)
         require("./child-history.cjs").append(this, s, message, previous, childEvent);
-      if (fields.text !== undefined && !message.synthetic && ["assistant", "user", "error", "request"].includes(message.type))
+      if (!message.synthetic && (!message.dispatch || ["attention", "final"].includes(message.dispatch.kind)) &&
+          (fields.text !== undefined || fields.settled) && ["assistant", "user", "error", "request"].includes(message.type))
         s.preview = message.text.slice(-100);
       s.updatedAt = Date.now();
       s.seq++;

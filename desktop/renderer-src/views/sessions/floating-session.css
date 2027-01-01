@@ -35,6 +35,16 @@
   padding: 8px 12px 10px;
   border-radius: inherit;
 }
+.bc-main[data-floating-chat] .ct-dispatch-dock {
+  width: calc(100% - 24px);
+  margin-bottom: 5px;
+}
+.bc-main[data-floating-chat="input"] .ct-dispatch-dock {
+  visibility: visible;
+  pointer-events: auto;
+  border-radius: 10px;
+  box-shadow: var(--float-shadow);
+}
 /* Keep the two compact controls clear of draft text, quotes and attachments. */
 .bc-main[data-floating-chat="input"] .bc-compose {
   --control-space: 64px;

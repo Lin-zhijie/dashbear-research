@@ -5,6 +5,9 @@ import { expect, it, vi } from "vitest";
 import type { ChatMessage, ChatSnapshot } from "../desktop/renderer-src/chat-types.js";
 import type { PageMember, PageState } from "../desktop/renderer-src/page-chat-types.js";
 import { Messages } from "../desktop/renderer-src/views/page-chat/Messages.js";
+import { ConversationFeed } from "../desktop/renderer-src/views/conversation/ConversationFeed.js";
+import { project, replyGroup, turns } from "../desktop/renderer-src/views/sessions/logic.js";
+import { dispatchLayout } from "../desktop/renderer-src/views/conversation/work.js";
 import { elapsed, turnTime, conversationTurns, type Entry } from "../desktop/renderer-src/views/conversation/work.js";
 
 const row = (id: string, type: ChatMessage["type"], rest: Partial<Entry> = {}): Entry => ({
@@ -52,7 +55,7 @@ function page(messages: Entry[], activeTurnId?: string) {
   );
 }
 
-async function timeline(snapshot: ChatSnapshot) {
+async function timeline(snapshot: ChatSnapshot, composer?: React.ReactNode) {
   vi.stubGlobal("window", { dashbear: { chat: {} } });
   try {
     const entry = "../desktop/renderer-src/views/sessions/Timeline.js";
@@ -66,12 +69,304 @@ async function timeline(snapshot: ChatSnapshot) {
         jump: vi.fn(),
         fail: vi.fn(),
         title: "课题",
-      }),
+      }, composer),
     );
   } finally {
     vi.unstubAllGlobals();
   }
 }
+
+const receiptText = "【子会话自动回报】执行者「核验者」已完成本轮执行。\n结果可靠";
+const dispatchRows = [
+  row("prompt", "user"),
+  row("assign", "notice", { dispatch: { id: "A", kind: "assignment", state: "running" }, dispatchedSessionId: "sub" }),
+  row("首答", "assistant", { settled: true }),
+  row("report", "user", { turnId: "r", text: receiptText, internalDispatch: true, dispatch: { id: "A", kind: "report" } }),
+  { ...command("verify"), turnId: "r", dispatch: { id: "A", kind: "work" } as const },
+  row("核验中", "assistant", { turnId: "r", dispatch: { id: "A", kind: "work" } }),
+  row("插话", "user", { turnId: "r", steer: true }),
+  row("again", "notice", { turnId: "r", dispatch: { id: "A", kind: "assignment" } }),
+  row("报告", "assistant", { turnId: "end", dispatch: { id: "A", kind: "final", state: "completed" } }),
+];
+
+it("消息操作留在首答下方，派工入口独立，自动回报不触发思考占位，完结后报告留在外层", async () => {
+  const render = (end: number) => timeline({
+    session: { sessionId: "s", topicId: "p", seq: end, provider: "codex", status: "replying", activeTurnId: "r" },
+    messages: dispatchRows.slice(0, end),
+  } as ChatSnapshot);
+  expect(await render(2)).toContain("正在派工中");
+  expect(await render(4)).not.toContain("正在思考");
+  expect(await render(6)).not.toMatch(/核验中|核验者|test-verify/);
+  const html = await render(9);
+  expect(html).toMatch(/首答.*aria-expanded="false".*派工已完成.*插话.*报告/s);
+  expect(html.match(/class="ct-dispatch"/g)).toHaveLength(1);
+  expect(html).toMatch(/id="msg-首答".*?<\/article><button class="ct-dispatch".*?1 位执行者 · 1 条回报.*?查看过程/s);
+  const first = html.split('id="msg-首答"')[1]!.split("</article>")[0]!;
+  expect(first).toContain('aria-label="复制消息"');
+  expect(first).toContain('aria-label="回复"');
+  expect(first).toContain('aria-label="从此处分支"');
+  expect(first).toContain('class="bc-actions"');
+  expect(first).not.toContain("ct-dispatch");
+  expect(html).not.toContain("首答操作");
+  expect(html).not.toContain("ct-dispatch-panel");
+  expect(html).not.toMatch(/正在派工中|核验中|核验者|test-verify/);
+});
+
+it("主聊天与归档中，点正文子元素收起派工，操作控件、拖选和会话外的点击不收起", async () => {
+  vi.stubGlobal("window", { dashbear: { chat: {} } });
+  try {
+    const { shouldDismissDispatch } = await import("../desktop/renderer-src/views/sessions/useHistory.js");
+    const content = { closest: () => null };
+    const control = { closest: () => ({}) };
+    const selection = { isCollapsed: true, anchorNode: content };
+    const pane = {
+      contains: (node: unknown) => node === content || node === control || node === pane,
+      closest: () => null,
+      ownerDocument: { getSelection: () => selection },
+    };
+    const click = (target: unknown, button = 0, defaultPrevented = false) =>
+      shouldDismissDispatch({ currentTarget: pane, target, button, defaultPrevented } as unknown as React.MouseEvent<HTMLDivElement>);
+    expect(click(pane)).toBe(true);
+    expect(click(content)).toBe(true);
+    expect(click(control)).toBe(false);
+    expect(click({ closest: () => null })).toBe(false);
+    expect(click(content, 1)).toBe(false);
+    expect(click(content, 0, true)).toBe(false);
+    selection.isCollapsed = false;
+    expect(click(content)).toBe(false);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("聊天记录与输入区共用派工详情的定位容器，输入区在滚动区之外", async () => {
+  const html = await timeline({
+    session: { sessionId: "s", topicId: "p", seq: 9, provider: "codex", status: "idle" },
+    messages: dispatchRows,
+  } as ChatSnapshot, React.createElement("div", { className: "bc-composer-area" }));
+  expect(html).toMatch(/class="bc-conversation"><div class="bc-stream">.*class="ct-dispatch".*<\/div><div class="bc-composer-area"><\/div><\/div>$/s);
+});
+
+it("多批次固定在滚动区外、输入框上方，插话、后续答复和待处理提示留在主区", async () => {
+  const a = row("A", "notice", { dispatch: { id: "A", kind: "assignment", state: "running" } });
+  const b = row("B", "notice", { dispatch: { id: "B", kind: "assignment", state: "waiting" } });
+  const html = await timeline({
+    session: { sessionId: "s", topicId: "p", seq: 10, provider: "codex", status: "idle", activeDispatches: [a, b] },
+    messages: [a, ...dispatchRows.slice(2, 7), b,
+      row("需确认", "assistant", { dispatch: { id: "B", kind: "attention", state: "waiting" } }),
+      row("补充问题", "user", { turnId: "new" }),
+      row("后续答复", "assistant", { turnId: "new", settled: true })],
+  } as ChatSnapshot, React.createElement("div", { className: "bc-composer-area" }));
+  const [stream, dock] = html.split('<section class="ct-dispatch-dock"');
+  expect(stream).toMatch(/首答.*插话.*需确认.*补充问题.*后续答复.*<\/article><\/div><\/div>.*<\/div>$/s);
+  expect(stream).not.toMatch(/ct-dispatch|核验中|核验者/);
+  expect(dock).toMatch(/正在派工中.*查看过程.*等待处理.*查看过程.*<\/section><div class="bc-composer-area">/s);
+  expect(html.match(/class="ct-dispatch"/g)).toHaveLength(2);
+});
+
+it("旧页无首条通知也能查看实时批次，跨页去重，不把继承或已完结批次固定在输入区", () => {
+  const a = row("A", "notice", { dispatch: { id: "A", kind: "assignment", state: "running" } });
+  const report = dispatchRows[3]!;
+  const messages = [{ ...a, inherited: true }, row("历史问题", "user"), report];
+  const dock = { anchors: [a], tail: [report, dispatchRows[4]!] };
+  const layout = dispatchLayout(messages, { sessionId: "s" }, true, dock);
+  expect(layout.batches.map(b => b.messages[0]?.inherited)).toEqual([true]);
+  expect(layout.pinned.map(b => b.messages.map(m => m.id))).toEqual([["A", "report", "verify"]]);
+  expect(layout.pinned[0]?.indices).toEqual([-1, 2, -1]);
+  const html = renderToStaticMarkup(React.createElement(ConversationFeed<Entry>, {
+    messages: [row("历史问题", "user")], session: { sessionId: "s" }, later: true, reveal: { id: "A" },
+    dispatchDock: { ...dock, reveal: null, locate: vi.fn() },
+    scope: () => ({ topicId: "p", sessionId: "s" }), active: () => false,
+    decorate: (m, _, body) => React.createElement("div", { "data-row": m.id }, body),
+  }));
+  expect(html).toMatch(/历史问题.*ct-dispatch-dock.*正在派工中.*查看过程.*关闭派工过程.*定位派工起点.*ct-receipt.*test-verify/s);
+  expect(html.match(/class="ct-dispatch"/g)).toHaveLength(1);
+  expect(dispatchLayout([a], undefined, false, { anchors: [], tail: [] }).pinned).toEqual([]);
+  expect(dispatchLayout([a]).batches[0]?.state).toBe("running");
+});
+
+it("实时帧更新会话派工列表，跨页收尾、延迟旧帧和其他会话不会让固定条重现", () => {
+  const scope = { sessionId: "s", topicId: "p" };
+  const start = { ...scope, seq: 2, type: "appended" as const, message: row("A", "notice", {
+    dispatch: { id: "A", kind: "assignment", state: "running" },
+  }) };
+  const first = project({
+    session: { ...scope, seq: 1, activeDispatches: [] }, messages: [],
+  } as unknown as ChatSnapshot, start)!;
+  expect(first.session.activeDispatches).toEqual([start.message]);
+  const tail = { ...first, earlier: true, messages: [dispatchRows[3]!] };
+  const end = project(tail, { ...scope, seq: 3, type: "replacement", message: row("A", "notice", {
+    dispatch: { id: "A", kind: "assignment", state: "completed" },
+  }) })!;
+  expect(end.session.activeDispatches).toEqual([]);
+  expect(end.messages[0]?.dispatch?.state).toBe("completed");
+  expect(project(end, start)).toBe(end);
+  expect(project(end, { ...start, seq: 4, sessionId: "other" })).toBe(end);
+});
+
+it.each([false, true])("同一派工中断、恢复、再中断和收齐时只切换一次入口（首条在页外 %s）", async outside => {
+  const scope = { sessionId: "s", topicId: "p" };
+  const anchor = (state: "interrupted" | "running" | "completed") =>
+    row("A", "notice", { dispatch: { id: "A", kind: "assignment", state } });
+  const work = row("内部核验", "assistant", { dispatch: { id: "A", kind: "work", state: "interrupted" } });
+  let snapshot = {
+    earlier: outside,
+    session: { ...scope, seq: 1, provider: "codex", status: "idle", activeDispatches: [] },
+    messages: [...(outside ? [] : [anchor("interrupted")]), work, row("补充", "user", { turnId: "q" })],
+  } as unknown as ChatSnapshot;
+  const check = async (label: string) => {
+    const html = await timeline(snapshot, React.createElement("div", { className: "bc-composer-area" }));
+    expect(html.match(/class="ct-dispatch"/g)).toHaveLength(1);
+    expect(html).toContain(label);
+    expect(html).not.toContain("内部核验");
+    if (label === "正在派工中") {
+      expect(snapshot.session.activeDispatches?.map(m => m.id)).toEqual(["A"]);
+      expect(html).toMatch(/补充.*ct-dispatch-dock.*正在派工中.*查看过程.*bc-composer-area/s);
+      expect(html).not.toContain("派工中断");
+    } else {
+      expect(snapshot.session.activeDispatches).toEqual([]);
+      expect(html).not.toMatch(/ct-dispatch-dock|正在派工中/);
+      expect(html.indexOf(label)).toBeLessThan(html.indexOf("补充"));
+    }
+  };
+  await check("派工中断");
+  for (const [state, label] of [
+    ["running", "正在派工中"], ["interrupted", "派工中断"], ["running", "正在派工中"], ["completed", "派工已完成"],
+  ] as const) {
+    snapshot = project(snapshot, {
+      ...scope, type: "replacement", seq: snapshot.session.seq + 1, message: anchor(state),
+    })!;
+    await check(label);
+  }
+});
+
+it("同轮内部派工文字不进入最终答复的复制、引用和回顶目标", () => {
+  const work = dispatchRows[5]!;
+  const final = { ...dispatchRows.at(-1)!, turnId: work.turnId };
+  const groups = turns([work, final]);
+  expect(groups.get(replyGroup(final))).toEqual({ first: final.id, last: final.id, text: final.text });
+  expect(groups.get(replyGroup(work))?.text).toBe(work.text);
+});
+
+it("上下多轮用户消息与回复各自保留操作行，早期消息不依赖最近一条的可见性标记", async () => {
+  const html = await timeline({
+    session: { sessionId: "s", topicId: "p", seq: 4, provider: "codex", status: "idle" },
+    messages: [
+      row("q1", "user"), row("a1", "assistant", { settled: true }),
+      row("q2", "user", { turnId: "t2" }), row("a2", "assistant", { turnId: "t2", settled: true }),
+    ],
+  } as ChatSnapshot);
+  for (const id of ["q1", "a1", "q2", "a2"]) {
+    const message = html.split('id="msg-' + id + '"')[1]!.split("</article>")[0]!;
+    expect(message).toMatch(/class="bc-actions".*aria-label="复制消息".*aria-label="回复"/s);
+    expect(message).toContain(id.startsWith("q") ? "回退到此处" : "从此处分支");
+    expect(message).not.toContain("data-visible");
+  }
+});
+
+it("定位展开派工与轮内工具，沿用二级回报条、消息身份和原下标", () => {
+  const html = renderToStaticMarkup(React.createElement(ConversationFeed<Entry>, {
+    messages: dispatchRows,
+    reveal: { id: "verify" },
+    scope: () => ({ topicId: "p", sessionId: "s" }),
+    active: () => false,
+    decorate: (m, index, body) => React.createElement("div", { "data-row": m.id + ":" + index }, body),
+  }));
+  expect(html.match(/aria-expanded="true"/g)).toHaveLength(2);
+  const [outer, side] = html.split('class="ct-dispatch-panel"');
+  expect(outer).toMatch(/首答:2.*查看过程.*插话:6.*报告:8/s);
+  expect(outer).not.toContain("核验中:5");
+  expect(side).toMatch(/关闭派工过程.*assign:1.*report:3.*ct-receipt.*data-history="verify".*核验中:5.*again:7/s);
+  expect(side).not.toMatch(/插话:6|报告:8/);
+  expect(html.match(/data-row=/g)).toHaveLength(8);
+});
+
+it("交错批次、跨会话同名派工、历史片段和人工介入互不影响", () => {
+  const work = { id: "A", kind: "work" } as const;
+  const rows = [
+    row("q", "user", { internalDispatch: true, dispatch: { id: "A", kind: "question" } }),
+    row("b", "notice", { dispatch: { id: "B", kind: "assignment", state: "running" } }),
+    row("other", "assistant", { sessionId: "other", dispatch: work }),
+    row("approval", "user", { internalDispatch: true, dispatch: { id: "A", kind: "approval" } }),
+    row("manual", "notice", { dispatch: work, expertProposal: { roleId: "x", task: "确认" } }),
+    row("request", "request", { dispatch: work }),
+    row("stop", "error", { dispatch: work }),
+    row("need", "assistant", { dispatch: { id: "A", kind: "attention", state: "waiting" } }),
+    row("error", "error", { dispatch: { id: "B", kind: "attention", state: "interrupted" } }),
+    row("real", "user", { text: receiptText, internalDispatch: false }),
+    row("legacy", "user", { internalDispatch: true }),
+  ];
+  const { rows: outer, batches } = dispatchLayout(rows);
+  expect(batches.map(b => [b.state, b.indices])).toEqual([["waiting", [0, 3]], ["interrupted", [1]], [undefined, [2]]]);
+  expect(outer).toEqual(rows.slice(4));
+  const html = page(rows);
+  expect(html).toMatch(/等待处理.*派工中断.*派工过程/s);
+  expect(html).not.toContain('<details class="ct-receipt"');
+  expect(page([row("old", "user", { text: receiptText })])).toContain('<details class="ct-receipt"');
+});
+
+it("重新交接信任首条派工的新状态，队列随原批展开，缺页时仅在尾页补入口", () => {
+  const messages = [
+    row("A", "notice", { dispatch: { id: "A", kind: "assignment", state: "running" } }),
+    row("已询问", "assistant", { dispatch: { id: "A", kind: "attention", state: "waiting" } }),
+  ];
+  const item = { id: "queued", dispatchId: "A", title: "核验", preview: "补充结果", createdAt: 2, kind: "report" as const };
+  const session = { sessionId: "s", reportQueue: [item, { ...item, id: "other", dispatchId: "B" }] };
+  const html = renderToStaticMarkup(React.createElement(ConversationFeed<Entry>, {
+    messages, session, later: true, reveal: { id: "A" },
+    scope: () => ({ topicId: "p", sessionId: "s" }),
+    active: () => false,
+    decorate: (m, index, body) => body,
+  }));
+  expect(html).toMatch(/正在派工中.*待交接.*核验.*补充结果/s);
+  expect(html).not.toContain("等待处理");
+  expect(html.match(/class="ct-dispatch"/g)).toHaveLength(1);
+  expect(dispatchLayout([], session, true).batches).toHaveLength(0);
+  expect(dispatchLayout([], session).batches.map(b => b.id)).toEqual(["A", "B"]);
+  expect(dispatchLayout(messages, session).batches.map(b => b.queued.length)).toEqual([1, 1]);
+});
+
+it("侧边查看按执行者去重并计算批量回报，用户决策和最终答复都留在主区", () => {
+  const messages = [
+    ...dispatchRows.slice(0, 4),
+    row("extra", "notice", { dispatchedSessionId: "sub", dispatch: { id: "A", kind: "assignment" } }),
+    row("收齐", "user", { internalDispatch: true, turnId: "batch", dispatch: { id: "A", kind: "report" },
+      text: "【子会话批量回报（共 3 条）】已合并" }),
+    row("决定", "notice", { turnId: "batch", decision: {
+      decisionId: "choose", title: "确认", question: "是否继续？", options: [], state: "pending",
+    } }),
+    dispatchRows.at(-1)!,
+  ];
+  const html = renderToStaticMarkup(React.createElement(ConversationFeed<Entry>, {
+    messages, reveal: { id: "report" },
+    scope: () => ({ topicId: "p", sessionId: "s" }), active: () => false,
+    decorate: m => React.createElement("div", { "data-key": m.id }),
+  }));
+  const [outer, detail] = html.split('class="ct-dispatch-panel"');
+  expect(outer).toMatch(/派工已完成.*1 位执行者 · 4 条回报.*data-key="决定".*data-key="报告"/s);
+  expect(html).not.toContain("ct-dispatch-layer");
+  expect(detail).toContain('data-key="收齐"');
+  expect(detail).not.toMatch(/data-key="决定"|data-key="报告"/);
+});
+
+it("首页通知已滑出阅读窗口时同步派工状态，旧帧不回滚结论", async () => {
+  vi.stubGlobal("window", { dashbear: { chat: {} } });
+  try {
+    const { applyChange } = await import("../desktop/renderer-src/views/sessions/useHistory.js");
+    const page = { seq: 10, earlier: true, later: false, messages: [
+      row("detail", "assistant", { dispatch: { id: "batch", kind: "work" } }),
+    ] };
+    const before = row("batch", "notice", { dispatch: { id: "batch", kind: "assignment", state: "running" } });
+    const change = { topicId: "t", sessionId: "s", seq: 11, type: "replacement" as const };
+    const next = applyChange(page, { ...change, message: { ...before, dispatch: {
+      id: "batch", kind: "assignment", state: "completed",
+    } } }, false);
+    expect(dispatchLayout(next.messages).batches[0]?.state).toBe("completed");
+    expect(applyChange(next, { ...change, seq: 10, message: before }, false)).toBe(next);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 it("等待首条回复时只显示四字思考提示，回复出现后移除", async () => {
   const snapshot = {
